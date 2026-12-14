@@ -2,12 +2,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
 import { resolveRuntimePaths } from "../infrastructure/runtime-config.js";
-import { createMemoryService, createOperations } from "../presentation/operations-factory.js";
+import { createMemoryService, createOperations, createTaskService } from "../presentation/operations-factory.js";
 
 function usage(): string {
   return [
     "Usage: /pi-kit <command> [--tunnel]",
-    "Commands: start, stop, restart, status, doctor, memory status, dream, service install",
+    "Commands: start, stop, restart, status, doctor, memory status, dream, task list, task get, service install",
   ].join("\n");
 }
 
@@ -26,6 +26,8 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         else if (command === "doctor") result = await operations.doctor();
         else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
         else if (command === "dream") result = await operations.dream();
+        else if (command === "task" && subcommand === "list") result = operations.listTasks();
+        else if (command === "task" && subcommand === "get" && flags[0] !== undefined) result = operations.getTask(flags[0]);
         else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
         else result = { code: "invalid_command", message: usage() };
         ctx.ui.notify(JSON.stringify(result, null, 2), "info");
@@ -91,6 +93,53 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       return {
         content: [{ type: "text", text: `Proposed memory file: ${result.path} (${result.bytes} bytes)` }],
         details: result,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "task_create",
+    label: "Task Create",
+    description: "Create a task proposal for a configured project. The operator must approve it before any worker runs.",
+    promptSnippet: "Create a task proposal awaiting operator approval",
+    promptGuidelines: [
+      "Use task_create to turn an agreed brief into a task awaiting operator approval; never claim the task is running or done.",
+    ],
+    parameters: Type.Object({
+      title: Type.String({ description: "Short task title", minLength: 1, maxLength: 200 }),
+      brief: Type.String({ description: "Task brief with goal, acceptance criteria, and constraints", minLength: 1 }),
+      project: Type.String({ description: "Project id from projects.json" }),
+    }),
+    async execute(_toolCallId, params) {
+      const service = createTaskService();
+      const task = service.createTask({ title: params.title, brief: params.brief, project: params.project });
+      await service.dispose();
+      return {
+        content: [{ type: "text", text: `Task ${task.id} created with status ${task.status}; waiting for operator approval.` }],
+        details: { task },
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "task_list",
+    label: "Task List",
+    description: "List task proposals and their current statuses.",
+    promptSnippet: "List pi-kit tasks and statuses",
+    promptGuidelines: [
+      "Use task_list to report task status; approval and execution belong to the operator.",
+    ],
+    parameters: Type.Object({}),
+    async execute() {
+      const service = createTaskService();
+      const tasks = service.listTasks();
+      await service.dispose();
+      const text = tasks.length === 0
+        ? "No tasks found."
+        : tasks.map((task) => `${task.id} [${task.status}] ${task.title} (${task.project})`).join("\n");
+      return {
+        content: [{ type: "text", text }],
+        details: { tasks },
       };
     },
   });

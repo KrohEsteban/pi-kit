@@ -3,11 +3,16 @@ import { timingSafeEqual } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { ChatService } from "../application/chat-service.js";
 import { MemoryService } from "../application/memory-service.js";
+import { TaskService } from "../application/task-service.js";
+import type { ChatEvent } from "../domain/chat.js";
+import type { TaskEvent } from "../domain/task.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
+import { PiTaskRunner } from "../infrastructure/pi-task-runner.js";
 import { loadEngineSettings, readMemoryContextBudget, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import { TaskRepository } from "../infrastructure/task-repository.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 
 function authorized(header: string | undefined, token: string): boolean {
@@ -46,10 +51,21 @@ export async function startEngine(): Promise<void> {
   const settings = loadEngineSettings(paths);
   const memory = new MemoryService(new MemoryStore(), paths, readMemoryContextBudget(paths));
   memory.refreshContext();
+  const packageRoot = findPackageRoot();
   const repository = new ChatRepository(paths.databaseFile);
-  const backend = new PiRpcBackend(paths, findPackageRoot());
+  const backend = new PiRpcBackend(paths, packageRoot);
   const chats = new ChatService(repository, backend);
+  const tasks = new TaskService(
+    new TaskRepository(paths.databaseFile),
+    paths,
+    new PiTaskRunner(packageRoot),
+  );
+  tasks.recoverInterrupted();
   const streams = new Set<ServerResponse>();
+  const broadcast = (event: ChatEvent | TaskEvent): void => {
+    const payload = `data: ${JSON.stringify(event)}\n\n`;
+    for (const stream of streams) stream.write(payload);
+  };
   chats.subscribe((event) => {
     if (event.type === "message" && (event.message.role === "user" || event.message.role === "assistant")) {
       try {
@@ -58,8 +74,10 @@ export async function startEngine(): Promise<void> {
         console.error(JSON.stringify({ level: "error", code: "history_append_failed", message: errorMessage(error) }));
       }
     }
-    const payload = `data: ${JSON.stringify(event)}\n\n`;
-    for (const stream of streams) stream.write(payload);
+    broadcast(event);
+  });
+  tasks.subscribe((event) => {
+    broadcast(event);
   });
 
   const server = createServer(async (request, response) => {
@@ -93,6 +111,23 @@ export async function startEngine(): Promise<void> {
         const input = await body(request);
         const session = await chats.createChat(typeof input.title === "string" ? input.title : undefined);
         return json(response, 201, { session });
+      }
+      if (url.pathname === "/v1/tasks" && request.method === "GET") {
+        return json(response, 200, { tasks: tasks.listTasks() });
+      }
+      const taskMatch = /^\/v1\/tasks\/([a-f0-9-]+)(?:\/(approve|cancel))?$/.exec(url.pathname);
+      if (taskMatch?.[1] !== undefined) {
+        const taskId = taskMatch[1];
+        const action = taskMatch[2];
+        if (action === undefined && request.method === "GET") {
+          return json(response, 200, { task: tasks.getTask(taskId) });
+        }
+        if (action === "approve" && request.method === "POST") {
+          return json(response, 202, { task: tasks.approve(taskId) });
+        }
+        if (action === "cancel" && request.method === "POST") {
+          return json(response, 200, { task: tasks.cancel(taskId) });
+        }
       }
       const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel))?$/.exec(url.pathname);
       if (match?.[1] !== undefined) {
@@ -133,7 +168,7 @@ export async function startEngine(): Promise<void> {
     for (const stream of streams) stream.end();
     streams.clear();
     server.close(() => {
-      chats.dispose().finally(() => { process.exitCode = 0; });
+      Promise.allSettled([chats.dispose(), tasks.dispose()]).finally(() => { process.exitCode = 0; });
     });
   };
   process.once("SIGTERM", shutdown);

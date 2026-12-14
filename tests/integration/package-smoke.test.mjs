@@ -32,6 +32,20 @@ test("CLI doctor emits structured checks without a runtime directory", () => {
   }
 });
 
+test("CLI task list reports an empty list on a fresh runtime", () => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-task-cli-test-"));
+  try {
+    const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "task", "list"], {
+      env: { ...process.env, PI_KIT_HOME: join(home, "new-home") },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), []);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("CLI memory status reports files without creating runtime state", () => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-memory-cli-test-"));
   try {

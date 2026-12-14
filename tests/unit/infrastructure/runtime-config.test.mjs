@@ -31,12 +31,17 @@ test("preserves existing tokens and project definitions", (t) => {
   const paths = temporaryHome(t);
   ensureRuntimeConfig(paths);
   const original = readFileSync(paths.envFile, "utf8");
-  writeFileSync(paths.projectsFile, JSON.stringify([{ id: "demo", path: ".", repository: "owner/demo" }]));
+  writeFileSync(paths.projectsFile, JSON.stringify([
+    { id: "demo", path: ".", repository: "owner/demo" },
+    { id: "local", path: "." },
+  ]));
   ensureRuntimeConfig(paths);
   assert.equal(readFileSync(paths.envFile, "utf8"), original);
   const projects = readProjects(paths);
   assert.equal(projects[0].id, "demo");
   assert.equal(projects[0].repository, "owner/demo");
+  assert.equal(projects[1].id, "local");
+  assert.equal(projects[1].repository, null);
 });
 
 test("loads engine settings without exposing tokens in paths", (t) => {

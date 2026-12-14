@@ -9,3 +9,4 @@ All notable changes to this project are documented here.
 - Initial installable Pi package and web orchestrator vertical.
 - Durable memory foundation: seeded profiles, bounded memory context, `memory_search`, `memory_propose`, history journal, and `memory status`.
 - On-demand Dream consolidation with cursor/slice handling, a separate Pi role, and a mechanical write guard for protected paths.
+- Task proposals with SQLite persistence, `task_create`/`task_list` tools, explicit web/CLI approval, a single Pi worker per project, cancellation, SSE task events, and an authenticated `/tasks` page.

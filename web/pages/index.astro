@@ -19,6 +19,7 @@ if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
       </header>
       <nav id="session-list" class="session-list" aria-label={translate(locale, "app.title")}></nav>
       <footer class="sidebar-footer">
+        <a class="nav-link" href="/tasks">{translate(locale, "nav.tasks")}</a>
         <form method="post" action="/api/locale">
           <label for="locale-switch">{translate(locale, "language.label")}</label>
           <select id="locale-switch" name="locale">
