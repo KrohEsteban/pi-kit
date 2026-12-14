@@ -82,9 +82,10 @@ Tasks are proposed by the orchestrator with the `task_create` tool for a project
 
 `repository` is optional: personal or temporary projects can run local workers without GitHub.
 
-Tasks have a `kind` (`repo_change`, `personal`, `prototype`, `research`); repository projects default
-to `repo_change` and local projects default to `personal`. Draft tasks (`awaiting_approval`) can be
-edited with `task_update` or split with `task_split`; the parent becomes `superseded`.
+Tasks have one of two kinds: `repo_change` (repository projects) and `local` (projects without a
+repository). The kind is derived from the project by default and can be overridden with `task_create`
+only to `local`. Draft tasks (`awaiting_approval`) can be edited with `task_update` or split with
+`task_split`; the parent becomes `superseded`.
 
 `repo_change` tasks on projects with a repository must publish a GitHub issue before approval:
 use **Publish issue** in `/tasks` or `pi-kit task publish <id>`. The engine creates the issue with
@@ -92,10 +93,16 @@ use **Publish issue** in `/tasks` or `pi-kit task publish <id>`. The engine crea
 the task to `ready`. After publication the task cannot be edited or split. Local tasks can be
 approved directly from `awaiting_approval`.
 
-Local, prototype, and research tasks run one Pi worker (`roles/worker.md`) in the project directory
-with tools `read`, `write`, `edit`, `grep`, `find`, `ls`, and `bash`. Only one queued or running task
-per project directory is allowed. The worker must not commit, push, or edit outside the project;
-results and errors are stored with the task.
+All `local` tasks (prototypes/MVPs, personal projects, experiments, background reports) use one
+generic worker (`roles/worker.md`) with `read,write,edit,grep,find,ls,bash,web_search`. The brief
+defines the deliverable: prototype briefs ask for `decisions.md`, personal briefs edit locally, and
+research is handled by the read-only orchestrator in chat unless a background report is requested.
+
+Only one queued or running task per project directory is allowed. Workers must not commit, push, or
+edit outside the project; successful output is stored on the task and in
+`PI_KIT_HOME/tasks/<task-id>/output.md`. Every agent tool list includes the local SearXNG
+`web_search` tool (`PI_KIT_SEARXNG_URL` overrides the runtime bind/port); phases and workers load
+the package extension explicitly so `web_search` and the phase bash guard are active in real runs.
 
 `repo_change` tasks run a four-phase pipeline in a clean git worktree:
 

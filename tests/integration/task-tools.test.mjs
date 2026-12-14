@@ -68,11 +68,11 @@ test("extension edits and splits task drafts and supports local projects", { tim
     brief: "Change a local script.",
     project: "cumple-aye",
   });
-  assert.equal(local.details.task.kind, "personal");
+  assert.equal(local.details.task.kind, "local");
   assert.equal(local.details.task.requiresPublish, false);
 
   const listed = await tools.get("task_list").execute("1", {});
-  assert.match(listed.content[0].text, /\[awaiting_approval\] personal Personal tweak \(cumple-aye\)/);
+  assert.match(listed.content[0].text, /\[awaiting_approval\] local Personal tweak \(cumple-aye\)/);
   assert.match(listed.content[0].text, /\[superseded\] repo_change Write note \(demo\)/);
 
   await assert.rejects(

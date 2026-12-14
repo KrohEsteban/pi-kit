@@ -69,6 +69,7 @@ test("runs the four-phase pipeline and delivers a ready draft PR", { timeout: 60
 
   const ghLog = join(root, "gh.log");
   const ghBodies = join(root, "gh.bodies");
+  const argsLog = join(root, "pi-args.jsonl");
   const counterDir = join(root, "counters");
   mkdirSync(counterDir, { recursive: true });
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
@@ -113,6 +114,7 @@ test("runs the four-phase pipeline and delivers a ready draft PR", { timeout: 60
       FAKE_COUNTER_DIR: counterDir,
       FAKE_PLAN_REJECTS: "1",
       FAKE_CODE_REJECTS: "1",
+      FAKE_PI_ARGS_APPEND: argsLog,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -175,4 +177,14 @@ test("runs the four-phase pipeline and delivers a ready draft PR", { timeout: 60
   assert.match(bodies, /## Review v2/);
   assert.match(bodies, /VERDICT: REQUEST CHANGES/);
   assert.match(bodies, /VERDICT: APPROVE/);
+
+  const phaseArgs = readFileSync(argsLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const roles = new Set(phaseArgs.map((args) => args[args.indexOf("--append-system-prompt") + 1].split("/").at(-1)));
+  for (const role of ["planner.md", "plan-reviewer.md", "builder.md", "code-reviewer.md"]) {
+    assert.ok(roles.has(role), `missing role ${role}`);
+  }
+  for (const args of phaseArgs) {
+    assert.ok(args.includes("--extension"), "phase must load the package extension");
+    assert.match(args[args.indexOf("--tools") + 1], /web_search/);
+  }
 });

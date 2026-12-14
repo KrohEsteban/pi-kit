@@ -86,6 +86,16 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
   writeAtomic(paths.envFile, `${content}\n`, 0o600);
 }
 
+export function readSearxngBaseUrl(paths: RuntimePaths, env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.PI_KIT_SEARXNG_URL?.trim();
+  if (override !== undefined && override !== "") return override.replace(/\/$/, "");
+  const values = existsSync(paths.envFile) ? parseEnv(readFileSync(paths.envFile, "utf8")) : new Map<string, string>();
+  const rawBind = values.get("PI_KIT_SEARXNG_BIND") || "127.0.0.1";
+  const bind = rawBind === "0.0.0.0" || rawBind === "::" ? "127.0.0.1" : rawBind;
+  const port = values.get("PI_KIT_SEARXNG_PORT") || "8888";
+  return `http://${bind}:${port}`;
+}
+
 export function readMemoryContextBudget(paths: RuntimePaths): number {
   if (!existsSync(paths.configFile)) return DEFAULT_MEMORY_CONTEXT_CHARS;
   let parsed: unknown;
