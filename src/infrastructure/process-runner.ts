@@ -1,10 +1,15 @@
 import { spawn } from "node:child_process";
-import type { CommandResult, ProcessRunner } from "../application/ports.js";
+import type { CommandResult, ProcessRunner, RunOptions } from "../application/ports.js";
 
 export class SystemProcessRunner implements ProcessRunner {
-  public run(command: string, args: string[], timeoutMs = 30_000): Promise<CommandResult> {
+  public run(command: string, args: string[], timeoutMs = 30_000, options: RunOptions = {}): Promise<CommandResult> {
     return new Promise((resolve, reject) => {
-      const child = spawn(command, args, { shell: false, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(command, args, {
+        cwd: options.cwd,
+        env: options.env === undefined ? process.env : { ...process.env, ...options.env },
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
       let stdout = "";
       let stderr = "";
       const timer = setTimeout(() => {

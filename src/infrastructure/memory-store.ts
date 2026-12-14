@@ -176,4 +176,58 @@ export class MemoryStore {
     writeFileAtomic(target, content, 0o600);
     return target;
   }
+
+  public historyRecords(paths: RuntimePaths): MemoryHistoryRecord[] {
+    const historyPath = join(paths.memoryDirectory, "history.jsonl");
+    if (!existsSync(historyPath)) return [];
+    const lines = readFileSync(historyPath, "utf8").split("\n").filter((line) => line.trim() !== "");
+    return lines.map((line, index) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        throw new AppError("invalid_history", `history.jsonl line ${index + 1} is not valid JSON`, 500);
+      }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new AppError("invalid_history", `history.jsonl line ${index + 1} must be an object`, 500);
+      }
+      const record = parsed as Record<string, unknown>;
+      if (
+        typeof record.timestamp !== "string" ||
+        typeof record.chat_id !== "string" ||
+        typeof record.text !== "string" ||
+        (record.role !== "user" && record.role !== "assistant")
+      ) {
+        throw new AppError("invalid_history", `history.jsonl line ${index + 1} has an invalid record`, 500);
+      }
+      return {
+        timestamp: record.timestamp,
+        chat_id: record.chat_id,
+        role: record.role,
+        text: record.text,
+      };
+    });
+  }
+
+  public readDreamCursor(paths: RuntimePaths): number {
+    const cursorPath = join(paths.memoryDirectory, ".dream_cursor");
+    if (!existsSync(cursorPath)) return 0;
+    const raw = readFileSync(cursorPath, "utf8").trim();
+    if (!/^\d+$/.test(raw)) {
+      throw new AppError("invalid_dream_cursor", "Dream cursor must be a non-negative integer", 500);
+    }
+    return Number.parseInt(raw, 10);
+  }
+
+  public writeDreamCursor(paths: RuntimePaths, cursor: number): void {
+    writeFileAtomic(join(paths.memoryDirectory, ".dream_cursor"), `${cursor}\n`, 0o600);
+  }
+
+  public writeSlice(paths: RuntimePaths, records: MemoryHistoryRecord[]): string {
+    const relativePath = "memory/staging/dream-slice.jsonl";
+    const target = join(paths.home, relativePath);
+    const content = records.map((record) => JSON.stringify(record)).join("\n");
+    writeFileAtomic(target, `${content}\n`, 0o600);
+    return relativePath;
+  }
 }

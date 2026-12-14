@@ -73,6 +73,18 @@ History is appended from live `message_end` events. `GET /v1/sessions/:id` resto
 the Pi session without replaying them into the journal, so an engine restart does not duplicate
 history lines.
 
+## Dream consolidation
+
+`/pi-kit dream` and `pi-kit dream` read the pending slice of `memory/history.jsonl` after the
+cursor in `memory/.dream_cursor`. When pending entries exist, Dream writes them to
+`memory/staging/dream-slice.jsonl`, refreshes `memory/context.md`, and runs a one-shot Pi process
+with `roles/dream.md`, `--no-session`, `--no-extensions --extension extensions/index.ts`, tools
+`read,write,edit,grep,find,ls,memory_search`, cwd `PI_KIT_HOME`, and `PI_KIT_DREAM_MODE=1`.
+
+The extension registers a `tool_call` guard in Dream mode that blocks `write` and `edit` unless
+the target is `memory/MEMORY.md`, inside `memory/wiki/`, or inside `memory/staging/`. The cursor is
+updated only after Pi exits with code 0; a failed run leaves pending history untouched.
+
 ## Isolation
 
 - The engine is the only process with access to Pi credentials and the projects.
@@ -82,5 +94,5 @@ history lines.
 
 ## Deliberate omissions in this vertical
 
-Dream memory consolidation, task creation, and worker delegation are not implemented yet. The
+Scheduled Dream timers, task creation, and worker delegation are not implemented yet. The
 orchestrator role is read-only and instructs the model not to simulate those capabilities.

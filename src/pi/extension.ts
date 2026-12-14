@@ -1,11 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { isDreamWriteAllowed } from "../application/dream-guard.js";
+import { resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { createMemoryService, createOperations } from "../presentation/operations-factory.js";
 
 function usage(): string {
   return [
     "Usage: /pi-kit <command> [--tunnel]",
-    "Commands: start, stop, restart, status, doctor, memory status, service install",
+    "Commands: start, stop, restart, status, doctor, memory status, dream, service install",
   ].join("\n");
 }
 
@@ -23,6 +25,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         else if (command === "status") result = await operations.status();
         else if (command === "doctor") result = await operations.doctor();
         else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
+        else if (command === "dream") result = await operations.dream();
         else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
         else result = { code: "invalid_command", message: usage() };
         ctx.ui.notify(JSON.stringify(result, null, 2), "info");
@@ -31,6 +34,19 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       }
     },
   });
+
+  if (process.env.PI_KIT_DREAM_MODE === "1") {
+    pi.on("tool_call", (event) => {
+      if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
+      const input = event.input as { path?: unknown };
+      if (typeof input.path !== "string") return undefined;
+      if (isDreamWriteAllowed(input.path, resolveRuntimePaths().home)) return undefined;
+      return {
+        block: true,
+        reason: "Dream runs may only modify memory/MEMORY.md, memory/wiki/, and memory/staging/",
+      };
+    });
+  }
 
   pi.registerTool({
     name: "memory_search",

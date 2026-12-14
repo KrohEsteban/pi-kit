@@ -63,8 +63,16 @@ The command reports file names, sizes, history line count, wiki pages, and stagi
 printing profile contents or secrets. Seeded files live under `PI_KIT_HOME` and are never
 overwritten. Adjust the context budget in `config.json` with `memory_context_max_chars`.
 
-Dream consolidation is a follow-up; until it exists, proposals accumulate under
-`memory/staging/` for manual review.
+Run Dream consolidation on demand:
+
+```bash
+pi-kit dream
+```
+
+or inside Pi with `/pi-kit dream`. Dream consumes pending history lines, writes a slice under
+`memory/staging/`, and updates `memory/MEMORY.md` and `memory/wiki/`; protected identity files are
+blocked by a tool guard. A failed Dream run keeps the cursor unchanged so the same slice is retried
+next time. Scheduling Dream with a timer is a follow-up.
 
 ## Services
 

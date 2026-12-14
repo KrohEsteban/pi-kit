@@ -1,4 +1,5 @@
 import { DoctorService } from "../application/doctor-service.js";
+import { DreamService } from "../application/dream-service.js";
 import { MemoryService } from "../application/memory-service.js";
 import { Operations } from "../application/operations.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
@@ -20,6 +21,8 @@ export function createOperations(): Operations {
   const compose = new ComposeManager(packageRoot, paths, runner);
   const systemd = new SystemdManager(packageRoot, paths, runner, compose);
   const doctor = new DoctorService(packageRoot, paths, runner);
-  const memory = createMemoryService();
-  return new Operations(compose, systemd, doctor, memory);
+  const store = new MemoryStore();
+  const memory = new MemoryService(store, paths, readMemoryContextBudget(paths));
+  const dream = new DreamService(memory, store, paths, runner, packageRoot);
+  return new Operations(compose, systemd, doctor, memory, dream);
 }
