@@ -1,0 +1,3 @@
+# Fail the Dockerfile check on hadolint errors; style and warning findings stay
+# visible in the log without blocking the pipeline.
+failure-threshold: error

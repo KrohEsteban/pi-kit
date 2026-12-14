@@ -1,0 +1,66 @@
+---
+import Base from "../layouts/base.astro";
+import { isAuthenticated } from "../lib/auth";
+import { getLocale } from "../lib/locale";
+import { translate } from "../i18n/catalogs";
+
+const locale = getLocale(Astro.request);
+if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
+---
+<Base locale={locale} title="app.title">
+  <div class="app-shell">
+    <aside class="sidebar">
+      <header class="sidebar-header">
+        <div>
+          <p class="eyebrow">{translate(locale, "app.title")}</p>
+          <h1>{translate(locale, "app.subtitle")}</h1>
+        </div>
+        <button id="new-chat" class="icon-button" type="button" title={translate(locale, "chat.new")}>+</button>
+      </header>
+      <nav id="session-list" class="session-list" aria-label={translate(locale, "app.title")}></nav>
+      <footer class="sidebar-footer">
+        <form method="post" action="/api/locale">
+          <label for="locale-switch">{translate(locale, "language.label")}</label>
+          <select id="locale-switch" name="locale">
+            <option value="es" selected={locale === "es"}>{translate(locale, "language.spanish")}</option>
+            <option value="en" selected={locale === "en"}>{translate(locale, "language.english")}</option>
+          </select>
+          <button type="submit" class="quiet">{translate(locale, "language.label")}</button>
+        </form>
+        <form method="post" action="/api/logout">
+          <button type="submit" class="quiet">{translate(locale, "auth.logout")}</button>
+        </form>
+      </footer>
+    </aside>
+
+    <main class="chat-panel">
+      <header class="chat-header">
+        <div>
+          <p id="chat-status" class="status" data-busy="false">{translate(locale, "chat.ready")}</p>
+          <h2 id="chat-title">{translate(locale, "chat.new")}</h2>
+        </div>
+        <button id="cancel-run" class="quiet" type="button" hidden>{translate(locale, "chat.cancel")}</button>
+      </header>
+      <section id="messages" class="messages" aria-live="polite">
+        <div class="empty-state">
+          <span class="empty-symbol">π</span>
+          <p>{translate(locale, "chat.empty")}</p>
+        </div>
+      </section>
+      <form id="prompt-form" class="composer">
+        <label class="sr-only" for="prompt-input">{translate(locale, "chat.input")}</label>
+        <textarea
+          id="prompt-input"
+          rows="2"
+          maxlength="32000"
+          placeholder={translate(locale, "chat.input")}
+          required
+        ></textarea>
+        <button id="send-prompt" class="primary" type="submit">{translate(locale, "chat.send")}</button>
+      </form>
+    </main>
+  </div>
+  <script>
+    import "../scripts/chat";
+  </script>
+</Base>

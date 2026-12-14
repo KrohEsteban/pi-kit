@@ -1,0 +1,116 @@
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import type { EngineSettings, ProjectDefinition, RuntimePaths } from "../domain/config.js";
+import { AppError } from "../domain/errors.js";
+
+const DEFAULT_ENGINE_PORT = 8787;
+
+function writeAtomic(path: string, content: string, mode: number): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, content, { encoding: "utf8", mode });
+  renameSync(temporary, path);
+  chmodSync(path, mode);
+}
+
+function parseEnv(content: string): Map<string, string> {
+  const values = new Map<string, string>();
+  for (const line of content.split("\n")) {
+    const match = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
+    if (match?.[1] !== undefined) values.set(match[1], match[2] ?? "");
+  }
+  return values;
+}
+
+function token(): string {
+  return randomBytes(32).toString("hex");
+}
+
+export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): RuntimePaths {
+  const home = resolve(env.PI_KIT_HOME ?? join(homedir(), ".pi-kit"));
+  return {
+    home,
+    envFile: join(home, ".env"),
+    configFile: join(home, "config.json"),
+    projectsFile: join(home, "projects.json"),
+    sessionsDirectory: join(home, "sessions"),
+    tasksDirectory: join(home, "tasks"),
+    memoryDirectory: join(home, "memory"),
+    databaseFile: join(home, "tasks", "pi-kit.sqlite"),
+    currentLink: join(home, "current"),
+    serviceFile: join(homedir(), ".config", "systemd", "user", "pi-kit-engine.service"),
+  };
+}
+
+export function ensureRuntimeConfig(paths: RuntimePaths): void {
+  for (const directory of [paths.home, paths.sessionsDirectory, paths.tasksDirectory, paths.memoryDirectory]) {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+  }
+  if (!existsSync(paths.configFile)) {
+    writeAtomic(paths.configFile, `${JSON.stringify({ version: 1, locale: "es" }, null, 2)}\n`, 0o600);
+  }
+  if (!existsSync(paths.projectsFile)) {
+    writeAtomic(paths.projectsFile, "[]\n", 0o600);
+  }
+
+  const values = existsSync(paths.envFile) ? parseEnv(readFileSync(paths.envFile, "utf8")) : new Map<string, string>();
+  const defaults: Record<string, string> = {
+    PI_KIT_WEB_BIND: "127.0.0.1",
+    PI_KIT_WEB_PORT: "7777",
+    PI_KIT_ENGINE_BIND: "10.102.0.1",
+    PI_KIT_ENGINE_PORT: String(DEFAULT_ENGINE_PORT),
+    PI_KIT_ENGINE_TOKEN: token(),
+    PI_KIT_WEB_TOKEN: token(),
+    PI_KIT_SEARXNG_BIND: "127.0.0.1",
+    PI_KIT_SEARXNG_PORT: "8888",
+    PI_KIT_SUBNET: "10.102.0.0/24",
+    SEARXNG_SECRET: token(),
+    CLOUDFLARED_TOKEN: "",
+  };
+  for (const [key, fallback] of Object.entries(defaults)) {
+    if (!values.has(key)) values.set(key, fallback);
+  }
+  const content = [...values.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+  writeAtomic(paths.envFile, `${content}\n`, 0o600);
+}
+
+export function loadEngineSettings(paths: RuntimePaths, env: NodeJS.ProcessEnv = process.env): EngineSettings {
+  ensureRuntimeConfig(paths);
+  const fileValues = parseEnv(readFileSync(paths.envFile, "utf8"));
+  const value = (key: string): string => env[key] ?? fileValues.get(key) ?? "";
+  const port = Number(value("PI_KIT_ENGINE_PORT") || DEFAULT_ENGINE_PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new AppError("invalid_engine_port", "PI_KIT_ENGINE_PORT must be a valid TCP port", 500);
+  }
+  const engineToken = value("PI_KIT_ENGINE_TOKEN");
+  if (engineToken.length < 32) {
+    throw new AppError("invalid_engine_token", "PI_KIT_ENGINE_TOKEN is missing or too short", 500);
+  }
+  return {
+    bind: value("PI_KIT_ENGINE_BIND") || "10.102.0.1",
+    port,
+    token: engineToken,
+    home: paths.home,
+  };
+}
+
+export function readProjects(paths: RuntimePaths): ProjectDefinition[] {
+  ensureRuntimeConfig(paths);
+  const input = JSON.parse(readFileSync(paths.projectsFile, "utf8")) as unknown;
+  if (!Array.isArray(input)) throw new AppError("invalid_projects", "projects.json must contain an array", 500);
+  return input.map((candidate): ProjectDefinition => {
+    if (typeof candidate !== "object" || candidate === null) {
+      throw new AppError("invalid_project", "Every project must be an object", 500);
+    }
+    const project = candidate as Record<string, unknown>;
+    if (typeof project.id !== "string" || typeof project.path !== "string" || typeof project.repository !== "string") {
+      throw new AppError("invalid_project", "Every project needs id, path, and repository strings", 500);
+    }
+    return { id: project.id, path: resolve(project.path), repository: project.repository };
+  });
+}

@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+
+async function waitFor(check, description) {
+  const deadline = Date.now() + 15_000;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 60));
+  }
+  throw lastError ?? new Error(`Timed out waiting for ${description}`);
+}
+
+async function startEngine(context) {
+  const child = spawn(process.execPath, [resolve("dist/cli.js"), "serve"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PATH: `${context.directory}:${process.env.PATH}`,
+      PI_KIT_HOME: context.home,
+      PI_KIT_ENGINE_BIND: "127.0.0.1",
+      PI_KIT_ENGINE_PORT: String(context.port),
+      PI_KIT_ENGINE_TOKEN: context.token,
+      FAKE_PI_HISTORY: context.history,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  context.children.push(child);
+  await waitFor(async () => {
+    const response = await fetch(`${context.baseUrl}/healthz`);
+    return response.ok;
+  }, "engine health");
+}
+
+async function stopEngine(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill("SIGTERM");
+  await Promise.race([
+    new Promise((resolvePromise) => child.once("close", resolvePromise)),
+    new Promise((resolvePromise) => setTimeout(resolvePromise, 7_000)),
+  ]);
+  if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+}
+
+test("streams a prompt and restores the chat after an engine restart", { timeout: 45_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-integration-"));
+  const context = {
+    directory,
+    home: join(directory, "home"),
+    history: join(directory, "history.json"),
+    port: 18_000 + Math.floor(Math.random() * 1_000),
+    token: "a".repeat(64),
+    children: [],
+  };
+  context.baseUrl = `http://127.0.0.1:${context.port}`;
+  const fakePi = join(directory, "pi");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  chmodSync(fakePi, 0o755);
+  t.after(async () => {
+    for (const child of context.children) await stopEngine(child);
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}`, "content-type": "application/json" };
+  const createdResponse = await fetch(`${context.baseUrl}/v1/sessions`, { method: "POST", headers, body: "{}" });
+  assert.equal(createdResponse.status, 201);
+  const { session } = await createdResponse.json();
+
+  const eventResponse = await fetch(`${context.baseUrl}/v1/events`, { headers });
+  assert.equal(eventResponse.status, 200);
+  const reader = eventResponse.body.getReader();
+  const delta = (async () => {
+    const decoder = new TextDecoder();
+    let text = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      text += decoder.decode(value, { stream: true });
+      if (text.includes('"type":"delta"')) return true;
+    }
+  })();
+
+  const promptResponse = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "Hello fake Pi" }),
+  });
+  assert.equal(promptResponse.status, 202);
+  assert.equal(await delta, true);
+  await reader.cancel();
+
+  const first = await waitFor(async () => {
+    const response = await fetch(`${context.baseUrl}/v1/sessions/${session.id}`, { headers });
+    const snapshot = await response.json();
+    return snapshot.messages.some((message) => message.role === "assistant") ? snapshot : null;
+  }, "assistant message");
+  assert.equal(first.summary.title, "Hello fake Pi");
+
+  const firstEngine = context.children[0];
+  await stopEngine(firstEngine);
+  await startEngine(context);
+  const restoredResponse = await fetch(`${context.baseUrl}/v1/sessions/${session.id}`, { headers });
+  const restored = await restoredResponse.json();
+  assert.equal(restored.summary.title, "Hello fake Pi");
+  assert.ok(restored.messages.some((message) => message.text.includes("Fake response")));
+});

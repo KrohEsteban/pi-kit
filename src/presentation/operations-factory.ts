@@ -1,0 +1,17 @@
+import { DoctorService } from "../application/doctor-service.js";
+import { Operations } from "../application/operations.js";
+import { ComposeManager } from "../infrastructure/compose-manager.js";
+import { findPackageRoot } from "../infrastructure/package-layout.js";
+import { SystemProcessRunner } from "../infrastructure/process-runner.js";
+import { resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import { SystemdManager } from "../infrastructure/systemd-manager.js";
+
+export function createOperations(): Operations {
+  const packageRoot = findPackageRoot();
+  const paths = resolveRuntimePaths();
+  const runner = new SystemProcessRunner();
+  const compose = new ComposeManager(packageRoot, paths, runner);
+  const systemd = new SystemdManager(packageRoot, paths, runner, compose);
+  const doctor = new DoctorService(packageRoot, paths, runner);
+  return new Operations(compose, systemd, doctor);
+}

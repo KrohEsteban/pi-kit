@@ -1,0 +1,23 @@
+---
+import { translate, type Locale, type TranslationKey } from "../i18n/catalogs";
+import "../styles/app.css";
+
+interface Props {
+  locale: Locale;
+  title: TranslationKey;
+}
+
+const { locale, title } = Astro.props;
+---
+<!doctype html>
+<html lang={locale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>{translate(locale, title)}</title>
+  </head>
+  <body>
+    <slot />
+  </body>
+</html>

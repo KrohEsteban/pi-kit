@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { DoctorService } from "../../../dist/application/doctor-service.js";
+import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+
+class FakeRunner {
+  async run(command) {
+    return { code: 0, stdout: `${command} version 1`, stderr: "" };
+  }
+}
+
+test("doctor reports prerequisites without creating runtime state", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-doctor-test-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(home, "state") });
+  const doctor = new DoctorService(process.cwd(), paths, new FakeRunner());
+  const checks = await doctor.check();
+  assert.ok(checks.find((check) => check.name === "pi").ok);
+  assert.equal(checks.find((check) => check.name === "runtime-config").ok, false);
+});

@@ -1,0 +1,82 @@
+name: pi-kit
+
+services:
+  cli:
+    build:
+      context: ..
+      dockerfile: .docker/cli/Dockerfile
+    profiles: ["tools"]
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace
+    environment:
+      NPM_CONFIG_CACHE: /workspace/.npm-cache
+    networks:
+      - pi_kit_net
+
+  web:
+    build:
+      context: ..
+      dockerfile: .docker/web/Dockerfile
+    container_name: pi-kit-web
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "${PI_KIT_WEB_BIND:-127.0.0.1}:${PI_KIT_WEB_PORT:-7777}:7777"
+    environment:
+      PI_KIT_ENGINE_TOKEN: ${PI_KIT_ENGINE_TOKEN:?set PI_KIT_ENGINE_TOKEN}
+      PI_KIT_ENGINE_URL: http://${PI_KIT_ENGINE_BIND:-10.102.0.1}:${PI_KIT_ENGINE_PORT:-8787}
+      PI_KIT_WEB_TOKEN: ${PI_KIT_WEB_TOKEN:?set PI_KIT_WEB_TOKEN}
+    networks:
+      - pi_kit_net
+
+  searxng:
+    image: docker.io/searxng/searxng:2026.12.12-24d2ed53d
+    container_name: pi-kit-searxng
+    restart: unless-stopped
+    ports:
+      - "${PI_KIT_SEARXNG_BIND:-127.0.0.1}:${PI_KIT_SEARXNG_PORT:-8888}:8080"
+    volumes:
+      - ../.docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?set SEARXNG_SECRET}
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    networks:
+      - pi_kit_net
+
+  cloudflared:
+    image: docker.io/cloudflare/cloudflared:2026.12.0
+    container_name: pi-kit-tunnel
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARED_TOKEN:-}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - pi_kit_net
+
+networks:
+  pi_kit_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${PI_KIT_SUBNET:-10.102.0.0/24}

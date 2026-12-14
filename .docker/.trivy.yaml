@@ -1,0 +1,5 @@
+# Fail PR scans on fixable HIGH and CRITICAL vulnerabilities. The scheduled
+# report run passes --exit-code 0 and does not ignore unfixed findings.
+severity:
+  - HIGH
+  - CRITICAL

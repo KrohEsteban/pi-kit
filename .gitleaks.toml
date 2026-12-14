@@ -1,0 +1,16 @@
+title = "pi-kit gitleaks"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Committed placeholders and guard fixtures."
+paths = [
+  '''(^|/)\.env\.dist$''',
+  '''(^|/)\.docker/\.env$''',
+  '''(^|/)\.env$''',
+  '''(^|/)node_modules/''',
+  '''(^|/)\.npm-cache/''',
+  '''(^|/)dist/''',
+  '''(^|/)package-lock\.json$'''
+]

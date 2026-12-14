@@ -1,0 +1,14 @@
+extends: default
+
+rules:
+  line-length:
+    max: 120
+    allow-non-breakable-words: true
+  truthy:
+    allowed-values: ['true', 'false']
+    # `on:` is a workflow key, not a boolean value.
+    check-keys: false
+  comments:
+    min-spaces-from-content: 1
+  # Workflow and config files do not need a document-start marker.
+  document-start: disable

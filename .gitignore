@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.npm-cache/
+.astro/
+.env
+.docker/.env
+*.tar
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store

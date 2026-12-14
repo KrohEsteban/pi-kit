@@ -1,0 +1,41 @@
+---
+import Base from "../layouts/base.astro";
+import { isAuthenticated } from "../lib/auth";
+import { getLocale } from "../lib/locale";
+import { translate } from "../i18n/catalogs";
+
+const locale = getLocale(Astro.request);
+if (isAuthenticated(Astro.request)) return Astro.redirect("/");
+const invalid = Astro.url.searchParams.get("error") === "1";
+---
+<Base locale={locale} title="auth.login">
+  <main class="login-shell">
+    <section class="login-card">
+      <div class="brand-mark">π</div>
+      <p class="eyebrow">{translate(locale, "app.title")}</p>
+      <h1>{translate(locale, "app.subtitle")}</h1>
+      <form method="post" action="/api/login" class="login-form">
+        <label for="token">{translate(locale, "auth.token")}</label>
+        <input
+          id="token"
+          name="token"
+          type="password"
+          autocomplete="current-password"
+          placeholder={translate(locale, "auth.token_placeholder")}
+          required
+          autofocus
+        />
+        {invalid && <p class="form-error" role="alert">{translate(locale, "auth.invalid")}</p>}
+        <button type="submit" class="primary">{translate(locale, "auth.login")}</button>
+      </form>
+      <form method="post" action="/api/locale" class="locale-form">
+        <label for="locale-login">{translate(locale, "language.label")}</label>
+        <select id="locale-login" name="locale">
+          <option value="es" selected={locale === "es"}>{translate(locale, "language.spanish")}</option>
+          <option value="en" selected={locale === "en"}>{translate(locale, "language.english")}</option>
+        </select>
+        <button type="submit" class="quiet">{translate(locale, "language.label")}</button>
+      </form>
+    </section>
+  </main>
+</Base>

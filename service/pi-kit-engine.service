@@ -1,0 +1,20 @@
+[Unit]
+Description=pi-kit host engine
+Documentation=https://github.com/KrohEsteban/pi-kit
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory={{PI_KIT_HOME}}
+EnvironmentFile={{PI_KIT_ENV_FILE}}
+ExecStartPre=/bin/sh -c 'docker network inspect pi-kit_pi_kit_net >/dev/null 2>&1 || docker network create --subnet "${PI_KIT_SUBNET}" pi-kit_pi_kit_net'
+ExecStart={{NODE_EXECUTABLE}} {{PI_KIT_CURRENT_LINK}}/bin/pi-kit.mjs serve
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
