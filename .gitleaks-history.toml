@@ -1,0 +1,11 @@
+title = "pi-kit gitleaks history"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "History scan: committed placeholders and guard fixtures only."
+paths = [
+  '''(^|/)\.env\.dist$''',
+  '''(^|/)\.docker/\.env$'''
+]

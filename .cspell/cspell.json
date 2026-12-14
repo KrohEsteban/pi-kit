@@ -1,0 +1,18 @@
+{
+  "version": "0.2",
+  "language": "en,es",
+  "dictionaryDefinitions": [
+    {
+      "name": "project-terms",
+      "path": "./project-terms.txt",
+      "addWords": true
+    }
+  ],
+  "dictionaries": ["project-terms"],
+  "ignorePaths": [
+    "package-lock.json",
+    ".docker/tools/**",
+    "dist/**",
+    "node_modules/**"
+  ]
+}

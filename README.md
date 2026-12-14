@@ -1,2 +1,109 @@
 # pi-kit
-A self-hosted Pi orchestrator with an Astro web UI and Docker services
+
+A self-hosted [Pi](https://pi.dev) orchestrator with an Astro web interface and Docker services.
+
+pi-kit installs as a Pi package and runs the Pi engine on the host while the web application,
+SearXNG, and the optional Cloudflare Tunnel run in containers. Conversations are persisted so
+the web chat survives engine restarts.
+
+## Prerequisites
+
+- Node.js 24 or newer
+- Pi CLI
+- Docker Engine with Compose v2
+- Git; GitHub CLI when the agents need to work with issues and pull requests
+- A configured Pi model provider (`/login` inside Pi)
+
+## Quickstart
+
+Install the package:
+
+```bash
+pi install git:github.com/KrohEsteban/pi-kit@v0.1.0
+```
+
+Then, inside Pi:
+
+```text
+/pi-kit start
+```
+
+`start` creates `~/.pi-kit/` with owner-only configuration and secrets, starts the web and
+SearXNG containers from the packaged Compose file, and leaves the package files where they are.
+Read the web token without printing it to logs:
+
+```bash
+grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
+```
+
+Open <http://127.0.0.1:7777> and sign in with that token.
+
+To run the engine as a systemd user service:
+
+```bash
+pi-kit service install
+```
+
+Or through the Pi command:
+
+```text
+/pi-kit service install
+```
+
+### Available commands
+
+| Command | Purpose |
+| --- | --- |
+| `/pi-kit start [--tunnel]` | Create missing runtime state and start web, SearXNG, and optionally the tunnel |
+| `/pi-kit stop` | Stop the Compose services |
+| `/pi-kit restart [--tunnel]` | Recreate the services from the current package |
+| `/pi-kit status` | Show the Compose services |
+| `/pi-kit doctor` | Check prerequisites and runtime state without starting anything |
+| `/pi-kit service install` | Install and enable the systemd user unit |
+
+The same commands exist in the `pi-kit` CLI.
+
+## Configuration and secrets
+
+Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
+
+| Path | Contents |
+| --- | --- |
+| `.env` | Generated tokens and service settings, mode 600 |
+| `config.json` | Local preferences |
+| `projects.json` | Explicit project allowlist |
+| `sessions/` | Pi session JSONL files |
+| `tasks/pi-kit.sqlite` | Conversation metadata |
+| `memory/` | Reserved for durable memory |
+
+Secret values are never committed. `service/pi-kit-engine.service` is a template; the service
+installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `extensions/` | Pi package entry point and `/pi-kit` command |
+| `src/` | Engine, CLI, application services, and adapters |
+| `web/` | Astro pages, BFF endpoints, client script, and ES/EN catalogs |
+| `.docker/` | Compose file, toolchain and web images, SearXNG settings |
+| `service/` | systemd user unit template |
+| `roles/`, `skills/`, `prompts/` | Pi resources shipped by the package |
+| `tests/` | Unit and integration tests |
+| `doc/` | Architecture and operations |
+
+## Development
+
+All checks run inside the toolchain container:
+
+```bash
+make setup
+docker compose -f .docker/compose.yaml run --rm cli make check
+docker compose -f .docker/compose.yaml run --rm cli make test-integration
+```
+
+## Docs
+
+- [Architecture](doc/architecture.md) — processes, boundaries, and persistence
+- [Runbook](doc/runbook.md) — host setup, upgrades, tunnel, and service operation
+- [LICENSE](LICENSE) — MIT

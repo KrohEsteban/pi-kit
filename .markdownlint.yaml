@@ -1,0 +1,14 @@
+default: true
+
+# Long lines are legitimate in descriptions and tables.
+MD013: false
+
+# The same heading may repeat under different parents.
+MD024:
+  siblings_only: true
+
+# The house style uses asterisks for emphasis and strong text.
+MD050: false
+
+# Prompt and role files are injected text, not standalone documents.
+MD041: false

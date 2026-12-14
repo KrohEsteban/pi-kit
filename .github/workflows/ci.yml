@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+      - edited
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: Static and unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the Compose environment
+        run: make setup
+      - name: Build the cli image
+        run: docker compose -f .docker/compose.yaml build cli
+      - name: Run the aggregate check
+        run: docker compose -f .docker/compose.yaml run --rm cli make check
+
+  integration:
+    name: Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the Compose environment
+        run: make setup
+      - name: Build the cli image
+        run: docker compose -f .docker/compose.yaml build cli
+      - name: Run the integration tests
+        run: docker compose -f .docker/compose.yaml run --rm cli make test-integration
+
+  security:
+    name: Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SECURITY_REPORT: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare the Compose environment
+        run: make setup
+      - name: Build the images
+        run: docker compose -f .docker/compose.yaml build cli web
+      - name: Scan dependencies and history
+        run: docker compose -f .docker/compose.yaml run --rm cli make lint-dependencies lint-secrets-history
+      - name: Smoke the web container
+        run: |
+          set -euo pipefail
+          docker compose -f .docker/compose.yaml up -d --no-deps web
+          timeout 90 sh -c 'until curl -fsS http://127.0.0.1:7777/login >/dev/null; do sleep 2; done'
+          curl -fsS http://127.0.0.1:7777/login >/dev/null
+          docker compose -f .docker/compose.yaml down
+      - name: Scan the web image
+        run: |
+          set -euo pipefail
+          docker save pi-kit-web:latest -o web.tar
+          docker compose -f .docker/compose.yaml run --rm cli make lint-image SCAN_TARS=/workspace/web.tar
+
+  gate:
+    name: Quality Assurance
+    needs: [static, integration, security]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the job results
+        shell: bash
+        env:
+          STATIC_RESULT: ${{ needs.static.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
+        run: |
+          set -euo pipefail
+          for entry in \
+            "static:${STATIC_RESULT}" \
+            "integration:${INTEGRATION_RESULT}" \
+            "security:${SECURITY_RESULT}"; do
+            name="${entry%%:*}"
+            result="${entry#*:}"
+            if [ "${result}" != 'success' ]; then
+              echo "::error title=Quality Assurance::The ${name} result is ${result}."
+              exit 1
+            fi
+          done

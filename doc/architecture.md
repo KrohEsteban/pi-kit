@@ -1,0 +1,68 @@
+# Architecture
+
+Four processes, two trust boundaries.
+
+```text
+browser
+   │ HTTP + SSE
+   ▼
+pi-kit-web (Docker container, 127.0.0.1:7777)
+   │ Bearer token over the private bridge
+   ▼
+pi-kit-engine (host, systemd user service, 10.102.0.1:8787)
+   │ one Pi RPC child process per conversation
+   ▼
+pi --mode rpc (host)
+   │
+   ├── ~/.pi-kit/sessions/     Pi session JSONL
+   ├── ~/.pi-kit/tasks/        SQLite conversation metadata
+   └── configured projects
+
+pi-kit-engine ──► SearXNG (Docker container)
+cloudflared  ──► pi-kit-web (optional Docker profile `tunnel`)
+```
+
+## Why the engine stays on the host
+
+The Pi worker needs the host repositories, `git`, `gh`, credentials, and the same tooling the
+operator uses. Running it on the host avoids mounting the Docker socket and the home directory
+into an application container. The web container has no access to repositories or Pi credentials.
+
+The engine binds only `10.102.0.1` on the Compose bridge network. The browser never receives the
+engine token: Astro acts as a backend for frontend, injects the token server-side, and exposes only
+an HttpOnly session cookie.
+
+## Layers in `src/`
+
+| Layer | Responsibility |
+| --- | --- |
+| `domain/` | Chat and configuration contracts, application errors |
+| `application/` | Chat, doctor, and lifecycle use cases; ports for external boundaries |
+| `infrastructure/` | Pi RPC, SQLite repository, Docker Compose, systemd, process runner, config |
+| `presentation/` | HTTP engine and CLI composition roots |
+| `pi/` | Pi extension registering the `/pi-kit` command |
+
+## Conversation flow
+
+1. The browser sends `POST /api/sessions/:id/prompt` to the Astro BFF.
+2. The BFF forwards it to the engine with the internal bearer token.
+3. The engine ensures a Pi RPC process exists for that conversation.
+4. `pi --mode rpc` streams JSONL events on stdout.
+5. The engine maps text deltas and completed messages to SSE events on `/v1/events`.
+6. The Astro BFF relays SSE to authenticated browser tabs.
+7. Messages are persisted in Pi's session JSONL; chat metadata lives in SQLite.
+
+A conversation is restored after an engine restart by reopening the same session id through a new
+Pi RPC process. The engine does not copy session content into SQLite.
+
+## Isolation
+
+- The engine is the only process with access to Pi credentials and the projects.
+- The web container runs read-only, without Linux capabilities, as the `node` user.
+- SearXNG publishes only loopback by default.
+- Cloudflare Tunnel is an opt-in Compose profile and is disabled unless configured.
+
+## Deliberate omissions in this vertical
+
+Durable memory consolidation, task creation, and worker delegation are not implemented yet. The
+orchestrator role is read-only and instructs the model not to simulate those capabilities.

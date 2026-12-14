@@ -1,0 +1,112 @@
+# Runbook
+
+## New host
+
+1. Install Node.js 24 or newer, Pi, Docker Engine with Compose v2, Git, and GitHub CLI.
+2. Authenticate Pi and configure a model provider:
+
+   ```bash
+   pi auth check --provider opencode
+   ```
+
+3. Authenticate GitHub when agents need to publish branches and pull requests:
+
+   ```bash
+   gh auth login
+   gh auth setup-git
+   ```
+
+4. Install the package:
+
+   ```bash
+   pi install git:github.com/KrohEsteban/pi-kit@v0.1.0
+   ```
+
+5. Run `/pi-kit start` inside Pi, then verify:
+
+   ```bash
+   pi-kit doctor
+   pi-kit status
+   ```
+
+6. Optional: install the host engine as a systemd user service:
+
+   ```bash
+   pi-kit service install
+   ```
+
+   For the service to start at boot without an interactive login, enable lingering as a separate
+   operator step:
+
+   ```bash
+   loginctl enable-linger "$USER"
+   ```
+
+## Local development
+
+```bash
+make setup
+docker compose -f .docker/compose.yaml run --rm cli make check
+docker compose -f .docker/compose.yaml run --rm cli make test-integration
+```
+
+The development environment uses an isolated `PI_KIT_HOME`; never point development checks at a
+live state directory.
+
+## Services
+
+| Service | Managed by | Restart policy |
+| --- | --- | --- |
+| `pi-kit-engine` | systemd user unit | `Restart=on-failure` |
+| `pi-kit-web` | Docker Compose | `unless-stopped` |
+| `pi-kit-searxng` | Docker Compose | `unless-stopped` |
+| `pi-kit-tunnel` | Docker Compose profile `tunnel` | `unless-stopped` |
+
+The engine unit creates the private `pi-kit_pi_kit_net` bridge if it does not exist, then binds
+`10.102.0.1:8787`. The web container reaches it on that address.
+
+## Cloudflare Tunnel
+
+Set `CLOUDFLARED_TOKEN` in `~/.pi-kit/.env`, then start with the tunnel profile:
+
+```bash
+pi-kit start --tunnel
+```
+
+The tunnel service carries no published port in Compose; its outbound connection reaches the web
+container on the bridge.
+
+## Upgrades
+
+```bash
+pi update --extensions
+```
+
+Then restart the services:
+
+```bash
+pi-kit restart
+docker compose -f .docker/compose.yaml restart pi-kit-web
+```
+
+`~/.pi-kit/current` is a symbolic link to the installed package used by the service unit, so the
+service follows the installed version without copying source files.
+
+## Image pins
+
+| Reference | Resolved digest |
+| --- | --- |
+| `node:24.21.0-alpine3.24` | `sha256:ebfe2f90462722a7a4de65e91990e97fe0d401c70e0e762c5b53302f905ec1c1` |
+| `cloudflare/cloudflared:2026.12.0` | `sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254` |
+| `searxng/searxng:2026.12.12-24d2ed53d` | `sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0` |
+| `rhysd/actionlint:1.7.12` | `sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667` |
+| `ghcr.io/gitleaks/gitleaks:v8.30.1` | `sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f` |
+
+The SearXNG tag with a date and commit hash was explicitly approved for this project because the
+image publishes no numeric release tag.
+
+## Secrets and rotation
+
+Secrets live only in `~/.pi-kit/.env`, which is created with mode 600 and never committed. To rotate
+a token, edit the file and restart the engine or the web container. Do not print tokens in logs or
+paste them into a repository.

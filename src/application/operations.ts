@@ -1,0 +1,35 @@
+import type { ComposeManager } from "../infrastructure/compose-manager.js";
+import type { SystemdManager } from "../infrastructure/systemd-manager.js";
+import type { DoctorService } from "./doctor-service.js";
+
+export class Operations {
+  public constructor(
+    private readonly compose: ComposeManager,
+    private readonly systemd: SystemdManager,
+    private readonly doctorService: DoctorService,
+  ) {}
+
+  public start(tunnel: boolean) {
+    return this.compose.start(tunnel);
+  }
+
+  public stop() {
+    return this.compose.stop();
+  }
+
+  public status() {
+    return this.compose.status();
+  }
+
+  public restart(tunnel: boolean) {
+    return this.compose.start(tunnel);
+  }
+
+  public serviceInstall() {
+    return this.systemd.install();
+  }
+
+  public doctor() {
+    return this.doctorService.check();
+  }
+}

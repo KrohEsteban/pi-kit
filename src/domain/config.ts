@@ -1,0 +1,32 @@
+export interface RuntimePaths {
+  home: string;
+  envFile: string;
+  configFile: string;
+  projectsFile: string;
+  sessionsDirectory: string;
+  tasksDirectory: string;
+  memoryDirectory: string;
+  databaseFile: string;
+  currentLink: string;
+  serviceFile: string;
+}
+
+export interface EngineSettings {
+  bind: string;
+  port: number;
+  token: string;
+  home: string;
+}
+
+export interface ProjectDefinition {
+  id: string;
+  path: string;
+  repository: string;
+}
+
+export interface DoctorCheck {
+  name: string;
+  ok: boolean;
+  required: boolean;
+  detail: string;
+}

@@ -1,0 +1,67 @@
+#!/usr/bin/env node
+
+import { readFileSync, writeFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+
+const historyPath = process.env.FAKE_PI_HISTORY;
+const decoder = new StringDecoder("utf8");
+let buffer = "";
+let sequence = 0;
+
+function loadHistory() {
+  try {
+    return JSON.parse(readFileSync(historyPath, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(history) {
+  writeFileSync(historyPath, JSON.stringify(history));
+}
+
+function write(record) {
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+}
+
+function response(command, data = null) {
+  write({ type: "response", id: command.id, command: command.type, success: true, data });
+}
+
+function message(role, text) {
+  return { role, content: [{ type: "text", text }], timestamp: Date.now() + sequence++ };
+}
+
+process.stdin.on("data", (chunk) => {
+  buffer += decoder.write(chunk);
+  const lines = buffer.split("\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line) continue;
+    const command = JSON.parse(line);
+    if (command.type === "get_state") {
+      response(command, { sessionId: "fake-session", isStreaming: false });
+    } else if (command.type === "get_messages") {
+      response(command, { messages: loadHistory() });
+    } else if (command.type === "prompt") {
+      const history = loadHistory();
+      const user = message("user", command.message);
+      const assistant = message("assistant", `Fake response \u2028 ${history.length / 2 + 1}`);
+      history.push(user, assistant);
+      saveHistory(history);
+      response(command, { disposition: "started" });
+      write({ type: "agent_start" });
+      write({ type: "message_end", message: user });
+      write({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Fake response" } });
+      write({ type: "message_end", message: assistant });
+      write({ type: "agent_settled", aborted: false });
+    } else if (command.type === "abort") {
+      response(command);
+      write({ type: "agent_settled", aborted: true });
+    } else {
+      response(command);
+    }
+  }
+});
+
+process.stdin.on("end", () => process.exit(0));

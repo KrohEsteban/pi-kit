@@ -1,0 +1,130 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { ChatService } from "../application/chat-service.js";
+import { ChatRepository } from "../infrastructure/chat-repository.js";
+import { findPackageRoot } from "../infrastructure/package-layout.js";
+import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
+import { loadEngineSettings, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import { AppError, errorMessage } from "../domain/errors.js";
+
+function authorized(header: string | undefined, token: string): boolean {
+  if (header === undefined || !header.startsWith("Bearer ")) return false;
+  const candidate = Buffer.from(header.slice(7));
+  const expected = Buffer.from(token);
+  return candidate.length === expected.length && timingSafeEqual(candidate, expected);
+}
+
+function json(response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  response.end(JSON.stringify(body));
+}
+
+async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = Buffer.from(chunk as Buffer);
+    size += buffer.length;
+    if (size > 1_000_000) throw new AppError("body_too_large", "Request body is too large", 413);
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) return {};
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("object expected");
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new AppError("invalid_json", "Request body must be a JSON object", 400);
+  }
+}
+
+export async function startEngine(): Promise<void> {
+  const paths = resolveRuntimePaths();
+  const settings = loadEngineSettings(paths);
+  const repository = new ChatRepository(paths.databaseFile);
+  const backend = new PiRpcBackend(paths, findPackageRoot());
+  const chats = new ChatService(repository, backend);
+  const streams = new Set<ServerResponse>();
+  chats.subscribe((event) => {
+    const payload = `data: ${JSON.stringify(event)}\n\n`;
+    for (const stream of streams) stream.write(payload);
+  });
+
+  const server = createServer(async (request, response) => {
+    const requestId = randomUUID();
+    try {
+      const url = new URL(request.url ?? "/", "http://engine");
+      if (url.pathname === "/healthz") return json(response, 200, { ok: true });
+      if (!authorized(request.headers.authorization, settings.token)) {
+        return json(response, 401, { code: "unauthorized", message: "Unauthorized", request_id: requestId });
+      }
+      if (url.pathname === "/v1/events" && request.method === "GET") {
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+          "x-accel-buffering": "no",
+        });
+        response.write(`data: ${JSON.stringify({ type: "ready" })}\n\n`);
+        streams.add(response);
+        const heartbeat = setInterval(() => { response.write(": ping\n\n"); }, 15_000);
+        request.on("close", () => {
+          clearInterval(heartbeat);
+          streams.delete(response);
+        });
+        return;
+      }
+      if (url.pathname === "/v1/sessions" && request.method === "GET") {
+        return json(response, 200, { sessions: chats.listChats() });
+      }
+      if (url.pathname === "/v1/sessions" && request.method === "POST") {
+        const input = await body(request);
+        const session = await chats.createChat(typeof input.title === "string" ? input.title : undefined);
+        return json(response, 201, { session });
+      }
+      const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel))?$/.exec(url.pathname);
+      if (match?.[1] !== undefined) {
+        const chatId = match[1];
+        const action = match[2];
+        if (action === undefined && request.method === "GET") {
+          return json(response, 200, await chats.getChat(chatId));
+        }
+        if (action === "prompt" && request.method === "POST") {
+          const input = await body(request);
+          if (typeof input.text !== "string") throw new AppError("invalid_prompt", "text must be a string", 400);
+          await chats.prompt(chatId, input.text);
+          return json(response, 202, { accepted: true });
+        }
+        if (action === "cancel" && request.method === "POST") {
+          await chats.cancel(chatId);
+          return json(response, 200, { cancelled: true });
+        }
+      }
+      return json(response, 404, { code: "not_found", message: "Not found", request_id: requestId });
+    } catch (error) {
+      const appError = error instanceof AppError ? error : new AppError("internal_error", errorMessage(error), 500);
+      console.error(JSON.stringify({ level: "error", request_id: requestId, code: appError.code, message: appError.message }));
+      if (!response.headersSent) {
+        return json(response, appError.httpStatus, { code: appError.code, message: appError.message, request_id: requestId });
+      }
+      response.end();
+    }
+  });
+
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    server.once("error", rejectPromise);
+    server.listen(settings.port, settings.bind, () => resolvePromise());
+  });
+  console.log(JSON.stringify({ level: "info", message: "pi-kit engine listening", bind: settings.bind, port: settings.port }));
+
+  const shutdown = () => {
+    for (const stream of streams) stream.end();
+    streams.clear();
+    server.close(() => {
+      chats.dispose().finally(() => { process.exitCode = 0; });
+    });
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
+}

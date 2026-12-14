@@ -1,0 +1,8 @@
+.git
+.docker/.env
+.npm-cache
+node_modules
+dist
+coverage
+*.tar
+.env

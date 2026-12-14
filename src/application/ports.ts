@@ -1,0 +1,21 @@
+import type { ChatEvent, ChatMessage, ChatSummary } from "../domain/chat.js";
+
+export interface ChatBackend {
+  createChat(summary: ChatSummary): Promise<void>;
+  getMessages(chatId: string): Promise<ChatMessage[]>;
+  prompt(chatId: string, text: string): Promise<void>;
+  cancel(chatId: string): Promise<void>;
+  isBusy(chatId: string): boolean;
+  subscribe(listener: (event: ChatEvent) => void): () => void;
+  dispose(): Promise<void>;
+}
+
+export interface CommandResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface ProcessRunner {
+  run(command: string, args: string[], timeoutMs?: number): Promise<CommandResult>;
+}
