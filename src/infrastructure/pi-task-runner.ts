@@ -2,7 +2,7 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { resolve } from "node:path";
 import type { Readable } from "node:stream";
 import type { TaskRunner, TaskProcessResult } from "../application/ports.js";
-import type { Task } from "../domain/task.js";
+import type { Task, TaskKind } from "../domain/task.js";
 
 const WORKER_TIMEOUT_MS = 30 * 60_000;
 const MAX_CAPTURE_CHARS = 1_000_000;
@@ -12,6 +12,42 @@ interface RunningProcess {
   cancelled: boolean;
   closed: Promise<void>;
   resolveClosed: () => void;
+}
+
+export interface WorkerConfig {
+  role: string;
+  tools: string;
+  loadExtension: boolean;
+}
+
+const CODE_TOOLS = "read,write,edit,grep,find,ls,bash";
+
+export function workerConfigFor(kind: TaskKind, packageRoot: string): WorkerConfig {
+  if (kind === "research") {
+    return {
+      role: resolve(packageRoot, "roles", "researcher.md"),
+      tools: "read,grep,find,ls,memory_search,web_search",
+      loadExtension: true,
+    };
+  }
+  if (kind === "prototype") {
+    return { role: resolve(packageRoot, "roles", "prototyper.md"), tools: CODE_TOOLS, loadExtension: false };
+  }
+  if (kind === "personal") {
+    return { role: resolve(packageRoot, "roles", "personal.md"), tools: CODE_TOOLS, loadExtension: false };
+  }
+  return { role: resolve(packageRoot, "roles", "worker.md"), tools: CODE_TOOLS, loadExtension: false };
+}
+
+function workerPrompt(task: Task): string {
+  const header = [`Task ${task.id}: ${task.title}`, "", task.brief, ""].join("\n");
+  if (task.kind === "research") {
+    return `${header}Investigate this task using read-only repository tools, memory_search, and web_search. Do not edit files. Finish with a Markdown report with Findings, Evidence with sources, Open questions, and Recommendation.`;
+  }
+  if (task.kind === "prototype") {
+    return `${header}Build a small throwaway demo in the current project directory. Write decisions.md with assumptions and next steps. Do not commit, push, or modify files outside this directory. Finish with a concise summary of what works and what is missing.`;
+  }
+  return `${header}Implement this task in the current project directory. Run the relevant checks. Do not commit, push, or modify files outside this directory. Finish with a concise summary of changes and verification.`;
 }
 
 function appendCapped(current: string, chunk: string): string {
@@ -30,25 +66,18 @@ export class PiTaskRunner implements TaskRunner {
 
   public run(task: Task): Promise<TaskProcessResult> {
     return new Promise((resolvePromise) => {
-      const prompt = [
-        `Task ${task.id}: ${task.title}`,
-        "",
-        task.brief,
-        "",
-        "Implement this task in the current project directory. Run the relevant checks.",
-        "Do not commit, push, or modify files outside this directory.",
-        "Finish with a concise summary of changes and verification.",
-      ].join("\n");
-      const args = [
-        "--print",
-        "--no-session",
-        "--no-context-files",
-        "--no-extensions",
-        "--tools", "read,write,edit,grep,find,ls,bash",
-        "--append-system-prompt", resolve(this.packageRoot, "roles", "worker.md"),
+      const prompt = workerPrompt(task);
+      const config = workerConfigFor(task.kind, this.packageRoot);
+      const args = ["--print", "--no-session", "--no-context-files", "--no-extensions"];
+      if (config.loadExtension) {
+        args.push("--extension", resolve(this.packageRoot, "extensions", "index.ts"));
+      }
+      args.push(
+        "--tools", config.tools,
+        "--append-system-prompt", config.role,
         "--",
         prompt,
-      ];
+      );
       let child: ChildProcessByStdio<null, Readable, Readable>;
       try {
         child = spawn("pi", args, {

@@ -55,6 +55,7 @@ Pegá
 pipefail
 propuestas
 Prototipo
+prototyper
 Proyecto
 Publicar
 pudieron

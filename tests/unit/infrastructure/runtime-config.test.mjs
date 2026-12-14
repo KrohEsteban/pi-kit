@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ensureRuntimeConfig, loadEngineSettings, readMemoryContextBudget, readProjects, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+import { ensureRuntimeConfig, loadEngineSettings, readMemoryContextBudget, readProjects, readSearxngBaseUrl, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 
 function temporaryHome(t) {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-config-test-"));
@@ -42,6 +42,18 @@ test("preserves existing tokens and project definitions", (t) => {
   assert.equal(projects[0].repository, "owner/demo");
   assert.equal(projects[1].id, "local");
   assert.equal(projects[1].repository, null);
+});
+
+test("resolves the SearXNG base URL from env or runtime env file", (t) => {
+  const paths = temporaryHome(t);
+  ensureRuntimeConfig(paths);
+  assert.equal(readSearxngBaseUrl(paths, {}), "http://127.0.0.1:8888");
+  assert.equal(readSearxngBaseUrl(paths, { PI_KIT_SEARXNG_URL: "http://example.test:9999/" }), "http://example.test:9999");
+  const env = readFileSync(paths.envFile, "utf8")
+    .replace(/^PI_KIT_SEARXNG_BIND=.*/m, "PI_KIT_SEARXNG_BIND=0.0.0.0")
+    .replace(/^PI_KIT_SEARXNG_PORT=.*/m, "PI_KIT_SEARXNG_PORT=9999");
+  writeFileSync(paths.envFile, env);
+  assert.equal(readSearxngBaseUrl(paths, {}), "http://127.0.0.1:9999");
 });
 
 test("loads engine settings without exposing tokens in paths", (t) => {

@@ -103,10 +103,15 @@ Local projects and non-repo kinds approve directly. Draft tasks can be edited or
 orchestrator with `task_update` and `task_split` while `awaiting_approval`.
 
 `task approve` runs the worker in the foreground; the web `/tasks` page approves through the engine
-so the worker runs in the background. A worker runs Pi with `roles/worker.md` in the project
-directory and does not commit or push. Tasks for local projects without a repository use the same
-worker without GitHub publication. Only one queued/running task per project directory is
-allowed.
+so the worker runs in the background. Non-repo tasks select their role and tools by kind:
+`research` (`roles/researcher.md`, read-only plus `memory_search`/`web_search`), `prototype`
+(`roles/prototyper.md`, writes `decisions.md`), and `personal` (`roles/personal.md`). Successful
+output is also written to `PI_KIT_HOME/tasks/<task-id>/output.md`. Workers run in the project
+directory and do not commit or push. Only one queued/running task per project directory is allowed.
+
+`web_search` uses the local SearXNG service; `PI_KIT_SEARXNG_URL` overrides the
+`PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT` values from `PI_KIT_HOME/.env` (default
+`http://127.0.0.1:8888`).
 
 For `repo_change` tasks the engine runs the four-phase pipeline (`plan`, `plan-review`, `build`,
 `code-review`). Requirements before approval:

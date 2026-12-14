@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 
 const historyPath = process.env.FAKE_PI_HISTORY;
 const argsPath = process.env.FAKE_PI_ARGS;
 if (argsPath) writeFileSync(argsPath, JSON.stringify(process.argv.slice(2)));
+const argsAppend = process.env.FAKE_PI_ARGS_APPEND;
+if (argsAppend) appendFileSync(argsAppend, `${JSON.stringify(process.argv.slice(2))}\n`);
 
 function nextCount(name) {
   const directory = process.env.FAKE_COUNTER_DIR;

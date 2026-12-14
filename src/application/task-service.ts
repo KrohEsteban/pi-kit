@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import type { NewTaskInput, Task, TaskEvent, TaskKind, TaskSummary, UpdateTaskInput } from "../domain/task.js";
@@ -293,6 +294,7 @@ export class TaskService {
       if (result.code === 0) {
         current.status = "succeeded";
         current.error = null;
+        this.#saveOutputArtifact(id, current.output);
       } else {
         current.status = "failed";
         current.error = truncateOutput(result.stderr.trim() || result.stdout.trim() || `Worker exited with code ${result.code}`);
@@ -309,6 +311,13 @@ export class TaskService {
       this.repository.save(current);
       this.emit(current);
     }
+  }
+
+  #saveOutputArtifact(taskId: string, output: string): void {
+    const directory = join(this.paths.tasksDirectory, taskId);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const body = output.endsWith("\n") || output.length === 0 ? output : `${output}\n`;
+    writeFileSync(join(directory, "output.md"), body, { encoding: "utf8", mode: 0o600 });
   }
 
   private emit(task: Task): void {

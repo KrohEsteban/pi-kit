@@ -92,10 +92,18 @@ use **Publish issue** in `/tasks` or `pi-kit task publish <id>`. The engine crea
 the task to `ready`. After publication the task cannot be edited or split. Local tasks can be
 approved directly from `awaiting_approval`.
 
-Local, prototype, and research tasks run one Pi worker (`roles/worker.md`) in the project directory
-with tools `read`, `write`, `edit`, `grep`, `find`, `ls`, and `bash`. Only one queued or running task
-per project directory is allowed. The worker must not commit, push, or edit outside the project;
-results and errors are stored with the task.
+Local, prototype, and research tasks run one Pi worker selected by kind:
+
+| Kind | Role | Tools | Boundary |
+| --- | --- | --- | --- |
+| `research` | `roles/researcher.md` | read-only plus `memory_search` and `web_search` | Never edits files; report saved to task output |
+| `prototype` | `roles/prototyper.md` | `read,write,edit,grep,find,ls,bash` | Throwaway demo; writes `decisions.md` |
+| `personal` | `roles/personal.md` | `read,write,edit,grep,find,ls,bash` | Local edits without commit or push |
+
+Only one queued or running task per project directory is allowed. Workers must not commit, push, or
+edit outside the project; successful output is stored on the task and in
+`PI_KIT_HOME/tasks/<task-id>/output.md`. The orchestrator and research workers can query the local
+SearXNG instance with the `web_search` tool (`PI_KIT_SEARXNG_URL` overrides the runtime bind/port).
 
 `repo_change` tasks run a four-phase pipeline in a clean git worktree:
 

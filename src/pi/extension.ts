@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
 import { isPhaseBashBlocked } from "../application/phase-guard.js";
 import { TASK_KINDS, type TaskKind } from "../domain/task.js";
-import { resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import { readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { createMemoryService, createOperations, createTaskService } from "../presentation/operations-factory.js";
 
 function usage(): string {
@@ -110,6 +110,52 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       return {
         content: [{ type: "text", text: `Proposed memory file: ${result.path} (${result.bytes} bytes)` }],
         details: result,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "web_search",
+    label: "Web Search",
+    description: "Search the web through the configured local SearXNG instance and return titles, URLs, and snippets.",
+    promptSnippet: "Search the web through the local SearXNG instance",
+    promptGuidelines: [
+      "Use web_search for research that needs external sources; cite returned URLs and never invent sources.",
+    ],
+    parameters: Type.Object({
+      query: Type.String({ description: "Search query", minLength: 1, maxLength: 500 }),
+      limit: Type.Optional(Type.Integer({ description: "Maximum results (default 5, max 10)", minimum: 1, maximum: 10 })),
+    }),
+    async execute(_toolCallId, params) {
+      const baseUrl = readSearxngBaseUrl(resolveRuntimePaths());
+      const url = new URL("/search", baseUrl);
+      url.searchParams.set("q", params.query.trim());
+      url.searchParams.set("format", "json");
+      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      if (!response.ok) throw new Error(`SearXNG request failed with status ${response.status}`);
+      const payload = await response.json() as unknown;
+      if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+        throw new Error("SearXNG returned an invalid payload");
+      }
+      const rawResults = (payload as { results?: unknown }).results;
+      if (!Array.isArray(rawResults)) throw new Error("SearXNG returned an invalid payload");
+      const limit = params.limit ?? 5;
+      const results = rawResults.slice(0, limit).flatMap((item) => {
+        if (typeof item !== "object" || item === null) return [];
+        const record = item as Record<string, unknown>;
+        if (typeof record.title !== "string" || typeof record.url !== "string") return [];
+        return [{
+          title: record.title,
+          url: record.url,
+          snippet: typeof record.content === "string" ? record.content : "",
+        }];
+      });
+      const text = results.length === 0
+        ? "No web results found."
+        : results.map((result) => `- ${result.title}\n  ${result.url}\n  ${result.snippet}`.trimEnd()).join("\n");
+      return {
+        content: [{ type: "text", text }],
+        details: { results },
       };
     },
   });

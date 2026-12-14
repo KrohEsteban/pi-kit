@@ -73,6 +73,13 @@ History is appended from live `message_end` events. `GET /v1/sessions/:id` resto
 the Pi session without replaying them into the journal, so an engine restart does not duplicate
 history lines.
 
+## Web search
+
+The extension registers `web_search`, which calls `GET /search?format=json` on the local SearXNG
+instance and returns titles, URLs, and snippets. The base URL resolves from `PI_KIT_SEARXNG_URL`, or
+from `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT` in `PI_KIT_HOME/.env` (wildcard binds map to
+`127.0.0.1`, default `127.0.0.1:8888`). It is active for the orchestrator and research workers.
+
 ## Dream consolidation
 
 `/pi-kit dream` and `pi-kit dream` read the pending slice of `memory/history.jsonl` after the
@@ -110,8 +117,12 @@ GitHub issue via `GhIssuePublisher` (`gh issue create`); publication sets `sourc
 `awaiting_approval`.
 
 Approval moves a task to `queued`, rejects a second active task for the same project directory,
-and starts a background runner. Local and non-repo tasks use `PiTaskRunner` (`roles/worker.md`);
-`repo_change` tasks use `PiPipelineRunner`:
+and starts a background runner. Local and non-repo tasks use `PiTaskRunner`, which selects the
+role and tool allowlist by kind: `research` runs `roles/researcher.md` with read-only tools plus
+`memory_search` and `web_search` (loading the package extension for those tools), `prototype` runs
+`roles/prototyper.md`, `personal` runs `roles/personal.md`, and other kinds fall back to
+`roles/worker.md`. Successful single-worker output is also written to
+`tasks/<task-id>/output.md`. `repo_change` tasks use `PiPipelineRunner`:
 
 1. Verify a clean git worktree, capture base branch/sha, and create `feat/pi-kit-<short-id>`.
 2. Read the issue with `gh issue view`.
