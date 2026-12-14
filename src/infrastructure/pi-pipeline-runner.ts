@@ -95,7 +95,7 @@ export class PiPipelineRunner implements TaskPipeline {
         task,
         "plan",
         "planner.md",
-        "read,grep,find,ls",
+        "read,grep,find,ls,web_search",
         this.#planPrompt(task, issue, planVersion, plan, planReview),
       );
       await this.#saveArtifact(task.id, `plan-v${planVersion}.md`, plan);
@@ -106,7 +106,7 @@ export class PiPipelineRunner implements TaskPipeline {
         task,
         "plan-review",
         "plan-reviewer.md",
-        "read,grep,find,ls",
+        "read,grep,find,ls,web_search",
         this.#planReviewPrompt(task, issue, planVersion, plan),
       );
       await this.#saveArtifact(task.id, `plan-review-v${planVersion}.md`, planReview);
@@ -134,7 +134,7 @@ export class PiPipelineRunner implements TaskPipeline {
         task,
         "build",
         "builder.md",
-        "read,write,edit,grep,find,ls,bash",
+        "read,write,edit,grep,find,ls,bash,web_search",
         this.#buildPrompt(task, issue, plan, planReview, buildRound, previousBuild, previousReview),
       );
       await this.#saveArtifact(task.id, `build-v${buildRound}.md`, buildSummary);
@@ -177,7 +177,7 @@ export class PiPipelineRunner implements TaskPipeline {
         task,
         "code-review",
         "code-reviewer.md",
-        "read,grep,find,ls,bash",
+        "read,grep,find,ls,bash,web_search",
         this.#reviewPrompt(task, issue, plan, baseSha, branch, pullRequest.number, buildRound, previousReview),
       );
       await this.#saveArtifact(task.id, `code-review-v${buildRound}.md`, review);
@@ -376,6 +376,7 @@ export class PiPipelineRunner implements TaskPipeline {
       "--no-session",
       "--no-context-files",
       "--no-extensions",
+      "--extension", resolve(this.packageRoot, "extensions", "index.ts"),
       "--tools", tools,
       "--append-system-prompt", resolve(this.packageRoot, "roles", roleFile),
       "--",

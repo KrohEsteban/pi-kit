@@ -40,7 +40,6 @@ Idioma
 Inglés
 Ingresar
 Intentá
-Investigación
 journaling
 KrohEsteban
 Lista
@@ -54,7 +53,6 @@ orquestador
 Pegá
 pipefail
 propuestas
-Prototipo
 Proyecto
 Publicar
 pudieron

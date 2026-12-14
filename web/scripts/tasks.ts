@@ -4,7 +4,7 @@ interface TaskSummary {
   id: string;
   title: string;
   project: string;
-  kind: "repo_change" | "personal" | "prototype" | "research";
+  kind: "repo_change" | "local";
   source: "local" | "github";
   requiresPublish: boolean;
   issueNumber: number | null;

@@ -49,7 +49,7 @@ export class PiRpcProcess {
       "--mode", "rpc",
       "--session-dir", this.paths.sessionsDirectory,
       "--session-id", this.chatId,
-      "--tools", "read,grep,find,ls,memory_search,memory_propose,task_create,task_list",
+      "--tools", "read,grep,find,ls,memory_search,memory_propose,web_search,task_create,task_list",
       "--no-context-files",
       "--append-system-prompt", rolePath,
       "--append-system-prompt", memoryContextPath,

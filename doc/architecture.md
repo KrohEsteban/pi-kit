@@ -73,6 +73,16 @@ History is appended from live `message_end` events. `GET /v1/sessions/:id` resto
 the Pi session without replaying them into the journal, so an engine restart does not duplicate
 history lines.
 
+## Web search
+
+The extension registers `web_search`, which calls `GET /search?format=json` on the local SearXNG
+instance and returns titles, URLs, and snippets. The base URL resolves from `PI_KIT_SEARXNG_URL`, or
+from `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT` in `PI_KIT_HOME/.env` (wildcard binds map to
+`127.0.0.1`, default `127.0.0.1:8888`). It is active for the orchestrator, the local worker, and
+all four pipeline stages; phases and workers load the package extension explicitly with
+`--no-extensions --extension extensions/index.ts` so `web_search` and the phase bash guard are
+active in real Pi processes.
+
 ## Dream consolidation
 
 `/pi-kit dream` and `pi-kit dream` read the pending slice of `memory/history.jsonl` after the
@@ -99,10 +109,11 @@ validates the project against `projects.json` and stores a task as `awaiting_app
 dispatches work. Draft tasks can be revised with `task_update` or split with `task_split` (parent
 becomes `superseded`), both only while `awaiting_approval`.
 
-Each task stores `kind` (`repo_change`, `personal`, `prototype`, `research`), `source` (`local` or
-`github`), `repository` snapshot, `requires_publish`, `parent_task_id`, and optional issue metadata
-(`issue_number`, `issue_url`, `published_at`, `brief_sha256`). `repository` in `projects.json` is
-optional; local projects default to `personal` tasks and never publish issues.
+Each task stores `kind` (`repo_change` or `local`; legacy `personal`/`prototype`/`research` rows
+migrate to `local`), `source` (`local` or `github`), `repository` snapshot, `requires_publish`,
+`parent_task_id`, and optional issue metadata (`issue_number`, `issue_url`, `published_at`,
+`brief_sha256`). `repository` in `projects.json` is optional; local projects default to `local`
+tasks and never publish issues.
 
 For `repo_change` tasks on repository projects, approval is blocked until the operator publishes a
 GitHub issue via `GhIssuePublisher` (`gh issue create`); publication sets `source=github` and
@@ -110,8 +121,10 @@ GitHub issue via `GhIssuePublisher` (`gh issue create`); publication sets `sourc
 `awaiting_approval`.
 
 Approval moves a task to `queued`, rejects a second active task for the same project directory,
-and starts a background runner. Local and non-repo tasks use `PiTaskRunner` (`roles/worker.md`);
-`repo_change` tasks use `PiPipelineRunner`:
+and starts a background runner. `local` tasks use one generic `PiTaskRunner` with
+`roles/worker.md`, code tools plus `web_search`, and the package extension loaded explicitly;
+successful output is also written to `tasks/<task-id>/output.md`. `repo_change` tasks use
+`PiPipelineRunner`:
 
 1. Verify a clean git worktree, capture base branch/sha, and create `feat/pi-kit-<short-id>`.
 2. Read the issue with `gh issue view`.
@@ -135,6 +148,6 @@ interrupted.
 
 ## Deliberate omissions in this vertical
 
-Scheduled Dream timers, multi-round plan/build revision loops, parallel worktrees, and
-research/prototype-specific worker roles are not implemented yet. The
+Scheduled Dream timers, parallel worktrees, page-fetch research, and deeper GitHub issue sync are
+not implemented yet. The
 orchestrator role is read-only and instructs the model not to simulate those capabilities.

@@ -115,7 +115,7 @@ export class TaskRepository {
         project TEXT NOT NULL,
         cwd TEXT NOT NULL,
         repository TEXT,
-        kind TEXT NOT NULL DEFAULT 'personal',
+        kind TEXT NOT NULL DEFAULT 'local',
         source TEXT NOT NULL DEFAULT 'local',
         requires_publish INTEGER NOT NULL DEFAULT 0,
         issue_number INTEGER,
@@ -148,7 +148,7 @@ export class TaskRepository {
     );
     const columns: [string, string][] = [
       ["repository", "TEXT"],
-      ["kind", "TEXT NOT NULL DEFAULT 'personal'"],
+      ["kind", "TEXT NOT NULL DEFAULT 'local'"],
       ["source", "TEXT NOT NULL DEFAULT 'local'"],
       ["requires_publish", "INTEGER NOT NULL DEFAULT 0"],
       ["issue_number", "INTEGER"],
@@ -166,6 +166,9 @@ export class TaskRepository {
     for (const [name, definition] of columns) {
       if (!existing.has(name)) this.#database.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${definition}`);
     }
+    this.#database.exec(
+      "UPDATE tasks SET kind = 'local', requires_publish = 0 WHERE kind IN ('personal', 'prototype', 'research')",
+    );
   }
 
   public create(task: Task): void {

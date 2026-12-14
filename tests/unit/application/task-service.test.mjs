@@ -116,14 +116,14 @@ test("creates awaiting_approval tasks and validates input", (t) => {
   const task = service.createTask({ title: "  Build feature  ", brief: "Do the thing", project: "demo" });
   assert.equal(task.title, "Build feature");
   assert.equal(task.status, "awaiting_approval");
-  assert.equal(task.kind, "personal");
+  assert.equal(task.kind, "local");
   assert.equal(task.requiresPublish, false);
   assert.equal(task.cwd, project);
   assert.equal(service.listTasks().length, 1);
   assert.equal(service.getTask(task.id).brief, "Do the thing");
 
-  const prototype = service.createTask({ title: "Prototype", brief: "Demo", project: "demo", kind: "prototype" });
-  assert.equal(prototype.kind, "prototype");
+  const localTask = service.createTask({ title: "Local", brief: "Demo", project: "demo", kind: "local" });
+  assert.equal(localTask.kind, "local");
 
   assert.throws(() => service.createTask({ title: " ", brief: "x", project: "demo" }), /title/);
   assert.throws(() => service.createTask({ title: "x", brief: " ", project: "demo" }), /brief/);
@@ -273,8 +273,6 @@ test("rejects publishing non-publishable tasks", async (t) => {
   const { service } = fixture(t);
   const task = service.createTask({ title: "Local", brief: "Brief", project: "demo" });
   await assert.rejects(() => service.publishIssue(task.id), /Only repo_change tasks/);
-  const prototype = service.createTask({ title: "Proto", brief: "Brief", project: "demo", kind: "prototype" });
-  await assert.rejects(() => service.publishIssue(prototype.id), /Only repo_change tasks/);
 });
 
 test("marks tasks interrupted during a previous run as failed", (t) => {

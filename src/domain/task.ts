@@ -8,7 +8,7 @@ export type TaskStatus =
   | "cancelled"
   | "superseded";
 
-export type TaskKind = "repo_change" | "personal" | "prototype" | "research";
+export type TaskKind = "repo_change" | "local";
 export type TaskSource = "local" | "github";
 export type TaskPhase = "plan" | "plan-review" | "build" | "code-review";
 
@@ -94,7 +94,7 @@ export interface TaskProgressPatch {
   prUrl?: string;
 }
 
-export const TASK_KINDS: readonly TaskKind[] = ["repo_change", "personal", "prototype", "research"];
+export const TASK_KINDS: readonly TaskKind[] = ["repo_change", "local"];
 
 export function toTaskSummary(task: Task): TaskSummary {
   return {
