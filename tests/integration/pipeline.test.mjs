@@ -69,6 +69,8 @@ test("runs the four-phase pipeline and delivers a ready draft PR", { timeout: 60
 
   const ghLog = join(root, "gh.log");
   const ghBodies = join(root, "gh.bodies");
+  const counterDir = join(root, "counters");
+  mkdirSync(counterDir, { recursive: true });
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
   ensureRuntimeConfig(paths);
   writeFileSync(paths.projectsFile, JSON.stringify([{ id: "repo-demo", path: project, repository: "owner/demo" }]));
@@ -108,6 +110,9 @@ test("runs the four-phase pipeline and delivers a ready draft PR", { timeout: 60
       PI_KIT_ENGINE_TOKEN: token,
       FAKE_GH_LOG: ghLog,
       FAKE_GH_BODIES: ghBodies,
+      FAKE_COUNTER_DIR: counterDir,
+      FAKE_PLAN_REJECTS: "1",
+      FAKE_CODE_REJECTS: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -134,21 +139,40 @@ test("runs the four-phase pipeline and delivers a ready draft PR", { timeout: 60
   assert.match(completed.output, /PR #55 ready/);
 
   assert.ok(existsSync(join(project, "phase-feature.txt")));
+  assert.equal(readFileSync(join(project, "phase-feature.txt"), "utf8"), "built pass 2\n");
   assert.equal(git(project, ["log", "-1", "--format=%s"]), "[FEAT] Repo change");
+  assert.equal(git(project, ["rev-list", "--count", "HEAD"]), "2");
   assert.equal(git(project, ["branch", "--show-current"]), completed.branch);
   const remoteBranches = git(remote, ["branch", "--list", completed.branch]);
   assert.match(remoteBranches, new RegExp(completed.branch));
+  assert.equal(git(remote, ["rev-parse", completed.branch]), git(project, ["rev-parse", "HEAD"]));
 
   const artifacts = join(paths.tasksDirectory, task.id);
-  for (const name of ["issue.json", "plan.md", "plan-review.md", "build.md", "code-review.md"]) {
+  for (const name of [
+    "issue.json",
+    "plan-v1.md",
+    "plan-review-v1.md",
+    "plan-v2.md",
+    "plan-review-v2.md",
+    "build-v1.md",
+    "build-v2.md",
+    "code-review-v1.md",
+    "code-review-v2.md",
+  ]) {
     assert.ok(existsSync(join(artifacts, name)), `missing artifact ${name}`);
   }
   const log = readFileSync(ghLog, "utf8");
   for (const expected of ["issue view", "issue create", "issue comment", "pr create", "pr comment", "pr ready"]) {
     assert.ok(log.includes(expected), `missing gh call ${expected}`);
   }
+  assert.equal((log.match(/pr create/g) ?? []).length, 1);
+  assert.equal((log.match(/pr comment/g) ?? []).length, 2);
+  assert.equal((log.match(/pr ready/g) ?? []).length, 1);
   const bodies = readFileSync(ghBodies, "utf8");
   assert.match(bodies, /## Plan v1/);
   assert.match(bodies, /## Review v1/);
+  assert.match(bodies, /## Plan v2/);
+  assert.match(bodies, /## Review v2/);
+  assert.match(bodies, /VERDICT: REQUEST CHANGES/);
   assert.match(bodies, /VERDICT: APPROVE/);
 });

@@ -2,13 +2,22 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
-import type { GitHubClient, GitHubIssue, ProcessRunner, TaskPipeline, TaskPipelineResult } from "../application/ports.js";
+import type {
+  CreatedPullRequest,
+  GitHubClient,
+  GitHubIssue,
+  ProcessRunner,
+  TaskPipeline,
+  TaskPipelineResult,
+} from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
 import type { Task, TaskPhase, TaskProgressPatch } from "../domain/task.js";
 
 const PHASE_TIMEOUT_MS = 20 * 60_000;
 const MAX_CAPTURE_CHARS = 1_000_000;
+export const MAX_PLAN_VERSIONS = 3;
+export const MAX_BUILD_ROUNDS = 2;
 
 type Verdict = "APPROVE" | "REQUEST CHANGES" | "COMMENT";
 
@@ -77,80 +86,124 @@ export class PiPipelineRunner implements TaskPipeline {
     await this.#saveArtifact(task.id, "issue.json", `${JSON.stringify(issue, null, 2)}\n`);
     await this.#git(task.cwd, ["switch", "-c", branch]);
 
-    onProgress({ phase: "plan" });
-    const plan = await this.#phase(
-      task,
-      "plan",
-      "planner.md",
-      "read,grep,find,ls",
-      this.#planPrompt(task, issue),
-    );
-    await this.#saveArtifact(task.id, "plan.md", plan);
-    await this.github.commentIssue(task.repository, task.issueNumber, `## Plan v1\n\n${plan}`);
-
-    onProgress({ phase: "plan-review" });
-    const planReview = await this.#phase(
-      task,
-      "plan-review",
-      "plan-reviewer.md",
-      "read,grep,find,ls",
-      this.#planReviewPrompt(task, issue, plan),
-    );
-    await this.#saveArtifact(task.id, "plan-review.md", planReview);
-    await this.github.commentIssue(task.repository, task.issueNumber, `## Review v1\n\n${planReview}`);
-    const planVerdict = parseVerdict(planReview);
-    if (planVerdict !== "APPROVE") {
-      throw new AppError("plan_review_rejected", `Plan review verdict: ${planVerdict ?? "missing"}`, 409);
-    }
-
-    onProgress({ phase: "build" });
-    const buildSummary = await this.#phase(
-      task,
-      "build",
-      "builder.md",
-      "read,write,edit,grep,find,ls,bash",
-      this.#buildPrompt(task, issue, plan, planReview),
-    );
-    await this.#saveArtifact(task.id, "build.md", buildSummary);
-    const changes = (await this.#git(task.cwd, ["status", "--porcelain"])).trim();
-    if (changes === "") {
-      throw new AppError("build_no_changes", "Build phase produced no repository changes", 500);
-    }
-    const subject = commitSubject(task);
-    await this.#git(task.cwd, ["add", "-A"]);
-    await this.#git(task.cwd, ["commit", "-m", subject]);
-    await this.#git(task.cwd, ["push", "-u", "origin", branch]);
-    const pullRequest = await this.github.createPullRequest({
-      repository: task.repository,
-      base: baseBranch,
-      head: branch,
-      title: subject,
-      body: pullRequestBody(task),
-    });
-    onProgress({ prNumber: pullRequest.number, prUrl: pullRequest.url });
-
-    onProgress({ phase: "code-review" });
-    const review = await this.#phase(
-      task,
-      "code-review",
-      "code-reviewer.md",
-      "read,grep,find,ls,bash",
-      this.#reviewPrompt(task, issue, plan, baseSha, branch, pullRequest.number),
-    );
-    await this.#saveArtifact(task.id, "code-review.md", review);
-    await this.github.commentPullRequest(task.repository, pullRequest.number, review);
-    const reviewVerdict = parseVerdict(review);
-    if (reviewVerdict !== "APPROVE") {
-      throw new AppError(
-        "code_review_rejected",
-        `Code review verdict: ${reviewVerdict ?? "missing"}; PR #${pullRequest.number} stays draft`,
-        409,
+    let plan = "";
+    let planReview = "";
+    let planApproved = false;
+    for (let planVersion = 1; planVersion <= MAX_PLAN_VERSIONS; planVersion++) {
+      onProgress({ phase: "plan" });
+      plan = await this.#phase(
+        task,
+        "plan",
+        "planner.md",
+        "read,grep,find,ls",
+        this.#planPrompt(task, issue, planVersion, plan, planReview),
       );
+      await this.#saveArtifact(task.id, `plan-v${planVersion}.md`, plan);
+      await this.github.commentIssue(task.repository, task.issueNumber, `## Plan v${planVersion}\n\n${plan}`);
+
+      onProgress({ phase: "plan-review" });
+      planReview = await this.#phase(
+        task,
+        "plan-review",
+        "plan-reviewer.md",
+        "read,grep,find,ls",
+        this.#planReviewPrompt(task, issue, planVersion, plan),
+      );
+      await this.#saveArtifact(task.id, `plan-review-v${planVersion}.md`, planReview);
+      await this.github.commentIssue(task.repository, task.issueNumber, `## Review v${planVersion}\n\n${planReview}`);
+
+      const verdict = parseVerdict(planReview);
+      if (verdict === "APPROVE") {
+        planApproved = true;
+        break;
+      }
+      if (verdict === "COMMENT" || verdict === null) {
+        throw new AppError("plan_review_rejected", `Plan review verdict: ${verdict ?? "missing"}`, 409);
+      }
     }
-    await this.github.markPullRequestReady(task.repository, pullRequest.number);
-    return {
-      output: `PR #${pullRequest.number} ready: ${pullRequest.url}\n\n${review}`,
-    };
+    if (!planApproved) {
+      throw new AppError("plan_review_rejected", `Plan review rejected after ${MAX_PLAN_VERSIONS} versions`, 409);
+    }
+
+    let pullRequest: CreatedPullRequest | null = null;
+    let previousBuild = "";
+    let previousReview = "";
+    for (let buildRound = 1; buildRound <= MAX_BUILD_ROUNDS; buildRound++) {
+      onProgress({ phase: "build" });
+      const buildSummary = await this.#phase(
+        task,
+        "build",
+        "builder.md",
+        "read,write,edit,grep,find,ls,bash",
+        this.#buildPrompt(task, issue, plan, planReview, buildRound, previousBuild, previousReview),
+      );
+      await this.#saveArtifact(task.id, `build-v${buildRound}.md`, buildSummary);
+      const changes = (await this.#git(task.cwd, ["status", "--porcelain"])).trim();
+      if (changes === "") {
+        throw new AppError(
+          "build_no_changes",
+          buildRound === 1
+            ? "Build phase produced no repository changes"
+            : `Build rework round ${buildRound} produced no repository changes`,
+          500,
+        );
+      }
+      if (buildRound === 1) {
+        const subject = commitSubject(task);
+        await this.#git(task.cwd, ["add", "-A"]);
+        await this.#git(task.cwd, ["commit", "-m", subject]);
+        await this.#git(task.cwd, ["push", "-u", "origin", branch]);
+        pullRequest = await this.github.createPullRequest({
+          repository: task.repository,
+          base: baseBranch,
+          head: branch,
+          title: subject,
+          body: pullRequestBody(task),
+        });
+        onProgress({ prNumber: pullRequest.number, prUrl: pullRequest.url });
+      } else {
+        const oldSha = (await this.#git(task.cwd, ["rev-parse", "HEAD"])).trim();
+        await this.#git(task.cwd, ["add", "-A"]);
+        await this.#git(task.cwd, ["commit", "--amend", "--no-edit"]);
+        await this.#git(
+          task.cwd,
+          ["push", `--force-with-lease=refs/heads/${branch}:${oldSha}`, "origin", branch],
+        );
+      }
+      if (pullRequest === null) throw new AppError("pr_missing", "Pull request was not created", 500);
+
+      onProgress({ phase: "code-review" });
+      const review = await this.#phase(
+        task,
+        "code-review",
+        "code-reviewer.md",
+        "read,grep,find,ls,bash",
+        this.#reviewPrompt(task, issue, plan, baseSha, branch, pullRequest.number, buildRound, previousReview),
+      );
+      await this.#saveArtifact(task.id, `code-review-v${buildRound}.md`, review);
+      await this.github.commentPullRequest(task.repository, pullRequest.number, review);
+      const verdict = parseVerdict(review);
+      if (verdict === "APPROVE") {
+        await this.github.markPullRequestReady(task.repository, pullRequest.number);
+        return {
+          output: `PR #${pullRequest.number} ready: ${pullRequest.url}\n\n${review}`,
+        };
+      }
+      if (verdict === "COMMENT" || verdict === null) {
+        throw new AppError(
+          "code_review_rejected",
+          `Code review verdict: ${verdict ?? "missing"}; PR #${pullRequest.number} stays draft`,
+          409,
+        );
+      }
+      previousBuild = buildSummary;
+      previousReview = review;
+    }
+    throw new AppError(
+      "code_review_rejected",
+      `Code review rejected after ${MAX_BUILD_ROUNDS} build rounds; PR #${pullRequest?.number ?? 0} stays draft`,
+      409,
+    );
   }
 
   public cancel(taskId: string): void {
@@ -166,9 +219,9 @@ export class PiPipelineRunner implements TaskPipeline {
     }
   }
 
-  #planPrompt(task: Task, issue: GitHubIssue): string {
-    return [
-      `Create the implementation plan for pi-kit task ${task.id} (${task.title}).`,
+  #planPrompt(task: Task, issue: GitHubIssue, version: number, previousPlan: string, previousReview: string): string {
+    const lines = [
+      `Create plan version ${version} for pi-kit task ${task.id} (${task.title}).`,
       `Repository: ${task.repository}`,
       `Issue #${issue.number}: ${issue.title}`,
       "",
@@ -177,16 +230,31 @@ export class PiPipelineRunner implements TaskPipeline {
       "",
       "Issue body:",
       issue.body,
+    ];
+    if (version > 1) {
+      lines.push(
+        "",
+        "Previous plan:",
+        previousPlan,
+        "",
+        "Previous plan review findings:",
+        previousReview,
+        "",
+        "Address every blocking finding and return the complete revised plan.",
+      );
+    }
+    lines.push(
       "",
       "Return Markdown with sections Objective, Decisions, Open questions, and Steps.",
       "Each step names the path, the action, the verification method, and a measurable success criterion.",
       "Do not edit files. Print only the plan.",
-    ].join("\n");
+    );
+    return lines.join("\n");
   }
 
-  #planReviewPrompt(task: Task, issue: GitHubIssue, plan: string): string {
+  #planReviewPrompt(task: Task, issue: GitHubIssue, version: number, plan: string): string {
     return [
-      `Review the plan for pi-kit task ${task.id} against issue #${issue.number}.`,
+      `Review plan version ${version} for pi-kit task ${task.id} against issue #${issue.number}.`,
       "",
       "Issue body:",
       issue.body,
@@ -199,9 +267,19 @@ export class PiPipelineRunner implements TaskPipeline {
     ].join("\n");
   }
 
-  #buildPrompt(task: Task, issue: GitHubIssue, plan: string, planReview: string): string {
-    return [
-      `Implement pi-kit task ${task.id} in the current repository.`,
+  #buildPrompt(
+    task: Task,
+    issue: GitHubIssue,
+    plan: string,
+    planReview: string,
+    round: number,
+    previousBuild: string,
+    previousReview: string,
+  ): string {
+    const lines = [
+      round === 1
+        ? `Implement pi-kit task ${task.id} in the current repository.`
+        : `Rework pi-kit task ${task.id} for build round ${round}; fix only the blocking findings below.`,
       `Issue #${issue.number}: ${issue.title}`,
       "",
       "Issue body:",
@@ -212,10 +290,23 @@ export class PiPipelineRunner implements TaskPipeline {
       "",
       "Plan review:",
       planReview,
+    ];
+    if (round > 1) {
+      lines.push(
+        "",
+        "Previous build summary:",
+        previousBuild,
+        "",
+        "Code review findings to address:",
+        previousReview,
+      );
+    }
+    lines.push(
       "",
-      "Implement the plan in the working tree. Run relevant checks. Do not commit, push, switch branches,",
+      "Implement in the working tree. Run relevant checks. Do not commit, push, switch branches,",
       "or call gh. Print a concise summary of changes and verification.",
-    ].join("\n");
+    );
+    return lines.join("\n");
   }
 
   #reviewPrompt(
@@ -225,9 +316,11 @@ export class PiPipelineRunner implements TaskPipeline {
     baseSha: string,
     branch: string,
     pullRequestNumber: number,
+    round: number,
+    previousReview: string,
   ): string {
-    return [
-      `Review pull request #${pullRequestNumber} for pi-kit task ${task.id}.`,
+    const lines = [
+      `Review pull request #${pullRequestNumber} (round ${round}) for pi-kit task ${task.id}.`,
       `Branch: ${branch}. Base commit: ${baseSha}.`,
       `Inspect the change with read-only git commands such as git diff ${baseSha}...HEAD. Do not edit files.`,
       "",
@@ -236,10 +329,20 @@ export class PiPipelineRunner implements TaskPipeline {
       "",
       "Approved plan:",
       plan,
+    ];
+    if (round > 1) {
+      lines.push(
+        "",
+        "Previous code review findings to verify:",
+        previousReview,
+      );
+    }
+    lines.push(
       "",
       "Answer with the first line VERDICT: APPROVE, VERDICT: REQUEST CHANGES, or VERDICT: COMMENT,",
       "then Blocking and Non-blocking findings.",
-    ].join("\n");
+    );
+    return lines.join("\n");
   }
 
   async #ensureCleanWorktree(cwd: string): Promise<void> {

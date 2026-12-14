@@ -7,6 +7,21 @@ const historyPath = process.env.FAKE_PI_HISTORY;
 const argsPath = process.env.FAKE_PI_ARGS;
 if (argsPath) writeFileSync(argsPath, JSON.stringify(process.argv.slice(2)));
 
+function nextCount(name) {
+  const directory = process.env.FAKE_COUNTER_DIR;
+  if (!directory) return 1;
+  const file = `${directory}/${name}.count`;
+  let current = 0;
+  try {
+    current = Number.parseInt(readFileSync(file, "utf8"), 10) || 0;
+  } catch {
+    current = 0;
+  }
+  current += 1;
+  writeFileSync(file, String(current));
+  return current;
+}
+
 if (process.argv.includes("--print")) {
   const roleIndex = process.argv.indexOf("--append-system-prompt");
   const rolePath = roleIndex >= 0 ? process.argv[roleIndex + 1] ?? "" : "";
@@ -15,7 +30,9 @@ if (process.argv.includes("--print")) {
     process.exit(0);
   }
   if (rolePath.endsWith("plan-reviewer.md")) {
-    if (process.env.FAKE_PLAN_REJECT === "1") {
+    const rejects = Number(process.env.FAKE_PLAN_REJECTS ?? "0");
+    const count = nextCount("plan-review");
+    if (process.env.FAKE_PLAN_REJECT === "1" || count <= rejects) {
       process.stdout.write("VERDICT: REQUEST CHANGES\n\nBlocking: plan is incomplete.\n");
     } else {
       process.stdout.write("VERDICT: APPROVE\n\nPlan is executable.\n");
@@ -23,12 +40,20 @@ if (process.argv.includes("--print")) {
     process.exit(0);
   }
   if (rolePath.endsWith("builder.md")) {
-    writeFileSync("phase-feature.txt", "built by pipeline\n");
+    const count = nextCount("builder");
+    const content = process.env.FAKE_COUNTER_DIR ? `built pass ${count}\n` : "built by pipeline\n";
+    writeFileSync("phase-feature.txt", content);
     process.stdout.write("implemented feature\n");
     process.exit(0);
   }
   if (rolePath.endsWith("code-reviewer.md")) {
-    process.stdout.write("VERDICT: APPROVE\n\nNo blocking findings.\n");
+    const rejects = Number(process.env.FAKE_CODE_REJECTS ?? "0");
+    const count = nextCount("code-review");
+    if (count <= rejects) {
+      process.stdout.write("VERDICT: REQUEST CHANGES\n\nBlocking: fix the implementation.\n");
+    } else {
+      process.stdout.write("VERDICT: APPROVE\n\nNo blocking findings.\n");
+    }
     process.exit(0);
   }
   if (process.env.FAKE_WORKER_FAIL === "1") {

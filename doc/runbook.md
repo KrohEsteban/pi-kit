@@ -118,9 +118,12 @@ For `repo_change` tasks the engine runs the four-phase pipeline (`plan`, `plan-r
 
 The engine creates `feat/pi-kit-<short-id>`, commits the build as `[FEAT] <title>`, pushes it, opens
 a draft PR with `Closes #<issue>`, posts the reviews, and marks the PR ready only when
-`code-review` returns `VERDICT: APPROVE`. Phase artifacts are stored under
-`PI_KIT_HOME/tasks/<task-id>/`; bash commands that push, commit, merge, switch branches, or call
-`gh pr/issue/api` are blocked during phases.
+`code-review` returns `VERDICT: APPROVE`. `REQUEST CHANGES` loops up to 3 plan versions and up to
+2 build rounds; build rework amends the single commit and lease-pushes the same branch. Exhausted
+loops leave the task failed (and the PR draft when it exists). Versioned phase artifacts
+(`plan-vN.md`, `plan-review-vN.md`, `build-vN.md`, `code-review-vN.md`, `issue.json`) are stored
+under `PI_KIT_HOME/tasks/<task-id>/`; bash commands that push, commit, merge, switch branches, or
+call `gh pr/issue/api` are blocked during phases.
 
 ## Services
 

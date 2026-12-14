@@ -115,18 +115,23 @@ and starts a background runner. Local and non-repo tasks use `PiTaskRunner` (`ro
 
 1. Verify a clean git worktree, capture base branch/sha, and create `feat/pi-kit-<short-id>`.
 2. Read the issue with `gh issue view`.
-3. Run `plan` (read-only), post `## Plan v1` via `gh issue comment`.
-4. Run `plan-review` (read-only), post `## Review v1`, and require `VERDICT: APPROVE`.
+3. Run `plan` (read-only), post `## Plan vN` via `gh issue comment`.
+4. Run `plan-review` (read-only), post `## Review vN`, and require `VERDICT: APPROVE`.
+   `REQUEST CHANGES` starts a revised plan with the previous plan/findings up to 3 versions;
+   `COMMENT` or a missing verdict fails immediately.
 5. Run `build`, verify changes, commit `[FEAT] <title>`, push the branch, and open a draft PR.
-6. Run `code-review`, post it with `gh pr comment`, require `VERDICT: APPROVE`, and run
-   `gh pr ready`.
+6. Run `code-review` and post it with `gh pr comment`. `REQUEST CHANGES` runs a builder rework
+   round, amends the single commit (`git commit --amend --no-edit`), lease-pushes the named branch
+   (`--force-with-lease=refs/heads/<branch>:<old-sha>`), and re-reviews up to 2 build rounds;
+   `COMMENT` fails immediately; only `VERDICT: APPROVE` runs `gh pr ready`.
 
 Each phase is a separate `pi --print --no-session` process with its role file and tool allowlist;
 progress patches (phase, branch, PR) are persisted and broadcast over SSE as they happen. In phase
 mode the extension blocks bash commands that push, commit, merge, rebase, reset, switch branches,
-clean, or call `gh pr/issue/api`. A rejected plan fails the task; a rejected code review leaves the
-PR draft. Artifacts live under `PI_KIT_HOME/tasks/<task-id>/`. Task changes are broadcast over the
-engine SSE stream; on engine startup any task left `running` is marked failed as interrupted.
+clean, or call `gh pr/issue/api`. Exhausted plan or build loops fail the task and leave the PR draft
+when one exists. Versioned artifacts live under `PI_KIT_HOME/tasks/<task-id>/`. Task changes are
+broadcast over the engine SSE stream; on engine startup any task left `running` is marked failed as
+interrupted.
 
 ## Deliberate omissions in this vertical
 

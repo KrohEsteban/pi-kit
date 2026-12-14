@@ -115,12 +115,105 @@ test("stops after a rejected plan review without creating a PR", async (t) => {
   };
   await assert.rejects(
     () => pipeline.run(task, (patch) => phases.push(patch.phase)),
-    /Plan review verdict: REQUEST CHANGES/,
+    /Plan review rejected after 3 versions/,
   );
-  assert.deepEqual(github.comments.map((comment) => comment.body.split("\n")[0]), ["## Plan v1", "## Review v1"]);
+  assert.deepEqual(github.comments.map((comment) => comment.body.split("\n")[0]), [
+    "## Plan v1",
+    "## Review v1",
+    "## Plan v2",
+    "## Review v2",
+    "## Plan v3",
+    "## Review v3",
+  ]);
   assert.equal(github.createdPrs.length, 0);
   assert.ok(phases.includes("plan"));
   assert.ok(phases.includes("plan-review"));
-  assert.ok(existsSync(join(paths.tasksDirectory, task.id, "plan.md")));
-  assert.match(readFileSync(join(paths.tasksDirectory, task.id, "plan-review.md"), "utf8"), /REQUEST CHANGES/);
+  for (let version = 1; version <= 3; version++) {
+    assert.ok(existsSync(join(paths.tasksDirectory, task.id, `plan-v${version}.md`)));
+    assert.match(readFileSync(join(paths.tasksDirectory, task.id, `plan-review-v${version}.md`), "utf8"), /REQUEST CHANGES/);
+  }
+});
+
+test("amends and lease-pushes once, then fails after two rejected build rounds", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-build-loop-test-"));
+  const bin = join(home, "bin");
+  const project = join(home, "project");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(project, { recursive: true });
+  const fakePi = join(bin, "pi");
+  writeFileSync(fakePi, [
+    "#!/bin/sh",
+    "case \"$*\" in",
+    "  *planner.md*) printf '# Plan\\n' ;;",
+    "  *plan-reviewer.md*) printf 'VERDICT: APPROVE\\n\\nPlan ok.\\n' ;;",
+    "  *builder.md*) printf 'built\\n' > phase-feature.txt; printf 'built summary\\n' ;;",
+    "  *code-reviewer.md*) printf 'VERDICT: REQUEST CHANGES\\n\\nBlocking: fix it.\\n' ;;",
+    "esac",
+    "",
+  ].join("\n"));
+  chmodSync(fakePi, 0o755);
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${bin}:${process.env.PATH}`;
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  class FakeRunner {
+    calls = [];
+    async run(command, args) {
+      this.calls.push({ command, args });
+      if (command !== "git") return { code: 0, stdout: "", stderr: "" };
+      const joined = args.join(" ");
+      if (joined === "rev-parse --abbrev-ref HEAD") return { code: 0, stdout: "main\n", stderr: "" };
+      if (joined === "rev-parse HEAD") return { code: 0, stdout: "sha1\n", stderr: "" };
+      if (joined === "rev-parse --is-inside-work-tree") return { code: 0, stdout: "true\n", stderr: "" };
+      if (joined === "status --porcelain") {
+        const dirty = existsSync(join(project, "phase-feature.txt"));
+        return { code: 0, stdout: dirty ? " M phase-feature.txt\n" : "", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    }
+  }
+
+  class FakeGitHub {
+    prComments = [];
+    createdPrs = [];
+    readyCalls = [];
+    async getIssue(repository, number) {
+      return { number, title: "Task", body: "Body", state: "OPEN", url: `https://github.com/${repository}/issues/${number}` };
+    }
+    async commentIssue() {}
+    async createPullRequest(input) { this.createdPrs.push(input); return { number: 12, url: "https://github.com/owner/demo/pull/12" }; }
+    async commentPullRequest(_repository, _number, body) { this.prComments.push(body); }
+    async markPullRequestReady(...args) { this.readyCalls.push(args); }
+    async createIssue() { throw new Error("unused"); }
+  }
+
+  const runner = new FakeRunner();
+  const github = new FakeGitHub();
+  const pipeline = new PiPipelineRunner(process.cwd(), paths, runner, github);
+  const task = {
+    id: "task-abcdef12",
+    title: "Build loop",
+    brief: "Brief",
+    cwd: project,
+    repository: "owner/demo",
+    issueNumber: 7,
+    kind: "repo_change",
+  };
+  await assert.rejects(
+    () => pipeline.run(task, () => {}),
+    /Code review rejected after 2 build rounds/,
+  );
+  assert.equal(github.createdPrs.length, 1);
+  assert.equal(github.prComments.length, 2);
+  assert.equal(github.readyCalls.length, 0);
+  const gitCommands = runner.calls.filter((call) => call.command === "git").map((call) => call.args.join(" "));
+  assert.equal(gitCommands.filter((command) => command === "commit --amend --no-edit").length, 1);
+  assert.ok(gitCommands.includes("push --force-with-lease=refs/heads/feat/pi-kit-task-abc:sha1 origin feat/pi-kit-task-abc"));
+  for (const name of ["build-v1.md", "build-v2.md", "code-review-v1.md", "code-review-v2.md"]) {
+    assert.ok(existsSync(join(paths.tasksDirectory, task.id, name)), `missing artifact ${name}`);
+  }
 });
