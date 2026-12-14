@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
+import { isPhaseBashBlocked } from "../application/phase-guard.js";
 import { TASK_KINDS, type TaskKind } from "../domain/task.js";
 import { resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { createMemoryService, createOperations, createTaskService } from "../presentation/operations-factory.js";
@@ -49,6 +50,19 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       return {
         block: true,
         reason: "Dream runs may only modify memory/MEMORY.md, memory/wiki/, and memory/staging/",
+      };
+    });
+  }
+
+  if (process.env.PI_KIT_PHASE_MODE) {
+    pi.on("tool_call", (event) => {
+      if (event.toolName !== "bash") return undefined;
+      const input = event.input as { command?: unknown };
+      if (typeof input.command !== "string") return undefined;
+      if (!isPhaseBashBlocked(input.command)) return undefined;
+      return {
+        block: true,
+        reason: "Phase runs cannot push, commit, merge, switch branches, or call gh pr/issue/api",
       };
     });
   }

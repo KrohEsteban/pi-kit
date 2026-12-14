@@ -9,6 +9,10 @@ interface TaskSummary {
   requiresPublish: boolean;
   issueNumber: number | null;
   issueUrl: string | null;
+  phase: "plan" | "plan-review" | "build" | "code-review" | null;
+  branch: string | null;
+  prNumber: number | null;
+  prUrl: string | null;
   status:
     | "awaiting_approval"
     | "ready"
@@ -93,6 +97,20 @@ function render(tasks: TaskSummary[]): void {
       issue.className = "nav-link";
       issue.textContent = `${t("tasks.issue")} #${task.issueNumber}`;
       meta.append(issue);
+    }
+    if (task.phase !== null) {
+      const phase = document.createElement("span");
+      phase.textContent = `${t("tasks.phase")}: ${t(`tasks.phase.${task.phase}` as TranslationKey)}`;
+      meta.append(phase);
+    }
+    if (task.prUrl !== null && task.prNumber !== null) {
+      const pr = document.createElement("a");
+      pr.href = task.prUrl;
+      pr.target = "_blank";
+      pr.rel = "noreferrer";
+      pr.className = "nav-link";
+      pr.textContent = `${t("tasks.pr")} #${task.prNumber}`;
+      meta.append(pr);
     }
     card.append(title, meta);
     if (task.error !== null && task.error.length > 0) {

@@ -11,3 +11,4 @@ All notable changes to this project are documented here.
 - On-demand Dream consolidation with cursor/slice handling, a separate Pi role, and a mechanical write guard for protected paths.
 - Task proposals with SQLite persistence, `task_create`/`task_list` tools, explicit web/CLI approval, a single Pi worker per project, cancellation, SSE task events, and an authenticated `/tasks` page.
 - Task kinds, optional project repositories, draft editing/splitting (`task_update`, `task_split`), and reviewed GitHub issue publication (`task publish`) before approving repository tasks.
+- Four-phase `repo_change` pipeline (`plan`, `plan-review`, `build`, `code-review`) with role prompts, issue/PR comments, branch/commit/draft PR delivery, phase artifacts, a mechanical phase bash guard, and phase/branch/PR metadata in tasks and `/tasks`.

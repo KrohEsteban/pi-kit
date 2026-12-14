@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AppError } from "../domain/errors.js";
-import type { Task, TaskKind, TaskSource, TaskStatus, TaskSummary } from "../domain/task.js";
+import type { Task, TaskKind, TaskPhase, TaskSource, TaskStatus, TaskSummary } from "../domain/task.js";
 
 interface TaskRow {
   id: string;
@@ -19,6 +19,12 @@ interface TaskRow {
   published_at: string | null;
   brief_sha256: string | null;
   parent_task_id: string | null;
+  phase: TaskPhase | null;
+  branch: string | null;
+  base_branch: string | null;
+  base_sha: string | null;
+  pr_number: number | null;
+  pr_url: string | null;
   status: TaskStatus;
   created_by_chat_id: string | null;
   created_at: string;
@@ -31,8 +37,9 @@ interface TaskRow {
 
 const SELECT_COLUMNS = `
   id, title, brief, project, cwd, repository, kind, source, requires_publish,
-  issue_number, issue_url, published_at, brief_sha256, parent_task_id, status,
-  created_by_chat_id, created_at, updated_at, started_at, finished_at, output, error
+  issue_number, issue_url, published_at, brief_sha256, parent_task_id, phase, branch,
+  base_branch, base_sha, pr_number, pr_url, status, created_by_chat_id, created_at,
+  updated_at, started_at, finished_at, output, error
 `;
 
 function mapTask(row: TaskRow): Task {
@@ -51,6 +58,12 @@ function mapTask(row: TaskRow): Task {
     publishedAt: row.published_at,
     briefSha256: row.brief_sha256,
     parentTaskId: row.parent_task_id,
+    phase: row.phase,
+    branch: row.branch,
+    baseBranch: row.base_branch,
+    baseSha: row.base_sha,
+    prNumber: row.pr_number,
+    prUrl: row.pr_url,
     status: row.status,
     createdByChatId: row.created_by_chat_id,
     createdAt: row.created_at,
@@ -73,6 +86,10 @@ function mapSummary(row: TaskRow): TaskSummary {
     issueNumber: row.issue_number,
     issueUrl: row.issue_url,
     parentTaskId: row.parent_task_id,
+    phase: row.phase,
+    branch: row.branch,
+    prNumber: row.pr_number,
+    prUrl: row.pr_url,
     status: row.status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -106,6 +123,12 @@ export class TaskRepository {
         published_at TEXT,
         brief_sha256 TEXT,
         parent_task_id TEXT,
+        phase TEXT,
+        branch TEXT,
+        base_branch TEXT,
+        base_sha TEXT,
+        pr_number INTEGER,
+        pr_url TEXT,
         status TEXT NOT NULL,
         created_by_chat_id TEXT,
         created_at TEXT NOT NULL,
@@ -133,6 +156,12 @@ export class TaskRepository {
       ["published_at", "TEXT"],
       ["brief_sha256", "TEXT"],
       ["parent_task_id", "TEXT"],
+      ["phase", "TEXT"],
+      ["branch", "TEXT"],
+      ["base_branch", "TEXT"],
+      ["base_sha", "TEXT"],
+      ["pr_number", "INTEGER"],
+      ["pr_url", "TEXT"],
     ];
     for (const [name, definition] of columns) {
       if (!existing.has(name)) this.#database.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${definition}`);
@@ -143,9 +172,10 @@ export class TaskRepository {
     this.#database.prepare(`
       INSERT INTO tasks (
         id, title, brief, project, cwd, repository, kind, source, requires_publish,
-        issue_number, issue_url, published_at, brief_sha256, parent_task_id, status,
-        created_by_chat_id, created_at, updated_at, started_at, finished_at, output, error
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        issue_number, issue_url, published_at, brief_sha256, parent_task_id, phase, branch,
+        base_branch, base_sha, pr_number, pr_url, status, created_by_chat_id, created_at,
+        updated_at, started_at, finished_at, output, error
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       task.id,
       task.title,
@@ -161,6 +191,12 @@ export class TaskRepository {
       task.publishedAt,
       task.briefSha256,
       task.parentTaskId,
+      task.phase,
+      task.branch,
+      task.baseBranch,
+      task.baseSha,
+      task.prNumber,
+      task.prUrl,
       task.status,
       task.createdByChatId,
       task.createdAt,
@@ -177,7 +213,8 @@ export class TaskRepository {
       UPDATE tasks SET
         title = ?, brief = ?, project = ?, cwd = ?, repository = ?, kind = ?, source = ?,
         requires_publish = ?, issue_number = ?, issue_url = ?, published_at = ?, brief_sha256 = ?,
-        parent_task_id = ?, status = ?, created_by_chat_id = ?, created_at = ?, updated_at = ?,
+        parent_task_id = ?, phase = ?, branch = ?, base_branch = ?, base_sha = ?, pr_number = ?,
+        pr_url = ?, status = ?, created_by_chat_id = ?, created_at = ?, updated_at = ?,
         started_at = ?, finished_at = ?, output = ?, error = ?
       WHERE id = ?
     `).run(
@@ -194,6 +231,12 @@ export class TaskRepository {
       task.publishedAt,
       task.briefSha256,
       task.parentTaskId,
+      task.phase,
+      task.branch,
+      task.baseBranch,
+      task.baseSha,
+      task.prNumber,
+      task.prUrl,
       task.status,
       task.createdByChatId,
       task.createdAt,

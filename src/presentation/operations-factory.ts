@@ -7,6 +7,7 @@ import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { GhIssuePublisher } from "../infrastructure/gh-issue-publisher.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
+import { PiPipelineRunner } from "../infrastructure/pi-pipeline-runner.js";
 import { PiTaskRunner } from "../infrastructure/pi-task-runner.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
 import { readMemoryContextBudget, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
@@ -22,11 +23,15 @@ export function createTaskService(): TaskService {
   const packageRoot = findPackageRoot();
   const paths = resolveRuntimePaths();
   const runner = new SystemProcessRunner();
+  const github = new GhIssuePublisher(runner);
+  const pipeline = new PiPipelineRunner(packageRoot, paths, runner, github);
   return new TaskService(
     new TaskRepository(paths.databaseFile),
     paths,
     new PiTaskRunner(packageRoot),
-    new GhIssuePublisher(runner),
+    github,
+    () => new Date(),
+    pipeline,
   );
 }
 
@@ -40,11 +45,14 @@ export function createOperations(): Operations {
   const store = new MemoryStore();
   const memory = new MemoryService(store, paths, readMemoryContextBudget(paths));
   const dream = new DreamService(memory, store, paths, runner, packageRoot);
+  const github = new GhIssuePublisher(runner);
   const tasks = new TaskService(
     new TaskRepository(paths.databaseFile),
     paths,
     new PiTaskRunner(packageRoot),
-    new GhIssuePublisher(runner),
+    github,
+    () => new Date(),
+    new PiPipelineRunner(packageRoot, paths, runner, github),
   );
   return new Operations(compose, systemd, doctor, memory, dream, tasks);
 }

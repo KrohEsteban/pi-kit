@@ -66,6 +66,27 @@ class FakePublisher {
   }
 }
 
+class FakePipeline {
+  calls = [];
+  cancelled = [];
+  result = { output: "pipeline done\n" };
+  error = null;
+  progress = [
+    { phase: "plan" },
+    { branch: "feat/pi-kit-test", prNumber: 9, prUrl: "https://github.com/owner/demo/pull/9" },
+    { phase: "code-review" },
+  ];
+
+  async run(task, onProgress) {
+    this.calls.push(task);
+    for (const patch of this.progress) onProgress(patch);
+    if (this.error !== null) throw this.error;
+    return this.result;
+  }
+
+  cancel(id) { this.cancelled.push(id); }
+}
+
 function fixture(t, runner = new ImmediateRunner(), options = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-task-test-"));
   const home = join(root, "home");
@@ -78,7 +99,14 @@ function fixture(t, runner = new ImmediateRunner(), options = {}) {
   writeFileSync(paths.projectsFile, JSON.stringify([entry]));
   const taskRepository = new TaskRepository(paths.databaseFile);
   const publisher = new FakePublisher();
-  const service = new TaskService(taskRepository, paths, runner, publisher, () => new Date("2026-12-14T12:00:00.000Z"));
+  const service = new TaskService(
+    taskRepository,
+    paths,
+    runner,
+    publisher,
+    () => new Date("2026-12-14T12:00:00.000Z"),
+    options.pipeline ?? null,
+  );
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return { root, home, project, paths, repository: taskRepository, service, runner, publisher };
 }
@@ -184,7 +212,8 @@ test("edits and splits draft tasks while keeping the parent for audit", (t) => {
 });
 
 test("requires issue publication before approving repo_change tasks", async (t) => {
-  const { service, publisher, runner } = fixture(t, new ImmediateRunner(), { repository: "owner/demo" });
+  const pipeline = new FakePipeline();
+  const { service, publisher, runner } = fixture(t, new ImmediateRunner(), { repository: "owner/demo", pipeline });
   const task = service.createTask({ title: "Repo task", brief: "Change the repo", project: "demo" });
   assert.equal(task.kind, "repo_change");
   assert.equal(task.requiresPublish, true);
@@ -213,8 +242,31 @@ test("requires issue publication before approving repo_change tasks", async (t) 
 
   service.approve(task.id);
   await service.waitForIdle();
-  assert.equal(service.getTask(task.id).status, "succeeded");
-  assert.equal(runner.calls.length, 1);
+  const completed = service.getTask(task.id);
+  assert.equal(completed.status, "succeeded");
+  assert.equal(completed.output, "pipeline done\n");
+  assert.equal(completed.phase, "code-review");
+  assert.equal(completed.branch, "feat/pi-kit-test");
+  assert.equal(completed.prNumber, 9);
+  assert.equal(completed.prUrl, "https://github.com/owner/demo/pull/9");
+  assert.equal(pipeline.calls.length, 1);
+  assert.equal(runner.calls.length, 0);
+});
+
+test("preserves pipeline progress metadata when a phase fails", async (t) => {
+  const pipeline = new FakePipeline();
+  pipeline.progress = [{ phase: "plan-review", branch: "feat/pi-kit-fail" }];
+  pipeline.error = new Error("Plan review verdict: REQUEST CHANGES");
+  const { service } = fixture(t, new ImmediateRunner(), { repository: "owner/demo", pipeline });
+  const task = service.createTask({ title: "Failing repo task", brief: "Brief", project: "demo" });
+  await service.publishIssue(task.id);
+  service.approve(task.id);
+  await service.waitForIdle();
+  const failed = service.getTask(task.id);
+  assert.equal(failed.status, "failed");
+  assert.match(failed.error, /REQUEST CHANGES/);
+  assert.equal(failed.phase, "plan-review");
+  assert.equal(failed.branch, "feat/pi-kit-fail");
 });
 
 test("rejects publishing non-publishable tasks", async (t) => {

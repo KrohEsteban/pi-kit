@@ -148,13 +148,4 @@ test("approves a task, runs the fake worker, and emits a task event", { timeout:
   assert.equal(published.task.source, "github");
   assert.equal(published.task.issueNumber, 88);
   assert.equal(published.task.issueUrl, "https://github.com/owner/demo/issues/88");
-  const approveRepo = await fetch(`${context.baseUrl}/v1/tasks/${repoTask.id}/approve`, { method: "POST", headers });
-  assert.equal(approveRepo.status, 202);
-  const repoCompleted = await waitFor(async () => {
-    const response = await fetch(`${context.baseUrl}/v1/tasks/${repoTask.id}`, { headers });
-    const body = await response.json();
-    return body.task.status === "succeeded" ? body.task : null;
-  }, "repo task success");
-  assert.equal(repoCompleted.output, "fake worker done\n");
-  assert.ok(existsSync(join(repoProject, "worker-note.txt")));
 });

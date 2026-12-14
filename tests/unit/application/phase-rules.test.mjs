@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { isPhaseBashBlocked } from "../../../dist/application/phase-guard.js";
+import { commitSubject, parseVerdict, PiPipelineRunner, pullRequestBody } from "../../../dist/infrastructure/pi-pipeline-runner.js";
+import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+
+test("parses review verdicts", () => {
+  assert.equal(parseVerdict("VERDICT: APPROVE\n\nLooks good"), "APPROVE");
+  assert.equal(parseVerdict("verdict: request changes"), "REQUEST CHANGES");
+  assert.equal(parseVerdict("Some text\n**Verdict:** COMMENT"), "COMMENT");
+  assert.equal(parseVerdict("no verdict here"), null);
+});
+
+test("formats commit subjects and PR bodies", () => {
+  const task = { id: "t1", title: "fix the thing.", brief: "Do it.", issueNumber: 7 };
+  assert.equal(commitSubject(task), "[FEAT] Fix the thing");
+  assert.match(pullRequestBody(task), /Closes #7/);
+  assert.match(pullRequestBody(task), /Do it\./);
+});
+
+test("blocks delivery commands during phase runs", () => {
+  for (const command of [
+    "git push origin main",
+    "git -c x=y commit -m nope",
+    "git merge main",
+    "git rebase main",
+    "git reset --hard",
+    "git checkout main",
+    "git switch main",
+    "git clean -fd",
+    "gh pr create --draft",
+    "gh issue comment 1 --body x",
+    "gh api repos/o/r/pulls/1/merge",
+  ]) {
+    assert.equal(isPhaseBashBlocked(command), true, `expected blocked: ${command}`);
+  }
+  for (const command of ["git diff HEAD~1", "git status --porcelain", "npm test", "ls -la", "rg TODO"]) {
+    assert.equal(isPhaseBashBlocked(command), false, `expected allowed: ${command}`);
+  }
+});
+
+test("stops after a rejected plan review without creating a PR", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-pipeline-test-"));
+  const bin = join(home, "bin");
+  const project = join(home, "project");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(project, { recursive: true });
+  const fakePi = join(bin, "pi");
+  writeFileSync(fakePi, [
+    "#!/bin/sh",
+    "case \"$*\" in",
+    "  *planner.md*) printf '# Plan\\n' ;;",
+    "  *plan-reviewer.md*) printf 'VERDICT: REQUEST CHANGES\\n\\nBlocking: missing step.\\n' ;;",
+    "esac",
+    "",
+  ].join("\n"));
+  chmodSync(fakePi, 0o755);
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${bin}:${process.env.PATH}`;
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
+  t.after(() => {
+    process.env.PATH = previousPath;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  class FakeRunner {
+    calls = [];
+    async run(command, args, _timeout, options) {
+      this.calls.push({ command, args, options });
+      if (command !== "git") {
+        const roleIndex = args.indexOf("--append-system-prompt");
+        const role = args[roleIndex + 1] ?? "";
+        if (role.endsWith("planner.md")) return { code: 0, stdout: "# Plan\n", stderr: "" };
+        if (role.endsWith("plan-reviewer.md")) {
+          return { code: 0, stdout: "VERDICT: REQUEST CHANGES\n\nBlocking: missing step.\n", stderr: "" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      const joined = args.join(" ");
+      if (joined === "rev-parse --abbrev-ref HEAD") return { code: 0, stdout: "main\n", stderr: "" };
+      if (joined === "rev-parse HEAD") return { code: 0, stdout: "abc123\n", stderr: "" };
+      if (joined === "rev-parse --is-inside-work-tree") return { code: 0, stdout: "true\n", stderr: "" };
+      if (joined === "status --porcelain") return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    }
+  }
+
+  class FakeGitHub {
+    comments = [];
+    createdPrs = [];
+    async getIssue(repository, number) {
+      return { number, title: "Task", body: "Body", state: "OPEN", url: `https://github.com/${repository}/issues/${number}` };
+    }
+    async commentIssue(repository, number, body) { this.comments.push({ repository, number, body }); }
+    async createPullRequest(input) { this.createdPrs.push(input); return { number: 1, url: "https://example.invalid" }; }
+    async commentPullRequest() { throw new Error("should not comment on PR"); }
+    async markPullRequestReady() { throw new Error("should not mark ready"); }
+    async createIssue() { throw new Error("unused"); }
+  }
+
+  const github = new FakeGitHub();
+  const pipeline = new PiPipelineRunner(process.cwd(), paths, new FakeRunner(), github);
+  const phases = [];
+  const task = {
+    id: "task-12345678",
+    title: "Test task",
+    brief: "Brief",
+    cwd: project,
+    repository: "owner/demo",
+    issueNumber: 7,
+    kind: "repo_change",
+  };
+  await assert.rejects(
+    () => pipeline.run(task, (patch) => phases.push(patch.phase)),
+    /Plan review verdict: REQUEST CHANGES/,
+  );
+  assert.deepEqual(github.comments.map((comment) => comment.body.split("\n")[0]), ["## Plan v1", "## Review v1"]);
+  assert.equal(github.createdPrs.length, 0);
+  assert.ok(phases.includes("plan"));
+  assert.ok(phases.includes("plan-review"));
+  assert.ok(existsSync(join(paths.tasksDirectory, task.id, "plan.md")));
+  assert.match(readFileSync(join(paths.tasksDirectory, task.id, "plan-review.md"), "utf8"), /REQUEST CHANGES/);
+});
