@@ -16,6 +16,11 @@ export interface CommandResult {
   stderr: string;
 }
 
+export interface RunOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+}
+
 export interface ProcessRunner {
-  run(command: string, args: string[], timeoutMs?: number): Promise<CommandResult>;
+  run(command: string, args: string[], timeoutMs?: number, options?: RunOptions): Promise<CommandResult>;
 }

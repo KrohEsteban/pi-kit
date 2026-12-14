@@ -60,6 +60,7 @@ Or through the Pi command:
 | `/pi-kit status` | Show the Compose services |
 | `/pi-kit doctor` | Check prerequisites and runtime state without starting anything |
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, and staging files |
+| `/pi-kit dream` | Consolidate pending history into `MEMORY.md` and the wiki with a Dream Pi run |
 | `/pi-kit service install` | Install and enable the systemd user unit |
 
 The same commands exist in the `pi-kit` CLI.
@@ -88,6 +89,11 @@ installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.
 Memory context is capped by `memory_context_max_chars` in `config.json` (default 8000). The
 orchestrator can read memory with `memory_search` and stage notes under `memory/staging/` with
 `memory_propose`; it cannot overwrite identity files.
+
+`/pi-kit dream` reads pending lines from `memory/history.jsonl` after `memory/.dream_cursor`, writes
+`memory/staging/dream-slice.jsonl`, and runs a separate Pi process with `roles/dream.md`. A
+mechanical guard blocks writes outside `memory/MEMORY.md`, `memory/wiki/`, and `memory/staging/`.
+The cursor advances only when the Dream process exits successfully.
 
 ## Repository layout
 

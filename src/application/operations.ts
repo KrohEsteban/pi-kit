@@ -1,6 +1,7 @@
 import type { ComposeManager } from "../infrastructure/compose-manager.js";
 import type { SystemdManager } from "../infrastructure/systemd-manager.js";
 import type { DoctorService } from "./doctor-service.js";
+import type { DreamService } from "./dream-service.js";
 import type { MemoryService } from "./memory-service.js";
 
 export class Operations {
@@ -9,6 +10,7 @@ export class Operations {
     private readonly systemd: SystemdManager,
     private readonly doctorService: DoctorService,
     private readonly memoryService: MemoryService,
+    private readonly dreamService: DreamService,
   ) {}
 
   public start(tunnel: boolean) {
@@ -37,5 +39,9 @@ export class Operations {
 
   public memoryStatus() {
     return this.memoryService.status();
+  }
+
+  public dream() {
+    return this.dreamService.run();
   }
 }
