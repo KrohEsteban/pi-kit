@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ensureRuntimeConfig, loadEngineSettings, readProjects, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+import { ensureRuntimeConfig, loadEngineSettings, readMemoryContextBudget, readProjects, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 
 function temporaryHome(t) {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-config-test-"));
@@ -20,6 +20,11 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(statSync(paths.envFile).mode & 0o777, 0o600);
   assert.equal(readFileSync(paths.projectsFile, "utf8"), "[]\n");
   assert.equal(statSync(paths.tasksDirectory).mode & 0o777, 0o700);
+  for (const file of ["SOUL.md", "USER.md", "AGENTS.md", "memory/MEMORY.md", "memory/wiki/index.md", "memory/history.jsonl"]) {
+    assert.ok(existsSync(join(paths.home, file)), `expected ${file}`);
+  }
+  assert.equal(statSync(join(paths.home, "SOUL.md")).mode & 0o777, 0o600);
+  assert.equal(readMemoryContextBudget(paths), 8000);
 });
 
 test("preserves existing tokens and project definitions", (t) => {

@@ -1,10 +1,17 @@
 import { DoctorService } from "../application/doctor-service.js";
+import { MemoryService } from "../application/memory-service.js";
 import { Operations } from "../application/operations.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
+import { MemoryStore } from "../infrastructure/memory-store.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
-import { resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import { readMemoryContextBudget, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { SystemdManager } from "../infrastructure/systemd-manager.js";
+
+export function createMemoryService(): MemoryService {
+  const paths = resolveRuntimePaths();
+  return new MemoryService(new MemoryStore(), paths, readMemoryContextBudget(paths));
+}
 
 export function createOperations(): Operations {
   const packageRoot = findPackageRoot();
@@ -13,5 +20,6 @@ export function createOperations(): Operations {
   const compose = new ComposeManager(packageRoot, paths, runner);
   const systemd = new SystemdManager(packageRoot, paths, runner, compose);
   const doctor = new DoctorService(packageRoot, paths, runner);
-  return new Operations(compose, systemd, doctor);
+  const memory = createMemoryService();
+  return new Operations(compose, systemd, doctor, memory);
 }

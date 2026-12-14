@@ -31,3 +31,21 @@ test("CLI doctor emits structured checks without a runtime directory", () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("CLI memory status reports files without creating runtime state", () => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-memory-cli-test-"));
+  try {
+    const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "memory", "status"], {
+      env: { ...process.env, PI_KIT_HOME: join(home, "new-home") },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const status = JSON.parse(result.stdout);
+    assert.equal(status.historyLines, 0);
+    assert.equal(status.profileFiles.length, 5);
+    assert.deepEqual(status.wikiFiles, []);
+    assert.deepEqual(status.stagingFiles, []);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

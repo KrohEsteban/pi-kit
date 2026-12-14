@@ -53,6 +53,19 @@ docker compose -f .docker/compose.yaml run --rm cli make test-integration
 The development environment uses an isolated `PI_KIT_HOME`; never point development checks at a
 live state directory.
 
+## Memory
+
+```bash
+pi-kit memory status
+```
+
+The command reports file names, sizes, history line count, wiki pages, and staging files without
+printing profile contents or secrets. Seeded files live under `PI_KIT_HOME` and are never
+overwritten. Adjust the context budget in `config.json` with `memory_context_max_chars`.
+
+Dream consolidation is a follow-up; until it exists, proposals accumulate under
+`memory/staging/` for manual review.
+
 ## Services
 
 | Service | Managed by | Restart policy |

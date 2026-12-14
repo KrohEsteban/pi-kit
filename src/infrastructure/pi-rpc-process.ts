@@ -44,13 +44,15 @@ export class PiRpcProcess {
   public async start(): Promise<void> {
     if (this.#started) return;
     const rolePath = resolve(this.packageRoot, "roles", "orchestrator.md");
+    const memoryContextPath = resolve(this.paths.memoryDirectory, "context.md");
     const child = spawn("pi", [
       "--mode", "rpc",
       "--session-dir", this.paths.sessionsDirectory,
       "--session-id", this.chatId,
-      "--tools", "read,grep,find,ls",
+      "--tools", "read,grep,find,ls,memory_search,memory_propose",
       "--no-context-files",
       "--append-system-prompt", rolePath,
+      "--append-system-prompt", memoryContextPath,
     ], {
       cwd: this.paths.home,
       shell: false,

@@ -51,9 +51,27 @@ an HttpOnly session cookie.
 5. The engine maps text deltas and completed messages to SSE events on `/v1/events`.
 6. The Astro BFF relays SSE to authenticated browser tabs.
 7. Messages are persisted in Pi's session JSONL; chat metadata lives in SQLite.
+8. Completed user and assistant messages are appended once to `memory/history.jsonl`.
 
 A conversation is restored after an engine restart by reopening the same session id through a new
 Pi RPC process. The engine does not copy session content into SQLite.
+
+## Memory foundation
+
+`PI_KIT_HOME` seeds `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md`, `memory/wiki/index.md`,
+and `memory/history.jsonl` only when absent. The engine composes a bounded `<memory_context>`
+section from those files (budget: `memory_context_max_chars`, default 8000), writes it to
+`memory/context.md`, and passes it to each Pi process with `--append-system-prompt`.
+
+The orchestrator gets two custom tools from the package extension:
+
+- `memory_search` searches profiles, long-term memory, and wiki pages.
+- `memory_propose` writes only under `memory/staging/` and rejects traversal and identity files
+  (`SOUL.md`, `USER.md`, `AGENTS.md`).
+
+History is appended from live `message_end` events. `GET /v1/sessions/:id` restores messages from
+the Pi session without replaying them into the journal, so an engine restart does not duplicate
+history lines.
 
 ## Isolation
 
@@ -64,5 +82,5 @@ Pi RPC process. The engine does not copy session content into SQLite.
 
 ## Deliberate omissions in this vertical
 
-Durable memory consolidation, task creation, and worker delegation are not implemented yet. The
+Dream memory consolidation, task creation, and worker delegation are not implemented yet. The
 orchestrator role is read-only and instructs the model not to simulate those capabilities.

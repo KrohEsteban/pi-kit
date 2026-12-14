@@ -16,11 +16,12 @@ async function main(): Promise<void> {
   else if (command === "restart") result = await operations.restart(flags.includes("--tunnel"));
   else if (command === "status") result = await operations.status();
   else if (command === "doctor") result = await operations.doctor();
+  else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
   else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
   else {
     result = {
       code: "invalid_command",
-      usage: "pi-kit <start|stop|restart|status|doctor|serve|service install> [--tunnel]",
+      usage: "pi-kit <start|stop|restart|status|doctor|memory status|serve|service install> [--tunnel]",
     };
     process.exitCode = 2;
   }

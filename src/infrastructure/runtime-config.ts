@@ -4,6 +4,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { EngineSettings, ProjectDefinition, RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import { DEFAULT_MEMORY_CONTEXT_CHARS } from "../application/memory-service.js";
+import { MemoryStore } from "./memory-store.js";
 
 const DEFAULT_ENGINE_PORT = 8787;
 
@@ -48,8 +50,13 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
   for (const directory of [paths.home, paths.sessionsDirectory, paths.tasksDirectory, paths.memoryDirectory]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
+  new MemoryStore().ensureSeed(paths);
   if (!existsSync(paths.configFile)) {
-    writeAtomic(paths.configFile, `${JSON.stringify({ version: 1, locale: "es" }, null, 2)}\n`, 0o600);
+    writeAtomic(
+      paths.configFile,
+      `${JSON.stringify({ version: 1, locale: "es", memory_context_max_chars: DEFAULT_MEMORY_CONTEXT_CHARS }, null, 2)}\n`,
+      0o600,
+    );
   }
   if (!existsSync(paths.projectsFile)) {
     writeAtomic(paths.projectsFile, "[]\n", 0o600);
@@ -77,6 +84,25 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
     .map(([key, value]) => `${key}=${value}`)
     .join("\n");
   writeAtomic(paths.envFile, `${content}\n`, 0o600);
+}
+
+export function readMemoryContextBudget(paths: RuntimePaths): number {
+  if (!existsSync(paths.configFile)) return DEFAULT_MEMORY_CONTEXT_CHARS;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
+  } catch {
+    throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new AppError("invalid_config", "config.json must contain an object", 500);
+  }
+  const value = (parsed as Record<string, unknown>).memory_context_max_chars;
+  if (value === undefined) return DEFAULT_MEMORY_CONTEXT_CHARS;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    throw new AppError("invalid_memory_context_budget", "memory_context_max_chars must be a positive integer", 500);
+  }
+  return value;
 }
 
 export function loadEngineSettings(paths: RuntimePaths, env: NodeJS.ProcessEnv = process.env): EngineSettings {

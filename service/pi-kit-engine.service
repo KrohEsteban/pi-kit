@@ -7,6 +7,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory={{PI_KIT_HOME}}
+Environment=PI_KIT_HOME={{PI_KIT_HOME}}
 EnvironmentFile={{PI_KIT_ENV_FILE}}
 ExecStartPre=/bin/sh -c 'docker network inspect pi-kit_pi_kit_net >/dev/null 2>&1 || docker network create --subnet "${PI_KIT_SUBNET}" pi-kit_pi_kit_net'
 ExecStart={{NODE_EXECUTABLE}} {{PI_KIT_CURRENT_LINK}}/bin/pi-kit.mjs serve
