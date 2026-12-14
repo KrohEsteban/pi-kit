@@ -54,26 +54,40 @@ test("approves a task, runs the fake worker, and emits a task event", { timeout:
   const root = mkdtempSync(join(tmpdir(), "pi-kit-tasks-engine-"));
   const home = join(root, "home");
   const project = join(root, "project");
+  const repoProject = join(root, "repo-project");
   const bin = join(root, "bin");
   mkdirSync(project, { recursive: true });
+  mkdirSync(repoProject, { recursive: true });
   mkdirSync(bin, { recursive: true });
   const fakePi = join(bin, "pi");
   copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
   chmodSync(fakePi, 0o755);
+  const fakeGh = join(bin, "gh");
+  writeFileSync(fakeGh, "#!/bin/sh\ncat >/dev/null\necho 'https://github.com/owner/demo/issues/88'\n");
+  chmodSync(fakeGh, 0o755);
 
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
   ensureRuntimeConfig(paths);
-  writeFileSync(paths.projectsFile, JSON.stringify([{ id: "demo", path: project, repository: "owner/demo" }]));
+  writeFileSync(paths.projectsFile, JSON.stringify([
+    { id: "demo", path: project },
+    { id: "repo-demo", path: repoProject, repository: "owner/demo" },
+  ]));
   const setupRepository = new TaskRepository(paths.databaseFile);
-  const setupService = new TaskService(setupRepository, paths, {
-    run: async () => ({ code: 0, stdout: "", stderr: "", cancelled: false }),
-    cancel() {},
-    async dispose() {},
-  });
+  const setupService = new TaskService(
+    setupRepository,
+    paths,
+    {
+      run: async () => ({ code: 0, stdout: "", stderr: "", cancelled: false }),
+      cancel() {},
+      async dispose() {},
+    },
+    { createIssue: async () => ({ number: 0, url: "" }) },
+  );
   const task = setupService.createTask({ title: "Write worker note", brief: "Create worker-note.txt.", project: "demo" });
   const interrupted = setupService.createTask({ title: "Interrupted", brief: "Old run.", project: "demo" });
   interrupted.status = "running";
   setupRepository.save(interrupted);
+  const repoTask = setupService.createTask({ title: "Repo change", brief: "Change the repo.", project: "repo-demo" });
   setupService.dispose();
 
   const context = {
@@ -126,4 +140,21 @@ test("approves a task, runs the fake worker, and emits a task event", { timeout:
 
   const list = await (await fetch(`${context.baseUrl}/v1/tasks`, { headers })).json();
   assert.ok(list.tasks.some((candidate) => candidate.id === task.id && candidate.status === "succeeded"));
+
+  const blocked = await fetch(`${context.baseUrl}/v1/tasks/${repoTask.id}/approve`, { method: "POST", headers });
+  assert.equal(blocked.status, 409);
+  const published = await (await fetch(`${context.baseUrl}/v1/tasks/${repoTask.id}/publish`, { method: "POST", headers })).json();
+  assert.equal(published.task.status, "ready");
+  assert.equal(published.task.source, "github");
+  assert.equal(published.task.issueNumber, 88);
+  assert.equal(published.task.issueUrl, "https://github.com/owner/demo/issues/88");
+  const approveRepo = await fetch(`${context.baseUrl}/v1/tasks/${repoTask.id}/approve`, { method: "POST", headers });
+  assert.equal(approveRepo.status, 202);
+  const repoCompleted = await waitFor(async () => {
+    const response = await fetch(`${context.baseUrl}/v1/tasks/${repoTask.id}`, { headers });
+    const body = await response.json();
+    return body.task.status === "succeeded" ? body.task : null;
+  }, "repo task success");
+  assert.equal(repoCompleted.output, "fake worker done\n");
+  assert.ok(existsSync(join(repoProject, "worker-note.txt")));
 });

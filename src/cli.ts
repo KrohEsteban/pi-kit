@@ -22,11 +22,12 @@ async function main(): Promise<void> {
   else if (command === "task" && subcommand === "get" && flags[0] !== undefined) result = operations.getTask(flags[0]);
   else if (command === "task" && subcommand === "approve" && flags[0] !== undefined) result = await operations.approveTask(flags[0]);
   else if (command === "task" && subcommand === "cancel" && flags[0] !== undefined) result = operations.cancelTask(flags[0]);
+  else if (command === "task" && subcommand === "publish" && flags[0] !== undefined) result = await operations.publishTask(flags[0]);
   else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
   else {
     result = {
       code: "invalid_command",
-      usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream|task list|task get|task approve|task cancel|serve|service install> [--tunnel]",
+      usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream|task list|task get|task approve|task cancel|task publish|serve|service install> [--tunnel]",
     };
     process.exitCode = 2;
   }

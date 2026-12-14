@@ -19,6 +19,16 @@ export interface CommandResult {
 export interface RunOptions {
   cwd?: string;
   env?: Record<string, string>;
+  stdin?: string;
+}
+
+export interface CreatedIssue {
+  number: number;
+  url: string;
+}
+
+export interface IssuePublisher {
+  createIssue(input: { repository: string; title: string; body: string }): Promise<CreatedIssue>;
 }
 
 export interface TaskProcessResult {

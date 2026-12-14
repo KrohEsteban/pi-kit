@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AppError } from "../domain/errors.js";
-import type { Task, TaskStatus, TaskSummary } from "../domain/task.js";
+import type { Task, TaskKind, TaskSource, TaskStatus, TaskSummary } from "../domain/task.js";
 
 interface TaskRow {
   id: string;
@@ -10,6 +10,15 @@ interface TaskRow {
   brief: string;
   project: string;
   cwd: string;
+  repository: string | null;
+  kind: TaskKind;
+  source: TaskSource;
+  requires_publish: number;
+  issue_number: number | null;
+  issue_url: string | null;
+  published_at: string | null;
+  brief_sha256: string | null;
+  parent_task_id: string | null;
   status: TaskStatus;
   created_by_chat_id: string | null;
   created_at: string;
@@ -20,6 +29,12 @@ interface TaskRow {
   error: string | null;
 }
 
+const SELECT_COLUMNS = `
+  id, title, brief, project, cwd, repository, kind, source, requires_publish,
+  issue_number, issue_url, published_at, brief_sha256, parent_task_id, status,
+  created_by_chat_id, created_at, updated_at, started_at, finished_at, output, error
+`;
+
 function mapTask(row: TaskRow): Task {
   return {
     id: row.id,
@@ -27,6 +42,15 @@ function mapTask(row: TaskRow): Task {
     brief: row.brief,
     project: row.project,
     cwd: row.cwd,
+    repository: row.repository,
+    kind: row.kind,
+    source: row.source,
+    requiresPublish: row.requires_publish === 1,
+    issueNumber: row.issue_number,
+    issueUrl: row.issue_url,
+    publishedAt: row.published_at,
+    briefSha256: row.brief_sha256,
+    parentTaskId: row.parent_task_id,
     status: row.status,
     createdByChatId: row.created_by_chat_id,
     createdAt: row.created_at,
@@ -43,6 +67,12 @@ function mapSummary(row: TaskRow): TaskSummary {
     id: row.id,
     title: row.title,
     project: row.project,
+    kind: row.kind,
+    source: row.source,
+    requiresPublish: row.requires_publish === 1,
+    issueNumber: row.issue_number,
+    issueUrl: row.issue_url,
+    parentTaskId: row.parent_task_id,
     status: row.status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -67,6 +97,15 @@ export class TaskRepository {
         brief TEXT NOT NULL,
         project TEXT NOT NULL,
         cwd TEXT NOT NULL,
+        repository TEXT,
+        kind TEXT NOT NULL DEFAULT 'personal',
+        source TEXT NOT NULL DEFAULT 'local',
+        requires_publish INTEGER NOT NULL DEFAULT 0,
+        issue_number INTEGER,
+        issue_url TEXT,
+        published_at TEXT,
+        brief_sha256 TEXT,
+        parent_task_id TEXT,
         status TEXT NOT NULL,
         created_by_chat_id TEXT,
         created_at TEXT NOT NULL,
@@ -77,20 +116,51 @@ export class TaskRepository {
         error TEXT
       )
     `);
+    this.#migrate();
+  }
+
+  #migrate(): void {
+    const existing = new Set(
+      (this.#database.prepare("PRAGMA table_info(tasks)").all() as unknown as { name: string }[]).map((column) => column.name),
+    );
+    const columns: [string, string][] = [
+      ["repository", "TEXT"],
+      ["kind", "TEXT NOT NULL DEFAULT 'personal'"],
+      ["source", "TEXT NOT NULL DEFAULT 'local'"],
+      ["requires_publish", "INTEGER NOT NULL DEFAULT 0"],
+      ["issue_number", "INTEGER"],
+      ["issue_url", "TEXT"],
+      ["published_at", "TEXT"],
+      ["brief_sha256", "TEXT"],
+      ["parent_task_id", "TEXT"],
+    ];
+    for (const [name, definition] of columns) {
+      if (!existing.has(name)) this.#database.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${definition}`);
+    }
   }
 
   public create(task: Task): void {
     this.#database.prepare(`
       INSERT INTO tasks (
-        id, title, brief, project, cwd, status, created_by_chat_id,
-        created_at, updated_at, started_at, finished_at, output, error
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, title, brief, project, cwd, repository, kind, source, requires_publish,
+        issue_number, issue_url, published_at, brief_sha256, parent_task_id, status,
+        created_by_chat_id, created_at, updated_at, started_at, finished_at, output, error
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       task.id,
       task.title,
       task.brief,
       task.project,
       task.cwd,
+      task.repository,
+      task.kind,
+      task.source,
+      task.requiresPublish ? 1 : 0,
+      task.issueNumber,
+      task.issueUrl,
+      task.publishedAt,
+      task.briefSha256,
+      task.parentTaskId,
       task.status,
       task.createdByChatId,
       task.createdAt,
@@ -105,8 +175,9 @@ export class TaskRepository {
   public save(task: Task): void {
     this.#database.prepare(`
       UPDATE tasks SET
-        title = ?, brief = ?, project = ?, cwd = ?, status = ?,
-        created_by_chat_id = ?, created_at = ?, updated_at = ?,
+        title = ?, brief = ?, project = ?, cwd = ?, repository = ?, kind = ?, source = ?,
+        requires_publish = ?, issue_number = ?, issue_url = ?, published_at = ?, brief_sha256 = ?,
+        parent_task_id = ?, status = ?, created_by_chat_id = ?, created_at = ?, updated_at = ?,
         started_at = ?, finished_at = ?, output = ?, error = ?
       WHERE id = ?
     `).run(
@@ -114,6 +185,15 @@ export class TaskRepository {
       task.brief,
       task.project,
       task.cwd,
+      task.repository,
+      task.kind,
+      task.source,
+      task.requiresPublish ? 1 : 0,
+      task.issueNumber,
+      task.issueUrl,
+      task.publishedAt,
+      task.briefSha256,
+      task.parentTaskId,
       task.status,
       task.createdByChatId,
       task.createdAt,
@@ -127,11 +207,7 @@ export class TaskRepository {
   }
 
   public find(id: string): Task | null {
-    const row = this.#database.prepare(`
-      SELECT id, title, brief, project, cwd, status, created_by_chat_id,
-             created_at, updated_at, started_at, finished_at, output, error
-      FROM tasks WHERE id = ?
-    `).get(id) as unknown as TaskRow | undefined;
+    const row = this.#database.prepare(`SELECT ${SELECT_COLUMNS} FROM tasks WHERE id = ?`).get(id) as unknown as TaskRow | undefined;
     return row === undefined ? null : mapTask(row);
   }
 
@@ -143,18 +219,14 @@ export class TaskRepository {
 
   public list(): TaskSummary[] {
     const rows = this.#database.prepare(`
-      SELECT id, title, brief, project, cwd, status, created_by_chat_id,
-             created_at, updated_at, started_at, finished_at, output, error
-      FROM tasks ORDER BY updated_at DESC LIMIT 200
+      SELECT ${SELECT_COLUMNS} FROM tasks ORDER BY updated_at DESC LIMIT 200
     `).all() as unknown as TaskRow[];
     return rows.map(mapSummary);
   }
 
   public listActiveByCwd(cwd: string): Task[] {
     const rows = this.#database.prepare(`
-      SELECT id, title, brief, project, cwd, status, created_by_chat_id,
-             created_at, updated_at, started_at, finished_at, output, error
-      FROM tasks WHERE cwd = ? AND status IN ('queued', 'running')
+      SELECT ${SELECT_COLUMNS} FROM tasks WHERE cwd = ? AND status IN ('queued', 'running')
     `).all(cwd) as unknown as TaskRow[];
     return rows.map(mapTask);
   }

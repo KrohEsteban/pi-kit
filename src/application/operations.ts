@@ -64,4 +64,8 @@ export class Operations {
   public cancelTask(id: string) {
     return this.taskService.cancel(id);
   }
+
+  public publishTask(id: string) {
+    return this.taskService.publishIssue(id);
+  }
 }

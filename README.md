@@ -64,8 +64,9 @@ Or through the Pi command:
 | `/pi-kit task list` / `task get <id>` | Inspect task proposals and their statuses |
 | `/pi-kit service install` | Install and enable the systemd user unit |
 
-The same commands exist in the `pi-kit` CLI. Task approval and cancellation are available in
-the web `/tasks` page and through `pi-kit task approve <id>` / `pi-kit task cancel <id>`.
+The same commands exist in the `pi-kit` CLI. Task approval, publication, and cancellation are
+available in the web `/tasks` page and through `pi-kit task approve <id>`,
+`pi-kit task publish <id>`, and `pi-kit task cancel <id>`.
 
 ## Tasks
 
@@ -81,11 +82,20 @@ Tasks are proposed by the orchestrator with the `task_create` tool for a project
 
 `repository` is optional: personal or temporary projects can run local workers without GitHub.
 
-A new task starts in `awaiting_approval`. Approving it in `/tasks` (or with `pi-kit task approve <id>`)
-queues it and starts one Pi worker (`roles/worker.md`) in the project directory with tools `read`,
-`write`, `edit`, `grep`, `find`, `ls`, and `bash`. Only one queued or running task per project
-directory is allowed. The worker must not commit, push, or edit outside the project; results and
-errors are stored with the task.
+Tasks have a `kind` (`repo_change`, `personal`, `prototype`, `research`); repository projects default
+to `repo_change` and local projects default to `personal`. Draft tasks (`awaiting_approval`) can be
+edited with `task_update` or split with `task_split`; the parent becomes `superseded`.
+
+`repo_change` tasks on projects with a repository must publish a GitHub issue before approval:
+use **Publish issue** in `/tasks` or `pi-kit task publish <id>`. The engine creates the issue with
+`gh issue create`, stores `issue_number`, `issue_url`, `published_at`, and `brief_sha256`, and moves
+the task to `ready`. After publication the task cannot be edited or split. Local tasks can be
+approved directly from `awaiting_approval`.
+
+Approving a task queues it and starts one Pi worker (`roles/worker.md`) in the project directory
+with tools `read`, `write`, `edit`, `grep`, `find`, `ls`, and `bash`. Only one queued or running task
+per project directory is allowed. The worker must not commit, push, or edit outside the project;
+results and errors are stored with the task.
 
 ## Configuration and secrets
 

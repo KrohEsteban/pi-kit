@@ -7,6 +7,7 @@ Aprobá
 Astro
 astrojs
 autoalojado
+Cambio
 Cancelada
 Cancelar
 cargar
@@ -35,10 +36,13 @@ Idioma
 Inglés
 Ingresar
 Intentá
+Investigación
 journaling
 KrohEsteban
+Lista
 Listo
 mensaje
+noreferrer
 Nueva
 nuevo
 opencode
@@ -46,8 +50,11 @@ orquestador
 Pegá
 pipefail
 propuestas
+Prototipo
 Proyecto
+Publicar
 pudieron
+Reemplazada
 rhysd
 Salir
 salió

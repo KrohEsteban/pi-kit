@@ -12,6 +12,8 @@ import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
 import { PiTaskRunner } from "../infrastructure/pi-task-runner.js";
 import { loadEngineSettings, readMemoryContextBudget, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import { GhIssuePublisher } from "../infrastructure/gh-issue-publisher.js";
+import { SystemProcessRunner } from "../infrastructure/process-runner.js";
 import { TaskRepository } from "../infrastructure/task-repository.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 
@@ -59,6 +61,7 @@ export async function startEngine(): Promise<void> {
     new TaskRepository(paths.databaseFile),
     paths,
     new PiTaskRunner(packageRoot),
+    new GhIssuePublisher(new SystemProcessRunner()),
   );
   tasks.recoverInterrupted();
   const streams = new Set<ServerResponse>();
@@ -115,7 +118,7 @@ export async function startEngine(): Promise<void> {
       if (url.pathname === "/v1/tasks" && request.method === "GET") {
         return json(response, 200, { tasks: tasks.listTasks() });
       }
-      const taskMatch = /^\/v1\/tasks\/([a-f0-9-]+)(?:\/(approve|cancel))?$/.exec(url.pathname);
+      const taskMatch = /^\/v1\/tasks\/([a-f0-9-]+)(?:\/(approve|cancel|publish))?$/.exec(url.pathname);
       if (taskMatch?.[1] !== undefined) {
         const taskId = taskMatch[1];
         const action = taskMatch[2];
@@ -127,6 +130,9 @@ export async function startEngine(): Promise<void> {
         }
         if (action === "cancel" && request.method === "POST") {
           return json(response, 200, { task: tasks.cancel(taskId) });
+        }
+        if (action === "publish" && request.method === "POST") {
+          return json(response, 200, { task: await tasks.publishIssue(taskId) });
         }
       }
       const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel))?$/.exec(url.pathname);

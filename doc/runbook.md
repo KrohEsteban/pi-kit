@@ -87,14 +87,20 @@ Configure the projects the orchestrator may target in `projects.json`:
 
 `repository` is optional; omit it for personal or temporary projects that do not live on GitHub.
 
-List, inspect, approve, and cancel tasks:
+List, inspect, publish, approve, and cancel tasks:
 
 ```bash
 pi-kit task list
 pi-kit task get <id>
+pi-kit task publish <id>
 pi-kit task approve <id>
 pi-kit task cancel <id>
 ```
+
+`repo_change` tasks on projects with a `repository` require `task publish` (or **Publish issue**
+in `/tasks`) before approval; the brief is published as a GitHub issue with `gh issue create`.
+Local projects and non-repo kinds approve directly. Draft tasks can be edited or split by the
+orchestrator with `task_update` and `task_split` while `awaiting_approval`.
 
 `task approve` runs the worker in the foreground; the web `/tasks` page approves through the engine
 so the worker runs in the background. A worker runs Pi with `roles/worker.md` in the project
