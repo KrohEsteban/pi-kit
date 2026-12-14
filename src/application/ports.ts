@@ -21,6 +21,19 @@ export interface RunOptions {
   env?: Record<string, string>;
 }
 
+export interface TaskProcessResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  cancelled: boolean;
+}
+
+export interface TaskRunner {
+  run(task: import("../domain/task.js").Task): Promise<TaskProcessResult>;
+  cancel(taskId: string): void;
+  dispose(): Promise<void>;
+}
+
 export interface ProcessRunner {
   run(command: string, args: string[], timeoutMs?: number, options?: RunOptions): Promise<CommandResult>;
 }

@@ -61,9 +61,31 @@ Or through the Pi command:
 | `/pi-kit doctor` | Check prerequisites and runtime state without starting anything |
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, and staging files |
 | `/pi-kit dream` | Consolidate pending history into `MEMORY.md` and the wiki with a Dream Pi run |
+| `/pi-kit task list` / `task get <id>` | Inspect task proposals and their statuses |
 | `/pi-kit service install` | Install and enable the systemd user unit |
 
-The same commands exist in the `pi-kit` CLI.
+The same commands exist in the `pi-kit` CLI. Task approval and cancellation are available in
+the web `/tasks` page and through `pi-kit task approve <id>` / `pi-kit task cancel <id>`.
+
+## Tasks
+
+Tasks are proposed by the orchestrator with the `task_create` tool for a project id configured in
+`projects.json`:
+
+```json
+[
+  { "id": "demo", "path": "/home/operator/projects/demo", "repository": "owner/demo" },
+  { "id": "cumple-aye", "path": "/home/operator/projects/cumple-aye" }
+]
+```
+
+`repository` is optional: personal or temporary projects can run local workers without GitHub.
+
+A new task starts in `awaiting_approval`. Approving it in `/tasks` (or with `pi-kit task approve <id>`)
+queues it and starts one Pi worker (`roles/worker.md`) in the project directory with tools `read`,
+`write`, `edit`, `grep`, `find`, `ls`, and `bash`. Only one queued or running task per project
+directory is allowed. The worker must not commit, push, or edit outside the project; results and
+errors are stored with the task.
 
 ## Configuration and secrets
 
@@ -81,6 +103,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/wiki/` | Wiki pages and `index.md` |
 | `memory/history.jsonl` | Append-only journal of user/assistant turns |
 | `memory/staging/` | Proposed memory notes from `memory_propose` |
+| `projects.json` | Explicit project allowlist (`id`, `path`, `repository`) |
 | `memory/context.md` | Generated bounded context injected into every session |
 
 Secret values are never committed. `service/pi-kit-engine.service` is a template; the service

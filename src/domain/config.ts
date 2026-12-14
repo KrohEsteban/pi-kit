@@ -21,7 +21,7 @@ export interface EngineSettings {
 export interface ProjectDefinition {
   id: string;
   path: string;
-  repository: string;
+  repository: string | null;
 }
 
 export interface DoctorCheck {

@@ -92,7 +92,21 @@ updated only after Pi exits with code 0; a failed run leaves pending history unt
 - SearXNG publishes only loopback by default.
 - Cloudflare Tunnel is an opt-in Compose profile and is disabled unless configured.
 
+## Tasks and worker delegation
+
+Tasks live in the `tasks` table of `tasks/pi-kit.sqlite`. The orchestrator's `task_create` tool
+validates the project against `projects.json` and stores a task as `awaiting_approval`; it never
+dispatches work. The operator approves or cancels through the authenticated `/tasks` page or the
+CLI.
+
+Approval moves a task to `queued`, rejects a second active task for the same project directory,
+and starts a background `PiTaskRunner`. The runner spawns `pi --print --no-session` with
+`roles/worker.md`, cwd set to the project path, and tools `read,write,edit,grep,find,ls,bash`, then
+stores `succeeded` with output or `failed` with the error. Task changes are broadcast over the
+engine SSE stream; on engine startup any task left `running` is marked failed as interrupted.
+
 ## Deliberate omissions in this vertical
 
-Scheduled Dream timers, task creation, and worker delegation are not implemented yet. The
+Scheduled Dream timers, the multi-phase plan/review pipeline, and GitHub issue/PR automation are
+not implemented yet. The
 orchestrator role is read-only and instructs the model not to simulate those capabilities.

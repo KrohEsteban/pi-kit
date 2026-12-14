@@ -3,6 +3,7 @@ import type { SystemdManager } from "../infrastructure/systemd-manager.js";
 import type { DoctorService } from "./doctor-service.js";
 import type { DreamService } from "./dream-service.js";
 import type { MemoryService } from "./memory-service.js";
+import type { TaskService } from "./task-service.js";
 
 export class Operations {
   public constructor(
@@ -11,6 +12,7 @@ export class Operations {
     private readonly doctorService: DoctorService,
     private readonly memoryService: MemoryService,
     private readonly dreamService: DreamService,
+    private readonly taskService: TaskService,
   ) {}
 
   public start(tunnel: boolean) {
@@ -43,5 +45,23 @@ export class Operations {
 
   public dream() {
     return this.dreamService.run();
+  }
+
+  public listTasks() {
+    return this.taskService.listTasks();
+  }
+
+  public getTask(id: string) {
+    return this.taskService.getTask(id);
+  }
+
+  public async approveTask(id: string) {
+    this.taskService.approve(id);
+    await this.taskService.waitForIdle();
+    return this.taskService.getTask(id);
+  }
+
+  public cancelTask(id: string) {
+    return this.taskService.cancel(id);
   }
 }

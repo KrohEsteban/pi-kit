@@ -134,9 +134,15 @@ export function readProjects(paths: RuntimePaths): ProjectDefinition[] {
       throw new AppError("invalid_project", "Every project must be an object", 500);
     }
     const project = candidate as Record<string, unknown>;
-    if (typeof project.id !== "string" || typeof project.path !== "string" || typeof project.repository !== "string") {
-      throw new AppError("invalid_project", "Every project needs id, path, and repository strings", 500);
+    if (typeof project.id !== "string" || typeof project.path !== "string") {
+      throw new AppError("invalid_project", "Every project needs id and path strings", 500);
     }
-    return { id: project.id, path: resolve(project.path), repository: project.repository };
+    if (project.repository !== undefined && project.repository !== null && typeof project.repository !== "string") {
+      throw new AppError("invalid_project", "Project repository must be a string when present", 500);
+    }
+    const repository = typeof project.repository === "string" && project.repository.trim() !== ""
+      ? project.repository
+      : null;
+    return { id: project.id, path: resolve(project.path), repository };
   });
 }

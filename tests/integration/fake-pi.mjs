@@ -6,6 +6,17 @@ import { StringDecoder } from "node:string_decoder";
 const historyPath = process.env.FAKE_PI_HISTORY;
 const argsPath = process.env.FAKE_PI_ARGS;
 if (argsPath) writeFileSync(argsPath, JSON.stringify(process.argv.slice(2)));
+
+if (process.argv.includes("--print")) {
+  if (process.env.FAKE_WORKER_FAIL === "1") {
+    process.stderr.write("fake worker failure\n");
+    process.exit(1);
+  }
+  writeFileSync("worker-note.txt", "fake worker wrote this\n");
+  process.stdout.write("fake worker done\n");
+  process.exit(0);
+}
+
 const decoder = new StringDecoder("utf8");
 let buffer = "";
 let sequence = 0;

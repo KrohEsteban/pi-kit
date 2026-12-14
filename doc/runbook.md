@@ -74,6 +74,34 @@ or inside Pi with `/pi-kit dream`. Dream consumes pending history lines, writes 
 blocked by a tool guard. A failed Dream run keeps the cursor unchanged so the same slice is retried
 next time. Scheduling Dream with a timer is a follow-up.
 
+## Tasks
+
+Configure the projects the orchestrator may target in `projects.json`:
+
+```json
+[
+  { "id": "demo", "path": "/home/operator/projects/demo", "repository": "owner/demo" },
+  { "id": "cumple-aye", "path": "/home/operator/projects/cumple-aye" }
+]
+```
+
+`repository` is optional; omit it for personal or temporary projects that do not live on GitHub.
+
+List, inspect, approve, and cancel tasks:
+
+```bash
+pi-kit task list
+pi-kit task get <id>
+pi-kit task approve <id>
+pi-kit task cancel <id>
+```
+
+`task approve` runs the worker in the foreground; the web `/tasks` page approves through the engine
+so the worker runs in the background. A worker runs Pi with `roles/worker.md` in the project
+directory and does not commit or push. Tasks for local projects without a repository use the same
+worker without GitHub publication. Only one queued/running task per project directory is
+allowed.
+
 ## Services
 
 | Service | Managed by | Restart policy |

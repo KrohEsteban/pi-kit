@@ -19,3 +19,17 @@ test("browser endpoints never receive the engine token", () => {
   assert.match(auth, /HttpOnly; SameSite=Strict/);
   assert.doesNotMatch(auth, /PI_KIT_ENGINE_TOKEN/);
 });
+
+test("tasks page and BFF endpoints require authentication", () => {
+  const page = readFileSync(resolve("web/pages/tasks.astro"), "utf8");
+  assert.match(page, /isAuthenticated/);
+  assert.match(page, /scripts\/tasks/);
+  for (const path of [
+    "web/pages/api/tasks/index.ts",
+    "web/pages/api/tasks/[id]/index.ts",
+    "web/pages/api/tasks/[id]/approve.ts",
+    "web/pages/api/tasks/[id]/cancel.ts",
+  ]) {
+    assert.match(readFileSync(resolve(path), "utf8"), /isAuthenticated/);
+  }
+});
