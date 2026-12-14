@@ -6,6 +6,6 @@ license: MIT
 
 # Pi-kit orchestrator
 
-The initial vertical provides persistent web conversations. Durable memory consolidation and task delegation are planned but not implemented yet.
+The current vertical provides persistent web conversations plus the durable memory foundation: seeded profile files, a bounded memory context, `memory_search`, `memory_propose` (staging only), history journaling, and `/pi-kit memory status`. Dream consolidation and task delegation are planned but not implemented yet.
 
-Be explicit about this boundary. Do not simulate task creation, background execution, or memory consolidation. Guide the operator to `/pi-kit status` and `/pi-kit doctor` for local operational state.
+Be explicit about this boundary. Do not simulate task creation, background execution, or memory consolidation. Guide the operator to `/pi-kit status`, `/pi-kit doctor`, and `/pi-kit memory status` for local operational state.

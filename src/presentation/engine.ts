@@ -2,10 +2,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { timingSafeEqual } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { ChatService } from "../application/chat-service.js";
+import { MemoryService } from "../application/memory-service.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
+import { MemoryStore } from "../infrastructure/memory-store.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
-import { loadEngineSettings, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import { loadEngineSettings, readMemoryContextBudget, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 
 function authorized(header: string | undefined, token: string): boolean {
@@ -42,11 +44,20 @@ async function body(request: IncomingMessage): Promise<Record<string, unknown>> 
 export async function startEngine(): Promise<void> {
   const paths = resolveRuntimePaths();
   const settings = loadEngineSettings(paths);
+  const memory = new MemoryService(new MemoryStore(), paths, readMemoryContextBudget(paths));
+  memory.refreshContext();
   const repository = new ChatRepository(paths.databaseFile);
   const backend = new PiRpcBackend(paths, findPackageRoot());
   const chats = new ChatService(repository, backend);
   const streams = new Set<ServerResponse>();
   chats.subscribe((event) => {
+    if (event.type === "message" && (event.message.role === "user" || event.message.role === "assistant")) {
+      try {
+        memory.appendHistory(event.chatId, event.message.role, event.message.text);
+      } catch (error) {
+        console.error(JSON.stringify({ level: "error", code: "history_append_failed", message: errorMessage(error) }));
+      }
+    }
     const payload = `data: ${JSON.stringify(event)}\n\n`;
     for (const stream of streams) stream.write(payload);
   });

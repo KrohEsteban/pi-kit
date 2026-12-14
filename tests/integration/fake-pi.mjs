@@ -4,6 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 
 const historyPath = process.env.FAKE_PI_HISTORY;
+const argsPath = process.env.FAKE_PI_ARGS;
+if (argsPath) writeFileSync(argsPath, JSON.stringify(process.argv.slice(2)));
 const decoder = new StringDecoder("utf8");
 let buffer = "";
 let sequence = 0;

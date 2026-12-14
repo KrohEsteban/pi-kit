@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -31,6 +31,7 @@ async function startEngine(context) {
       PI_KIT_ENGINE_PORT: String(context.port),
       PI_KIT_ENGINE_TOKEN: context.token,
       FAKE_PI_HISTORY: context.history,
+      FAKE_PI_ARGS: context.args,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -57,6 +58,7 @@ test("streams a prompt and restores the chat after an engine restart", { timeout
     directory,
     home: join(directory, "home"),
     history: join(directory, "history.json"),
+    args: join(directory, "args.json"),
     port: 18_000 + Math.floor(Math.random() * 1_000),
     token: "a".repeat(64),
     children: [],
@@ -106,6 +108,21 @@ test("streams a prompt and restores the chat after an engine restart", { timeout
   }, "assistant message");
   assert.equal(first.summary.title, "Hello fake Pi");
 
+  const args = JSON.parse(readFileSync(context.args, "utf8"));
+  assert.ok(args.includes("--append-system-prompt"));
+  assert.ok(args.some((arg) => arg.endsWith("memory/context.md")));
+  const toolsArg = args.findIndex((arg) => arg === "--tools");
+  assert.ok(args[toolsArg + 1].includes("memory_search"));
+  assert.ok(args[toolsArg + 1].includes("memory_propose"));
+
+  const contextFile = join(context.home, "memory", "context.md");
+  assert.ok(existsSync(contextFile));
+  assert.match(readFileSync(contextFile, "utf8"), /<memory_context>/);
+  const historyFile = join(context.home, "memory", "history.jsonl");
+  const historyLines = () => readFileSync(historyFile, "utf8").trim().split("\n");
+  assert.equal(historyLines().length, 2);
+  assert.deepEqual(historyLines().map((line) => JSON.parse(line).role), ["user", "assistant"]);
+
   const firstEngine = context.children[0];
   await stopEngine(firstEngine);
   await startEngine(context);
@@ -113,4 +130,5 @@ test("streams a prompt and restores the chat after an engine restart", { timeout
   const restored = await restoredResponse.json();
   assert.equal(restored.summary.title, "Hello fake Pi");
   assert.ok(restored.messages.some((message) => message.text.includes("Fake response")));
+  assert.equal(historyLines().length, 2);
 });
