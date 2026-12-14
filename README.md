@@ -99,16 +99,19 @@ results and errors are stored with the task.
 
 `repo_change` tasks run a four-phase pipeline in a clean git worktree:
 
-1. `plan` (`roles/planner.md`, read-only) posts `## Plan v1` on the issue.
-2. `plan-review` (`roles/plan-reviewer.md`, read-only) posts `## Review v1` and must return
-   `VERDICT: APPROVE` to continue.
+1. `plan` (`roles/planner.md`, read-only) posts `## Plan vN` on the issue.
+2. `plan-review` (`roles/plan-reviewer.md`, read-only) posts `## Review vN`. `REQUEST CHANGES`
+   starts a revised plan with the previous plan and findings (up to 3 versions); `COMMENT` or a
+   missing verdict fails immediately.
 3. `build` (`roles/builder.md`) edits the tree; the engine commits with `[FEAT] <title>`, pushes
    `feat/pi-kit-<short-id>`, and opens a draft PR with `Closes #<issue>`.
-4. `code-review` (`roles/code-reviewer.md`) posts its review on the PR and marks it ready only on
-   `VERDICT: APPROVE`.
+4. `code-review` (`roles/code-reviewer.md`) posts its review on the PR. `REQUEST CHANGES` runs a
+   builder rework round, amends the single commit, lease-pushes the same branch, and re-reviews
+   (up to 2 build rounds); `COMMENT` fails immediately; only `VERDICT: APPROVE` marks it ready.
 
 Phase bash commands that push, commit, merge, rebase, reset, switch branches, clean, or call
-`gh pr/issue/api` are blocked by a mechanical guard. Artifacts stay under
+`gh pr/issue/api` are blocked by a mechanical guard. Versioned artifacts (`plan-vN.md`,
+`plan-review-vN.md`, `build-vN.md`, `code-review-vN.md`, `issue.json`) stay under
 `PI_KIT_HOME/tasks/<task-id>/` and tasks expose `phase`, `branch`, `prNumber`, and `prUrl` in `/tasks`.
 
 ## Configuration and secrets
