@@ -5,7 +5,7 @@ import { AppError, errorMessage } from "../domain/errors.js";
 import type { NewTaskInput, Task, TaskEvent, TaskKind, TaskSummary, UpdateTaskInput } from "../domain/task.js";
 import { TASK_KINDS, toTaskSummary } from "../domain/task.js";
 import { readProjects } from "../infrastructure/runtime-config.js";
-import type { IssuePublisher, TaskRunner } from "./ports.js";
+import type { IssuePublisher, TaskPipeline, TaskRunner } from "./ports.js";
 import type { TaskRepository } from "../infrastructure/task-repository.js";
 
 const MAX_TITLE_CHARS = 200;
@@ -43,6 +43,7 @@ export class TaskService {
     private readonly runner: TaskRunner,
     private readonly publisher: IssuePublisher,
     private readonly now: () => Date = () => new Date(),
+    private readonly pipeline: TaskPipeline | null = null,
   ) {}
 
   public recoverInterrupted(): number {
@@ -76,6 +77,12 @@ export class TaskService {
       publishedAt: null,
       briefSha256: null,
       parentTaskId: input.parentTaskId ?? null,
+      phase: null,
+      branch: null,
+      baseBranch: null,
+      baseSha: null,
+      prNumber: null,
+      prUrl: null,
       status: "awaiting_approval",
       createdByChatId: input.createdByChatId ?? null,
       createdAt: timestamp,
@@ -197,7 +204,10 @@ export class TaskService {
     if (!cancellable.includes(task.status)) {
       throw new AppError("invalid_task_state", `Task is ${task.status} and cannot be cancelled`, 409);
     }
-    if (task.status === "running") this.runner.cancel(task.id);
+    if (task.status === "running") {
+      this.runner.cancel(task.id);
+      this.pipeline?.cancel(task.id);
+    }
     const timestamp = this.now().toISOString();
     task.status = "cancelled";
     task.finishedAt = timestamp;
@@ -242,6 +252,29 @@ export class TaskService {
     this.repository.save(task);
     this.emit(task);
     try {
+      if (task.kind === "repo_change") {
+        if (this.pipeline === null) {
+          throw new AppError("pipeline_not_configured", "Phase pipeline is not configured", 500);
+        }
+        const pipelineResult = await this.pipeline.run(task, (patch) => {
+          const current = this.repository.require(id);
+          if (current.status === "cancelled") return;
+          Object.assign(current, patch);
+          current.updatedAt = this.now().toISOString();
+          this.repository.save(current);
+          this.emit(current);
+        });
+        const current = this.repository.require(id);
+        if (current.status === "cancelled") return;
+        current.output = truncateOutput(pipelineResult.output);
+        current.status = "succeeded";
+        current.error = null;
+        current.finishedAt = this.now().toISOString();
+        current.updatedAt = current.finishedAt;
+        this.repository.save(current);
+        this.emit(current);
+        return;
+      }
       const result = await this.runner.run(task);
       const current = this.repository.require(id);
       if (current.status === "cancelled" || result.cancelled) {

@@ -8,6 +8,29 @@ const argsPath = process.env.FAKE_PI_ARGS;
 if (argsPath) writeFileSync(argsPath, JSON.stringify(process.argv.slice(2)));
 
 if (process.argv.includes("--print")) {
+  const roleIndex = process.argv.indexOf("--append-system-prompt");
+  const rolePath = roleIndex >= 0 ? process.argv[roleIndex + 1] ?? "" : "";
+  if (rolePath.endsWith("planner.md")) {
+    process.stdout.write("# Plan\n\n1. Implement the change and verify it.\n");
+    process.exit(0);
+  }
+  if (rolePath.endsWith("plan-reviewer.md")) {
+    if (process.env.FAKE_PLAN_REJECT === "1") {
+      process.stdout.write("VERDICT: REQUEST CHANGES\n\nBlocking: plan is incomplete.\n");
+    } else {
+      process.stdout.write("VERDICT: APPROVE\n\nPlan is executable.\n");
+    }
+    process.exit(0);
+  }
+  if (rolePath.endsWith("builder.md")) {
+    writeFileSync("phase-feature.txt", "built by pipeline\n");
+    process.stdout.write("implemented feature\n");
+    process.exit(0);
+  }
+  if (rolePath.endsWith("code-reviewer.md")) {
+    process.stdout.write("VERDICT: APPROVE\n\nNo blocking findings.\n");
+    process.exit(0);
+  }
   if (process.env.FAKE_WORKER_FAIL === "1") {
     process.stderr.write("fake worker failure\n");
     process.exit(1);

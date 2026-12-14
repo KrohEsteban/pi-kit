@@ -92,10 +92,24 @@ use **Publish issue** in `/tasks` or `pi-kit task publish <id>`. The engine crea
 the task to `ready`. After publication the task cannot be edited or split. Local tasks can be
 approved directly from `awaiting_approval`.
 
-Approving a task queues it and starts one Pi worker (`roles/worker.md`) in the project directory
+Local, prototype, and research tasks run one Pi worker (`roles/worker.md`) in the project directory
 with tools `read`, `write`, `edit`, `grep`, `find`, `ls`, and `bash`. Only one queued or running task
 per project directory is allowed. The worker must not commit, push, or edit outside the project;
 results and errors are stored with the task.
+
+`repo_change` tasks run a four-phase pipeline in a clean git worktree:
+
+1. `plan` (`roles/planner.md`, read-only) posts `## Plan v1` on the issue.
+2. `plan-review` (`roles/plan-reviewer.md`, read-only) posts `## Review v1` and must return
+   `VERDICT: APPROVE` to continue.
+3. `build` (`roles/builder.md`) edits the tree; the engine commits with `[FEAT] <title>`, pushes
+   `feat/pi-kit-<short-id>`, and opens a draft PR with `Closes #<issue>`.
+4. `code-review` (`roles/code-reviewer.md`) posts its review on the PR and marks it ready only on
+   `VERDICT: APPROVE`.
+
+Phase bash commands that push, commit, merge, rebase, reset, switch branches, clean, or call
+`gh pr/issue/api` are blocked by a mechanical guard. Artifacts stay under
+`PI_KIT_HOME/tasks/<task-id>/` and tasks expose `phase`, `branch`, `prNumber`, and `prUrl` in `/tasks`.
 
 ## Configuration and secrets
 

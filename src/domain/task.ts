@@ -10,6 +10,7 @@ export type TaskStatus =
 
 export type TaskKind = "repo_change" | "personal" | "prototype" | "research";
 export type TaskSource = "local" | "github";
+export type TaskPhase = "plan" | "plan-review" | "build" | "code-review";
 
 export interface Task {
   id: string;
@@ -26,6 +27,12 @@ export interface Task {
   publishedAt: string | null;
   briefSha256: string | null;
   parentTaskId: string | null;
+  phase: TaskPhase | null;
+  branch: string | null;
+  baseBranch: string | null;
+  baseSha: string | null;
+  prNumber: number | null;
+  prUrl: string | null;
   status: TaskStatus;
   createdByChatId: string | null;
   createdAt: string;
@@ -46,6 +53,10 @@ export interface TaskSummary {
   issueNumber: number | null;
   issueUrl: string | null;
   parentTaskId: string | null;
+  phase: TaskPhase | null;
+  branch: string | null;
+  prNumber: number | null;
+  prUrl: string | null;
   status: TaskStatus;
   createdAt: string;
   updatedAt: string;
@@ -74,6 +85,15 @@ export interface UpdateTaskInput {
   project?: string;
 }
 
+export interface TaskProgressPatch {
+  phase?: TaskPhase;
+  branch?: string;
+  baseBranch?: string;
+  baseSha?: string;
+  prNumber?: number;
+  prUrl?: string;
+}
+
 export const TASK_KINDS: readonly TaskKind[] = ["repo_change", "personal", "prototype", "research"];
 
 export function toTaskSummary(task: Task): TaskSummary {
@@ -87,6 +107,10 @@ export function toTaskSummary(task: Task): TaskSummary {
     issueNumber: task.issueNumber,
     issueUrl: task.issueUrl,
     parentTaskId: task.parentTaskId,
+    phase: task.phase,
+    branch: task.branch,
+    prNumber: task.prNumber,
+    prUrl: task.prUrl,
     status: task.status,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,

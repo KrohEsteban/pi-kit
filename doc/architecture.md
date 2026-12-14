@@ -110,13 +110,26 @@ GitHub issue via `GhIssuePublisher` (`gh issue create`); publication sets `sourc
 `awaiting_approval`.
 
 Approval moves a task to `queued`, rejects a second active task for the same project directory,
-and starts a background `PiTaskRunner`. The runner spawns `pi --print --no-session` with
-`roles/worker.md`, cwd set to the project path, and tools `read,write,edit,grep,find,ls,bash`, then
-stores `succeeded` with output or `failed` with the error. Task changes are broadcast over the
+and starts a background runner. Local and non-repo tasks use `PiTaskRunner` (`roles/worker.md`);
+`repo_change` tasks use `PiPipelineRunner`:
+
+1. Verify a clean git worktree, capture base branch/sha, and create `feat/pi-kit-<short-id>`.
+2. Read the issue with `gh issue view`.
+3. Run `plan` (read-only), post `## Plan v1` via `gh issue comment`.
+4. Run `plan-review` (read-only), post `## Review v1`, and require `VERDICT: APPROVE`.
+5. Run `build`, verify changes, commit `[FEAT] <title>`, push the branch, and open a draft PR.
+6. Run `code-review`, post it with `gh pr comment`, require `VERDICT: APPROVE`, and run
+   `gh pr ready`.
+
+Each phase is a separate `pi --print --no-session` process with its role file and tool allowlist;
+progress patches (phase, branch, PR) are persisted and broadcast over SSE as they happen. In phase
+mode the extension blocks bash commands that push, commit, merge, rebase, reset, switch branches,
+clean, or call `gh pr/issue/api`. A rejected plan fails the task; a rejected code review leaves the
+PR draft. Artifacts live under `PI_KIT_HOME/tasks/<task-id>/`. Task changes are broadcast over the
 engine SSE stream; on engine startup any task left `running` is marked failed as interrupted.
 
 ## Deliberate omissions in this vertical
 
-Scheduled Dream timers, the multi-phase plan/review pipeline, and GitHub issue/PR automation are
-not implemented yet. The
+Scheduled Dream timers, multi-round plan/build revision loops, parallel worktrees, and
+research/prototype-specific worker roles are not implemented yet. The
 orchestrator role is read-only and instructs the model not to simulate those capabilities.

@@ -108,6 +108,20 @@ directory and does not commit or push. Tasks for local projects without a reposi
 worker without GitHub publication. Only one queued/running task per project directory is
 allowed.
 
+For `repo_change` tasks the engine runs the four-phase pipeline (`plan`, `plan-review`, `build`,
+`code-review`). Requirements before approval:
+
+- the project directory is a git repository with a clean working tree,
+- an `origin` remote is configured and the branch can be pushed,
+- `git config user.name` and `user.email` are set in the repository,
+- `gh` is authenticated for the target repository.
+
+The engine creates `feat/pi-kit-<short-id>`, commits the build as `[FEAT] <title>`, pushes it, opens
+a draft PR with `Closes #<issue>`, posts the reviews, and marks the PR ready only when
+`code-review` returns `VERDICT: APPROVE`. Phase artifacts are stored under
+`PI_KIT_HOME/tasks/<task-id>/`; bash commands that push, commit, merge, switch branches, or call
+`gh pr/issue/api` are blocked during phases.
+
 ## Services
 
 | Service | Managed by | Restart policy |

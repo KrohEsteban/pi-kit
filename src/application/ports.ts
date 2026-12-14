@@ -1,4 +1,5 @@
 import type { ChatEvent, ChatMessage, ChatSummary } from "../domain/chat.js";
+import type { Task, TaskProgressPatch } from "../domain/task.js";
 
 export interface ChatBackend {
   createChat(summary: ChatSummary): Promise<void>;
@@ -27,8 +28,38 @@ export interface CreatedIssue {
   url: string;
 }
 
+export interface CreatedPullRequest {
+  number: number;
+  url: string;
+}
+
+export interface GitHubIssue {
+  number: number;
+  title: string;
+  body: string;
+  state: string;
+  url: string;
+}
+
 export interface IssuePublisher {
   createIssue(input: { repository: string; title: string; body: string }): Promise<CreatedIssue>;
+}
+
+export interface GitHubClient extends IssuePublisher {
+  getIssue(repository: string, number: number): Promise<GitHubIssue>;
+  commentIssue(repository: string, number: number, body: string): Promise<void>;
+  createPullRequest(input: { repository: string; base: string; head: string; title: string; body: string }): Promise<CreatedPullRequest>;
+  commentPullRequest(repository: string, number: number, body: string): Promise<void>;
+  markPullRequestReady(repository: string, number: number): Promise<void>;
+}
+
+export interface TaskPipelineResult {
+  output: string;
+}
+
+export interface TaskPipeline {
+  run(task: Task, onProgress: (patch: TaskProgressPatch) => void): Promise<TaskPipelineResult>;
+  cancel(taskId: string): void;
 }
 
 export interface TaskProcessResult {

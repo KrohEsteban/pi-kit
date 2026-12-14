@@ -10,6 +10,7 @@ import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
+import { PiPipelineRunner } from "../infrastructure/pi-pipeline-runner.js";
 import { PiTaskRunner } from "../infrastructure/pi-task-runner.js";
 import { loadEngineSettings, readMemoryContextBudget, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { GhIssuePublisher } from "../infrastructure/gh-issue-publisher.js";
@@ -57,11 +58,15 @@ export async function startEngine(): Promise<void> {
   const repository = new ChatRepository(paths.databaseFile);
   const backend = new PiRpcBackend(paths, packageRoot);
   const chats = new ChatService(repository, backend);
+  const taskProcessRunner = new SystemProcessRunner();
+  const github = new GhIssuePublisher(taskProcessRunner);
   const tasks = new TaskService(
     new TaskRepository(paths.databaseFile),
     paths,
     new PiTaskRunner(packageRoot),
-    new GhIssuePublisher(new SystemProcessRunner()),
+    github,
+    () => new Date(),
+    new PiPipelineRunner(packageRoot, paths, taskProcessRunner, github),
   );
   tasks.recoverInterrupted();
   const streams = new Set<ServerResponse>();
