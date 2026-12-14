@@ -4,6 +4,7 @@ import { MemoryService } from "../application/memory-service.js";
 import { Operations } from "../application/operations.js";
 import { TaskService } from "../application/task-service.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
+import { GhIssuePublisher } from "../infrastructure/gh-issue-publisher.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiTaskRunner } from "../infrastructure/pi-task-runner.js";
@@ -20,7 +21,13 @@ export function createMemoryService(): MemoryService {
 export function createTaskService(): TaskService {
   const packageRoot = findPackageRoot();
   const paths = resolveRuntimePaths();
-  return new TaskService(new TaskRepository(paths.databaseFile), paths, new PiTaskRunner(packageRoot));
+  const runner = new SystemProcessRunner();
+  return new TaskService(
+    new TaskRepository(paths.databaseFile),
+    paths,
+    new PiTaskRunner(packageRoot),
+    new GhIssuePublisher(runner),
+  );
 }
 
 export function createOperations(): Operations {
@@ -33,6 +40,11 @@ export function createOperations(): Operations {
   const store = new MemoryStore();
   const memory = new MemoryService(store, paths, readMemoryContextBudget(paths));
   const dream = new DreamService(memory, store, paths, runner, packageRoot);
-  const tasks = new TaskService(new TaskRepository(paths.databaseFile), paths, new PiTaskRunner(packageRoot));
+  const tasks = new TaskService(
+    new TaskRepository(paths.databaseFile),
+    paths,
+    new PiTaskRunner(packageRoot),
+    new GhIssuePublisher(runner),
+  );
   return new Operations(compose, systemd, doctor, memory, dream, tasks);
 }

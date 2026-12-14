@@ -8,8 +8,10 @@ export class SystemProcessRunner implements ProcessRunner {
         cwd: options.cwd,
         env: options.env === undefined ? process.env : { ...process.env, ...options.env },
         shell: false,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
+      if (options.stdin !== undefined) child.stdin.write(options.stdin);
+      child.stdin.end();
       let stdout = "";
       let stderr = "";
       const timer = setTimeout(() => {

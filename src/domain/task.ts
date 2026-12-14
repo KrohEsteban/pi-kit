@@ -1,10 +1,15 @@
 export type TaskStatus =
   | "awaiting_approval"
+  | "ready"
   | "queued"
   | "running"
   | "succeeded"
   | "failed"
-  | "cancelled";
+  | "cancelled"
+  | "superseded";
+
+export type TaskKind = "repo_change" | "personal" | "prototype" | "research";
+export type TaskSource = "local" | "github";
 
 export interface Task {
   id: string;
@@ -12,6 +17,15 @@ export interface Task {
   brief: string;
   project: string;
   cwd: string;
+  repository: string | null;
+  kind: TaskKind;
+  source: TaskSource;
+  requiresPublish: boolean;
+  issueNumber: number | null;
+  issueUrl: string | null;
+  publishedAt: string | null;
+  briefSha256: string | null;
+  parentTaskId: string | null;
   status: TaskStatus;
   createdByChatId: string | null;
   createdAt: string;
@@ -26,6 +40,12 @@ export interface TaskSummary {
   id: string;
   title: string;
   project: string;
+  kind: TaskKind;
+  source: TaskSource;
+  requiresPublish: boolean;
+  issueNumber: number | null;
+  issueUrl: string | null;
+  parentTaskId: string | null;
   status: TaskStatus;
   createdAt: string;
   updatedAt: string;
@@ -43,14 +63,30 @@ export interface NewTaskInput {
   title: string;
   brief: string;
   project: string;
+  kind?: TaskKind;
   createdByChatId?: string;
+  parentTaskId?: string;
 }
+
+export interface UpdateTaskInput {
+  title?: string;
+  brief?: string;
+  project?: string;
+}
+
+export const TASK_KINDS: readonly TaskKind[] = ["repo_change", "personal", "prototype", "research"];
 
 export function toTaskSummary(task: Task): TaskSummary {
   return {
     id: task.id,
     title: task.title,
     project: task.project,
+    kind: task.kind,
+    source: task.source,
+    requiresPublish: task.requiresPublish,
+    issueNumber: task.issueNumber,
+    issueUrl: task.issueUrl,
+    parentTaskId: task.parentTaskId,
     status: task.status,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,

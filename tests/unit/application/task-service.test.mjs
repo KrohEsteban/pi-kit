@@ -54,18 +54,33 @@ class ControlledRunner {
   async dispose() {}
 }
 
-function fixture(t, runner = new ImmediateRunner()) {
+class FakePublisher {
+  calls = [];
+  next = { number: 42, url: "https://github.com/owner/demo/issues/42" };
+  fail = false;
+
+  async createIssue(input) {
+    this.calls.push(input);
+    if (this.fail) throw new Error("gh failed");
+    return this.next;
+  }
+}
+
+function fixture(t, runner = new ImmediateRunner(), options = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-task-test-"));
   const home = join(root, "home");
   const project = join(root, "project");
   mkdirSync(project, { recursive: true });
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
   ensureRuntimeConfig(paths);
-  writeFileSync(paths.projectsFile, JSON.stringify([{ id: "demo", path: project, repository: "owner/demo" }]));
-  const repository = new TaskRepository(paths.databaseFile);
-  const service = new TaskService(repository, paths, runner, () => new Date("2026-12-14T12:00:00.000Z"));
+  const repository = options.repository ?? null;
+  const entry = repository === null ? { id: "demo", path: project } : { id: "demo", path: project, repository };
+  writeFileSync(paths.projectsFile, JSON.stringify([entry]));
+  const taskRepository = new TaskRepository(paths.databaseFile);
+  const publisher = new FakePublisher();
+  const service = new TaskService(taskRepository, paths, runner, publisher, () => new Date("2026-12-14T12:00:00.000Z"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  return { root, home, project, paths, repository, service, runner };
+  return { root, home, project, paths, repository: taskRepository, service, runner, publisher };
 }
 
 test("creates awaiting_approval tasks and validates input", (t) => {
@@ -73,14 +88,20 @@ test("creates awaiting_approval tasks and validates input", (t) => {
   const task = service.createTask({ title: "  Build feature  ", brief: "Do the thing", project: "demo" });
   assert.equal(task.title, "Build feature");
   assert.equal(task.status, "awaiting_approval");
+  assert.equal(task.kind, "personal");
+  assert.equal(task.requiresPublish, false);
   assert.equal(task.cwd, project);
   assert.equal(service.listTasks().length, 1);
   assert.equal(service.getTask(task.id).brief, "Do the thing");
 
+  const prototype = service.createTask({ title: "Prototype", brief: "Demo", project: "demo", kind: "prototype" });
+  assert.equal(prototype.kind, "prototype");
+
   assert.throws(() => service.createTask({ title: " ", brief: "x", project: "demo" }), /title/);
   assert.throws(() => service.createTask({ title: "x", brief: " ", project: "demo" }), /brief/);
   assert.throws(() => service.createTask({ title: "x", brief: "y", project: "missing" }), /not configured/);
-  writeFileSync(paths.projectsFile, JSON.stringify([{ id: "demo", path: join(paths.home, "nope"), repository: "a/b" }]));
+  assert.throws(() => service.createTask({ title: "x", brief: "y", project: "demo", kind: "repo_change" }), /require a project with a repository/);
+  writeFileSync(paths.projectsFile, JSON.stringify([{ id: "demo", path: join(paths.home, "nope") }]));
   assert.throws(() => service.createTask({ title: "x", brief: "y", project: "demo" }), /does not exist/);
 });
 
@@ -129,8 +150,8 @@ test("allows one active task per project and cancels running tasks", async (t) =
   await service.waitForIdle();
   assert.equal(service.getTask(second.id).status, "cancelled");
 
-  const third = service.createTask({ title: "Third", brief: "brief", project: "demo" });
-  assert.throws(() => service.cancel(third.id), /cannot be cancelled/);
+  const draft = service.createTask({ title: "Draft", brief: "brief", project: "demo" });
+  assert.equal(service.cancel(draft.id).status, "cancelled");
 });
 
 test("rejects approving a task that is not awaiting approval", (t) => {
@@ -140,13 +161,83 @@ test("rejects approving a task that is not awaiting approval", (t) => {
   assert.throws(() => service.approve(task.id), /cannot be approved/);
 });
 
+test("edits and splits draft tasks while keeping the parent for audit", (t) => {
+  const { service } = fixture(t);
+  const parent = service.createTask({ title: "Parent", brief: "Original brief", project: "demo" });
+  const updated = service.updateTask(parent.id, { title: "Parent revised", brief: "Revised brief" });
+  assert.equal(updated.title, "Parent revised");
+  assert.equal(service.updateTask(parent.id, { project: "demo" }).project, "demo");
+
+  assert.throws(() => service.splitTask(parent.id, []), /between 1 and 20/);
+  assert.throws(() => service.splitTask(parent.id, [{ title: "Child", brief: " " }]), /brief/);
+  assert.equal(service.listTasks().length, 1);
+
+  const split = service.splitTask(parent.id, [
+    { title: "Child A", brief: "First piece" },
+    { title: "Child B", brief: "Second piece" },
+  ]);
+  assert.equal(split.parent.status, "superseded");
+  assert.equal(split.children.length, 2);
+  assert.ok(split.children.every((child) => child.parentTaskId === parent.id && child.status === "awaiting_approval"));
+  assert.throws(() => service.updateTask(parent.id, { title: "Nope" }), /cannot be edited/);
+  assert.throws(() => service.splitTask(parent.id, [{ title: "X", brief: "Y" }]), /cannot be split/);
+});
+
+test("requires issue publication before approving repo_change tasks", async (t) => {
+  const { service, publisher, runner } = fixture(t, new ImmediateRunner(), { repository: "owner/demo" });
+  const task = service.createTask({ title: "Repo task", brief: "Change the repo", project: "demo" });
+  assert.equal(task.kind, "repo_change");
+  assert.equal(task.requiresPublish, true);
+  assert.throws(() => service.approve(task.id), /Publish the GitHub issue/);
+
+  publisher.fail = true;
+  await assert.rejects(() => service.publishIssue(task.id), /gh failed/);
+  assert.equal(service.getTask(task.id).status, "awaiting_approval");
+  assert.equal(service.getTask(task.id).source, "local");
+
+  publisher.fail = false;
+  const published = await service.publishIssue(task.id);
+  assert.deepEqual(publisher.calls.at(-1), {
+    repository: "owner/demo",
+    title: "Repo task",
+    body: "Change the repo",
+  });
+  assert.equal(published.status, "ready");
+  assert.equal(published.source, "github");
+  assert.equal(published.issueNumber, 42);
+  assert.equal(published.issueUrl, "https://github.com/owner/demo/issues/42");
+  assert.equal(published.briefSha256.length, 64);
+  assert.ok(published.publishedAt);
+  assert.throws(() => service.updateTask(task.id, { title: "Changed" }), /cannot be edited/);
+  assert.throws(() => service.splitTask(task.id, [{ title: "X", brief: "Y" }]), /cannot be split/);
+
+  service.approve(task.id);
+  await service.waitForIdle();
+  assert.equal(service.getTask(task.id).status, "succeeded");
+  assert.equal(runner.calls.length, 1);
+});
+
+test("rejects publishing non-publishable tasks", async (t) => {
+  const { service } = fixture(t);
+  const task = service.createTask({ title: "Local", brief: "Brief", project: "demo" });
+  await assert.rejects(() => service.publishIssue(task.id), /Only repo_change tasks/);
+  const prototype = service.createTask({ title: "Proto", brief: "Brief", project: "demo", kind: "prototype" });
+  await assert.rejects(() => service.publishIssue(prototype.id), /Only repo_change tasks/);
+});
+
 test("marks tasks interrupted during a previous run as failed", (t) => {
   const { service, repository, paths } = fixture(t);
   const task = service.createTask({ title: "Interrupted", brief: "brief", project: "demo" });
   task.status = "running";
   task.startedAt = "2026-12-14T11:00:00.000Z";
   repository.save(task);
-  const recovered = new TaskService(new TaskRepository(paths.databaseFile), paths, new ImmediateRunner(), () => new Date("2026-12-14T12:00:00.000Z"));
+  const recovered = new TaskService(
+    new TaskRepository(paths.databaseFile),
+    paths,
+    new ImmediateRunner(),
+    new FakePublisher(),
+    () => new Date("2026-12-14T12:00:00.000Z"),
+  );
   assert.equal(recovered.recoverInterrupted(), 1);
   const updated = recovered.getTask(task.id);
   assert.equal(updated.status, "failed");

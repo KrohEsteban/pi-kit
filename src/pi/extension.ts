@@ -1,13 +1,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
+import { TASK_KINDS, type TaskKind } from "../domain/task.js";
 import { resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { createMemoryService, createOperations, createTaskService } from "../presentation/operations-factory.js";
 
 function usage(): string {
   return [
     "Usage: /pi-kit <command> [--tunnel]",
-    "Commands: start, stop, restart, status, doctor, memory status, dream, task list, task get, service install",
+    "Commands: start, stop, restart, status, doctor, memory status, dream, task list, task get, task publish, service install",
   ].join("\n");
 }
 
@@ -28,6 +30,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         else if (command === "dream") result = await operations.dream();
         else if (command === "task" && subcommand === "list") result = operations.listTasks();
         else if (command === "task" && subcommand === "get" && flags[0] !== undefined) result = operations.getTask(flags[0]);
+        else if (command === "task" && subcommand === "publish" && flags[0] !== undefined) result = await operations.publishTask(flags[0]);
         else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
         else result = { code: "invalid_command", message: usage() };
         ctx.ui.notify(JSON.stringify(result, null, 2), "info");
@@ -109,14 +112,87 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       title: Type.String({ description: "Short task title", minLength: 1, maxLength: 200 }),
       brief: Type.String({ description: "Task brief with goal, acceptance criteria, and constraints", minLength: 1 }),
       project: Type.String({ description: "Project id from projects.json" }),
+      kind: Type.Optional(StringEnum(["repo_change", "personal", "prototype", "research"] as const, {
+        description: "Task kind; defaults to repo_change for projects with a repository and personal otherwise",
+      })),
     }),
     async execute(_toolCallId, params) {
       const service = createTaskService();
-      const task = service.createTask({ title: params.title, brief: params.brief, project: params.project });
+      const rawKind = typeof params.kind === "string" ? params.kind : undefined;
+      const kind = rawKind !== undefined && (TASK_KINDS as readonly string[]).includes(rawKind)
+        ? (rawKind as TaskKind)
+        : undefined;
+      const task = service.createTask({
+        title: params.title,
+        brief: params.brief,
+        project: params.project,
+        ...(kind === undefined ? {} : { kind }),
+      });
       await service.dispose();
       return {
-        content: [{ type: "text", text: `Task ${task.id} created with status ${task.status}; waiting for operator approval.` }],
+        content: [{ type: "text", text: `Task ${task.id} created with kind ${task.kind} and status ${task.status}; waiting for operator review.` }],
         details: { task },
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "task_update",
+    label: "Task Update",
+    description: "Edit the title, brief, or project of an awaiting_approval task draft.",
+    promptSnippet: "Edit a task draft before approval",
+    promptGuidelines: [
+      "Use task_update only on awaiting_approval tasks the operator asked to revise.",
+    ],
+    parameters: Type.Object({
+      id: Type.String({ description: "Task id" }),
+      title: Type.Optional(Type.String({ description: "New task title", minLength: 1, maxLength: 200 })),
+      brief: Type.Optional(Type.String({ description: "New task brief", minLength: 1 })),
+      project: Type.Optional(Type.String({ description: "New project id from projects.json" })),
+    }),
+    async execute(_toolCallId, params) {
+      const service = createTaskService();
+      const task = service.updateTask(params.id, {
+        ...(params.title === undefined ? {} : { title: params.title }),
+        ...(params.brief === undefined ? {} : { brief: params.brief }),
+        ...(params.project === undefined ? {} : { project: params.project }),
+      });
+      await service.dispose();
+      return {
+        content: [{ type: "text", text: `Task ${task.id} updated while awaiting approval.` }],
+        details: { task },
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "task_split",
+    label: "Task Split",
+    description: "Replace an awaiting_approval draft with multiple child task drafts.",
+    promptSnippet: "Split a task draft into smaller child drafts",
+    promptGuidelines: [
+      "Use task_split when an awaiting_approval task is too large; the parent is marked superseded.",
+    ],
+    parameters: Type.Object({
+      id: Type.String({ description: "Parent task id" }),
+      tasks: Type.Array(
+        Type.Object({
+          title: Type.String({ description: "Child task title", minLength: 1, maxLength: 200 }),
+          brief: Type.String({ description: "Child task brief", minLength: 1 }),
+        }),
+        { minItems: 1, maxItems: 20 },
+      ),
+    }),
+    async execute(_toolCallId, params) {
+      const service = createTaskService();
+      const result = service.splitTask(params.id, params.tasks);
+      await service.dispose();
+      return {
+        content: [{
+          type: "text",
+          text: `Task ${result.parent.id} superseded by ${result.children.map((child) => child.id).join(", ")}.`,
+        }],
+        details: result,
       };
     },
   });
@@ -136,7 +212,10 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       await service.dispose();
       const text = tasks.length === 0
         ? "No tasks found."
-        : tasks.map((task) => `${task.id} [${task.status}] ${task.title} (${task.project})`).join("\n");
+        : tasks.map((task) => {
+          const issue = task.issueNumber === null ? "" : ` issue #${task.issueNumber}`;
+          return `${task.id} [${task.status}] ${task.kind} ${task.title} (${task.project}${issue})`;
+        }).join("\n");
       return {
         content: [{ type: "text", text }],
         details: { tasks },

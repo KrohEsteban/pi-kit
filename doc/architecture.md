@@ -96,8 +96,18 @@ updated only after Pi exits with code 0; a failed run leaves pending history unt
 
 Tasks live in the `tasks` table of `tasks/pi-kit.sqlite`. The orchestrator's `task_create` tool
 validates the project against `projects.json` and stores a task as `awaiting_approval`; it never
-dispatches work. The operator approves or cancels through the authenticated `/tasks` page or the
-CLI.
+dispatches work. Draft tasks can be revised with `task_update` or split with `task_split` (parent
+becomes `superseded`), both only while `awaiting_approval`.
+
+Each task stores `kind` (`repo_change`, `personal`, `prototype`, `research`), `source` (`local` or
+`github`), `repository` snapshot, `requires_publish`, `parent_task_id`, and optional issue metadata
+(`issue_number`, `issue_url`, `published_at`, `brief_sha256`). `repository` in `projects.json` is
+optional; local projects default to `personal` tasks and never publish issues.
+
+For `repo_change` tasks on repository projects, approval is blocked until the operator publishes a
+GitHub issue via `GhIssuePublisher` (`gh issue create`); publication sets `source=github` and
+`status=ready`, and the issue becomes the dossier. Local tasks approve directly from
+`awaiting_approval`.
 
 Approval moves a task to `queued`, rejects a second active task for the same project directory,
 and starts a background `PiTaskRunner`. The runner spawns `pi --print --no-session` with

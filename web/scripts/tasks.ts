@@ -4,7 +4,20 @@ interface TaskSummary {
   id: string;
   title: string;
   project: string;
-  status: "awaiting_approval" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  kind: "repo_change" | "personal" | "prototype" | "research";
+  source: "local" | "github";
+  requiresPublish: boolean;
+  issueNumber: number | null;
+  issueUrl: string | null;
+  status:
+    | "awaiting_approval"
+    | "ready"
+    | "queued"
+    | "running"
+    | "succeeded"
+    | "failed"
+    | "cancelled"
+    | "superseded";
   createdAt: string;
   updatedAt: string;
   error: string | null;
@@ -35,6 +48,19 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
+function actionButton(label: string, path: string, className: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.textContent = label;
+  button.addEventListener("click", () => {
+    void api(path, { method: "POST" })
+      .then(() => load())
+      .catch((error: unknown) => { window.alert(error instanceof Error ? error.message : t("tasks.action_failed")); });
+  });
+  return button;
+}
+
 function render(tasks: TaskSummary[]): void {
   list.replaceChildren();
   if (tasks.length === 0) {
@@ -53,10 +79,21 @@ function render(tasks: TaskSummary[]): void {
     meta.className = "task-meta";
     const project = document.createElement("span");
     project.textContent = `${t("tasks.project")}: ${task.project}`;
+    const kind = document.createElement("span");
+    kind.textContent = t(`tasks.kind.${task.kind}` as TranslationKey);
     const status = document.createElement("span");
     status.className = "task-status";
     status.textContent = t(`tasks.status.${task.status}` as TranslationKey);
-    meta.append(project, status);
+    meta.append(project, kind, status);
+    if (task.issueUrl !== null && task.issueNumber !== null) {
+      const issue = document.createElement("a");
+      issue.href = task.issueUrl;
+      issue.target = "_blank";
+      issue.rel = "noreferrer";
+      issue.className = "nav-link";
+      issue.textContent = `${t("tasks.issue")} #${task.issueNumber}`;
+      meta.append(issue);
+    }
     card.append(title, meta);
     if (task.error !== null && task.error.length > 0) {
       const error = document.createElement("p");
@@ -66,29 +103,19 @@ function render(tasks: TaskSummary[]): void {
     }
     const actions = document.createElement("div");
     actions.className = "task-actions";
+    const encoded = encodeURIComponent(task.id);
     if (task.status === "awaiting_approval") {
-      const approve = document.createElement("button");
-      approve.type = "button";
-      approve.className = "primary";
-      approve.textContent = t("tasks.approve");
-      approve.addEventListener("click", () => {
-        void api(`/api/tasks/${encodeURIComponent(task.id)}/approve`, { method: "POST" })
-          .then(() => load())
-          .catch((error: unknown) => { window.alert(error instanceof Error ? error.message : t("tasks.action_failed")); });
-      });
-      actions.append(approve);
+      if (task.requiresPublish) {
+        actions.append(actionButton(t("tasks.publish"), `/api/tasks/${encoded}/publish`, "primary"));
+      } else {
+        actions.append(actionButton(t("tasks.approve"), `/api/tasks/${encoded}/approve`, "primary"));
+      }
     }
-    if (task.status === "queued" || task.status === "running") {
-      const cancel = document.createElement("button");
-      cancel.type = "button";
-      cancel.className = "quiet";
-      cancel.textContent = t("tasks.cancel");
-      cancel.addEventListener("click", () => {
-        void api(`/api/tasks/${encodeURIComponent(task.id)}/cancel`, { method: "POST" })
-          .then(() => load())
-          .catch((error: unknown) => { window.alert(error instanceof Error ? error.message : t("tasks.action_failed")); });
-      });
-      actions.append(cancel);
+    if (task.status === "ready") {
+      actions.append(actionButton(t("tasks.approve"), `/api/tasks/${encoded}/approve`, "primary"));
+    }
+    if (["awaiting_approval", "ready", "queued", "running"].includes(task.status)) {
+      actions.append(actionButton(t("tasks.cancel"), `/api/tasks/${encoded}/cancel`, "quiet"));
     }
     if (actions.childElementCount > 0) card.append(actions);
     list.append(card);

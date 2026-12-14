@@ -1,19 +1,36 @@
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { randomUUID } from "node:crypto";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
-import type { NewTaskInput, Task, TaskEvent, TaskSummary } from "../domain/task.js";
-import { toTaskSummary } from "../domain/task.js";
+import type { NewTaskInput, Task, TaskEvent, TaskKind, TaskSummary, UpdateTaskInput } from "../domain/task.js";
+import { TASK_KINDS, toTaskSummary } from "../domain/task.js";
 import { readProjects } from "../infrastructure/runtime-config.js";
-import type { TaskRunner } from "./ports.js";
+import type { IssuePublisher, TaskRunner } from "./ports.js";
 import type { TaskRepository } from "../infrastructure/task-repository.js";
 
 const MAX_TITLE_CHARS = 200;
 const MAX_BRIEF_CHARS = 20_000;
 const MAX_OUTPUT_CHARS = 200_000;
+const MAX_SPLIT_CHILDREN = 20;
 
 function truncateOutput(text: string): string {
   return text.length > MAX_OUTPUT_CHARS ? `${text.slice(0, MAX_OUTPUT_CHARS)}\n[truncated]` : text;
+}
+
+function validateTitle(raw: string): string {
+  const title = raw.trim();
+  if (title.length === 0 || title.length > MAX_TITLE_CHARS) {
+    throw new AppError("invalid_task_title", `Task title must be between 1 and ${MAX_TITLE_CHARS} characters`, 400);
+  }
+  return title;
+}
+
+function validateBrief(raw: string): string {
+  const brief = raw.trim();
+  if (brief.length === 0 || brief.length > MAX_BRIEF_CHARS) {
+    throw new AppError("invalid_task_brief", `Task brief must be between 1 and ${MAX_BRIEF_CHARS} characters`, 400);
+  }
+  return brief;
 }
 
 export class TaskService {
@@ -24,6 +41,7 @@ export class TaskService {
     private readonly repository: TaskRepository,
     private readonly paths: RuntimePaths,
     private readonly runner: TaskRunner,
+    private readonly publisher: IssuePublisher,
     private readonly now: () => Date = () => new Date(),
   ) {}
 
@@ -32,21 +50,15 @@ export class TaskService {
   }
 
   public createTask(input: NewTaskInput): Task {
-    const title = input.title.trim();
-    const brief = input.brief.trim();
-    const projectId = input.project.trim();
-    if (title.length === 0 || title.length > MAX_TITLE_CHARS) {
-      throw new AppError("invalid_task_title", `Task title must be between 1 and ${MAX_TITLE_CHARS} characters`, 400);
+    const title = validateTitle(input.title);
+    const brief = validateBrief(input.brief);
+    const project = this.#resolveProject(input.project);
+    const kind = input.kind ?? (project.repository === null ? "personal" : "repo_change");
+    if (!TASK_KINDS.includes(kind)) {
+      throw new AppError("invalid_task_kind", `Task kind must be one of: ${TASK_KINDS.join(", ")}`, 400);
     }
-    if (brief.length === 0 || brief.length > MAX_BRIEF_CHARS) {
-      throw new AppError("invalid_task_brief", `Task brief must be between 1 and ${MAX_BRIEF_CHARS} characters`, 400);
-    }
-    const project = readProjects(this.paths).find((candidate) => candidate.id === projectId);
-    if (project === undefined) {
-      throw new AppError("unknown_project", `Project "${projectId}" is not configured in projects.json`, 400);
-    }
-    if (!existsSync(project.path) || !statSync(project.path).isDirectory()) {
-      throw new AppError("project_path_missing", `Project path does not exist or is not a directory: ${project.path}`, 400);
+    if (kind === "repo_change" && project.repository === null) {
+      throw new AppError("invalid_task_kind", "repo_change tasks require a project with a repository", 400);
     }
     const timestamp = this.now().toISOString();
     const task: Task = {
@@ -55,6 +67,15 @@ export class TaskService {
       brief,
       project: project.id,
       cwd: project.path,
+      repository: project.repository,
+      kind,
+      source: "local",
+      requiresPublish: kind === "repo_change" && project.repository !== null,
+      issueNumber: null,
+      issueUrl: null,
+      publishedAt: null,
+      briefSha256: null,
+      parentTaskId: input.parentTaskId ?? null,
       status: "awaiting_approval",
       createdByChatId: input.createdByChatId ?? null,
       createdAt: timestamp,
@@ -69,6 +90,78 @@ export class TaskService {
     return task;
   }
 
+  public updateTask(id: string, input: UpdateTaskInput): Task {
+    const task = this.repository.require(id);
+    if (task.status !== "awaiting_approval") {
+      throw new AppError("invalid_task_state", `Task is ${task.status} and cannot be edited`, 409);
+    }
+    if (input.title !== undefined) task.title = validateTitle(input.title);
+    if (input.brief !== undefined) task.brief = validateBrief(input.brief);
+    if (input.project !== undefined) {
+      const project = this.#resolveProject(input.project);
+      if (task.kind === "repo_change" && project.repository === null) {
+        throw new AppError("invalid_task_kind", "repo_change tasks require a project with a repository", 400);
+      }
+      task.project = project.id;
+      task.cwd = project.path;
+      task.repository = project.repository;
+      task.requiresPublish = task.kind === "repo_change" && project.repository !== null;
+    }
+    task.updatedAt = this.now().toISOString();
+    this.repository.save(task);
+    this.emit(task);
+    return task;
+  }
+
+  public splitTask(id: string, children: { title: string; brief: string }[]): { parent: Task; children: Task[] } {
+    const parent = this.repository.require(id);
+    if (parent.status !== "awaiting_approval") {
+      throw new AppError("invalid_task_state", `Task is ${parent.status} and cannot be split`, 409);
+    }
+    if (children.length === 0 || children.length > MAX_SPLIT_CHILDREN) {
+      throw new AppError("invalid_task_split", `Split requires between 1 and ${MAX_SPLIT_CHILDREN} child tasks`, 400);
+    }
+    const prepared = children.map((child) => ({ title: validateTitle(child.title), brief: validateBrief(child.brief) }));
+    const created = prepared.map((child) => this.createTask({
+      title: child.title,
+      brief: child.brief,
+      project: parent.project,
+      kind: parent.kind,
+      parentTaskId: parent.id,
+    }));
+    parent.status = "superseded";
+    parent.updatedAt = this.now().toISOString();
+    this.repository.save(parent);
+    this.emit(parent);
+    return { parent, children: created };
+  }
+
+  public async publishIssue(id: string): Promise<Task> {
+    const task = this.repository.require(id);
+    if (task.status !== "awaiting_approval") {
+      throw new AppError("invalid_task_state", `Task is ${task.status} and cannot be published`, 409);
+    }
+    if (!task.requiresPublish || task.repository === null) {
+      throw new AppError("publish_not_supported", "Only repo_change tasks on projects with a repository can publish issues", 400);
+    }
+    const issue = await this.publisher.createIssue({
+      repository: task.repository,
+      title: task.title,
+      body: task.brief,
+    });
+    const timestamp = this.now().toISOString();
+    task.source = "github";
+    task.issueNumber = issue.number;
+    task.issueUrl = issue.url;
+    task.publishedAt = timestamp;
+    task.briefSha256 = createHash("sha256").update(task.brief).digest("hex");
+    task.status = "ready";
+    task.updatedAt = timestamp;
+    this.repository.save(task);
+    this.emit(task);
+    return task;
+  }
+
   public listTasks(): TaskSummary[] {
     return this.repository.list();
   }
@@ -79,7 +172,10 @@ export class TaskService {
 
   public approve(id: string): Task {
     const task = this.repository.require(id);
-    if (task.status !== "awaiting_approval") {
+    if (task.status === "awaiting_approval" && task.requiresPublish) {
+      throw new AppError("issue_required", "Publish the GitHub issue before approving this task", 409);
+    }
+    if (task.status !== "ready" && task.status !== "awaiting_approval") {
       throw new AppError("invalid_task_state", `Task is ${task.status} and cannot be approved`, 409);
     }
     if (this.repository.listActiveByCwd(task.cwd).length > 0) {
@@ -97,7 +193,8 @@ export class TaskService {
 
   public cancel(id: string): Task {
     const task = this.repository.require(id);
-    if (task.status !== "queued" && task.status !== "running") {
+    const cancellable = ["awaiting_approval", "ready", "queued", "running"];
+    if (!cancellable.includes(task.status)) {
       throw new AppError("invalid_task_state", `Task is ${task.status} and cannot be cancelled`, 409);
     }
     if (task.status === "running") this.runner.cancel(task.id);
@@ -123,6 +220,17 @@ export class TaskService {
     await this.runner.dispose();
     this.repository.close();
     this.#listeners.clear();
+  }
+
+  #resolveProject(projectId: string) {
+    const project = readProjects(this.paths).find((candidate) => candidate.id === projectId.trim());
+    if (project === undefined) {
+      throw new AppError("unknown_project", `Project "${projectId}" is not configured in projects.json`, 400);
+    }
+    if (!existsSync(project.path) || !statSync(project.path).isDirectory()) {
+      throw new AppError("project_path_missing", `Project path does not exist or is not a directory: ${project.path}`, 400);
+    }
+    return project;
   }
 
   async #execute(id: string): Promise<void> {
