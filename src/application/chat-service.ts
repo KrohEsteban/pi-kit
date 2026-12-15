@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ChatEvent, ChatSnapshot, ChatSummary } from "../domain/chat.js";
+import type { ChatEvent, ChatSnapshot, ChatSummary, ImageAttachment } from "../domain/chat.js";
 import { AppError } from "../domain/errors.js";
 import type { ChatBackend } from "./ports.js";
 import type { ChatRepository } from "../infrastructure/chat-repository.js";
@@ -43,15 +43,17 @@ export class ChatService {
     };
   }
 
-  public async prompt(chatId: string, text: string): Promise<void> {
+  public async prompt(chatId: string, text: string, images?: ImageAttachment[]): Promise<void> {
     const summary = this.repository.require(chatId);
     const prompt = text.trim();
-    if (prompt.length === 0) throw new AppError("empty_prompt", "Prompt cannot be empty", 400);
+    if (prompt.length === 0 && (images === undefined || images.length === 0)) {
+      throw new AppError("empty_prompt", "Prompt cannot be empty", 400);
+    }
     if (prompt.length > MAX_PROMPT_LENGTH) throw new AppError("prompt_too_long", "Prompt exceeds 32000 characters", 413);
     if (this.backend.isBusy(chatId)) throw new AppError("chat_busy", "This chat already has an active run", 409);
-    const title = summary.title === DEFAULT_TITLE ? prompt.slice(0, 80) : undefined;
+    const title = summary.title === DEFAULT_TITLE ? (prompt.length > 0 ? prompt.slice(0, 80) : "Image") : undefined;
     this.repository.touch(chatId, this.now().toISOString(), title);
-    await this.backend.prompt(chatId, prompt);
+    await this.backend.prompt(chatId, prompt, images);
   }
 
   public async cancel(chatId: string): Promise<void> {

@@ -5,6 +5,7 @@ import { isDreamWriteAllowed } from "../application/dream-guard.js";
 import { isPhaseBashBlocked } from "../application/phase-guard.js";
 import { TASK_KINDS, type TaskKind } from "../domain/task.js";
 import { readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import { parseCommandArgs } from "../presentation/command-args.js";
 import { createMemoryService, createOperations, createTaskService } from "../presentation/operations-factory.js";
 
 function usage(): string {
@@ -19,12 +20,14 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     description: "Operate the pi-kit engine and Docker services",
     handler: async (args, ctx) => {
       try {
-        const [command = "status", subcommand, ...flags] = args.trim().split(/\s+/);
+        const { command, subcommand, flags, args: restArgs, tunnel } = parseCommandArgs(
+          args.trim().split(/\s+/).filter(Boolean),
+        );
         const operations = createOperations();
         let result: unknown;
-        if (command === "start") result = await operations.start(flags.includes("--tunnel"));
+        if (command === "start") result = await operations.start(tunnel);
         else if (command === "stop") result = await operations.stop();
-        else if (command === "restart") result = await operations.restart(flags.includes("--tunnel"));
+        else if (command === "restart") result = await operations.restart(tunnel);
         else if (command === "status") result = await operations.status();
         else if (command === "doctor") result = await operations.doctor();
         else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
@@ -37,7 +40,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
           result = operations.addProject(flags[0], flags[1], flags[2]);
         }
         else if (command === "project" && subcommand === "remove" && flags[0] !== undefined) result = operations.removeProject(flags[0]);
-        else if (command === "backup") result = await operations.backup(flags[0]);
+        else if (command === "backup") result = await operations.backup(restArgs[0]);
         else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
         else result = { code: "invalid_command", message: usage() };
         ctx.ui.notify(JSON.stringify(result, null, 2), "info");

@@ -63,6 +63,13 @@ test("rejects invalid prompts and unknown chats", async (t) => {
   await assert.rejects(service.getChat(crypto.randomUUID()), /not found/);
 });
 
+test("allows image-only prompts and derives an Image title", async (t) => {
+  const { service } = fixture(t);
+  const created = await service.createChat();
+  await service.prompt(created.id, "", [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }]);
+  assert.equal((await service.getChat(created.id)).summary.title, "Image");
+});
+
 test("repository retains chats across service instances", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "pi-kit-restart-test-"));
   const path = join(directory, "state.sqlite");

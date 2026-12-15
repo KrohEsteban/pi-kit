@@ -66,13 +66,14 @@ services:
     container_name: pi-kit-tunnel
     restart: unless-stopped
     profiles: ["tunnel"]
-    command: tunnel --no-autoupdate run --token ${CLOUDFLARED_TOKEN:-}
+    network_mode: host
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARED_TOKEN:-}
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    networks:
-      - pi_kit_net
 
 networks:
   pi_kit_net:

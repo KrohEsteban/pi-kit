@@ -17,32 +17,62 @@ interface ChatSnapshot {
   messages: ChatMessage[];
 }
 
+interface PendingAttachment {
+  name: string;
+  mimeType: string;
+  data: string;
+  size: number;
+}
+
+type ToolStatus = "running" | "done" | "error";
+
 type ChatEvent =
   | { type: "ready" }
   | { type: "status"; chatId: string; busy: boolean }
   | { type: "delta"; chatId: string; text: string }
+  | { type: "thinking"; chatId: string; text: string }
+  | {
+    type: "tool";
+    chatId: string;
+    toolCallId: string;
+    name: string;
+    status: ToolStatus;
+    args: string;
+    output?: string;
+    durationMs?: number;
+  }
   | { type: "message"; chatId: string; message: ChatMessage }
   | { type: "error"; chatId: string; message: string };
 
-const locale: Locale = document.documentElement.lang === "en" ? "en" : "es";
+const MAX_ATTACHMENTS = 10;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+
 function requiredElement<ElementType extends Element>(selector: string): ElementType {
   const element = document.querySelector<ElementType>(selector);
   if (element === null) throw new Error(`Missing element: ${selector}`);
   return element;
 }
 
+const locale: Locale = document.documentElement.lang === "en" ? "en" : "es";
 const sessionList = requiredElement<HTMLElement>("#session-list");
 const messages = requiredElement<HTMLElement>("#messages");
 const chatTitle = requiredElement<HTMLElement>("#chat-title");
 const chatStatus = requiredElement<HTMLElement>("#chat-status");
+const chatStatusText = requiredElement<HTMLElement>("#chat-status-text");
 const promptForm = requiredElement<HTMLFormElement>("#prompt-form");
 const promptInput = requiredElement<HTMLTextAreaElement>("#prompt-input");
 const newChatButton = requiredElement<HTMLButtonElement>("#new-chat");
 const cancelButton = requiredElement<HTMLButtonElement>("#cancel-run");
 const sendButton = requiredElement<HTMLButtonElement>("#send-prompt");
+const fileInput = requiredElement<HTMLInputElement>("#file-input");
+const attachmentsBox = requiredElement<HTMLElement>("#attachments");
 
 let currentChatId: string | null = null;
 let liveAssistant: HTMLElement | null = null;
+let thinkingPanel: HTMLElement | null = null;
+const toolCards = new Map<string, HTMLElement>();
+const pendingAttachments: PendingAttachment[] = [];
 
 function t(key: TranslationKey): string {
   return catalogs[locale][key];
@@ -56,25 +86,50 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 function setBusy(busy: boolean): void {
-  chatStatus.textContent = busy ? t("chat.busy") : t("chat.ready");
+  chatStatusText.textContent = busy ? t("chat.busy") : t("chat.ready");
   chatStatus.dataset.busy = String(busy);
-  promptInput.disabled = busy;
-  sendButton.disabled = busy;
+  sendButton.hidden = busy;
   cancelButton.hidden = !busy;
+  fileInput.disabled = busy;
+  if (!busy) {
+    liveAssistant = null;
+    thinkingPanel = null;
+  }
+}
+
+function iconSvg(pathData: string): SVGSVGElement {
+  const namespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(namespace, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(namespace, "path");
+  path.setAttribute("d", pathData);
+  svg.append(path);
+  return svg;
 }
 
 function renderMessage(message: ChatMessage): HTMLElement {
   const article = document.createElement("article");
   article.className = `message message-${message.role}`;
   article.dataset.messageId = message.id;
+  const avatar = document.createElement("div");
+  avatar.className = "avatar";
+  avatar.textContent = message.role === "assistant" ? "π" : message.role === "user" ? "TÚ" : "⚙";
+  const body = document.createElement("div");
+  body.className = "message-body";
   const role = document.createElement("p");
   role.className = "message-role";
   role.textContent = t(`chat.role_${message.role}` as TranslationKey);
   const text = document.createElement("div");
   text.className = "message-text";
   text.textContent = message.text;
-  article.append(role, text);
+  body.append(role, text);
+  article.append(avatar, body);
   return article;
+}
+
+function scrollToBottom(): void {
+  messages.scrollTop = messages.scrollHeight;
 }
 
 function appendMessage(message: ChatMessage): void {
@@ -82,15 +137,77 @@ function appendMessage(message: ChatMessage): void {
     liveAssistant.remove();
     liveAssistant = null;
   }
+  if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
   messages.append(renderMessage(message));
-  messages.scrollTop = messages.scrollHeight;
+  scrollToBottom();
 }
 
 function showError(error: unknown): void {
   const element = document.createElement("p");
-  element.className = "form-error";
+  element.className = "form-error message-error";
+  element.setAttribute("role", "alert");
   element.textContent = error instanceof Error ? error.message : t("chat.error");
   messages.append(element);
+  scrollToBottom();
+}
+
+function toBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunk = 0x8000;
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+  }
+  return btoa(binary);
+}
+
+function renderAttachments(): void {
+  attachmentsBox.replaceChildren();
+  attachmentsBox.hidden = pendingAttachments.length === 0;
+  pendingAttachments.forEach((attachment, index) => {
+    const chip = document.createElement("span");
+    chip.className = "attachment-chip";
+    const name = document.createElement("span");
+    name.textContent = attachment.name;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "attachment-remove";
+    remove.title = t("chat.remove");
+    remove.setAttribute("aria-label", t("chat.remove"));
+    remove.append(iconSvg("M6 6l12 12M18 6 6 18"));
+    remove.addEventListener("click", () => {
+      pendingAttachments.splice(index, 1);
+      renderAttachments();
+    });
+    chip.append(name, remove);
+    attachmentsBox.append(chip);
+  });
+}
+
+async function addFiles(files: FileList | File[]): Promise<void> {
+  for (const file of Array.from(files)) {
+    if (pendingAttachments.length >= MAX_ATTACHMENTS) {
+      showError(new Error(`Máximo ${MAX_ATTACHMENTS} adjuntos.`));
+      break;
+    }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      showError(new Error(`"${file.name}" supera 10 MB.`));
+      continue;
+    }
+    const total = pendingAttachments.reduce((sum, attachment) => sum + attachment.size, 0) + file.size;
+    if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
+      showError(new Error("Los adjuntos superan 25 MB en total."));
+      break;
+    }
+    const buffer = await file.arrayBuffer();
+    pendingAttachments.push({
+      name: file.name,
+      mimeType: file.type.length > 0 ? file.type : "application/octet-stream",
+      data: toBase64(buffer),
+      size: file.size,
+    });
+  }
+  renderAttachments();
 }
 
 async function loadSessions(): Promise<void> {
@@ -116,10 +233,24 @@ async function loadSessions(): Promise<void> {
 async function selectChat(chatId: string): Promise<void> {
   currentChatId = chatId;
   liveAssistant = null;
+  thinkingPanel = null;
+  toolCards.clear();
   const snapshot = await api<ChatSnapshot>(`/api/sessions/${encodeURIComponent(chatId)}`);
   chatTitle.textContent = snapshot.summary.title;
   messages.replaceChildren();
-  for (const message of snapshot.messages) appendMessage(message);
+  if (snapshot.messages.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    const symbol = document.createElement("span");
+    symbol.className = "empty-symbol";
+    symbol.textContent = "π";
+    const text = document.createElement("p");
+    text.textContent = t("chat.empty");
+    empty.append(symbol, text);
+    messages.append(empty);
+  } else {
+    for (const message of snapshot.messages) appendMessage(message);
+  }
   setBusy(snapshot.summary.busy);
   await loadSessions();
 }
@@ -130,26 +261,126 @@ async function createChat(): Promise<void> {
   promptInput.focus();
 }
 
+function ensureThinkingPanel(): HTMLElement {
+  if (thinkingPanel !== null) return thinkingPanel;
+  const details = document.createElement("details");
+  details.className = "thinking-panel";
+  details.open = true;
+  const summary = document.createElement("summary");
+  summary.textContent = t("chat.thinking");
+  const body = document.createElement("div");
+  body.className = "thinking-text";
+  details.append(summary, body);
+  if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+  messages.append(details);
+  thinkingPanel = details;
+  return details;
+}
+
+function handleToolEvent(event: Extract<ChatEvent, { type: "tool" }>): void {
+  let card = toolCards.get(event.toolCallId);
+  if (card === undefined) {
+    if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+    card = document.createElement("div");
+    card.className = "tool-card";
+    card.dataset.status = event.status;
+    const header = document.createElement("div");
+    header.className = "tool-header";
+    const status = document.createElement("span");
+    status.className = "tool-status";
+    status.textContent = t("chat.tool_running");
+    const name = document.createElement("strong");
+    name.textContent = event.name;
+    const args = document.createElement("code");
+    args.className = "tool-args";
+    args.textContent = event.args.length > 160 ? `${event.args.slice(0, 160)}…` : event.args;
+    header.append(status, name, args);
+    card.append(header);
+    messages.append(card);
+    toolCards.set(event.toolCallId, card);
+  }
+  card.dataset.status = event.status;
+  const statusEl = card.querySelector<HTMLElement>(".tool-status");
+  if (statusEl !== null) {
+    const label = event.status === "running"
+      ? t("chat.tool_running")
+      : event.status === "done" ? t("chat.tool_done") : t("chat.tool_error");
+    const duration = event.durationMs === undefined ? "" : ` · ${(event.durationMs / 1000).toFixed(1)}s`;
+    statusEl.textContent = `${label}${duration}`;
+  }
+  if (event.output !== undefined && event.output.length > 0) {
+    let details = card.querySelector<HTMLDetailsElement>("details.tool-output");
+    if (details === null) {
+      details = document.createElement("details");
+      details.className = "tool-output";
+      const summary = document.createElement("summary");
+      summary.textContent = "resultado";
+      const pre = document.createElement("pre");
+      details.append(summary, pre);
+      card.append(details);
+    }
+    const pre = details.querySelector("pre");
+    if (pre !== null) pre.textContent = event.output.length > 1200 ? `${event.output.slice(0, 1200)}…` : event.output;
+  }
+  scrollToBottom();
+}
+
 promptForm.addEventListener("submit", (event) => {
   event.preventDefault();
+  if (!sendButton.hidden) {
+    // allow submit
+  } else {
+    return;
+  }
   void (async () => {
     try {
+      const text = promptInput.value;
+      if (text.trim().length === 0 && pendingAttachments.length === 0) return;
       if (currentChatId === null) await createChat();
       if (currentChatId === null) return;
-      const text = promptInput.value;
-      promptInput.value = "";
+      const attachments = pendingAttachments.map((attachment) => ({
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        data: attachment.data,
+      }));
       setBusy(true);
       await api(`/api/sessions/${encodeURIComponent(currentChatId)}/prompt`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, attachments }),
       });
+      promptInput.value = "";
+      promptInput.style.height = "auto";
+      pendingAttachments.length = 0;
+      renderAttachments();
     } catch (error) {
       setBusy(false);
       showError(error);
     }
   })();
 });
+
+promptInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    promptForm.requestSubmit();
+  }
+});
+promptInput.addEventListener("input", () => {
+  promptInput.style.height = "auto";
+  promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
+});
+
+fileInput.addEventListener("change", () => { void addFiles(fileInput.files ?? []); });
+for (const target of [promptForm, messages]) {
+  target.addEventListener("dragover", (event) => { event.preventDefault(); target.classList.add("dragging"); });
+  target.addEventListener("dragleave", () => { target.classList.remove("dragging"); });
+  target.addEventListener("drop", (event) => {
+    event.preventDefault();
+    target.classList.remove("dragging");
+    if (event.dataTransfer?.files !== undefined) void addFiles(event.dataTransfer.files);
+  });
+}
 
 newChatButton.addEventListener("click", () => { void createChat().catch(showError); });
 cancelButton.addEventListener("click", () => {
@@ -167,14 +398,23 @@ events.onmessage = (message) => {
   if (event.type === "status") {
     setBusy(event.busy);
     if (!event.busy) void loadSessions();
+  } else if (event.type === "thinking") {
+    const details = ensureThinkingPanel();
+    const text = details.querySelector<HTMLElement>(".thinking-text");
+    if (text !== null) text.textContent += event.text;
+    scrollToBottom();
+  } else if (event.type === "tool") {
+    handleToolEvent(event);
   } else if (event.type === "delta") {
     if (liveAssistant === null) {
+      if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
       liveAssistant = renderMessage({ id: "live", role: "assistant", text: "" });
+      liveAssistant.classList.add("streaming");
       messages.append(liveAssistant);
     }
     const text = liveAssistant.querySelector<HTMLElement>(".message-text");
     if (text !== null) text.textContent += event.text;
-    messages.scrollTop = messages.scrollHeight;
+    scrollToBottom();
   } else if (event.type === "message") {
     appendMessage(event.message);
   } else if (event.type === "error") {
@@ -183,4 +423,4 @@ events.onmessage = (message) => {
   }
 };
 
-await loadSessions();
+void loadSessions();

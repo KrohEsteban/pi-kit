@@ -36,7 +36,12 @@ Read the web token without printing it to logs:
 grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
 ```
 
-Open <http://127.0.0.1:7777> and sign in with that token.
+Open <http://127.0.0.1:7777> and sign in with that token. The chat composer supports image and
+file attachments (up to 10 files, 10 MB each, 25 MB total), streams assistant text, thinking,
+and live tool calls, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
+`ls`, `memory_search`, `memory_propose`, `web_search`, `task_create`, `task_list`). Set a working
+Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
+`defaultModel`) before chatting.
 
 To run the engine and the Dream timer as systemd user units:
 
@@ -144,6 +149,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/staging/` | Proposed memory notes from `memory_propose` |
 | `projects.json` | Explicit project allowlist (`id`, `path`, `repository`) |
 | `memory/context.md` | Generated bounded context injected into every session |
+| `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
 
 Secret values are never committed. `service/pi-kit-engine.service` is a template; the service
 installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.

@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
-import type { ChatEvent, ChatMessage } from "../domain/chat.js";
+import type { ChatEvent, ChatMessage, ImageAttachment } from "../domain/chat.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
 import { mapAgentMessage, type AgentMessage } from "./pi-message-mapper.js";
@@ -17,6 +17,12 @@ interface RpcResponse {
   method?: string;
   message?: AgentMessage;
   assistantMessageEvent?: { type?: string; delta?: string };
+  toolCallId?: string;
+  toolName?: string;
+  args?: unknown;
+  result?: { content?: Array<{ type?: string; text?: string }> };
+  isError?: boolean;
+  durationMs?: number;
 }
 
 interface PendingRequest {
@@ -49,7 +55,7 @@ export class PiRpcProcess {
       "--mode", "rpc",
       "--session-dir", this.paths.sessionsDirectory,
       "--session-id", this.chatId,
-      "--tools", "read,grep,find,ls,memory_search,memory_propose,web_search,task_create,task_list",
+      "--tools", "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,task_create,task_list",
       "--no-context-files",
       "--append-system-prompt", rolePath,
       "--append-system-prompt", memoryContextPath,
@@ -80,9 +86,11 @@ export class PiRpcProcess {
     });
   }
 
-  public async prompt(text: string): Promise<void> {
+  public async prompt(text: string, images?: ImageAttachment[]): Promise<void> {
     await this.start();
-    await this.request({ type: "prompt", message: text });
+    const command: Record<string, unknown> = { type: "prompt", message: text };
+    if (images !== undefined && images.length > 0) command.images = images;
+    await this.request(command);
   }
 
   public async cancel(): Promise<void> {
@@ -153,7 +161,48 @@ export class PiRpcProcess {
       this.emit({ type: "delta", chatId: this.chatId, text: record.assistantMessageEvent.delta ?? "" });
       return;
     }
+    if (record.type === "message_update" && record.assistantMessageEvent?.type === "thinking_delta") {
+      this.emit({ type: "thinking", chatId: this.chatId, text: record.assistantMessageEvent.delta ?? "" });
+      return;
+    }
+    if (record.type === "tool_execution_start" && record.toolCallId !== undefined) {
+      const args = JSON.stringify(record.args ?? {}).slice(0, 600);
+      this.emit({
+        type: "tool",
+        chatId: this.chatId,
+        toolCallId: record.toolCallId,
+        name: record.toolName ?? "tool",
+        status: "running",
+        args,
+      });
+      return;
+    }
+    if (record.type === "tool_execution_end" && record.toolCallId !== undefined) {
+      const output = (record.result?.content ?? [])
+        .filter((block) => block.type === "text" && typeof block.text === "string")
+        .map((block) => block.text ?? "")
+        .join("\n")
+        .slice(0, 2000);
+      this.emit({
+        type: "tool",
+        chatId: this.chatId,
+        toolCallId: record.toolCallId,
+        name: record.toolName ?? "tool",
+        status: record.isError === true ? "error" : "done",
+        args: "",
+        output,
+        ...(record.durationMs === undefined ? {} : { durationMs: record.durationMs }),
+      });
+      return;
+    }
     if (record.type === "message_end" && record.message !== undefined) {
+      if (record.message.role === "assistant" && record.message.stopReason === "error") {
+        this.emit({
+          type: "error",
+          chatId: this.chatId,
+          message: record.message.errorMessage ?? "The model returned an error",
+        });
+      }
       const message = mapAgentMessage(record.message, `live-${this.#messageSequence++}`);
       if (message !== null) this.emit({ type: "message", chatId: this.chatId, message });
     }
