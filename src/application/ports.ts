@@ -1,10 +1,11 @@
-import type { ChatEvent, ChatMessage, ChatSummary, ImageAttachment } from "../domain/chat.js";
+import type { ChatEvent, ChatMessage, ChatSummary, ImageAttachment, PiCommand } from "../domain/chat.js";
 import type { Task, TaskProgressPatch } from "../domain/task.js";
 
 export interface ChatBackend {
   createChat(summary: ChatSummary): Promise<void>;
   getMessages(chatId: string): Promise<ChatMessage[]>;
   prompt(chatId: string, text: string, images?: ImageAttachment[]): Promise<void>;
+  commands(chatId: string): Promise<PiCommand[]>;
   cancel(chatId: string): Promise<void>;
   isBusy(chatId: string): boolean;
   subscribe(listener: (event: ChatEvent) => void): () => void;

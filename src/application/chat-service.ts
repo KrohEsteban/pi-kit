@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ChatEvent, ChatSnapshot, ChatSummary, ImageAttachment } from "../domain/chat.js";
+import type { ChatEvent, ChatSnapshot, ChatSummary, ImageAttachment, PiCommand } from "../domain/chat.js";
 import { AppError } from "../domain/errors.js";
 import type { ChatBackend } from "./ports.js";
 import type { ChatRepository } from "../infrastructure/chat-repository.js";
@@ -54,6 +54,11 @@ export class ChatService {
     const title = summary.title === DEFAULT_TITLE ? (prompt.length > 0 ? prompt.slice(0, 80) : "Image") : undefined;
     this.repository.touch(chatId, this.now().toISOString(), title);
     await this.backend.prompt(chatId, prompt, images);
+  }
+
+  public async listCommands(chatId: string): Promise<PiCommand[]> {
+    this.repository.require(chatId);
+    return this.backend.commands(chatId);
   }
 
   public async cancel(chatId: string): Promise<void> {

@@ -209,7 +209,7 @@ export async function startEngine(): Promise<void> {
           return json(response, 200, { task: await tasks.publishIssue(taskId) });
         }
       }
-      const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel))?$/.exec(url.pathname);
+      const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel|commands))?$/.exec(url.pathname);
       if (match?.[1] !== undefined) {
         const chatId = match[1];
         const action = match[2];
@@ -227,6 +227,9 @@ export async function startEngine(): Promise<void> {
           const finalText = promptText.length > 0 ? promptText : (images.length > 0 ? "Imagen adjunta" : "");
           await chats.prompt(chatId, finalText, images.length > 0 ? images : undefined);
           return json(response, 202, { accepted: true });
+        }
+        if (action === "commands" && request.method === "GET") {
+          return json(response, 200, { commands: await chats.listCommands(chatId) });
         }
         if (action === "cancel" && request.method === "POST") {
           await chats.cancel(chatId);

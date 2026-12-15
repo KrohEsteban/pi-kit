@@ -60,6 +60,13 @@ and appends absolute paths for other files to the prompt text. The chat UI rende
 collapsible thinking blocks, live tool cards, attachment chips, and icon-only attach/send/stop
 controls with drag-and-drop.
 
+The composer's `/` palette calls `GET /v1/sessions/:id/commands`, which proxies Pi's own
+`get_commands` RPC response. Extension, prompt, and skill commands therefore appear without a
+hand-maintained list; selecting one inserts `/name` followed by a space and sending it uses the normal prompt route,
+so Pi expands skills and prompt templates itself. Extension notifications are streamed as
+`notice` SSE events and rendered inline; interactive extension dialogs are declined with a warning
+instead of blocking the session.
+
 A conversation is restored after an engine restart by reopening the same session id through a new
 Pi RPC process. The engine does not copy session content into SQLite.
 

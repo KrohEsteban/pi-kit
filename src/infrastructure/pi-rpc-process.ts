@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
-import type { ChatEvent, ChatMessage, ImageAttachment } from "../domain/chat.js";
+import type { ChatEvent, ChatMessage, ImageAttachment, PiCommand } from "../domain/chat.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
 import { mapAgentMessage, type AgentMessage } from "./pi-message-mapper.js";
@@ -15,7 +15,8 @@ interface RpcResponse {
   data?: unknown;
   error?: string;
   method?: string;
-  message?: AgentMessage;
+  message?: AgentMessage | string;
+  notifyType?: string;
   assistantMessageEvent?: { type?: string; delta?: string };
   toolCallId?: string;
   toolName?: string;
@@ -93,6 +94,22 @@ export class PiRpcProcess {
     await this.request(command);
   }
 
+  public async commands(): Promise<PiCommand[]> {
+    await this.start();
+    const data = await this.request({ type: "get_commands" }) as { commands?: unknown };
+    if (!Array.isArray(data.commands)) return [];
+    return data.commands.flatMap((item) => {
+      if (typeof item !== "object" || item === null) return [];
+      const record = item as Record<string, unknown>;
+      if (typeof record.name !== "string") return [];
+      return [{
+        name: record.name,
+        description: typeof record.description === "string" ? record.description : "",
+        source: typeof record.source === "string" ? record.source : "extension",
+      }];
+    });
+  }
+
   public async cancel(): Promise<void> {
     await this.start();
     await this.request({ type: "abort" });
@@ -144,8 +161,24 @@ export class PiRpcProcess {
       return;
     }
     if (record.type === "extension_ui_request") {
+      if (record.method === "notify") {
+        const level = record.notifyType === "warning" || record.notifyType === "error" ? record.notifyType : "info";
+        this.emit({
+          type: "notice",
+          chatId: this.chatId,
+          message: typeof record.message === "string" ? record.message : "",
+          level,
+        });
+        return;
+      }
       if (["select", "confirm", "input", "editor"].includes(record.method ?? "")) {
         this.#write({ type: "extension_ui_response", id: record.id, cancelled: true });
+        this.emit({
+          type: "notice",
+          chatId: this.chatId,
+          message: "Interactive command prompts are not supported in the web chat yet.",
+          level: "warning",
+        });
       }
       return;
     }
@@ -195,15 +228,16 @@ export class PiRpcProcess {
       });
       return;
     }
-    if (record.type === "message_end" && record.message !== undefined) {
-      if (record.message.role === "assistant" && record.message.stopReason === "error") {
+    if (record.type === "message_end" && typeof record.message === "object" && record.message !== null) {
+      const agentMessage = record.message as AgentMessage;
+      if (agentMessage.role === "assistant" && agentMessage.stopReason === "error") {
         this.emit({
           type: "error",
           chatId: this.chatId,
-          message: record.message.errorMessage ?? "The model returned an error",
+          message: agentMessage.errorMessage ?? "The model returned an error",
         });
       }
-      const message = mapAgentMessage(record.message, `live-${this.#messageSequence++}`);
+      const message = mapAgentMessage(agentMessage, `live-${this.#messageSequence++}`);
       if (message !== null) this.emit({ type: "message", chatId: this.chatId, message });
     }
   }
