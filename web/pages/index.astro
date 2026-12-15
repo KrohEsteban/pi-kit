@@ -62,6 +62,7 @@ if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
         </div>
       </section>
       <div class="composer-wrap">
+        <div id="slash-menu" class="slash-menu" role="listbox" hidden></div>
         <div id="attachments" class="attachments" hidden></div>
         <form id="prompt-form" class="composer">
           <label class="icon-button attach-button" title={translate(locale, "chat.attach")} aria-label={translate(locale, "chat.attach")}>

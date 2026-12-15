@@ -1,5 +1,5 @@
 import type { ChatBackend } from "../application/ports.js";
-import type { ChatEvent, ChatMessage, ChatSummary, ImageAttachment } from "../domain/chat.js";
+import type { ChatEvent, ChatMessage, ChatSummary, ImageAttachment, PiCommand } from "../domain/chat.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { PiRpcProcess } from "./pi-rpc-process.js";
 
@@ -29,6 +29,10 @@ export class PiRpcBackend implements ChatBackend {
       this.emit({ type: "status", chatId, busy: false });
       throw error;
     }
+  }
+
+  public async commands(chatId: string): Promise<PiCommand[]> {
+    return this.#process(chatId).commands();
   }
 
   public async cancel(chatId: string): Promise<void> {

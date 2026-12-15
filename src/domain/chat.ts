@@ -27,6 +27,12 @@ export interface ImageAttachment {
 
 export type ToolEventStatus = "running" | "done" | "error";
 
+export interface PiCommand {
+  name: string;
+  description: string;
+  source: string;
+}
+
 export type ChatEvent =
   | { type: "status"; chatId: string; busy: boolean }
   | { type: "delta"; chatId: string; text: string }
@@ -41,5 +47,6 @@ export type ChatEvent =
     output?: string;
     durationMs?: number;
   }
+  | { type: "notice"; chatId: string; message: string; level: "info" | "warning" | "error" }
   | { type: "message"; chatId: string; message: ChatMessage }
   | { type: "error"; chatId: string; message: string };

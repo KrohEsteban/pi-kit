@@ -24,6 +24,14 @@ interface PendingAttachment {
   size: number;
 }
 
+interface PiCommand {
+  name: string;
+  description: string;
+  source: string;
+}
+
+type NoticeLevel = "info" | "warning" | "error";
+
 type ToolStatus = "running" | "done" | "error";
 
 type ChatEvent =
@@ -42,6 +50,7 @@ type ChatEvent =
     durationMs?: number;
   }
   | { type: "message"; chatId: string; message: ChatMessage }
+  | { type: "notice"; chatId: string; message: string; level: NoticeLevel }
   | { type: "error"; chatId: string; message: string };
 
 const MAX_ATTACHMENTS = 10;
@@ -67,12 +76,17 @@ const cancelButton = requiredElement<HTMLButtonElement>("#cancel-run");
 const sendButton = requiredElement<HTMLButtonElement>("#send-prompt");
 const fileInput = requiredElement<HTMLInputElement>("#file-input");
 const attachmentsBox = requiredElement<HTMLElement>("#attachments");
+const slashMenu = requiredElement<HTMLElement>("#slash-menu");
 
 let currentChatId: string | null = null;
 let liveAssistant: HTMLElement | null = null;
 let thinkingPanel: HTMLElement | null = null;
 const toolCards = new Map<string, HTMLElement>();
 const pendingAttachments: PendingAttachment[] = [];
+let commands: PiCommand[] = [];
+let slashItems: PiCommand[] = [];
+let slashIndex = 0;
+let creatingForCommands: Promise<void> | null = null;
 
 function t(key: TranslationKey): string {
   return catalogs[locale][key];
@@ -149,6 +163,112 @@ function showError(error: unknown): void {
   element.textContent = error instanceof Error ? error.message : t("chat.error");
   messages.append(element);
   scrollToBottom();
+}
+
+function showNotice(text: string, level: NoticeLevel): void {
+  if (text.trim().length === 0) return;
+  if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+  const element = document.createElement("p");
+  element.className = `notice notice-${level}`;
+  element.setAttribute("role", level === "error" ? "alert" : "status");
+  element.textContent = text;
+  messages.append(element);
+  scrollToBottom();
+}
+
+function hideSlashMenu(): void {
+  slashMenu.hidden = true;
+  slashMenu.replaceChildren();
+  slashItems = [];
+  slashIndex = 0;
+}
+
+function slashRank(command: PiCommand, query: string): number {
+  const name = command.name.toLowerCase();
+  const bare = command.source === "skill" && name.startsWith("skill:") ? name.slice(6) : name;
+  if (bare === query || name === query) return 0;
+  if (bare.startsWith(query) || name.startsWith(query)) return 1;
+  if (name.includes(query)) return 2;
+  return 3;
+}
+
+function updateSlashMenu(): void {
+  const value = promptInput.value;
+  if (!value.startsWith("/") || value.includes(" ") || value.includes("\n")) {
+    hideSlashMenu();
+    return;
+  }
+  if (currentChatId === null) {
+    hideSlashMenu();
+    void ensureCommandsSession();
+    return;
+  }
+  const query = value.slice(1).toLowerCase();
+  slashItems = commands
+    .filter((command) => command.name.toLowerCase().includes(query)
+      || command.description.toLowerCase().includes(query))
+    .sort((a, b) => slashRank(a, query) - slashRank(b, query) || a.name.localeCompare(b.name, locale))
+    .slice(0, 12);
+  if (slashItems.length === 0) {
+    hideSlashMenu();
+    return;
+  }
+  slashIndex = Math.min(slashIndex, slashItems.length - 1);
+  renderSlashMenu();
+}
+
+function renderSlashMenu(): void {
+  slashMenu.replaceChildren();
+  slashMenu.hidden = false;
+  slashItems.forEach((command, index) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "slash-item";
+    item.dataset.selected = String(index === slashIndex);
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", String(index === slashIndex));
+    const name = document.createElement("span");
+    name.className = "slash-name";
+    name.textContent = `/${command.name}`;
+    const description = document.createElement("span");
+    description.className = "slash-description";
+    description.textContent = command.description;
+    const source = document.createElement("span");
+    source.className = "slash-source";
+    source.textContent = command.source;
+    item.append(name, description, source);
+    item.addEventListener("mousedown", (event) => { event.preventDefault(); });
+    item.addEventListener("click", () => { chooseSlashCommand(command); });
+    slashMenu.append(item);
+  });
+}
+
+function chooseSlashCommand(command: PiCommand): void {
+  promptInput.value = `/${command.name} `;
+  promptInput.style.height = "auto";
+  promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
+  hideSlashMenu();
+  promptInput.focus();
+}
+
+function ensureCommandsSession(): Promise<void> {
+  if (currentChatId !== null) return Promise.resolve();
+  if (creatingForCommands !== null) return creatingForCommands;
+  creatingForCommands = createChat()
+    .catch(showError)
+    .finally(() => { creatingForCommands = null; });
+  return creatingForCommands;
+}
+
+async function loadCommands(chatId: string): Promise<void> {
+  try {
+    const data = await api<{ commands: PiCommand[] }>(`/api/sessions/${encodeURIComponent(chatId)}/commands`);
+    if (currentChatId !== chatId) return;
+    commands = data.commands;
+    updateSlashMenu();
+  } catch {
+    if (currentChatId === chatId) commands = [];
+  }
 }
 
 function toBase64(buffer: ArrayBuffer): string {
@@ -235,6 +355,8 @@ async function selectChat(chatId: string): Promise<void> {
   liveAssistant = null;
   thinkingPanel = null;
   toolCards.clear();
+  commands = [];
+  hideSlashMenu();
   const snapshot = await api<ChatSnapshot>(`/api/sessions/${encodeURIComponent(chatId)}`);
   chatTitle.textContent = snapshot.summary.title;
   messages.replaceChildren();
@@ -252,7 +374,7 @@ async function selectChat(chatId: string): Promise<void> {
     for (const message of snapshot.messages) appendMessage(message);
   }
   setBusy(snapshot.summary.busy);
-  await loadSessions();
+  await Promise.all([loadSessions(), loadCommands(chatId)]);
 }
 
 async function createChat(): Promise<void> {
@@ -338,6 +460,7 @@ promptForm.addEventListener("submit", (event) => {
       if (text.trim().length === 0 && pendingAttachments.length === 0) return;
       if (currentChatId === null) await createChat();
       if (currentChatId === null) return;
+      hideSlashMenu();
       const attachments = pendingAttachments.map((attachment) => ({
         name: attachment.name,
         mimeType: attachment.mimeType,
@@ -361,6 +484,26 @@ promptForm.addEventListener("submit", (event) => {
 });
 
 promptInput.addEventListener("keydown", (event) => {
+  const menuOpen = !slashMenu.hidden && slashItems.length > 0;
+  if (menuOpen && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    event.preventDefault();
+    slashIndex = event.key === "ArrowDown"
+      ? (slashIndex + 1) % slashItems.length
+      : (slashIndex - 1 + slashItems.length) % slashItems.length;
+    renderSlashMenu();
+    return;
+  }
+  if (menuOpen && (event.key === "Enter" || event.key === "Tab")) {
+    event.preventDefault();
+    const command = slashItems[slashIndex];
+    if (command !== undefined) chooseSlashCommand(command);
+    return;
+  }
+  if (menuOpen && event.key === "Escape") {
+    event.preventDefault();
+    hideSlashMenu();
+    return;
+  }
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
     promptForm.requestSubmit();
@@ -369,6 +512,7 @@ promptInput.addEventListener("keydown", (event) => {
 promptInput.addEventListener("input", () => {
   promptInput.style.height = "auto";
   promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
+  updateSlashMenu();
 });
 
 fileInput.addEventListener("change", () => { void addFiles(fileInput.files ?? []); });
@@ -417,6 +561,8 @@ events.onmessage = (message) => {
     scrollToBottom();
   } else if (event.type === "message") {
     appendMessage(event.message);
+  } else if (event.type === "notice") {
+    showNotice(event.message, event.level);
   } else if (event.type === "error") {
     setBusy(false);
     showError(new Error(event.message));

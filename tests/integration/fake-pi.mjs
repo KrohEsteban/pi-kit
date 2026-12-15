@@ -106,6 +106,27 @@ process.stdin.on("data", (chunk) => {
       response(command, { sessionId: "fake-session", isStreaming: false });
     } else if (command.type === "get_messages") {
       response(command, { messages: loadHistory() });
+    } else if (command.type === "get_commands") {
+      response(command, {
+        commands: [
+          { name: "pi-kit", description: "Operate the pi-kit runtime", source: "extension", sourceInfo: {} },
+          { name: "pi-kit-status", description: "Show the runtime status", source: "prompt", sourceInfo: {} },
+          { name: "skill:architecture", description: "Architecture rules for any stack", source: "skill", sourceInfo: {} },
+        ],
+      });
+    } else if (command.type === "prompt" && command.message.startsWith("/pi-kit")) {
+      if (process.env.FAKE_PROMPT_LOG) {
+        appendFileSync(process.env.FAKE_PROMPT_LOG, `${JSON.stringify({ message: command.message, images: 0 })}\n`);
+      }
+      response(command, { disposition: "handled" });
+      write({
+        type: "extension_ui_request",
+        id: "ui-notify-1",
+        method: "notify",
+        message: "pi-kit doctor: ok",
+        notifyType: "info",
+      });
+      write({ type: "agent_settled", aborted: false });
     } else if (command.type === "prompt") {
       const history = loadHistory();
       const user = message("user", command.message);

@@ -20,6 +20,7 @@ class FakeBackend {
     this.busy.delete(chatId);
   }
   async cancel(chatId) { this.busy.delete(chatId); }
+  async commands(chatId) { return [{ name: `command-${chatId.slice(0, 4)}`, description: "A command", source: "extension" }]; }
   isBusy(chatId) { return this.busy.has(chatId); }
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   async dispose() {}
@@ -61,6 +62,15 @@ test("rejects invalid prompts and unknown chats", async (t) => {
   const created = await service.createChat();
   await assert.rejects(service.prompt(created.id, " "), /empty/);
   await assert.rejects(service.getChat(crypto.randomUUID()), /not found/);
+});
+
+test("lists the backend's dynamic commands for a chat", async (t) => {
+  const { service } = fixture(t);
+  const created = await service.createChat();
+  const commands = await service.listCommands(created.id);
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].source, "extension");
+  await assert.rejects(service.listCommands(crypto.randomUUID()), /not found/);
 });
 
 test("allows image-only prompts and derives an Image title", async (t) => {

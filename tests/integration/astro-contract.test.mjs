@@ -24,12 +24,16 @@ test("chat composer exposes icon controls and file attachments", () => {
   const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
   const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
   assert.match(page, /id="file-input"/);
+  assert.match(page, /id="slash-menu"/);
   assert.match(page, /send-button/);
   assert.match(page, /stop-button/);
   assert.match(page, /attach-button/);
   assert.match(script, /attachments/);
   assert.match(script, /tool-card/);
   assert.match(script, /thinking-panel/);
+  assert.match(script, /\/commands/);
+  assert.match(script, /slash-item/);
+  assert.match(readFileSync(resolve("web/pages/api/sessions/[id]/commands.ts"), "utf8"), /isAuthenticated/);
 });
 
 test("tasks page and BFF endpoints require authentication", () => {
