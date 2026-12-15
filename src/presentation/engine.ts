@@ -130,6 +130,21 @@ export async function startEngine(): Promise<void> {
         if (action === undefined && request.method === "GET") {
           return json(response, 200, { task: tasks.getTask(taskId) });
         }
+        if (action === undefined && request.method === "PATCH") {
+          const input = await body(request);
+          const title = typeof input.title === "string" ? input.title : undefined;
+          const brief = typeof input.brief === "string" ? input.brief : undefined;
+          const project = typeof input.project === "string" ? input.project : undefined;
+          if (input.title !== undefined && title === undefined) throw new AppError("invalid_task_title", "title must be a string", 400);
+          if (input.brief !== undefined && brief === undefined) throw new AppError("invalid_task_brief", "brief must be a string", 400);
+          if (input.project !== undefined && project === undefined) throw new AppError("invalid_project", "project must be a string", 400);
+          const task = tasks.updateTask(taskId, {
+            ...(title === undefined ? {} : { title }),
+            ...(brief === undefined ? {} : { brief }),
+            ...(project === undefined ? {} : { project }),
+          });
+          return json(response, 200, { task });
+        }
         if (action === "approve" && request.method === "POST") {
           return json(response, 202, { task: tasks.approve(taskId) });
         }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -26,7 +26,15 @@ function fixture(t) {
   const store = new MemoryStore();
   const memory = new MemoryService(store, paths, 8000, () => new Date("2026-12-14T12:00:00.000Z"));
   const runner = new FakeRunner();
-  const dream = new DreamService(memory, store, paths, runner, process.cwd());
+  const dream = new DreamService(
+    memory,
+    store,
+    paths,
+    runner,
+    process.cwd(),
+    15 * 60_000,
+    () => new Date("2026-12-14T12:00:00.000Z"),
+  );
   t.after(() => rmSync(home, { recursive: true, force: true }));
   return { home, paths, store, memory, runner, dream };
 }
@@ -67,6 +75,27 @@ test("consolidates pending history once and advances the cursor", async (t) => {
 
   const second = await dream.run();
   assert.deepEqual(second, { ran: false, processed: 0, cursor: 3 });
+  assert.equal(runner.calls.length, 1);
+});
+
+test("consolidates staging proposals without history and archives them", async (t) => {
+  const { paths, runner, memory, dream } = fixture(t);
+  memory.propose("notes/idea.md", "durable idea\n");
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  assert.equal(result.processed, 0);
+  assert.equal(result.cursor, 0);
+  const prompt = runner.calls[0].args[runner.calls[0].args.indexOf("--") + 1];
+  assert.match(prompt, /memory\/staging\/notes\/idea\.md/);
+  assert.equal(existsSync(join(paths.memoryDirectory, "staging", "notes", "idea.md")), false);
+  const archives = readdirSync(join(paths.memoryDirectory, "archive"));
+  assert.equal(archives.length, 1);
+  assert.ok(archives[0].startsWith("staging-"));
+  assert.equal(
+    readFileSync(join(paths.memoryDirectory, "archive", archives[0], "notes", "idea.md"), "utf8"),
+    "durable idea\n",
+  );
+  assert.deepEqual(await dream.run(), { ran: false, processed: 0, cursor: 0 });
   assert.equal(runner.calls.length, 1);
 });
 

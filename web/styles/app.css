@@ -60,7 +60,10 @@ input, select { border: 1px solid var(--border); border-radius: .5rem; backgroun
 .task-card h2 { margin-bottom: .5rem; }
 .task-meta { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-bottom: .75rem; color: var(--muted); font-size: .85rem; }
 .task-status { padding: .2rem .55rem; border-radius: 999px; background: var(--panel-soft); color: var(--accent); }
-.task-actions { display: flex; gap: .5rem; margin-top: 1rem; }
+.task-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.task-detail { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+.task-detail h3 { margin: 0 0 .4rem; font-size: .85rem; color: var(--muted); }
+.task-detail pre { margin: 0 0 1rem; padding: .75rem; border-radius: .5rem; background: var(--panel-soft); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
 .empty-state { display: grid; place-items: center; min-height: 45vh; color: var(--muted); text-align: center; }
 .empty-symbol { color: var(--accent); font-size: 4rem; }
 .muted { padding: .75rem; color: var(--muted); font-size: .85rem; }

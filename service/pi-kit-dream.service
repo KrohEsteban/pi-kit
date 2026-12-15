@@ -1,0 +1,14 @@
+[Unit]
+Description=pi-kit Dream memory consolidation
+Documentation=https://github.com/KrohEsteban/pi-kit
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory={{PI_KIT_HOME}}
+Environment=PI_KIT_HOME={{PI_KIT_HOME}}
+Environment=PATH={{NODE_BIN_DIR}}:{{LOCAL_BIN_DIR}}:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile={{PI_KIT_ENV_FILE}}
+ExecStart={{NODE_EXECUTABLE}} {{PI_KIT_CURRENT_LINK}}/bin/pi-kit.mjs dream
+TimeoutStartSec=1800

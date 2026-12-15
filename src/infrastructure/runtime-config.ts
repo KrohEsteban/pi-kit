@@ -135,6 +135,16 @@ export function loadEngineSettings(paths: RuntimePaths, env: NodeJS.ProcessEnv =
   };
 }
 
+export function saveProjects(paths: RuntimePaths, projects: ProjectDefinition[]): void {
+  ensureRuntimeConfig(paths);
+  const serialized = projects.map((project) => (
+    project.repository === null
+      ? { id: project.id, path: project.path }
+      : { id: project.id, path: project.path, repository: project.repository }
+  ));
+  writeAtomic(paths.projectsFile, `${JSON.stringify(serialized, null, 2)}\n`, 0o600);
+}
+
 export function readProjects(paths: RuntimePaths): ProjectDefinition[] {
   ensureRuntimeConfig(paths);
   const input = JSON.parse(readFileSync(paths.projectsFile, "utf8")) as unknown;

@@ -223,6 +223,26 @@ export class MemoryStore {
     writeFileAtomic(join(paths.memoryDirectory, ".dream_cursor"), `${cursor}\n`, 0o600);
   }
 
+  public listStagingProposals(paths: RuntimePaths): string[] {
+    const excluded = new Set(["memory/staging/dream-slice.jsonl", "memory/staging/dream-report.md"]);
+    return listFiles(join(paths.memoryDirectory, "staging"), paths.home, () => true)
+      .filter((file) => !excluded.has(file));
+  }
+
+  public archiveStaging(paths: RuntimePaths, files: string[], timestamp: string): string {
+    const stagingRoot = join(paths.memoryDirectory, "staging");
+    const archiveRoot = join(paths.memoryDirectory, "archive", `staging-${timestamp}`);
+    for (const relativePath of files) {
+      const source = join(paths.home, relativePath);
+      if (!existsSync(source)) continue;
+      const insideStaging = relative(stagingRoot, source);
+      const target = join(archiveRoot, insideStaging);
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      renameSync(source, target);
+    }
+    return relativePosix(paths.home, archiveRoot);
+  }
+
   public writeSlice(paths: RuntimePaths, records: MemoryHistoryRecord[]): string {
     const relativePath = "memory/staging/dream-slice.jsonl";
     const target = join(paths.home, relativePath);

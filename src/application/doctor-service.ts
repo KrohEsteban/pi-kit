@@ -13,6 +13,7 @@ const COMMANDS: Record<string, CommandCheck> = {
   node: { command: "node", args: ["--version"], required: true },
   pi: { command: "pi", args: ["--version"], required: true },
   docker: { command: "docker", args: ["--version"], required: true },
+  "docker-daemon": { command: "docker", args: ["info", "--format", "{{.ServerVersion}}"], required: true },
   compose: { command: "docker", args: ["compose", "version"], required: true },
   git: { command: "git", args: ["--version"], required: true },
   gh: { command: "gh", args: ["--version"], required: false },

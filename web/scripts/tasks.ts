@@ -27,6 +27,13 @@ interface TaskSummary {
   error: string | null;
 }
 
+interface TaskDetail extends TaskSummary {
+  brief: string;
+  output: string;
+  baseBranch: string | null;
+  baseSha: string | null;
+}
+
 interface TaskEvent {
   type: string;
 }
@@ -119,10 +126,68 @@ function render(tasks: TaskSummary[]): void {
       error.textContent = task.error;
       card.append(error);
     }
+    const detail = document.createElement("div");
+    detail.className = "task-detail";
+    detail.hidden = true;
+    const detailButton = document.createElement("button");
+    detailButton.type = "button";
+    detailButton.className = "quiet";
+    detailButton.textContent = t("tasks.details");
+    detailButton.addEventListener("click", () => {
+      detail.hidden = !detail.hidden;
+      detailButton.textContent = detail.hidden ? t("tasks.details") : t("tasks.hide_details");
+      if (detail.hidden) return;
+      void api<{ task: TaskDetail }>(`/api/tasks/${encodeURIComponent(task.id)}`)
+        .then(({ task: full }) => {
+          detail.replaceChildren();
+          const briefTitle = document.createElement("h3");
+          briefTitle.textContent = t("tasks.brief");
+          const brief = document.createElement("pre");
+          brief.textContent = full.brief;
+          detail.append(briefTitle, brief);
+          if (full.output.length > 0) {
+            const outputTitle = document.createElement("h3");
+            outputTitle.textContent = t("tasks.output");
+            const output = document.createElement("pre");
+            output.textContent = full.output;
+            detail.append(outputTitle, output);
+          }
+          if (full.branch !== null) {
+            const branchTitle = document.createElement("h3");
+            branchTitle.textContent = t("tasks.branch");
+            const branch = document.createElement("pre");
+            branch.textContent = `${full.branch} @ ${full.baseBranch ?? "?"} (${full.baseSha ?? "?"})`;
+            detail.append(branchTitle, branch);
+          }
+        })
+        .catch((error: unknown) => { window.alert(error instanceof Error ? error.message : t("tasks.action_failed")); });
+    });
+
     const actions = document.createElement("div");
     actions.className = "task-actions";
+    actions.append(detailButton);
     const encoded = encodeURIComponent(task.id);
     if (task.status === "awaiting_approval") {
+      const editButton = document.createElement("button");
+      editButton.type = "button";
+      editButton.className = "quiet";
+      editButton.textContent = t("tasks.edit");
+      editButton.addEventListener("click", () => {
+        void api<{ task: TaskDetail }>(`/api/tasks/${encoded}`)
+          .then(({ task: full }) => {
+            const nextTitle = window.prompt(t("tasks.edit_title"), full.title);
+            if (nextTitle === null) return;
+            const nextBrief = window.prompt(t("tasks.edit_brief"), full.brief);
+            if (nextBrief === null) return;
+            return api(`/api/tasks/${encoded}/update`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ title: nextTitle, brief: nextBrief }),
+            }).then(() => load());
+          })
+          .catch((error: unknown) => { window.alert(error instanceof Error ? error.message : t("tasks.action_failed")); });
+      });
+      actions.append(editButton);
       if (task.requiresPublish) {
         actions.append(actionButton(t("tasks.publish"), `/api/tasks/${encoded}/publish`, "primary"));
       } else {
@@ -136,6 +201,7 @@ function render(tasks: TaskSummary[]): void {
       actions.append(actionButton(t("tasks.cancel"), `/api/tasks/${encoded}/cancel`, "quiet"));
     }
     if (actions.childElementCount > 0) card.append(actions);
+    card.append(detail);
     list.append(card);
   }
 }

@@ -1,7 +1,9 @@
+import { BackupService } from "../application/backup-service.js";
 import { DoctorService } from "../application/doctor-service.js";
 import { DreamService } from "../application/dream-service.js";
 import { MemoryService } from "../application/memory-service.js";
 import { Operations } from "../application/operations.js";
+import { ProjectService } from "../application/project-service.js";
 import { TaskService } from "../application/task-service.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { GhIssuePublisher } from "../infrastructure/gh-issue-publisher.js";
@@ -54,5 +56,7 @@ export function createOperations(): Operations {
     () => new Date(),
     new PiPipelineRunner(packageRoot, paths, runner, github),
   );
-  return new Operations(compose, systemd, doctor, memory, dream, tasks);
+  const projects = new ProjectService(paths);
+  const backup = new BackupService(paths, runner);
+  return new Operations(compose, systemd, doctor, memory, dream, tasks, projects, backup);
 }

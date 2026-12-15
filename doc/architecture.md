@@ -86,14 +86,31 @@ active in real Pi processes.
 ## Dream consolidation
 
 `/pi-kit dream` and `pi-kit dream` read the pending slice of `memory/history.jsonl` after the
-cursor in `memory/.dream_cursor`. When pending entries exist, Dream writes them to
+cursor in `memory/.dream_cursor`, plus pending proposals under `memory/staging/` (excluding the
+slice and report). When pending entries or proposals exist, Dream writes the history slice to
 `memory/staging/dream-slice.jsonl`, refreshes `memory/context.md`, and runs a one-shot Pi process
 with `roles/dream.md`, `--no-session`, `--no-extensions --extension extensions/index.ts`, tools
 `read,write,edit,grep,find,ls,memory_search`, cwd `PI_KIT_HOME`, and `PI_KIT_DREAM_MODE=1`.
 
 The extension registers a `tool_call` guard in Dream mode that blocks `write` and `edit` unless
 the target is `memory/MEMORY.md`, inside `memory/wiki/`, or inside `memory/staging/`. The cursor is
-updated only after Pi exits with code 0; a failed run leaves pending history untouched.
+updated only after Pi exits with code 0; a failed run leaves pending history untouched, and
+reviewed staging proposals are archived under `memory/archive/staging-<timestamp>/`. `pi-kit
+service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dream.timer`
+(`OnCalendar=*-*-* 00/2:00:00`, `Persistent=true`).
+
+## Operations
+
+- `doctor` checks required commands (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
+  optional `gh`, runtime config, and the engine entrypoint; the CLI exits non-zero when a required
+  check fails.
+- `ProjectService` manages `projects.json` through `pi-kit project list|add|remove` with directory
+  validation and owner-only writes.
+- `BackupService` (`pi-kit backup [path]`) runs `tar -czf` over `PI_KIT_HOME`; destinations inside
+  the state directory are rejected and backups are created mode 600.
+- `PATCH /v1/tasks/:id` edits an `awaiting_approval` draft; the `/tasks` page shows details and an
+  edit action.
+- `.github/workflows/release.yml` creates a GitHub release for `v*.*.*` tags.
 
 ## Isolation
 
