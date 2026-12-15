@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import type { ProcessRunner } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
@@ -14,25 +15,44 @@ export class SystemdManager {
     private readonly compose: ComposeManager,
   ) {}
 
-  public async install(): Promise<{ installed: boolean; service: string }> {
+  public async install(): Promise<{ installed: boolean; service: string; timer: string }> {
     ensureRuntimeConfig(this.paths);
     this.compose.linkCurrentPackage();
     const entrypoint = resolve(this.packageRoot, "bin", "pi-kit.mjs");
     if (!existsSync(entrypoint)) {
       throw new AppError("engine_entrypoint_missing", `Missing ${entrypoint}`, 500);
     }
-    const template = readFileSync(resolve(this.packageRoot, "service", "pi-kit-engine.service"), "utf8");
-    const unit = template
-      .replaceAll("{{PI_KIT_HOME}}", this.paths.home)
-      .replaceAll("{{PI_KIT_ENV_FILE}}", this.paths.envFile)
-      .replaceAll("{{NODE_EXECUTABLE}}", process.execPath)
-      .replaceAll("{{PI_KIT_CURRENT_LINK}}", this.paths.currentLink);
-    mkdirSync(dirname(this.paths.serviceFile), { recursive: true });
-    writeFileSync(this.paths.serviceFile, unit, { encoding: "utf8", mode: 0o644 });
-    for (const args of [["--user", "daemon-reload"], ["--user", "enable", "--now", "pi-kit-engine.service"]]) {
+    const values: Record<string, string> = {
+      "{{PI_KIT_HOME}}": this.paths.home,
+      "{{PI_KIT_ENV_FILE}}": this.paths.envFile,
+      "{{NODE_EXECUTABLE}}": process.execPath,
+      "{{NODE_BIN_DIR}}": dirname(process.execPath),
+      "{{LOCAL_BIN_DIR}}": join(homedir(), ".local", "bin"),
+      "{{PI_KIT_CURRENT_LINK}}": this.paths.currentLink,
+    };
+    const render = (name: string): string => {
+      let content = readFileSync(resolve(this.packageRoot, "service", name), "utf8");
+      for (const [placeholder, value] of Object.entries(values)) content = content.replaceAll(placeholder, value);
+      return content;
+    };
+    const unitDirectory = dirname(this.paths.serviceFile);
+    mkdirSync(unitDirectory, { recursive: true });
+    const units: [string, string][] = [
+      ["pi-kit-engine.service", this.paths.serviceFile],
+      ["pi-kit-dream.service", join(unitDirectory, "pi-kit-dream.service")],
+      ["pi-kit-dream.timer", join(unitDirectory, "pi-kit-dream.timer")],
+    ];
+    for (const [templateName, destination] of units) {
+      writeFileSync(destination, render(templateName), { encoding: "utf8", mode: 0o644 });
+    }
+    for (const args of [
+      ["--user", "daemon-reload"],
+      ["--user", "enable", "--now", "pi-kit-engine.service"],
+      ["--user", "enable", "--now", "pi-kit-dream.timer"],
+    ]) {
       const result = await this.runner.run("systemctl", args, 30_000);
       if (result.code !== 0) throw new AppError("systemd_install_failed", result.stderr || "systemctl failed", 500);
     }
-    return { installed: true, service: "pi-kit-engine.service" };
+    return { installed: true, service: "pi-kit-engine.service", timer: "pi-kit-dream.timer" };
   }
 }

@@ -23,6 +23,7 @@ export class DreamService {
     private readonly runner: ProcessRunner,
     private readonly packageRoot: string,
     private readonly timeoutMs: number = DREAM_TIMEOUT_MS,
+    private readonly now: () => Date = () => new Date(),
   ) {}
 
   public pendingCount(): number {
@@ -31,7 +32,7 @@ export class DreamService {
     if (cursor > records.length) {
       throw new AppError("invalid_dream_cursor", "Dream cursor is ahead of history", 500);
     }
-    return records.length - cursor;
+    return records.length - cursor + this.store.listStagingProposals(this.paths).length;
   }
 
   public async run(): Promise<DreamResult> {
@@ -41,16 +42,24 @@ export class DreamService {
       throw new AppError("invalid_dream_cursor", "Dream cursor is ahead of history", 500);
     }
     const pending = records.slice(cursor);
-    if (pending.length === 0) return { ran: false, processed: 0, cursor };
+    const proposals = this.store.listStagingProposals(this.paths);
+    if (pending.length === 0 && proposals.length === 0) return { ran: false, processed: 0, cursor };
 
     this.memory.seed();
     this.memory.refreshContext();
-    this.store.writeSlice(this.paths, pending);
-    const prompt = [
-      `Consolidate ${pending.length} pending memory history entries from ${SLICE_PATH}.`,
+    if (pending.length > 0) this.store.writeSlice(this.paths, pending);
+    const instructions: string[] = [];
+    if (pending.length > 0) {
+      instructions.push(`Consolidate ${pending.length} pending memory history entries from ${SLICE_PATH}.`);
+    }
+    if (proposals.length > 0) {
+      instructions.push(`Review these staged memory proposals and consolidate or discard them: ${proposals.join(", ")}.`);
+    }
+    instructions.push(
       "Update memory/MEMORY.md and memory/wiki/ only; write memory/staging/dream-report.md.",
       "Never modify SOUL.md, USER.md, AGENTS.md, .env, config.json, projects.json, sessions, or tasks.",
-    ].join(" ");
+    );
+    const prompt = instructions.join(" ");
     const args = [
       "--print",
       "--no-session",
@@ -70,8 +79,12 @@ export class DreamService {
     if (result.code !== 0) {
       throw new AppError("dream_failed", result.stderr.trim() || result.stdout.trim() || "Dream process failed", 500);
     }
-    const newCursor = records.length;
-    this.store.writeDreamCursor(this.paths, newCursor);
+    const newCursor = pending.length > 0 ? records.length : cursor;
+    if (pending.length > 0) this.store.writeDreamCursor(this.paths, newCursor);
+    if (proposals.length > 0) {
+      const stamp = this.now().toISOString().replace(/[:.]/g, "-");
+      this.store.archiveStaging(this.paths, proposals, stamp);
+    }
     return {
       ran: true,
       processed: pending.length,

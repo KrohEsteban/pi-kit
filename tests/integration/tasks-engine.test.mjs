@@ -88,6 +88,7 @@ test("approves a task, runs the fake worker, and emits a task event", { timeout:
   interrupted.status = "running";
   setupRepository.save(interrupted);
   const repoTask = setupService.createTask({ title: "Repo change", brief: "Change the repo.", project: "repo-demo" });
+  const editable = setupService.createTask({ title: "Draft", brief: "Old brief", project: "demo" });
   setupService.dispose();
 
   const context = {
@@ -105,6 +106,16 @@ test("approves a task, runs the fake worker, and emits a task event", { timeout:
 
   await startEngine(context);
   const headers = { authorization: `Bearer ${context.token}`, "content-type": "application/json" };
+
+  const patched = await fetch(`${context.baseUrl}/v1/tasks/${editable.id}`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({ title: "Revised", brief: "New brief" }),
+  });
+  assert.equal(patched.status, 200);
+  const patchedBody = await patched.json();
+  assert.equal(patchedBody.task.title, "Revised");
+  assert.equal(patchedBody.task.brief, "New brief");
 
   const recovered = await (await fetch(`${context.baseUrl}/v1/tasks/${interrupted.id}`, { headers })).json();
   assert.equal(recovered.task.status, "failed");

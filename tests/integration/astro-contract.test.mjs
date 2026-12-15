@@ -30,6 +30,7 @@ test("tasks page and BFF endpoints require authentication", () => {
     "web/pages/api/tasks/[id]/approve.ts",
     "web/pages/api/tasks/[id]/cancel.ts",
     "web/pages/api/tasks/[id]/publish.ts",
+    "web/pages/api/tasks/[id]/update.ts",
   ]) {
     assert.match(readFileSync(resolve(path), "utf8"), /isAuthenticated/);
   }

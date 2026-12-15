@@ -29,10 +29,11 @@
    pi-kit status
    ```
 
-6. Optional: install the host engine as a systemd user service:
+6. Optional: install the host engine and Dream timer as systemd user units:
 
    ```bash
    pi-kit service install
+   systemctl --user list-timers pi-kit-dream.timer
    ```
 
    For the service to start at boot without an interactive login, enable lingering as a separate
@@ -97,10 +98,19 @@ pi-kit task approve <id>
 pi-kit task cancel <id>
 ```
 
+Manage the project allowlist without editing `projects.json` by hand:
+
+```bash
+pi-kit project list
+pi-kit project add demo /home/operator/projects/demo owner/demo
+pi-kit project add cumple-aye /home/operator/projects/cumple-aye
+pi-kit project remove demo
+```
+
 `repo_change` tasks on projects with a `repository` require `task publish` (or **Publish issue**
 in `/tasks`) before approval; the brief is published as a GitHub issue with `gh issue create`.
-Local projects and non-repo kinds approve directly. Draft tasks can be edited or split by the
-orchestrator with `task_update` and `task_split` while `awaiting_approval`.
+Local projects and non-repo tasks approve directly. Draft tasks can be edited by the orchestrator
+(`task_update`, `task_split`) or from `/tasks` (details and edit), while `awaiting_approval`.
 
 `task approve` runs the worker in the foreground; the web `/tasks` page approves through the engine
 so the worker runs in the background. All `local` tasks (MVP/prototype, personal projects,
@@ -112,6 +122,28 @@ push. Only one queued/running task per project directory is allowed.
 `web_search` uses the local SearXNG service; `PI_KIT_SEARXNG_URL` overrides the
 `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT` values from `PI_KIT_HOME/.env` (default
 `http://127.0.0.1:8888`).
+
+## Backup and restore
+
+```bash
+pi-kit backup                      # ~/pi-kit-backups/pi-kit-<timestamp>.tar.gz
+pi-kit backup /safe/path/state.tar.gz
+```
+
+The destination must be outside `PI_KIT_HOME`; the archive is created with mode 600. Restore into a
+fresh directory and point `PI_KIT_HOME` at it:
+
+```bash
+tar -xzf /safe/path/state.tar.gz -C /safe/restore
+# PI_KIT_HOME=/safe/restore/<basename> pi-kit doctor
+```
+
+## Doctor
+
+`pi-kit doctor` checks required tools (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
+optional `gh`, runtime configuration, and the engine entrypoint. It exits non-zero when a required
+check fails; extension `/pi-kit doctor` prints the same JSON checks. Model credentials are not
+checked by doctor; use `pi auth check --provider <provider>` or `pi auth check --model <model>`.
 
 For `repo_change` tasks the engine runs the four-phase pipeline (`plan`, `plan-review`, `build`,
 `code-review`). Requirements before approval:
@@ -168,6 +200,24 @@ docker compose -f .docker/compose.yaml restart pi-kit-web
 
 `~/.pi-kit/current` is a symbolic link to the installed package used by the service unit, so the
 service follows the installed version without copying source files.
+
+## Releases
+
+Releases are created from tags on `main`:
+
+```bash
+git tag -a v0.2.0 -m "v0.2.0"
+git push origin v0.2.0
+```
+
+The `Release` workflow creates the GitHub release with generated notes. Install a version with:
+
+```bash
+pi install git:github.com/KrohEsteban/pi-kit@v0.2.0
+```
+
+npm publishing is not wired; the package is distributed via git tags. Update `CHANGELOG.md` before
+tagging.
 
 ## Image pins
 

@@ -10,7 +10,7 @@ import { createMemoryService, createOperations, createTaskService } from "../pre
 function usage(): string {
   return [
     "Usage: /pi-kit <command> [--tunnel]",
-    "Commands: start, stop, restart, status, doctor, memory status, dream, task list, task get, task publish, service install",
+    "Commands: start, stop, restart, status, doctor, memory status, dream, task list, task get, task publish, project list, project add, project remove, backup, service install",
   ].join("\n");
 }
 
@@ -32,6 +32,12 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         else if (command === "task" && subcommand === "list") result = operations.listTasks();
         else if (command === "task" && subcommand === "get" && flags[0] !== undefined) result = operations.getTask(flags[0]);
         else if (command === "task" && subcommand === "publish" && flags[0] !== undefined) result = await operations.publishTask(flags[0]);
+        else if (command === "project" && subcommand === "list") result = operations.listProjects();
+        else if (command === "project" && subcommand === "add" && flags[0] !== undefined && flags[1] !== undefined) {
+          result = operations.addProject(flags[0], flags[1], flags[2]);
+        }
+        else if (command === "project" && subcommand === "remove" && flags[0] !== undefined) result = operations.removeProject(flags[0]);
+        else if (command === "backup") result = await operations.backup(flags[0]);
         else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
         else result = { code: "invalid_command", message: usage() };
         ctx.ui.notify(JSON.stringify(result, null, 2), "info");

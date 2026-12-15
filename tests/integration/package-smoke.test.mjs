@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -16,17 +16,50 @@ test("package manifest exposes the extension, skill, prompt, and CLI", () => {
   assert.equal(manifest.peerDependencies["@earendil-works/pi-coding-agent"], "*");
 });
 
-test("CLI doctor emits structured checks without a runtime directory", () => {
+function fakeDoctorPath(root, { piOk = true } = {}) {
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  const scripts = {
+    pi: piOk ? "#!/bin/sh\necho 'pi 1.10.0'\n" : "#!/bin/sh\nexit 1\n",
+    docker: "#!/bin/sh\ncase \"$1\" in --version) echo 'Docker 29'; ;; info) echo '29'; ;; compose) echo 'Docker Compose v5'; ;; esac\n",
+    git: "#!/bin/sh\necho 'git version 2.47'\n",
+    gh: "#!/bin/sh\necho 'gh version 2.97'\n",
+  };
+  for (const [name, content] of Object.entries(scripts)) {
+    const target = join(bin, name);
+    writeFileSync(target, content);
+    chmodSync(target, 0o755);
+  }
+  return `${bin}:${process.env.PATH}`;
+}
+
+test("CLI doctor emits structured checks and exits zero when required tools pass", () => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-cli-test-"));
   try {
     const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "doctor"], {
-      env: { ...process.env, PI_KIT_HOME: join(home, "new-home") },
+      env: { ...process.env, PI_KIT_HOME: join(home, "new-home"), PATH: fakeDoctorPath(home) },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
     const checks = JSON.parse(result.stdout);
     assert.ok(Array.isArray(checks));
+    assert.ok(checks.some((check) => check.name === "docker-daemon" && check.ok === true));
     assert.ok(checks.some((check) => check.name === "runtime-config" && check.ok === false));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("CLI doctor exits non-zero when a required tool fails", () => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-cli-test-"));
+  try {
+    const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "doctor"], {
+      env: { ...process.env, PI_KIT_HOME: join(home, "agent-home"), PATH: fakeDoctorPath(home, { piOk: false }) },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, result.stderr);
+    const checks = JSON.parse(result.stdout);
+    assert.ok(checks.some((check) => check.name === "pi" && check.required === true && check.ok === false));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

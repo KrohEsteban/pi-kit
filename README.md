@@ -38,11 +38,14 @@ grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
 
 Open <http://127.0.0.1:7777> and sign in with that token.
 
-To run the engine as a systemd user service:
+To run the engine and the Dream timer as systemd user units:
 
 ```bash
 pi-kit service install
 ```
+
+This installs `pi-kit-engine.service`, `pi-kit-dream.service`, and `pi-kit-dream.timer`
+(Dream every two hours).
 
 Or through the Pi command:
 
@@ -58,8 +61,10 @@ Or through the Pi command:
 | `/pi-kit stop` | Stop the Compose services |
 | `/pi-kit restart [--tunnel]` | Recreate the services from the current package |
 | `/pi-kit status` | Show the Compose services |
-| `/pi-kit doctor` | Check prerequisites and runtime state without starting anything |
+| `/pi-kit doctor` | Check prerequisites, Docker daemon, and runtime state; CLI exits non-zero when a required check fails |
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, and staging files |
+| `/pi-kit project list` / `add` / `remove` | Manage `projects.json` from the CLI or Pi |
+| `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
 | `/pi-kit dream` | Consolidate pending history into `MEMORY.md` and the wiki with a Dream Pi run |
 | `/pi-kit task list` / `task get <id>` | Inspect task proposals and their statuses |
 | `/pi-kit service install` | Install and enable the systemd user unit |
@@ -147,10 +152,12 @@ Memory context is capped by `memory_context_max_chars` in `config.json` (default
 orchestrator can read memory with `memory_search` and stage notes under `memory/staging/` with
 `memory_propose`; it cannot overwrite identity files.
 
-`/pi-kit dream` reads pending lines from `memory/history.jsonl` after `memory/.dream_cursor`, writes
-`memory/staging/dream-slice.jsonl`, and runs a separate Pi process with `roles/dream.md`. A
-mechanical guard blocks writes outside `memory/MEMORY.md`, `memory/wiki/`, and `memory/staging/`.
-The cursor advances only when the Dream process exits successfully.
+`/pi-kit dream` reads pending lines from `memory/history.jsonl` after `memory/.dream_cursor`, also
+includes pending files from `memory/staging/`, writes `memory/staging/dream-slice.jsonl`, and runs a
+separate Pi process with `roles/dream.md`. A mechanical guard blocks writes outside
+`memory/MEMORY.md`, `memory/wiki/`, and `memory/staging/`. The cursor advances only when the Dream
+process exits successfully, and consumed staging proposals are archived under
+`memory/archive/staging-<timestamp>/`.
 
 ## Repository layout
 
