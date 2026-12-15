@@ -48,10 +48,17 @@ an HttpOnly session cookie.
 2. The BFF forwards it to the engine with the internal bearer token.
 3. The engine ensures a Pi RPC process exists for that conversation.
 4. `pi --mode rpc` streams JSONL events on stdout.
-5. The engine maps text deltas and completed messages to SSE events on `/v1/events`.
+5. The engine maps text deltas, thinking deltas, tool start/end events, errors, and completed
+   messages to SSE events on `/v1/events`.
 6. The Astro BFF relays SSE to authenticated browser tabs.
 7. Messages are persisted in Pi's session JSONL; chat metadata lives in SQLite.
 8. Completed user and assistant messages are appended once to `memory/history.jsonl`.
+
+Prompt requests may include up to 10 base64 attachments (10 MB each, 25 MB total). The engine stores
+them under `PI_KIT_HOME/uploads/<chat-id>/` mode 600, sends image attachments to Pi as `images`,
+and appends absolute paths for other files to the prompt text. The chat UI renders streaming text,
+collapsible thinking blocks, live tool cards, attachment chips, and icon-only attach/send/stop
+controls with drag-and-drop.
 
 A conversation is restored after an engine restart by reopening the same session id through a new
 Pi RPC process. The engine does not copy session content into SQLite.

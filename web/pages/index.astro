@@ -11,36 +11,49 @@ if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
   <div class="app-shell">
     <aside class="sidebar">
       <header class="sidebar-header">
-        <div>
-          <p class="eyebrow">{translate(locale, "app.title")}</p>
-          <h1>{translate(locale, "app.subtitle")}</h1>
+        <div class="brand">
+          <span class="brand-logo">π</span>
+          <div>
+            <p class="brand-name">{translate(locale, "app.title")}</p>
+            <p class="brand-sub">{translate(locale, "app.subtitle")}</p>
+          </div>
         </div>
-        <button id="new-chat" class="icon-button" type="button" title={translate(locale, "chat.new")}>+</button>
+        <button id="new-chat" class="icon-button subtle" type="button" title={translate(locale, "chat.new_label")} aria-label={translate(locale, "chat.new_label")}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+        </button>
       </header>
       <nav id="session-list" class="session-list" aria-label={translate(locale, "app.title")}></nav>
       <footer class="sidebar-footer">
-        <a class="nav-link" href="/tasks">{translate(locale, "nav.tasks")}</a>
-        <form method="post" action="/api/locale">
-          <label for="locale-switch">{translate(locale, "language.label")}</label>
-          <select id="locale-switch" name="locale">
+        <a class="icon-button subtle" href="/tasks" title={translate(locale, "nav.tasks")} aria-label={translate(locale, "nav.tasks")}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
+        </a>
+        <form method="post" action="/api/locale" class="locale-inline">
+          <label class="sr-only" for="locale-switch">{translate(locale, "language.label")}</label>
+          <select id="locale-switch" name="locale" aria-label={translate(locale, "language.label")}>
             <option value="es" selected={locale === "es"}>{translate(locale, "language.spanish")}</option>
             <option value="en" selected={locale === "en"}>{translate(locale, "language.english")}</option>
           </select>
-          <button type="submit" class="quiet">{translate(locale, "language.label")}</button>
+          <button type="submit" class="icon-button subtle" title={translate(locale, "language.label")} aria-label={translate(locale, "language.label")}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9m0-18C9.5 5.5 8.5 8.5 8.5 12s1 6.5 3.5 9M3 12h18" /></svg>
+          </button>
         </form>
         <form method="post" action="/api/logout">
-          <button type="submit" class="quiet">{translate(locale, "auth.logout")}</button>
+          <button type="submit" class="icon-button subtle" title={translate(locale, "auth.logout")} aria-label={translate(locale, "auth.logout")}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 8l-4 4 4 4M6 12h9" /></svg>
+          </button>
         </form>
       </footer>
     </aside>
 
     <main class="chat-panel">
       <header class="chat-header">
-        <div>
-          <p id="chat-status" class="status" data-busy="false">{translate(locale, "chat.ready")}</p>
+        <div class="chat-heading">
           <h2 id="chat-title">{translate(locale, "chat.new")}</h2>
+          <p id="chat-status" class="status" data-busy="false">
+            <span class="status-dot"></span>
+            <span id="chat-status-text">{translate(locale, "chat.ready")}</span>
+          </p>
         </div>
-        <button id="cancel-run" class="quiet" type="button" hidden>{translate(locale, "chat.cancel")}</button>
       </header>
       <section id="messages" class="messages" aria-live="polite">
         <div class="empty-state">
@@ -48,17 +61,29 @@ if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
           <p>{translate(locale, "chat.empty")}</p>
         </div>
       </section>
-      <form id="prompt-form" class="composer">
-        <label class="sr-only" for="prompt-input">{translate(locale, "chat.input")}</label>
-        <textarea
-          id="prompt-input"
-          rows="2"
-          maxlength="32000"
-          placeholder={translate(locale, "chat.input")}
-          required
-        ></textarea>
-        <button id="send-prompt" class="primary" type="submit">{translate(locale, "chat.send")}</button>
-      </form>
+      <div class="composer-wrap">
+        <div id="attachments" class="attachments" hidden></div>
+        <form id="prompt-form" class="composer">
+          <label class="icon-button attach-button" title={translate(locale, "chat.attach")} aria-label={translate(locale, "chat.attach")}>
+            <input id="file-input" type="file" multiple hidden />
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5 12.5 21a5 5 0 0 1-7-7L14 5.5a3.5 3.5 0 0 1 5 5L10.5 19a2 2 0 0 1-3-3L15 8.5" /></svg>
+          </label>
+          <label class="sr-only" for="prompt-input">{translate(locale, "chat.input")}</label>
+          <textarea
+            id="prompt-input"
+            rows="1"
+            maxlength="32000"
+            placeholder={translate(locale, "chat.input")}
+            required
+          ></textarea>
+          <button id="cancel-run" class="icon-button stop-button" type="button" title={translate(locale, "chat.stop_label")} aria-label={translate(locale, "chat.stop_label")} hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" /></svg>
+          </button>
+          <button id="send-prompt" class="icon-button send-button" type="submit" title={translate(locale, "chat.send_label")} aria-label={translate(locale, "chat.send_label")}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+          </button>
+        </form>
+      </div>
     </main>
   </div>
   <script>

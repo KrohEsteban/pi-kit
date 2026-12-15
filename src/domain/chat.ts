@@ -19,8 +19,27 @@ export interface ChatSnapshot {
   messages: ChatMessage[];
 }
 
+export interface ImageAttachment {
+  type: "image";
+  data: string;
+  mimeType: string;
+}
+
+export type ToolEventStatus = "running" | "done" | "error";
+
 export type ChatEvent =
   | { type: "status"; chatId: string; busy: boolean }
   | { type: "delta"; chatId: string; text: string }
+  | { type: "thinking"; chatId: string; text: string }
+  | {
+    type: "tool";
+    chatId: string;
+    toolCallId: string;
+    name: string;
+    status: ToolEventStatus;
+    args: string;
+    output?: string;
+    durationMs?: number;
+  }
   | { type: "message"; chatId: string; message: ChatMessage }
   | { type: "error"; chatId: string; message: string };

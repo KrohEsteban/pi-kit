@@ -9,6 +9,8 @@ interface ContentBlock {
 export interface AgentMessage {
   role?: string;
   content?: string | ContentBlock[];
+  stopReason?: string;
+  errorMessage?: string;
 }
 
 const MAX_MESSAGE_LENGTH = 20_000;
@@ -18,6 +20,7 @@ function textFromContent(message: AgentMessage): string {
   if (!Array.isArray(message.content)) return "";
   return message.content.flatMap((block) => {
     if (block.type === "text" && typeof block.text === "string") return [block.text];
+    if (block.type === "image") return ["[image]"];
     if (block.type === "toolCall" && typeof block.name === "string") return [`[tool: ${block.name}]`];
     return [];
   }).join("\n");

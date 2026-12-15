@@ -1,19 +1,20 @@
 #!/usr/bin/env node
 
 import { createOperations } from "./presentation/operations-factory.js";
+import { parseCommandArgs } from "./presentation/command-args.js";
 import { startEngine } from "./presentation/engine.js";
 
 async function main(): Promise<void> {
-  const [command = "status", subcommand, ...flags] = process.argv.slice(2);
+  const { command, subcommand, flags, args, tunnel } = parseCommandArgs(process.argv.slice(2));
   if (command === "serve") {
     await startEngine();
     return;
   }
   const operations = createOperations();
   let result: unknown;
-  if (command === "start") result = await operations.start(flags.includes("--tunnel"));
+  if (command === "start") result = await operations.start(tunnel);
   else if (command === "stop") result = await operations.stop();
-  else if (command === "restart") result = await operations.restart(flags.includes("--tunnel"));
+  else if (command === "restart") result = await operations.restart(tunnel);
   else if (command === "status") result = await operations.status();
   else if (command === "doctor") {
     result = await operations.doctor();
@@ -36,7 +37,7 @@ async function main(): Promise<void> {
     result = operations.addProject(flags[0], flags[1], flags[2]);
   }
   else if (command === "project" && subcommand === "remove" && flags[0] !== undefined) result = operations.removeProject(flags[0]);
-  else if (command === "backup") result = await operations.backup(flags[0]);
+  else if (command === "backup") result = await operations.backup(args[0]);
   else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
   else {
     result = {

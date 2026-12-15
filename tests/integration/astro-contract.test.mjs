@@ -20,6 +20,18 @@ test("browser endpoints never receive the engine token", () => {
   assert.doesNotMatch(auth, /PI_KIT_ENGINE_TOKEN/);
 });
 
+test("chat composer exposes icon controls and file attachments", () => {
+  const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
+  const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+  assert.match(page, /id="file-input"/);
+  assert.match(page, /send-button/);
+  assert.match(page, /stop-button/);
+  assert.match(page, /attach-button/);
+  assert.match(script, /attachments/);
+  assert.match(script, /tool-card/);
+  assert.match(script, /thinking-panel/);
+});
+
 test("tasks page and BFF endpoints require authentication", () => {
   const page = readFileSync(resolve("web/pages/tasks.astro"), "utf8");
   assert.match(page, /isAuthenticated/);

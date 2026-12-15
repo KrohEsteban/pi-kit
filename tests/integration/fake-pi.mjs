@@ -112,8 +112,17 @@ process.stdin.on("data", (chunk) => {
       const assistant = message("assistant", `Fake response \u2028 ${history.length / 2 + 1}`);
       history.push(user, assistant);
       saveHistory(history);
+      if (process.env.FAKE_PROMPT_LOG) {
+        appendFileSync(
+          process.env.FAKE_PROMPT_LOG,
+          `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
+        );
+      }
       response(command, { disposition: "started" });
       write({ type: "agent_start" });
+      write({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "Pensando..." } });
+      write({ type: "tool_execution_start", toolCallId: "tool-1", toolName: "read", args: { path: "README.md" } });
+      write({ type: "tool_execution_end", toolCallId: "tool-1", toolName: "read", result: { content: [{ type: "text", text: "tool result" }] }, isError: false, durationMs: 12 });
       write({ type: "message_end", message: user });
       write({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Fake response" } });
       write({ type: "message_end", message: assistant });
