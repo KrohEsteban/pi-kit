@@ -13,6 +13,7 @@ const MAX_TITLE_CHARS = 200;
 const MAX_BRIEF_CHARS = 20_000;
 const MAX_OUTPUT_CHARS = 200_000;
 const MAX_SPLIT_CHILDREN = 20;
+const PUBLISH_CLAIM_TTL_MS = 3 * 60_000;
 
 function truncateOutput(text: string): string {
   return text.length > MAX_OUTPUT_CHARS ? `${text.slice(0, MAX_OUTPUT_CHARS)}\n[truncated]` : text;
@@ -48,10 +49,17 @@ export class TaskService {
   ) {}
 
   public recoverInterrupted(): number {
-    return this.repository.recoverInterrupted(this.now().toISOString());
+    const timestamp = this.now().toISOString();
+    return this.repository.transaction(() => this.repository.recoverInterrupted(timestamp));
   }
 
   public createTask(input: NewTaskInput): Task {
+    const task = this.#createTaskRecord(input, this.now().toISOString());
+    this.emit(task);
+    return task;
+  }
+
+  #createTaskRecord(input: NewTaskInput, timestamp: string): Task {
     const title = validateTitle(input.title);
     const brief = validateBrief(input.brief);
     const project = this.#resolveProject(input.project);
@@ -62,7 +70,6 @@ export class TaskService {
     if (kind === "repo_change" && project.repository === null) {
       throw new AppError("invalid_task_kind", "repo_change tasks require a project with a repository", 400);
     }
-    const timestamp = this.now().toISOString();
     const task: Task = {
       id: randomUUID(),
       title,
@@ -94,80 +101,121 @@ export class TaskService {
       error: null,
     };
     this.repository.create(task);
-    this.emit(task);
     return task;
   }
 
   public updateTask(id: string, input: UpdateTaskInput): Task {
-    const task = this.repository.require(id);
-    if (task.status !== "awaiting_approval") {
-      throw new AppError("invalid_task_state", `Task is ${task.status} and cannot be edited`, 409);
-    }
-    if (input.title !== undefined) task.title = validateTitle(input.title);
-    if (input.brief !== undefined) task.brief = validateBrief(input.brief);
-    if (input.project !== undefined) {
-      const project = this.#resolveProject(input.project);
-      if (task.kind === "repo_change" && project.repository === null) {
-        throw new AppError("invalid_task_kind", "repo_change tasks require a project with a repository", 400);
+    const timestamp = this.now().toISOString();
+    const task = this.repository.transaction(() => {
+      const current = this.repository.require(id);
+      if (current.status !== "awaiting_approval") {
+        throw new AppError("invalid_task_state", `Task is ${current.status} and cannot be edited`, 409);
       }
-      task.project = project.id;
-      task.cwd = project.path;
-      task.repository = project.repository;
-      task.requiresPublish = task.kind === "repo_change" && project.repository !== null;
-    }
-    task.updatedAt = this.now().toISOString();
-    this.repository.save(task);
+      this.#assertNoPublishClaim(id, timestamp);
+      if (input.title !== undefined) current.title = validateTitle(input.title);
+      if (input.brief !== undefined) current.brief = validateBrief(input.brief);
+      if (input.project !== undefined) {
+        const project = this.#resolveProject(input.project);
+        if (current.kind === "repo_change" && project.repository === null) {
+          throw new AppError("invalid_task_kind", "repo_change tasks require a project with a repository", 400);
+        }
+        current.project = project.id;
+        current.cwd = project.path;
+        current.repository = project.repository;
+        current.requiresPublish = current.kind === "repo_change" && project.repository !== null;
+      }
+      current.updatedAt = timestamp;
+      this.repository.save(current);
+      return current;
+    });
     this.emit(task);
     return task;
   }
 
   public splitTask(id: string, children: { title: string; brief: string }[]): { parent: Task; children: Task[] } {
-    const parent = this.repository.require(id);
-    if (parent.status !== "awaiting_approval") {
-      throw new AppError("invalid_task_state", `Task is ${parent.status} and cannot be split`, 409);
-    }
     if (children.length === 0 || children.length > MAX_SPLIT_CHILDREN) {
       throw new AppError("invalid_task_split", `Split requires between 1 and ${MAX_SPLIT_CHILDREN} child tasks`, 400);
     }
     const prepared = children.map((child) => ({ title: validateTitle(child.title), brief: validateBrief(child.brief) }));
-    const created = prepared.map((child) => this.createTask({
-      title: child.title,
-      brief: child.brief,
-      project: parent.project,
-      kind: parent.kind,
-      parentTaskId: parent.id,
-    }));
-    parent.status = "superseded";
-    parent.updatedAt = this.now().toISOString();
-    this.repository.save(parent);
-    this.emit(parent);
-    return { parent, children: created };
+    const timestamp = this.now().toISOString();
+    const result = this.repository.transaction(() => {
+      const parent = this.repository.require(id);
+      if (parent.status !== "awaiting_approval") {
+        throw new AppError("invalid_task_state", `Task is ${parent.status} and cannot be split`, 409);
+      }
+      this.#assertNoPublishClaim(id, timestamp);
+      const created = prepared.map((child) => this.#createTaskRecord({
+        title: child.title,
+        brief: child.brief,
+        project: parent.project,
+        kind: parent.kind,
+        parentTaskId: parent.id,
+      }, timestamp));
+      parent.status = "superseded";
+      parent.updatedAt = timestamp;
+      this.repository.save(parent);
+      return { parent, children: created };
+    });
+    for (const child of result.children) this.emit(child);
+    this.emit(result.parent);
+    return result;
   }
 
   public async publishIssue(id: string): Promise<Task> {
-    const task = this.repository.require(id);
-    if (task.status !== "awaiting_approval") {
-      throw new AppError("invalid_task_state", `Task is ${task.status} and cannot be published`, 409);
-    }
-    if (!task.requiresPublish || task.repository === null) {
-      throw new AppError("publish_not_supported", "Only repo_change tasks on projects with a repository can publish issues", 400);
-    }
-    const issue = await this.publisher.createIssue({
-      repository: task.repository,
-      title: task.title,
-      body: task.brief,
-    });
+    const claim = randomUUID();
     const timestamp = this.now().toISOString();
-    task.source = "github";
-    task.issueNumber = issue.number;
-    task.issueUrl = issue.url;
-    task.publishedAt = timestamp;
-    task.briefSha256 = createHash("sha256").update(task.brief).digest("hex");
-    task.status = "ready";
-    task.updatedAt = timestamp;
-    this.repository.save(task);
-    this.emit(task);
-    return task;
+    const claimed = this.repository.transaction(() => {
+      const current = this.repository.require(id);
+      if (current.status !== "awaiting_approval") {
+        throw new AppError("invalid_task_state", `Task is ${current.status} and cannot be published`, 409);
+      }
+      if (!current.requiresPublish || current.repository === null) {
+        throw new AppError("publish_not_supported", "Only repo_change tasks on projects with a repository can publish issues", 400);
+      }
+      if (!this.repository.claimPublish(id, claim, timestamp, this.#publishClaimCutoff(timestamp))) {
+        throw new AppError("publish_in_progress", "Task publication is already in progress", 409);
+      }
+      return { task: current, repository: current.repository };
+    });
+    const briefSha256 = createHash("sha256").update(claimed.task.brief).digest("hex");
+    let issue;
+    try {
+      issue = await this.publisher.createIssue({
+        repository: claimed.repository,
+        title: claimed.task.title,
+        body: claimed.task.brief,
+      });
+    } catch (error) {
+      this.repository.transaction(() => this.repository.releasePublishClaim(id, claim));
+      throw error;
+    }
+    const publishedAt = this.now().toISOString();
+    const outcome = this.repository.transaction(() => {
+      const current = this.repository.require(id);
+      if (current.status !== "awaiting_approval") {
+        this.repository.releasePublishClaim(id, claim);
+        return { task: null, status: current.status };
+      }
+      current.source = "github";
+      current.issueNumber = issue.number;
+      current.issueUrl = issue.url;
+      current.publishedAt = publishedAt;
+      current.briefSha256 = briefSha256;
+      current.status = "ready";
+      current.updatedAt = publishedAt;
+      this.repository.save(current);
+      this.repository.releasePublishClaim(id, claim);
+      return { task: current, status: current.status };
+    });
+    if (outcome.task === null) {
+      throw new AppError(
+        "invalid_task_state",
+        `Task is ${outcome.status} and cannot be published; issue ${issue.url} was created but not attached`,
+        409,
+      );
+    }
+    this.emit(outcome.task);
+    return outcome.task;
   }
 
   public listTasks(): TaskSummary[] {
@@ -179,20 +227,23 @@ export class TaskService {
   }
 
   public approve(id: string): Task {
-    const task = this.repository.require(id);
-    if (task.status === "awaiting_approval" && task.requiresPublish) {
-      throw new AppError("issue_required", "Publish the GitHub issue before approving this task", 409);
-    }
-    if (task.status !== "ready" && task.status !== "awaiting_approval") {
-      throw new AppError("invalid_task_state", `Task is ${task.status} and cannot be approved`, 409);
-    }
-    if (this.repository.listActiveByCwd(task.cwd).length > 0) {
-      throw new AppError("project_busy", "Another task is queued or running for this project", 409);
-    }
     const timestamp = this.now().toISOString();
-    task.status = "queued";
-    task.updatedAt = timestamp;
-    this.repository.save(task);
+    const task = this.repository.transaction(() => {
+      const current = this.repository.require(id);
+      if (current.status === "awaiting_approval" && current.requiresPublish) {
+        throw new AppError("issue_required", "Publish the GitHub issue before approving this task", 409);
+      }
+      if (current.status !== "ready" && current.status !== "awaiting_approval") {
+        throw new AppError("invalid_task_state", `Task is ${current.status} and cannot be approved`, 409);
+      }
+      if (this.repository.listActiveByCwd(current.cwd).length > 0) {
+        throw new AppError("project_busy", "Another task is queued or running for this project", 409);
+      }
+      current.status = "queued";
+      current.updatedAt = timestamp;
+      this.repository.save(current);
+      return current;
+    });
     this.emit(task);
     const run = this.#execute(task.id).finally(() => { this.#runs.delete(task.id); });
     this.#runs.set(task.id, run);
@@ -200,22 +251,26 @@ export class TaskService {
   }
 
   public cancel(id: string): Task {
-    const task = this.repository.require(id);
-    const cancellable = ["awaiting_approval", "ready", "queued", "running"];
-    if (!cancellable.includes(task.status)) {
-      throw new AppError("invalid_task_state", `Task is ${task.status} and cannot be cancelled`, 409);
+    const outcome = this.repository.transaction(() => {
+      const current = this.repository.require(id);
+      const cancellable = ["awaiting_approval", "ready", "queued", "running"];
+      if (!cancellable.includes(current.status)) {
+        throw new AppError("invalid_task_state", `Task is ${current.status} and cannot be cancelled`, 409);
+      }
+      const wasRunning = current.status === "running";
+      const timestamp = this.now().toISOString();
+      current.status = "cancelled";
+      current.finishedAt = timestamp;
+      current.updatedAt = timestamp;
+      this.repository.save(current);
+      return { task: current, wasRunning };
+    });
+    if (outcome.wasRunning) {
+      this.runner.cancel(outcome.task.id);
+      this.pipeline?.cancel(outcome.task.id);
     }
-    if (task.status === "running") {
-      this.runner.cancel(task.id);
-      this.pipeline?.cancel(task.id);
-    }
-    const timestamp = this.now().toISOString();
-    task.status = "cancelled";
-    task.finishedAt = timestamp;
-    task.updatedAt = timestamp;
-    this.repository.save(task);
-    this.emit(task);
-    return task;
+    this.emit(outcome.task);
+    return outcome.task;
   }
 
   public subscribe(listener: (event: TaskEvent) => void): () => void {
@@ -244,13 +299,28 @@ export class TaskService {
     return project;
   }
 
+  #assertNoPublishClaim(id: string, timestamp: string): void {
+    if (this.repository.hasActivePublishClaim(id, this.#publishClaimCutoff(timestamp))) {
+      throw new AppError("publish_in_progress", "Task publication is in progress and the draft cannot change", 409);
+    }
+  }
+
+  #publishClaimCutoff(timestamp: string): string {
+    return new Date(Date.parse(timestamp) - PUBLISH_CLAIM_TTL_MS).toISOString();
+  }
+
   async #execute(id: string): Promise<void> {
-    const task = this.repository.require(id);
-    if (task.status !== "queued") return;
-    task.status = "running";
-    task.startedAt = this.now().toISOString();
-    task.updatedAt = task.startedAt;
-    this.repository.save(task);
+    const startedAt = this.now().toISOString();
+    const task = this.repository.transaction(() => {
+      const current = this.repository.require(id);
+      if (current.status !== "queued") return null;
+      current.status = "running";
+      current.startedAt = startedAt;
+      current.updatedAt = startedAt;
+      this.repository.save(current);
+      return current;
+    });
+    if (task === null) return;
     this.emit(task);
     try {
       if (task.kind === "repo_change") {
@@ -258,58 +328,72 @@ export class TaskService {
           throw new AppError("pipeline_not_configured", "Phase pipeline is not configured", 500);
         }
         const pipelineResult = await this.pipeline.run(task, (patch) => {
-          const current = this.repository.require(id);
-          if (current.status === "cancelled") return;
-          Object.assign(current, patch);
-          current.updatedAt = this.now().toISOString();
-          this.repository.save(current);
-          this.emit(current);
+          const updated = this.repository.transaction(() => {
+            const current = this.repository.require(id);
+            if (current.status !== "running") return null;
+            Object.assign(current, patch);
+            current.updatedAt = this.now().toISOString();
+            this.repository.save(current);
+            return current;
+          });
+          if (updated !== null) this.emit(updated);
         });
-        const current = this.repository.require(id);
-        if (current.status === "cancelled") return;
-        current.output = truncateOutput(pipelineResult.output);
-        current.status = "succeeded";
-        current.error = null;
-        current.finishedAt = this.now().toISOString();
-        current.updatedAt = current.finishedAt;
-        this.repository.save(current);
-        this.emit(current);
-        return;
-      }
-      const result = await this.runner.run(task);
-      const current = this.repository.require(id);
-      if (current.status === "cancelled" || result.cancelled) {
-        if (current.status !== "cancelled") {
-          current.status = "cancelled";
+        const finished = this.repository.transaction(() => {
+          const current = this.repository.require(id);
+          if (current.status !== "running") return null;
+          current.output = truncateOutput(pipelineResult.output);
+          current.status = "succeeded";
+          current.error = null;
           current.finishedAt = this.now().toISOString();
           current.updatedAt = current.finishedAt;
           this.repository.save(current);
-          this.emit(current);
-        }
+          return current;
+        });
+        if (finished !== null) this.emit(finished);
         return;
       }
-      current.output = truncateOutput(result.stdout);
-      current.finishedAt = this.now().toISOString();
-      current.updatedAt = current.finishedAt;
-      if (result.code === 0) {
-        current.status = "succeeded";
-        current.error = null;
-        this.#saveOutputArtifact(id, current.output);
-      } else {
-        current.status = "failed";
-        current.error = truncateOutput(result.stderr.trim() || result.stdout.trim() || `Worker exited with code ${result.code}`);
-      }
-      this.repository.save(current);
-      this.emit(current);
+      const result = await this.runner.run(task);
+      const finished = this.repository.transaction(() => {
+        const current = this.repository.require(id);
+        if (result.cancelled || current.status === "cancelled") {
+          if (current.status !== "cancelled") {
+            current.status = "cancelled";
+            current.finishedAt = this.now().toISOString();
+            current.updatedAt = current.finishedAt;
+            this.repository.save(current);
+            return current;
+          }
+          return null;
+        }
+        if (current.status !== "running") return null;
+        const output = truncateOutput(result.stdout);
+        current.output = output;
+        current.finishedAt = this.now().toISOString();
+        current.updatedAt = current.finishedAt;
+        if (result.code === 0) {
+          current.status = "succeeded";
+          current.error = null;
+          this.#saveOutputArtifact(id, output);
+        } else {
+          current.status = "failed";
+          current.error = truncateOutput(result.stderr.trim() || result.stdout.trim() || `Worker exited with code ${result.code}`);
+        }
+        this.repository.save(current);
+        return current;
+      });
+      if (finished !== null) this.emit(finished);
     } catch (error) {
-      const current = this.repository.require(id);
-      if (current.status === "cancelled") return;
-      current.status = "failed";
-      current.error = truncateOutput(errorMessage(error));
-      current.finishedAt = this.now().toISOString();
-      current.updatedAt = current.finishedAt;
-      this.repository.save(current);
-      this.emit(current);
+      const failed = this.repository.transaction(() => {
+        const current = this.repository.require(id);
+        if (current.status !== "running") return null;
+        current.status = "failed";
+        current.error = truncateOutput(errorMessage(error));
+        current.finishedAt = this.now().toISOString();
+        current.updatedAt = current.finishedAt;
+        this.repository.save(current);
+        return current;
+      });
+      if (failed !== null) this.emit(failed);
     }
   }
 

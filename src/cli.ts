@@ -3,6 +3,7 @@
 import { createOperations } from "./presentation/operations-factory.js";
 import { parseCommandArgs } from "./presentation/command-args.js";
 import { startEngine } from "./presentation/engine.js";
+import { AppError } from "./domain/errors.js";
 
 async function main(): Promise<void> {
   const { command, subcommand, flags, args, tunnel } = parseCommandArgs(process.argv.slice(2));
@@ -50,6 +51,9 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(JSON.stringify({ code: "operation_failed", message: error instanceof Error ? error.message : String(error) }));
+  console.error(JSON.stringify({
+    code: error instanceof AppError ? error.code : "operation_failed",
+    message: error instanceof Error ? error.message : String(error),
+  }));
   process.exitCode = 1;
 });

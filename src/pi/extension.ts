@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
 import { isPhaseBashBlocked } from "../application/phase-guard.js";
 import { TASK_KINDS, type TaskKind } from "../domain/task.js";
+import { AppError } from "../domain/errors.js";
 import { readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { parseCommandArgs } from "../presentation/command-args.js";
 import { createMemoryService, createOperations, createTaskService } from "../presentation/operations-factory.js";
@@ -45,7 +46,10 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         else result = { code: "invalid_command", message: usage() };
         ctx.ui.notify(JSON.stringify(result, null, 2), "info");
       } catch (error) {
-        ctx.ui.notify(JSON.stringify({ code: "operation_failed", message: error instanceof Error ? error.message : String(error) }), "error");
+        ctx.ui.notify(JSON.stringify({
+          code: error instanceof AppError ? error.code : "operation_failed",
+          message: error instanceof Error ? error.message : String(error),
+        }), "error");
       }
     },
   });
