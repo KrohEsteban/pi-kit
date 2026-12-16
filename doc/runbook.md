@@ -186,6 +186,15 @@ issue/branch/PR metadata and never calls `gh`. Versioned phase artifacts
 under `PI_KIT_HOME/tasks/<task-id>/`; bash commands that push, commit, merge, switch branches, or
 call `gh pr/issue/api` are blocked during phases.
 
+## Chat processes
+
+Idle chat Pi processes are stopped after `chat_idle_timeout_seconds` (default 900) and the next
+prompt reopens the same session without duplicating history. Busy chats are never reaped.
+`max_resident_chats` (default 8) caps resident processes: at the cap the least-recently-used idle
+chat is reaped, and if every resident chat is busy a new chat prompt fails with `chat_capacity`
+(HTTP 503). Lifecycle JSON logs (`chat_process_start`, `chat_process_reap`,
+`chat_process_respawn`, `chat_process_stop`) carry only chat id and reason.
+
 ## Services
 
 | Service | Managed by | Restart policy |

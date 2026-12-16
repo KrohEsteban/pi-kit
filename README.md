@@ -155,7 +155,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | Path | Contents |
 | --- | --- |
 | `.env` | Generated tokens and service settings, mode 600 |
-| `config.json` | Local preferences |
+| `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`) |
 | `projects.json` | Explicit project allowlist |
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Conversation metadata |

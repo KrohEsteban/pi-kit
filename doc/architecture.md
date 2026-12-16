@@ -72,6 +72,14 @@ instead of blocking the session.
 A conversation is restored after an engine restart by reopening the same session id through a new
 Pi RPC process. The engine does not copy session content into SQLite.
 
+Idle chat Pi RPC processes are stopped after `chat_idle_timeout_seconds` (default 900) and the
+next prompt reopens the same Pi session id, restoring history without duplicating journal lines.
+Busy chats are never reaped. Resident chat processes are capped at `max_resident_chats` (default
+8): at the cap the least-recently-used idle chat is reaped; if all resident chats are busy, the
+new chat prompt fails with `chat_capacity` (HTTP 503). Lifecycle events are logged as JSON
+(`chat_process_start`, `chat_process_reap`, `chat_process_respawn`, `chat_process_stop`) with chat
+id and reason only, never secrets. Cancelling an idle chat does not spawn a Pi process.
+
 ## Memory foundation
 
 `PI_KIT_HOME` seeds `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md`, `memory/wiki/index.md`,

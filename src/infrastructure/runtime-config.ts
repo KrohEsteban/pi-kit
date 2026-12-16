@@ -2,7 +2,14 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { EngineSettings, ProjectDefinition, RuntimePaths } from "../domain/config.js";
+import {
+  DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
+  DEFAULT_MAX_RESIDENT_CHATS,
+  type ChatLifecycleConfig,
+  type EngineSettings,
+  type ProjectDefinition,
+  type RuntimePaths,
+} from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
 import { DEFAULT_MEMORY_CONTEXT_CHARS } from "../application/memory-service.js";
 import { MemoryStore } from "./memory-store.js";
@@ -56,7 +63,13 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
   if (!existsSync(paths.configFile)) {
     writeAtomic(
       paths.configFile,
-      `${JSON.stringify({ version: 1, locale: "es", memory_context_max_chars: DEFAULT_MEMORY_CONTEXT_CHARS }, null, 2)}\n`,
+      `${JSON.stringify({
+        version: 1,
+        locale: "es",
+        memory_context_max_chars: DEFAULT_MEMORY_CONTEXT_CHARS,
+        chat_idle_timeout_seconds: DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
+        max_resident_chats: DEFAULT_MAX_RESIDENT_CHATS,
+      }, null, 2)}\n`,
       0o600,
     );
   }
@@ -115,6 +128,38 @@ export function readMemoryContextBudget(paths: RuntimePaths): number {
     throw new AppError("invalid_memory_context_budget", "memory_context_max_chars must be a positive integer", 500);
   }
   return value;
+}
+
+export function readChatLifecycleConfig(paths: RuntimePaths): ChatLifecycleConfig {
+  let config: Record<string, unknown> = {};
+  if (existsSync(paths.configFile)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
+    } catch {
+      throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new AppError("invalid_config", "config.json must contain an object", 500);
+    }
+    config = parsed as Record<string, unknown>;
+  }
+  const timeoutSeconds = config.chat_idle_timeout_seconds ?? DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS;
+  if (typeof timeoutSeconds !== "number" || !Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
+    throw new AppError(
+      "invalid_chat_idle_timeout",
+      "chat_idle_timeout_seconds must be a positive number",
+      500,
+    );
+  }
+  const maxResidentChats = config.max_resident_chats ?? DEFAULT_MAX_RESIDENT_CHATS;
+  if (typeof maxResidentChats !== "number" || !Number.isInteger(maxResidentChats) || maxResidentChats < 1) {
+    throw new AppError("invalid_max_resident_chats", "max_resident_chats must be a positive integer", 500);
+  }
+  return {
+    idleTimeoutMs: Math.round(timeoutSeconds * 1000),
+    maxResidentChats,
+  };
 }
 
 export function loadEngineSettings(paths: RuntimePaths, env: NodeJS.ProcessEnv = process.env): EngineSettings {
