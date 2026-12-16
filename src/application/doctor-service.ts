@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ProcessRunner } from "./ports.js";
 import type { DoctorCheck, RuntimePaths } from "../domain/config.js";
@@ -58,6 +58,17 @@ export class DoctorService {
       required: false,
       ok: existsSync(entrypoint),
       detail: existsSync(entrypoint) ? "present" : "missing bin/pi-kit.mjs",
+    });
+    const launcher = this.paths.launcherFile;
+    let launcherReady = false;
+    if (existsSync(launcher)) {
+      launcherReady = (statSync(launcher).mode & 0o111) !== 0;
+    }
+    checks.push({
+      name: "cli-launcher",
+      required: false,
+      ok: launcherReady,
+      detail: launcherReady ? launcher : `not installed; run /pi-kit start or pi-kit service install (${launcher})`,
     });
     return checks;
   }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -78,6 +78,93 @@ test("CLI doctor exits non-zero when a required tool fails", () => {
     assert.ok(checks.some((check) => check.name === "pi" && check.required === true && check.ok === false));
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("bin/pi-kit.mjs is executable and runs from a checkout", () => {
+  const entrypoint = resolve("bin/pi-kit.mjs");
+  assert.ok((statSync(entrypoint).mode & 0o111) !== 0, "bin/pi-kit.mjs must be executable");
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-checkout-cli-test-"));
+  try {
+    const result = spawnSync(entrypoint, ["memory", "status"], {
+      env: { ...process.env, PI_KIT_HOME: join(home, "new-home") },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).historyLines, 0);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("start installs a PATH-reachable launcher that follows the current link", () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-launcher-test-"));
+  const state = join(root, "state");
+  const fakeBin = join(root, "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, "docker"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(fakeBin, "docker"), 0o755);
+  const env = {
+    ...process.env,
+    HOME: root,
+    PI_KIT_HOME: state,
+    PATH: `${fakeBin}:${join(root, ".local", "bin")}:${process.env.PATH}`,
+  };
+  try {
+    const started = spawnSync(process.execPath, [resolve("dist/cli.js"), "start"], { env, encoding: "utf8" });
+    assert.equal(started.status, 0, started.stderr);
+    const launcher = join(root, ".local", "bin", "pi-kit");
+    assert.ok((statSync(launcher).mode & 0o111) !== 0);
+    const launcherContent = readFileSync(launcher, "utf8");
+    assert.ok(!launcherContent.includes(state), "launcher follows the current link instead of embedding the state path");
+    assert.match(launcherContent, /\$current\/bin\/pi-kit\.mjs/);
+
+    const status = spawnSync("/bin/sh", ["-c", "pi-kit status"], { env, encoding: "utf8" });
+    assert.equal(status.status, 0, status.stderr || status.stdout);
+    assert.equal(JSON.parse(status.stdout).installed, true);
+
+    const upgraded = join(root, "upgraded");
+    mkdirSync(join(upgraded, "bin"), { recursive: true });
+    writeFileSync(
+      join(upgraded, "bin", "pi-kit.mjs"),
+      "process.stdout.write(JSON.stringify({ upgraded: true }));\n",
+    );
+    rmSync(join(state, "current"), { recursive: true, force: true });
+    symlinkSync(upgraded, join(state, "current"), "dir");
+    const followed = spawnSync("/bin/sh", ["-c", "pi-kit status"], { env, encoding: "utf8" });
+    assert.equal(followed.status, 0, followed.stderr);
+    assert.deepEqual(JSON.parse(followed.stdout), { upgraded: true });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("service install writes the same launcher and points the units at it", () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-service-launcher-test-"));
+  const state = join(root, "state");
+  const fakeBin = join(root, "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, "systemctl"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(fakeBin, "systemctl"), 0o755);
+  const env = {
+    ...process.env,
+    HOME: root,
+    PI_KIT_HOME: state,
+    PATH: `${fakeBin}:${process.env.PATH}`,
+  };
+  try {
+    const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "service", "install"], { env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const launcher = join(root, ".local", "bin", "pi-kit");
+    assert.ok((statSync(launcher).mode & 0o111) !== 0);
+    const unitDirectory = join(root, ".config", "systemd", "user");
+    const engineUnit = readFileSync(join(unitDirectory, "pi-kit-engine.service"), "utf8");
+    assert.ok(engineUnit.includes(`ExecStart=${launcher} serve`), engineUnit);
+    const dreamUnit = readFileSync(join(unitDirectory, "pi-kit-dream.service"), "utf8");
+    assert.ok(dreamUnit.includes(`ExecStart=${launcher} dream`), dreamUnit);
+    assert.ok(existsSync(join(unitDirectory, "pi-kit-dream.timer")));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

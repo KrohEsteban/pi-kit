@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { ProcessRunner } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import { installCliLauncher } from "./cli-launcher.js";
 import { ensureRuntimeConfig } from "./runtime-config.js";
 
 export class ComposeManager {
@@ -15,6 +16,7 @@ export class ComposeManager {
   public async start(tunnel = false): Promise<{ started: boolean; tunnel: boolean }> {
     ensureRuntimeConfig(this.paths);
     this.linkCurrentPackage();
+    installCliLauncher(this.paths, process.execPath);
     const args = this.composeArgs(tunnel ? ["--profile", "tunnel"] : []);
     args.push("up", "-d", "--build");
     const result = await this.runner.run("docker", args, 20 * 60_000);

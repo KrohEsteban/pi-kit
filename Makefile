@@ -171,7 +171,7 @@ lint-file-modes: ## Check file modes (executables only for scripts).
 		[ -n "$$file" ] || continue; \
 		case "$$mode" in \
 			100644) ;; \
-			100755) case "$$file" in *.sh|*.bash) ;; *) echo "::error file=$$file::unexpected executable mode"; status=1 ;; esac ;; \
+			100755) case "$$file" in *.sh|*.bash|bin/pi-kit.mjs) ;; *) echo "::error file=$$file::unexpected executable mode"; status=1 ;; esac ;; \
 			120000) ;; \
 			*) echo "::error file=$$file::unsupported file mode $$mode"; status=1 ;; \
 		esac; \
