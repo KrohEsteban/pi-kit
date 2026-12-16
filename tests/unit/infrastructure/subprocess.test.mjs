@@ -139,11 +139,20 @@ function setupHang(t, name = "hang") {
 }
 
 class FakeGitRunner {
+  branch = "main";
   async run(_command, args) {
     const joined = args.join(" ");
+    if (joined.startsWith("switch -c ")) {
+      this.branch = joined.slice("switch -c ".length);
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    if (joined.startsWith("switch ")) {
+      this.branch = joined.slice("switch ".length);
+      return { code: 0, stdout: "", stderr: "" };
+    }
     if (joined === "rev-parse --is-inside-work-tree") return { code: 0, stdout: "true\n", stderr: "" };
     if (joined === "status --porcelain") return { code: 0, stdout: "", stderr: "" };
-    if (joined === "rev-parse --abbrev-ref HEAD") return { code: 0, stdout: "main\n", stderr: "" };
+    if (joined === "rev-parse --abbrev-ref HEAD") return { code: 0, stdout: `${this.branch}\n`, stderr: "" };
     if (joined === "rev-parse HEAD") return { code: 0, stdout: "sha1\n", stderr: "" };
     if (joined === "remote get-url origin") return { code: 0, stdout: "https://example.invalid/owner/demo.git\n", stderr: "" };
     if (joined === "config user.name") return { code: 0, stdout: "Test\n", stderr: "" };

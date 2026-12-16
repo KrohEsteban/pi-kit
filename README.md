@@ -122,7 +122,8 @@ the package extension explicitly so `web_search` and the phase bash guard are ac
 Web chat sessions also load the package extension explicitly, without disabling global Pi
 resources, so the orchestrator tools work even when the package is not globally registered.
 
-`repo_change` tasks run a four-phase pipeline in a clean git worktree:
+`repo_change` tasks run a four-phase pipeline on a dedicated feature branch in the project checkout,
+which must start clean:
 
 1. `plan` (`roles/planner.md`, read-only) posts `## Plan vN` on the issue.
 2. `plan-review` (`roles/plan-reviewer.md`, read-only) posts `## Review vN`. `REQUEST CHANGES`
@@ -135,6 +136,12 @@ title and defaults to `[FEAT]`), pushes
 4. `code-review` (`roles/code-reviewer.md`) posts its review on the PR. `REQUEST CHANGES` runs a
    builder rework round, amends the single commit, lease-pushes the same branch, and re-reviews
    (up to 2 build rounds); `COMMENT` fails immediately; only `VERDICT: APPROVE` marks it ready.
+
+After success, failure, or cancellation the checkout returns to the captured base branch and is
+left clean: uncommitted and untracked (non-ignored) changes created during the task are discarded,
+while tracked and ignored files that existed before the task stay. Feature branches, pushes, and
+PRs remain. If the checkout was moved to another branch externally, restoration fails with
+`restore_unsafe` describing repository, branch, and status without masking the original error.
 
 Phase bash commands that push, commit, merge, rebase, reset, switch branches, clean, or call
 `gh pr/issue/api` are blocked by a mechanical guard. Versioned artifacts (`plan-vN.md`,

@@ -168,7 +168,11 @@ from a leading task-title prefix like `[FIX]` or `[DOCS]` (default `[FEAT]`), pu
 a draft PR with `Closes #<issue>`, posts the reviews, and marks the PR ready only when
 `code-review` returns `VERDICT: APPROVE`. `REQUEST CHANGES` loops up to 3 plan versions and up to
 2 build rounds; build rework amends the single commit and lease-pushes the same branch. Exhausted
-loops leave the task failed (and the PR draft when it exists). Versioned phase artifacts
+loops leave the task failed (and the PR draft when it exists). After success, failure, or
+cancellation the project checkout returns to the captured base branch and is left clean (pipeline
+uncommitted/untracked changes are discarded; pre-existing tracked and ignored files stay); the
+feature branch, push, and PR remain. A checkout moved to another branch fails restoration with
+`restore_unsafe` reporting repository, branch, and status. Versioned phase artifacts
 (`plan-vN.md`, `plan-review-vN.md`, `build-vN.md`, `code-review-vN.md`, `issue.json`) are stored
 under `PI_KIT_HOME/tasks/<task-id>/`; bash commands that push, commit, merge, switch branches, or
 call `gh pr/issue/api` are blocked during phases.

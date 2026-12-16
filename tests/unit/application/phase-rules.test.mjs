@@ -86,6 +86,7 @@ test("stops after a rejected plan review without creating a PR", async (t) => {
 
   class FakeRunner {
     calls = [];
+    branch = "main";
     async run(command, args, _timeout, options) {
       this.calls.push({ command, args, options });
       if (command !== "git") {
@@ -98,7 +99,15 @@ test("stops after a rejected plan review without creating a PR", async (t) => {
         return { code: 0, stdout: "", stderr: "" };
       }
       const joined = args.join(" ");
-      if (joined === "rev-parse --abbrev-ref HEAD") return { code: 0, stdout: "main\n", stderr: "" };
+      if (joined.startsWith("switch -c ")) {
+        this.branch = joined.slice("switch -c ".length);
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (joined.startsWith("switch ")) {
+        this.branch = joined.slice("switch ".length);
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (joined === "rev-parse --abbrev-ref HEAD") return { code: 0, stdout: `${this.branch}\n`, stderr: "" };
       if (joined === "rev-parse HEAD") return { code: 0, stdout: "abc123\n", stderr: "" };
       if (joined === "rev-parse --is-inside-work-tree") return { code: 0, stdout: "true\n", stderr: "" };
       if (joined === "status --porcelain") return { code: 0, stdout: "", stderr: "" };
@@ -184,17 +193,27 @@ test("amends and lease-pushes once, then fails after two rejected build rounds",
 
   class FakeRunner {
     calls = [];
+    branch = "main";
     async run(command, args) {
       this.calls.push({ command, args });
       if (command !== "git") return { code: 0, stdout: "", stderr: "" };
       const joined = args.join(" ");
-      if (joined === "rev-parse --abbrev-ref HEAD") return { code: 0, stdout: "main\n", stderr: "" };
+      if (joined.startsWith("switch -c ")) {
+        this.branch = joined.slice("switch -c ".length);
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (joined.startsWith("switch ")) {
+        this.branch = joined.slice("switch ".length);
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (joined === "rev-parse --abbrev-ref HEAD") return { code: 0, stdout: `${this.branch}\n`, stderr: "" };
       if (joined === "rev-parse HEAD") return { code: 0, stdout: "sha1\n", stderr: "" };
       if (joined === "rev-parse --is-inside-work-tree") return { code: 0, stdout: "true\n", stderr: "" };
       if (joined === "status --porcelain") {
-        const dirty = existsSync(join(project, "phase-feature.txt"));
+        const dirty = this.branch !== "main" && existsSync(join(project, "phase-feature.txt"));
         return { code: 0, stdout: dirty ? " M phase-feature.txt\n" : "", stderr: "" };
       }
+      if (joined.startsWith("commit ")) return { code: 0, stdout: "", stderr: "" };
       if (joined === "remote get-url origin") return { code: 0, stdout: "https://example.invalid/owner/demo.git\n", stderr: "" };
       if (joined === "config user.name") return { code: 0, stdout: "Test\n", stderr: "" };
       if (joined === "config user.email") return { code: 0, stdout: "test@example.com\n", stderr: "" };
