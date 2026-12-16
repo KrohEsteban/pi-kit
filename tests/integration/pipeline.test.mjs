@@ -140,14 +140,15 @@ test("runs the four-phase pipeline and delivers a ready draft PR", { timeout: 60
   assert.equal(completed.prUrl, "https://github.com/owner/demo/pull/55");
   assert.match(completed.output, /PR #55 ready/);
 
-  assert.ok(existsSync(join(project, "phase-feature.txt")));
-  assert.equal(readFileSync(join(project, "phase-feature.txt"), "utf8"), "built pass 2\n");
-  assert.equal(git(project, ["log", "-1", "--format=%s"]), "[FEAT] Repo change");
-  assert.equal(git(project, ["rev-list", "--count", "HEAD"]), "2");
-  assert.equal(git(project, ["branch", "--show-current"]), completed.branch);
+  assert.equal(existsSync(join(project, "phase-feature.txt")), false);
+  assert.equal(git(project, ["show", `${completed.branch}:phase-feature.txt`]), "built pass 2");
+  assert.equal(git(project, ["log", "-1", "--format=%s", completed.branch]), "[FEAT] Repo change");
+  assert.equal(git(project, ["rev-list", "--count", completed.branch]), "2");
+  assert.equal(git(project, ["branch", "--show-current"]), "main");
+  assert.equal(git(project, ["status", "--porcelain"]), "");
   const remoteBranches = git(remote, ["branch", "--list", completed.branch]);
   assert.match(remoteBranches, new RegExp(completed.branch));
-  assert.equal(git(remote, ["rev-parse", completed.branch]), git(project, ["rev-parse", "HEAD"]));
+  assert.equal(git(remote, ["rev-parse", completed.branch]), git(project, ["rev-parse", completed.branch]));
 
   const artifacts = join(paths.tasksDirectory, task.id);
   for (const name of [

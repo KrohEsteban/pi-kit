@@ -198,8 +198,10 @@ test("delivers a repo_change task using the commit type from the task title", { 
   const { result, error } = await runPipeline(context.paths, task, progress);
   assert.equal(error, null, error?.stack ?? "");
   assert.match(result.output, /PR #55 ready/);
-  assert.equal(git(project, ["log", "-1", "--format=%s"]), "[FIX] Correct the thing");
-  assert.equal(git(project, ["branch", "--show-current"]), "feat/pi-kit-task-abc");
+  assert.equal(git(project, ["log", "-1", "--format=%s", "feat/pi-kit-task-abc"]), "[FIX] Correct the thing");
+  assert.equal(git(project, ["branch", "--show-current"]), "main");
+  assert.equal(git(project, ["status", "--porcelain"]), "");
+  assert.match(git(project, ["branch", "--list", "feat/pi-kit-task-abc"]), /feat\/pi-kit-task-abc/);
   assert.match(git(remote, ["branch", "--list", "feat/pi-kit-task-abc"]), /feat\/pi-kit-task-abc/);
   assert.ok(progress.some((patch) => patch.baseBranch === "main" && patch.baseSha !== ""));
 

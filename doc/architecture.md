@@ -172,7 +172,7 @@ and starts a background runner. `local` tasks use one generic `PiTaskRunner` wit
 successful output is also written to `tasks/<task-id>/output.md`. `repo_change` tasks use
 `PiPipelineRunner`:
 
-1. Verify a clean git worktree, capture base branch/sha, and create `feat/pi-kit-<short-id>`.
+1. Run preflight (not a dirty or detached checkout, capture base branch/sha, `origin`, git identity, `gh` repository access) and create `feat/pi-kit-<short-id>`.
 2. Read the issue with `gh issue view`.
 3. Run `plan` (read-only), post `## Plan vN` via `gh issue comment`.
 4. Run `plan-review` (read-only), post `## Review vN`, and require `VERDICT: APPROVE`.
@@ -183,6 +183,14 @@ successful output is also written to `tasks/<task-id>/output.md`. `repo_change` 
    round, amends the single commit (`git commit --amend --no-edit`), lease-pushes the named branch
    (`--force-with-lease=refs/heads/<branch>:<old-sha>`), and re-reviews up to 2 build rounds;
    `COMMENT` fails immediately; only `VERDICT: APPROVE` runs `gh pr ready`.
+
+After success, failure, or cancellation the checkout is restored through
+`restoreBaseBranch` (`src/infrastructure/worktree-restoration.ts`): the task branch is verified,
+pipeline-created uncommitted and untracked changes are reset/cleaned, and the checkout switches
+back to the captured base branch so the next task starts from the original base commit. If the
+checkout is no longer on the task branch, restoration fails with `restore_unsafe` including
+repository, branch, and status; the original phase error is kept in the combined message. The
+feature branch, push, and PR remain.
 
 Each phase is a separate `pi --print --no-session` process with its role file and tool allowlist;
 progress patches (phase, branch, PR) are persisted and broadcast over SSE as they happen. In phase
