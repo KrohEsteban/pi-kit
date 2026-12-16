@@ -68,6 +68,9 @@ pi-kit memory status
 The command reports file names, sizes, history line count, wiki pages, and staging files without
 printing profile contents or secrets. Seeded files live under `PI_KIT_HOME` and are never
 overwritten. Adjust the context budget in `config.json` with `memory_context_max_chars`.
+`memory/context.md` refreshes at engine start, after a successful Dream run, and before chat
+prompts when a source file changed, so editing `SOUL.md`, `USER.md`, `AGENTS.md`,
+`memory/MEMORY.md`, or `memory/wiki/index.md` does not require restarting the engine.
 
 Run Dream consolidation on demand:
 

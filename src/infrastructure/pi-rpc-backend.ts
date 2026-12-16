@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { ChatBackend } from "../application/ports.js";
 import type { ChatEvent, ChatMessage, ChatSummary, ImageAttachment, PiCommand } from "../domain/chat.js";
 import type { RuntimePaths } from "../domain/config.js";
@@ -5,12 +8,14 @@ import { PiRpcProcess } from "./pi-rpc-process.js";
 
 export class PiRpcBackend implements ChatBackend {
   readonly #processes = new Map<string, PiRpcProcess>();
+  readonly #contextDigests = new Map<string, string>();
   readonly #busy = new Set<string>();
   readonly #listeners = new Set<(event: ChatEvent) => void>();
 
   public constructor(
     private readonly paths: RuntimePaths,
     private readonly packageRoot: string,
+    private readonly refreshContext: () => void = () => {},
   ) {}
 
   public async createChat(_summary: ChatSummary): Promise<void> {}
@@ -23,7 +28,14 @@ export class PiRpcBackend implements ChatBackend {
     this.#busy.add(chatId);
     this.emit({ type: "status", chatId, busy: true });
     try {
-      await this.#process(chatId).prompt(text, images);
+      const digest = this.#syncContext();
+      const existing = this.#processes.get(chatId);
+      if (existing !== undefined && this.#contextDigests.get(chatId) !== digest) {
+        this.#processes.delete(chatId);
+        this.#contextDigests.delete(chatId);
+        await existing.stop();
+      }
+      await this.#process(chatId, digest).prompt(text, images);
     } catch (error) {
       this.#busy.delete(chatId);
       this.emit({ type: "status", chatId, busy: false });
@@ -53,23 +65,41 @@ export class PiRpcBackend implements ChatBackend {
   public async dispose(): Promise<void> {
     await Promise.all([...this.#processes.values()].map((process) => process.stop()));
     this.#processes.clear();
+    this.#contextDigests.clear();
     this.#listeners.clear();
   }
 
-  #process(chatId: string): PiRpcProcess {
+  #syncContext(): string {
+    this.refreshContext();
+    try {
+      return createHash("sha256")
+        .update(readFileSync(join(this.paths.memoryDirectory, "context.md")))
+        .digest("hex");
+    } catch {
+      return "";
+    }
+  }
+
+  #process(chatId: string, digest?: string): PiRpcProcess {
     const existing = this.#processes.get(chatId);
     if (existing !== undefined) return existing;
-    const created = new PiRpcProcess(
+    const contextDigest = digest ?? this.#syncContext();
+    let created: PiRpcProcess;
+    created = new PiRpcProcess(
       chatId,
       this.paths,
       this.packageRoot,
       (event) => this.emit(event),
       (id) => {
-        this.#processes.delete(id);
-        this.#busy.delete(id);
+        if (this.#processes.get(id) === created) {
+          this.#processes.delete(id);
+          this.#contextDigests.delete(id);
+          this.#busy.delete(id);
+        }
       },
     );
     this.#processes.set(chatId, created);
+    this.#contextDigests.set(chatId, contextDigest);
     return created;
   }
 

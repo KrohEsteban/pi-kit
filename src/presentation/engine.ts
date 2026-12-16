@@ -130,7 +130,7 @@ export async function startEngine(): Promise<void> {
   memory.refreshContext();
   const packageRoot = findPackageRoot();
   const repository = new ChatRepository(paths.databaseFile);
-  const backend = new PiRpcBackend(paths, packageRoot);
+  const backend = new PiRpcBackend(paths, packageRoot, () => { memory.refreshContext(); });
   const chats = new ChatService(repository, backend);
   const taskProcessRunner = new SystemProcessRunner();
   const github = new GhIssuePublisher(taskProcessRunner);

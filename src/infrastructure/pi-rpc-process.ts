@@ -42,6 +42,7 @@ export class PiRpcProcess {
   #buffer = "";
   #messageSequence = 0;
   #started = false;
+  #stopping = false;
 
   public constructor(
     private readonly chatId: string,
@@ -53,6 +54,7 @@ export class PiRpcProcess {
 
   public async start(): Promise<void> {
     if (this.#started) return;
+    this.#stopping = false;
     const rolePath = resolve(this.packageRoot, "roles", "orchestrator.md");
     const memoryContextPath = resolve(this.paths.memoryDirectory, "context.md");
     const extensionPath = resolve(this.packageRoot, "extensions", "index.ts");
@@ -79,6 +81,7 @@ export class PiRpcProcess {
     child.stderr.on("data", () => {});
     child.once("error", (error) => this.#fail(error));
     child.once("close", (code) => {
+      if (this.#stopping) return;
       const error = new AppError("pi_process_exited", `Pi exited with code ${code ?? -1}`, 502);
       this.#fail(error);
       this.onExit(this.chatId);
@@ -126,6 +129,7 @@ export class PiRpcProcess {
   public async stop(): Promise<void> {
     const child = this.#child;
     if (child === null) return;
+    this.#stopping = true;
     for (const pending of this.#pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(new AppError("pi_process_stopped", "Pi process stopped", 503));
@@ -142,6 +146,10 @@ export class PiRpcProcess {
         resolvePromise();
       });
     });
+    if (this.#child === child) {
+      this.#child = null;
+      this.#started = false;
+    }
   }
 
   #receive(chunk: Buffer): void {

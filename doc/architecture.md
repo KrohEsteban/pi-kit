@@ -77,7 +77,11 @@ Pi RPC process. The engine does not copy session content into SQLite.
 `PI_KIT_HOME` seeds `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md`, `memory/wiki/index.md`,
 and `memory/history.jsonl` only when absent. The engine composes a bounded `<memory_context>`
 section from those files (budget: `memory_context_max_chars`, default 8000), writes it to
-`memory/context.md`, and passes it to each Pi process with `--append-system-prompt`.
+`memory/context.md`, and passes it to chat RPC and Dream processes with `--append-system-prompt`.
+The context is refreshed at engine startup, after a successful Dream run before the cursor
+advances, and before each chat prompt when a source file changed; in that case the idle chat Pi
+process is restarted so the model receives the new context without an engine restart. Local
+workers and pipeline phases do not receive memory context.
 
 The orchestrator gets two custom tools from the package extension:
 
