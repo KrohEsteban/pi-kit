@@ -8,6 +8,35 @@ import { piChildEnvironment } from "./pi-environment.js";
 
 const DREAM_TIMEOUT_MS = 15 * 60_000;
 const SLICE_PATH = "memory/staging/dream-slice.jsonl";
+export const DREAM_TOOLS = "read,write,edit,grep,find,ls,memory_search";
+
+export interface DreamPiSpec {
+  args: string[];
+  env: Record<string, string>;
+  inheritEnv: boolean;
+}
+
+export function dreamPiSpec(
+  options: { extensionPath: string; rolePath: string; memoryContextPath: string; prompt: string },
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): DreamPiSpec {
+  return {
+    args: [
+      "--print",
+      "--no-session",
+      "--no-context-files",
+      "--no-extensions",
+      "--extension", options.extensionPath,
+      "--tools", DREAM_TOOLS,
+      "--append-system-prompt", options.rolePath,
+      "--append-system-prompt", options.memoryContextPath,
+      "--",
+      options.prompt,
+    ],
+    env: piChildEnvironment(baseEnv, { PI_KIT_DREAM_MODE: "1" }),
+    inheritEnv: false,
+  };
+}
 
 export interface DreamResult {
   ran: boolean;
@@ -61,22 +90,16 @@ export class DreamService {
       "Never modify SOUL.md, USER.md, AGENTS.md, .env, config.json, projects.json, sessions, or tasks.",
     );
     const prompt = instructions.join(" ");
-    const args = [
-      "--print",
-      "--no-session",
-      "--no-context-files",
-      "--no-extensions",
-      "--extension", resolve(this.packageRoot, "extensions", "index.ts"),
-      "--tools", "read,write,edit,grep,find,ls,memory_search",
-      "--append-system-prompt", resolve(this.packageRoot, "roles", "dream.md"),
-      "--append-system-prompt", resolve(this.paths.memoryDirectory, "context.md"),
-      "--",
+    const spec = dreamPiSpec({
+      extensionPath: resolve(this.packageRoot, "extensions", "index.ts"),
+      rolePath: resolve(this.packageRoot, "roles", "dream.md"),
+      memoryContextPath: resolve(this.paths.memoryDirectory, "context.md"),
       prompt,
-    ];
-    const result = await this.runner.run("pi", args, this.timeoutMs, {
+    });
+    const result = await this.runner.run("pi", spec.args, this.timeoutMs, {
       cwd: this.paths.home,
-      env: piChildEnvironment(process.env, { PI_KIT_DREAM_MODE: "1" }),
-      inheritEnv: false,
+      env: spec.env,
+      inheritEnv: spec.inheritEnv,
     });
     if (result.code !== 0) {
       throw new AppError("dream_failed", result.stderr.trim() || result.stdout.trim() || "Dream process failed", 500);
