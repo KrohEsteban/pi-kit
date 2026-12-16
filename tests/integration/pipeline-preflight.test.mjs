@@ -175,6 +175,16 @@ test("preflight rejects invalid repositories before switching branches", { timeo
 
 test("delivers a repo_change task using the commit type from the task title", { timeout: 60_000 }, async (t) => {
   const context = setup(t);
+  const envLog = join(context.root, "phase-env.jsonl");
+  writeFileSync(envLog, "");
+  setEnv(t, "FAKE_PI_ENV_LOG", envLog);
+  setEnv(t, "PI_KIT_ENGINE_TOKEN", "engine-secret");
+  setEnv(t, "PI_KIT_WEB_TOKEN", "web-secret");
+  setEnv(t, "SEARXNG_SECRET", "search-secret");
+  setEnv(t, "CLOUDFLARED_TOKEN", "cloudflare-secret");
+  setEnv(t, "OPENAI_API_KEY", "provider-key");
+  setEnv(t, "PI_KIT_SEARXNG_PORT", "8899");
+  setEnv(t, "PI_KIT_HOME", join(context.root, "home"));
   const project = join(context.root, "project");
   const remote = join(context.root, "remote.git");
   initRepo(project, remote);
@@ -197,4 +207,19 @@ test("delivers a repo_change task using the commit type from the task title", { 
   for (const expected of ["auth status", "repo view owner/demo", "issue view 7", "pr create", "pr ready"]) {
     assert.ok(ghLog.includes(expected), `missing gh call ${expected}`);
   }
+
+  const phaseEnvs = readFileSync(envLog, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  assert.equal(phaseEnvs.length, 4);
+  const phases = new Set();
+  for (const entry of phaseEnvs) {
+    for (const secret of ["PI_KIT_ENGINE_TOKEN", "PI_KIT_WEB_TOKEN", "SEARXNG_SECRET", "CLOUDFLARED_TOKEN"]) {
+      assert.ok(!(secret in entry), `${secret} must not reach pipeline phases`);
+    }
+    phases.add(entry.PI_KIT_PHASE_MODE);
+    assert.equal(entry.OPENAI_API_KEY, "provider-key");
+    assert.equal(entry.PI_KIT_SEARXNG_PORT, "8899");
+    assert.equal(entry.PI_KIT_HOME, join(context.root, "home"));
+    assert.ok(!("PI_KIT_DREAM_MODE" in entry));
+  }
+  assert.deepEqual([...phases].sort(), ["build", "code-review", "plan", "plan-review"]);
 });

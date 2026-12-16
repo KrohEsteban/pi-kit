@@ -4,6 +4,7 @@ import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
 import type { ChatEvent, ChatMessage, ImageAttachment, PiCommand } from "../domain/chat.js";
 import type { RuntimePaths } from "../domain/config.js";
+import { piChildEnvironment } from "../application/pi-environment.js";
 import { AppError } from "../domain/errors.js";
 import { mapAgentMessage, type AgentMessage } from "./pi-message-mapper.js";
 
@@ -72,6 +73,7 @@ export class PiRpcProcess {
       "--append-system-prompt", memoryContextPath,
     ], {
       cwd: this.paths.home,
+      env: piChildEnvironment(),
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
     });

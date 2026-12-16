@@ -4,6 +4,7 @@ import { AppError } from "../domain/errors.js";
 import type { MemoryStore } from "../infrastructure/memory-store.js";
 import type { ProcessRunner } from "./ports.js";
 import type { MemoryService } from "./memory-service.js";
+import { piChildEnvironment } from "./pi-environment.js";
 
 const DREAM_TIMEOUT_MS = 15 * 60_000;
 const SLICE_PATH = "memory/staging/dream-slice.jsonl";
@@ -74,7 +75,8 @@ export class DreamService {
     ];
     const result = await this.runner.run("pi", args, this.timeoutMs, {
       cwd: this.paths.home,
-      env: { PI_KIT_DREAM_MODE: "1" },
+      env: piChildEnvironment(process.env, { PI_KIT_DREAM_MODE: "1" }),
+      inheritEnv: false,
     });
     if (result.code !== 0) {
       throw new AppError("dream_failed", result.stderr.trim() || result.stdout.trim() || "Dream process failed", 500);

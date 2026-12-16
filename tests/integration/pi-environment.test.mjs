@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { DreamService } from "../../dist/application/dream-service.js";
+import { MemoryService } from "../../dist/application/memory-service.js";
+import { MemoryStore } from "../../dist/infrastructure/memory-store.js";
+import { PiTaskRunner } from "../../dist/infrastructure/pi-task-runner.js";
+import { SystemProcessRunner } from "../../dist/infrastructure/process-runner.js";
+import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
+
+const SECRETS = {
+  PI_KIT_ENGINE_TOKEN: "engine-secret-token",
+  PI_KIT_WEB_TOKEN: "web-secret-token",
+  SEARXNG_SECRET: "search-secret-token",
+  CLOUDFLARED_TOKEN: "cloudflare-secret-token",
+};
+
+const PROVIDER_KEY = "provider-key";
+
+function setEnv(t, key, value) {
+  const previous = process.env[key];
+  process.env[key] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+}
+
+function setup(t) {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-pi-env-"));
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  const envLog = join(root, "pi-env.jsonl");
+  mkdirSync(bin, { recursive: true });
+  const fakePi = join(bin, "pi");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  chmodSync(fakePi, 0o755);
+  writeFileSync(envLog, "");
+
+  setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
+  setEnv(t, "PI_KIT_HOME", home);
+  setEnv(t, "FAKE_PI_ENV_LOG", envLog);
+  setEnv(t, "OPENAI_API_KEY", PROVIDER_KEY);
+  setEnv(t, "PI_KIT_SEARXNG_PORT", "8899");
+  for (const [key, value] of Object.entries(SECRETS)) setEnv(t, key, value);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return { root, bin, home, envLog };
+}
+
+function envEntries(path) {
+  const lines = readFileSync(path, "utf8").trim().split("\n").filter(Boolean);
+  return lines.map((line) => JSON.parse(line));
+}
+
+function assertNoSecrets(entry) {
+  for (const key of Object.keys(SECRETS)) {
+    assert.ok(!(key in entry), `${key} must not be inherited by Pi children`);
+  }
+}
+
+function assertKept(entry, context) {
+  assert.ok(entry.PATH.includes(context.bin), "PATH must reach the fake Pi binary");
+  assert.equal(typeof entry.HOME, "string");
+  assert.equal(entry.OPENAI_API_KEY, PROVIDER_KEY);
+  assert.equal(entry.PI_KIT_SEARXNG_PORT, "8899");
+  assert.equal(entry.PI_KIT_HOME, context.home);
+  assert.equal(entry.FAKE_PI_ENV_LOG, context.envLog);
+}
+
+async function waitFor(check, description) {
+  const deadline = Date.now() + 15_000;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 60));
+  }
+  throw lastError ?? new Error(`Timed out waiting for ${description}`);
+}
+
+test("chat RPC strips engine secrets from its environment", { timeout: 45_000 }, async (t) => {
+  const context = setup(t);
+  const history = join(context.root, "history.json");
+  const port = 19_800 + Math.floor(Math.random() * 150);
+  const token = "d".repeat(64);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [resolve("dist/cli.js"), "serve"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PI_KIT_HOME: context.home,
+      PI_KIT_ENGINE_BIND: "127.0.0.1",
+      PI_KIT_ENGINE_PORT: String(port),
+      PI_KIT_ENGINE_TOKEN: token,
+      FAKE_PI_HISTORY: history,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill("SIGTERM");
+      await new Promise((resolvePromise) => {
+        const timer = setTimeout(() => { child.kill("SIGKILL"); resolvePromise(); }, 4_000);
+        child.once("close", () => { clearTimeout(timer); resolvePromise(); });
+      });
+    }
+  });
+  await waitFor(async () => (await fetch(`${baseUrl}/healthz`)).ok, "engine health");
+
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const created = await (await fetch(`${baseUrl}/v1/sessions`, { method: "POST", headers, body: "{}" })).json();
+  const chatId = created.session.id;
+  const promptResponse = await fetch(`${baseUrl}/v1/sessions/${chatId}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "hello" }),
+  });
+  assert.equal(promptResponse.status, 202);
+  await waitFor(async () => {
+    const response = await fetch(`${baseUrl}/v1/sessions/${chatId}`, { headers });
+    const snapshot = await response.json();
+    return snapshot.messages.some((message) => message.role === "assistant");
+  }, "assistant message");
+
+  const entries = envEntries(context.envLog);
+  assert.equal(entries.length, 1);
+  const [entry] = entries;
+  assertNoSecrets(entry);
+  assertKept(entry, context);
+  assert.ok(!("PI_KIT_PHASE_MODE" in entry));
+  assert.ok(!("PI_KIT_DREAM_MODE" in entry));
+});
+
+test("local worker strips engine secrets from its environment", { timeout: 30_000 }, async (t) => {
+  const context = setup(t);
+  const project = join(context.root, "project");
+  mkdirSync(project, { recursive: true });
+  const runner = new PiTaskRunner(process.cwd());
+  const result = await runner.run({
+    id: "task-worker",
+    title: "Worker task",
+    brief: "Do the work.",
+    cwd: project,
+    kind: "local",
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(existsSync(join(project, "worker-note.txt")));
+  const entries = envEntries(context.envLog);
+  assert.equal(entries.length, 1);
+  const [entry] = entries;
+  assertNoSecrets(entry);
+  assertKept(entry, context);
+  assert.ok(!("PI_KIT_PHASE_MODE" in entry));
+  assert.ok(!("PI_KIT_DREAM_MODE" in entry));
+});
+
+test("Dream strips engine secrets and keeps its mode flag", { timeout: 30_000 }, async (t) => {
+  const context = setup(t);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const store = new MemoryStore();
+  const memory = new MemoryService(store, paths, 8000);
+  memory.appendHistory("chat-1", "user", "remember this");
+  const dream = new DreamService(memory, store, paths, new SystemProcessRunner(), process.cwd());
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  const entries = envEntries(context.envLog);
+  assert.equal(entries.length, 1);
+  const [entry] = entries;
+  assertNoSecrets(entry);
+  assertKept(entry, context);
+  assert.equal(entry.PI_KIT_DREAM_MODE, "1");
+  assert.ok(!("PI_KIT_PHASE_MODE" in entry));
+});

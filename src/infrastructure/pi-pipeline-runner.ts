@@ -10,6 +10,7 @@ import type {
   TaskPipeline,
   TaskPipelineResult,
 } from "../application/ports.js";
+import { piChildEnvironment } from "../application/pi-environment.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
 import type { Task, TaskPhase, TaskProgressPatch } from "../domain/task.js";
@@ -448,7 +449,7 @@ export class PiPipelineRunner implements TaskPipeline {
       try {
         child = spawn("pi", args, {
           cwd,
-          env: { ...process.env, PI_KIT_PHASE_MODE: phase },
+          env: piChildEnvironment(process.env, { PI_KIT_PHASE_MODE: phase }),
           shell: false,
           stdio: ["ignore", "pipe", "pipe"],
         });
