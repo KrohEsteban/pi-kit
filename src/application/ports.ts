@@ -62,7 +62,11 @@ export interface TaskPipelineResult {
 }
 
 export interface TaskPipeline {
-  run(task: Task, onProgress: (patch: TaskProgressPatch) => void): Promise<TaskPipelineResult>;
+  run(
+    task: Task,
+    onProgress: (patch: TaskProgressPatch) => void,
+    isCancelled?: () => boolean,
+  ): Promise<TaskPipelineResult>;
   cancel(taskId: string): void;
 }
 

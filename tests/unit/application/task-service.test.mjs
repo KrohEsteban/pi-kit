@@ -275,6 +275,38 @@ test("rejects publishing non-publishable tasks", async (t) => {
   await assert.rejects(() => service.publishIssue(task.id), /Only repo_change tasks/);
 });
 
+test("keeps a cancelled pipeline task cancelled when the pipeline resolves later", async (t) => {
+  const pipeline = {
+    calls: [],
+    cancelled: [],
+    resolve: null,
+    run(task, onProgress) {
+      this.calls.push(task);
+      onProgress({ phase: "plan" });
+      return new Promise((resolvePromise) => {
+        this.resolve = () => resolvePromise({ output: "late pipeline output\n" });
+      });
+    },
+    cancel(id) {
+      this.cancelled.push(id);
+    },
+  };
+  const { service } = fixture(t, new ImmediateRunner(), { repository: "owner/demo", pipeline });
+  const task = service.createTask({ title: "Repo task", brief: "Change the repo", project: "demo" });
+  await service.publishIssue(task.id);
+  service.approve(task.id);
+  await new Promise((resolvePromise) => setImmediate(resolvePromise));
+  assert.equal(service.getTask(task.id).status, "running");
+  const cancelled = service.cancel(task.id);
+  assert.equal(cancelled.status, "cancelled");
+  assert.deepEqual(pipeline.cancelled, [task.id]);
+  pipeline.resolve();
+  await service.waitForIdle();
+  const final = service.getTask(task.id);
+  assert.equal(final.status, "cancelled");
+  assert.equal(final.output, "");
+});
+
 test("marks tasks interrupted during a previous run as failed", (t) => {
   const { service, repository, paths } = fixture(t);
   const task = service.createTask({ title: "Interrupted", brief: "brief", project: "demo" });

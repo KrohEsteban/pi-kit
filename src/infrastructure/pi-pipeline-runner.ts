@@ -77,6 +77,8 @@ export function pullRequestBody(task: Task): string {
 
 export class PiPipelineRunner implements TaskPipeline {
   readonly #children = new Map<string, RunningPhase>();
+  readonly #cancelledTasks = new Set<string>();
+  readonly #cancellationChecks = new Map<string, () => boolean>();
 
   public constructor(
     private readonly packageRoot: string,
@@ -86,11 +88,29 @@ export class PiPipelineRunner implements TaskPipeline {
     private readonly timeoutMs: number = PHASE_TIMEOUT_MS,
   ) {}
 
-  public async run(task: Task, onProgress: (patch: TaskProgressPatch) => void): Promise<TaskPipelineResult> {
+  public async run(
+    task: Task,
+    onProgress: (patch: TaskProgressPatch) => void,
+    isCancelled?: () => boolean,
+  ): Promise<TaskPipelineResult> {
+    if (task.repository === null || task.issueNumber === null) {
+      throw new AppError("invalid_repo_task", "repo_change tasks require a repository and a published issue", 500);
+    }
+    this.#cancellationChecks.set(task.id, isCancelled ?? (() => false));
+    try {
+      return await this.#runTask(task, onProgress);
+    } finally {
+      this.#cancelledTasks.delete(task.id);
+      this.#cancellationChecks.delete(task.id);
+    }
+  }
+
+  async #runTask(task: Task, onProgress: (patch: TaskProgressPatch) => void): Promise<TaskPipelineResult> {
     if (task.repository === null || task.issueNumber === null) {
       throw new AppError("invalid_repo_task", "repo_change tasks require a repository and a published issue", 500);
     }
     const { baseBranch, baseSha } = await this.#preflight(task.cwd, task.repository);
+    this.#assertNotCancelled(task.id);
     const branch = `feat/pi-kit-${task.id.slice(0, 8)}`;
     let branchCreated = false;
     let result: TaskPipelineResult | null = null;
@@ -99,7 +119,9 @@ export class PiPipelineRunner implements TaskPipeline {
     try {
       onProgress({ baseBranch, baseSha, branch });
       const issue = await this.github.getIssue(task.repository, task.issueNumber);
+      this.#assertNotCancelled(task.id);
       await this.#saveArtifact(task.id, "issue.json", `${JSON.stringify(issue, null, 2)}\n`);
+      this.#assertNotCancelled(task.id);
       await this.#git(task.cwd, ["switch", "-c", branch]);
       branchCreated = true;
 
@@ -115,8 +137,11 @@ export class PiPipelineRunner implements TaskPipeline {
           "read,grep,find,ls,web_search",
           this.#planPrompt(task, issue, planVersion, plan, planReview),
         );
+        this.#assertNotCancelled(task.id);
         await this.#saveArtifact(task.id, `plan-v${planVersion}.md`, plan);
+        this.#assertNotCancelled(task.id);
         await this.github.commentIssue(task.repository, task.issueNumber, `## Plan v${planVersion}\n\n${plan}`);
+        this.#assertNotCancelled(task.id);
 
         onProgress({ phase: "plan-review" });
         planReview = await this.#phase(
@@ -126,8 +151,11 @@ export class PiPipelineRunner implements TaskPipeline {
           "read,grep,find,ls,web_search",
           this.#planReviewPrompt(task, issue, planVersion, plan),
         );
+        this.#assertNotCancelled(task.id);
         await this.#saveArtifact(task.id, `plan-review-v${planVersion}.md`, planReview);
+        this.#assertNotCancelled(task.id);
         await this.github.commentIssue(task.repository, task.issueNumber, `## Review v${planVersion}\n\n${planReview}`);
+        this.#assertNotCancelled(task.id);
 
         const verdict = parseVerdict(planReview);
         if (verdict === "APPROVE") {
@@ -154,7 +182,9 @@ export class PiPipelineRunner implements TaskPipeline {
           "read,write,edit,grep,find,ls,bash,web_search",
           this.#buildPrompt(task, issue, plan, planReview, buildRound, previousBuild, previousReview),
         );
+        this.#assertNotCancelled(task.id);
         await this.#saveArtifact(task.id, `build-v${buildRound}.md`, buildSummary);
+        this.#assertNotCancelled(task.id);
         const changes = (await this.#git(task.cwd, ["status", "--porcelain"])).trim();
         if (changes === "") {
           throw new AppError(
@@ -166,10 +196,14 @@ export class PiPipelineRunner implements TaskPipeline {
           );
         }
         if (buildRound === 1) {
+          this.#assertNotCancelled(task.id);
           const subject = commitSubject(task);
           await this.#git(task.cwd, ["add", "-A"]);
+          this.#assertNotCancelled(task.id);
           await this.#git(task.cwd, ["commit", "-m", subject]);
+          this.#assertNotCancelled(task.id);
           await this.#git(task.cwd, ["push", "-u", "origin", branch]);
+          this.#assertNotCancelled(task.id);
           pullRequest = await this.github.createPullRequest({
             repository: task.repository,
             base: baseBranch,
@@ -179,9 +213,13 @@ export class PiPipelineRunner implements TaskPipeline {
           });
           onProgress({ prNumber: pullRequest.number, prUrl: pullRequest.url });
         } else {
+          this.#assertNotCancelled(task.id);
           const oldSha = (await this.#git(task.cwd, ["rev-parse", "HEAD"])).trim();
+          this.#assertNotCancelled(task.id);
           await this.#git(task.cwd, ["add", "-A"]);
+          this.#assertNotCancelled(task.id);
           await this.#git(task.cwd, ["commit", "--amend", "--no-edit"]);
+          this.#assertNotCancelled(task.id);
           await this.#git(
             task.cwd,
             ["push", `--force-with-lease=refs/heads/${branch}:${oldSha}`, "origin", branch],
@@ -197,10 +235,14 @@ export class PiPipelineRunner implements TaskPipeline {
           "read,grep,find,ls,bash,web_search",
           this.#reviewPrompt(task, issue, plan, baseSha, branch, pullRequest.number, buildRound, previousReview),
         );
+        this.#assertNotCancelled(task.id);
         await this.#saveArtifact(task.id, `code-review-v${buildRound}.md`, review);
+        this.#assertNotCancelled(task.id);
         await this.github.commentPullRequest(task.repository, pullRequest.number, review);
+        this.#assertNotCancelled(task.id);
         const verdict = parseVerdict(review);
         if (verdict === "APPROVE") {
+          this.#assertNotCancelled(task.id);
           await this.github.markPullRequestReady(task.repository, pullRequest.number);
           result = {
             output: `PR #${pullRequest.number} ready: ${pullRequest.url}\n\n${review}`,
@@ -248,6 +290,7 @@ export class PiPipelineRunner implements TaskPipeline {
   }
 
   public cancel(taskId: string): void {
+    this.#cancelledTasks.add(taskId);
     const entry = this.#children.get(taskId);
     if (entry === undefined) return;
     entry.cancelled = true;
@@ -444,6 +487,7 @@ export class PiPipelineRunner implements TaskPipeline {
     tools: string,
     prompt: string,
   ): Promise<string> {
+    this.#assertNotCancelled(task.id);
     const args = [
       "--print",
       "--no-session",
@@ -475,6 +519,13 @@ export class PiPipelineRunner implements TaskPipeline {
     }
     if (output === "") throw new AppError("phase_failed", `${phase} returned empty output`, 500);
     return output;
+  }
+
+  #assertNotCancelled(taskId: string): void {
+    const externallyCancelled = this.#cancellationChecks.get(taskId)?.() === true;
+    if (this.#cancelledTasks.has(taskId) || externallyCancelled) {
+      throw new AppError("task_cancelled", "Task cancelled", 409);
+    }
   }
 
   #runPi(taskId: string, cwd: string, phase: TaskPhase, args: string[]): Promise<PhaseResult> {
