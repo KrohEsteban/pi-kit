@@ -4,21 +4,16 @@ import type { Readable } from "node:stream";
 import type { TaskRunner, TaskProcessResult } from "../application/ports.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
 import type { Task } from "../domain/task.js";
+import { appendCaptured, scheduleKillEscalation, TERMINATE_GRACE_MS } from "./subprocess.js";
 
 const WORKER_TIMEOUT_MS = 30 * 60_000;
-const MAX_CAPTURE_CHARS = 1_000_000;
 
 interface RunningProcess {
   child: ChildProcessByStdio<null, Readable, Readable>;
   cancelled: boolean;
   closed: Promise<void>;
   resolveClosed: () => void;
-}
-
-function appendCapped(current: string, chunk: string): string {
-  if (current.length >= MAX_CAPTURE_CHARS) return current;
-  const next = current + chunk;
-  return next.length > MAX_CAPTURE_CHARS ? `${next.slice(0, MAX_CAPTURE_CHARS)}\n[truncated]` : next;
+  abandon: () => void;
 }
 
 export class PiTaskRunner implements TaskRunner {
@@ -70,7 +65,7 @@ export class PiTaskRunner implements TaskRunner {
       }
       let resolveClosed = (): void => {};
       const closed = new Promise<void>((resolvePromiseClosed) => { resolveClosed = resolvePromiseClosed; });
-      const entry: RunningProcess = { child, cancelled: false, closed, resolveClosed };
+      const entry: RunningProcess = { child, cancelled: false, closed, resolveClosed, abandon: () => {} };
       this.#children.set(task.id, entry);
       let stdout = "";
       let stderr = "";
@@ -80,10 +75,7 @@ export class PiTaskRunner implements TaskRunner {
       const timeout = setTimeout(() => {
         timedOut = true;
         child.kill("SIGTERM");
-        killTimer = setTimeout(() => {
-          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-        }, 5_000);
-        killTimer.unref?.();
+        killTimer = scheduleKillEscalation(child, TERMINATE_GRACE_MS, entry.abandon);
       }, this.timeoutMs);
       const finish = (code: number | null): void => {
         if (settled) return;
@@ -99,10 +91,16 @@ export class PiTaskRunner implements TaskRunner {
           cancelled: entry.cancelled,
         });
       };
-      child.stdout.on("data", (chunk: Buffer) => { stdout = appendCapped(stdout, chunk.toString("utf8")); });
-      child.stderr.on("data", (chunk: Buffer) => { stderr = appendCapped(stderr, chunk.toString("utf8")); });
+      entry.abandon = () => {
+        if (settled) return;
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(-1);
+      };
+      child.stdout.on("data", (chunk: Buffer) => { stdout = appendCaptured(stdout, chunk.toString("utf8")); });
+      child.stderr.on("data", (chunk: Buffer) => { stderr = appendCaptured(stderr, chunk.toString("utf8")); });
       child.once("error", (error) => {
-        stderr = appendCapped(stderr, error.message);
+        stderr = appendCaptured(stderr, error.message);
         finish(-1);
       });
       child.once("close", (code) => { finish(code); });
@@ -115,10 +113,9 @@ export class PiTaskRunner implements TaskRunner {
     entry.cancelled = true;
     if (entry.child.exitCode === null && entry.child.signalCode === null) {
       entry.child.kill("SIGTERM");
-      const timer = setTimeout(() => {
-        if (entry.child.exitCode === null && entry.child.signalCode === null) entry.child.kill("SIGKILL");
-      }, 5_000);
-      timer.unref?.();
+      scheduleKillEscalation(entry.child, TERMINATE_GRACE_MS, entry.abandon);
+    } else {
+      entry.abandon();
     }
   }
 

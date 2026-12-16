@@ -14,9 +14,9 @@ import { piChildEnvironment } from "../application/pi-environment.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
 import type { Task, TaskPhase, TaskProgressPatch } from "../domain/task.js";
+import { appendCaptured, scheduleKillEscalation, TERMINATE_GRACE_MS } from "./subprocess.js";
 
 const PHASE_TIMEOUT_MS = 20 * 60_000;
-const MAX_CAPTURE_CHARS = 1_000_000;
 export const MAX_PLAN_VERSIONS = 3;
 export const MAX_BUILD_ROUNDS = 2;
 
@@ -25,6 +25,7 @@ type Verdict = "APPROVE" | "REQUEST CHANGES" | "COMMENT";
 interface RunningPhase {
   child: ChildProcessByStdio<null, Readable, Readable>;
   cancelled: boolean;
+  abandon: () => void;
 }
 
 interface PhaseResult {
@@ -32,12 +33,7 @@ interface PhaseResult {
   stdout: string;
   stderr: string;
   cancelled: boolean;
-}
-
-function appendCapped(current: string, chunk: string): string {
-  if (current.length >= MAX_CAPTURE_CHARS) return current;
-  const next = current + chunk;
-  return next.length > MAX_CAPTURE_CHARS ? `${next.slice(0, MAX_CAPTURE_CHARS)}\n[truncated]` : next;
+  timedOut: boolean;
 }
 
 export function parseVerdict(text: string): Verdict | null {
@@ -226,10 +222,9 @@ export class PiPipelineRunner implements TaskPipeline {
     entry.cancelled = true;
     if (entry.child.exitCode === null && entry.child.signalCode === null) {
       entry.child.kill("SIGTERM");
-      const timer = setTimeout(() => {
-        if (entry.child.exitCode === null && entry.child.signalCode === null) entry.child.kill("SIGKILL");
-      }, 5_000);
-      timer.unref?.();
+      scheduleKillEscalation(entry.child, TERMINATE_GRACE_MS, entry.abandon);
+    } else {
+      entry.abandon();
     }
   }
 
@@ -431,6 +426,14 @@ export class PiPipelineRunner implements TaskPipeline {
     ];
     const result = await this.#runPi(task.id, task.cwd, phase, args);
     if (result.cancelled) throw new AppError("task_cancelled", "Task cancelled", 409);
+    if (result.timedOut) {
+      const detail = result.stderr.trim();
+      throw new AppError(
+        "phase_timeout",
+        `${phase} timed out after ${this.timeoutMs}ms${detail.length > 0 ? `: ${detail}` : ""}`,
+        500,
+      );
+    }
     const output = result.stdout.trim();
     if (result.code !== 0) {
       throw new AppError(
@@ -459,29 +462,40 @@ export class PiPipelineRunner implements TaskPipeline {
           stdout: "",
           stderr: error instanceof Error ? error.message : String(error),
           cancelled: false,
+          timedOut: false,
         });
         return;
       }
-      const entry: RunningPhase = { child, cancelled: false };
+      const entry: RunningPhase = { child, cancelled: false, abandon: () => {} };
       this.#children.set(taskId, entry);
       let stdout = "";
       let stderr = "";
+      let timedOut = false;
       let settled = false;
+      let escalationTimer: NodeJS.Timeout | undefined;
       const timeout = setTimeout(() => {
+        timedOut = true;
         child.kill("SIGTERM");
-        stderr = appendCapped(stderr, `\nPhase timed out after ${this.timeoutMs}ms`);
+        escalationTimer = scheduleKillEscalation(child, TERMINATE_GRACE_MS, entry.abandon);
       }, this.timeoutMs);
       const finish = (code: number | null): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
+        if (escalationTimer !== undefined) clearTimeout(escalationTimer);
         this.#children.delete(taskId);
-        resolvePromise({ code: code ?? -1, stdout, stderr, cancelled: entry.cancelled });
+        resolvePromise({ code: code ?? -1, stdout, stderr, cancelled: entry.cancelled, timedOut });
       };
-      child.stdout.on("data", (chunk: Buffer) => { stdout = appendCapped(stdout, chunk.toString("utf8")); });
-      child.stderr.on("data", (chunk: Buffer) => { stderr = appendCapped(stderr, chunk.toString("utf8")); });
+      entry.abandon = () => {
+        if (settled) return;
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(-1);
+      };
+      child.stdout.on("data", (chunk: Buffer) => { stdout = appendCaptured(stdout, chunk.toString("utf8")); });
+      child.stderr.on("data", (chunk: Buffer) => { stderr = appendCaptured(stderr, chunk.toString("utf8")); });
       child.once("error", (error) => {
-        stderr = appendCapped(stderr, error.message);
+        stderr = appendCaptured(stderr, error.message);
         finish(-1);
       });
       child.once("close", (code) => { finish(code); });

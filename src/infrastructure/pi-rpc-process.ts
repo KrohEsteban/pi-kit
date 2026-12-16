@@ -7,6 +7,7 @@ import type { RuntimePaths } from "../domain/config.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
 import { AppError } from "../domain/errors.js";
 import { mapAgentMessage, type AgentMessage } from "./pi-message-mapper.js";
+import { TERMINATE_GRACE_MS } from "./subprocess.js";
 
 interface RpcResponse {
   id?: string;
@@ -137,16 +138,35 @@ export class PiRpcProcess {
       pending.reject(new AppError("pi_process_stopped", "Pi process stopped", 503));
     }
     this.#pending.clear();
+    if (child.exitCode !== null || child.signalCode !== null) {
+      if (this.#child === child) {
+        this.#child = null;
+        this.#started = false;
+      }
+      return;
+    }
     child.stdin.end();
     await new Promise<void>((resolvePromise) => {
-      const timer = setTimeout(() => {
-        child.kill("SIGTERM");
-        resolvePromise();
-      }, 5_000);
+      let termTimer: NodeJS.Timeout | undefined;
+      let killTimer: NodeJS.Timeout | undefined;
+      let abandonTimer: NodeJS.Timeout | undefined;
+      const cleanup = (): void => {
+        if (termTimer !== undefined) clearTimeout(termTimer);
+        if (killTimer !== undefined) clearTimeout(killTimer);
+        if (abandonTimer !== undefined) clearTimeout(abandonTimer);
+      };
       child.once("close", () => {
-        clearTimeout(timer);
+        cleanup();
         resolvePromise();
       });
+      termTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+        killTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+          abandonTimer = setTimeout(resolvePromise, TERMINATE_GRACE_MS);
+          abandonTimer.unref?.();
+        }, TERMINATE_GRACE_MS);
+      }, TERMINATE_GRACE_MS);
     });
     if (this.#child === child) {
       this.#child = null;
