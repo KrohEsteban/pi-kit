@@ -2,6 +2,7 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { resolve } from "node:path";
 import type { Readable } from "node:stream";
 import type { TaskRunner, TaskProcessResult } from "../application/ports.js";
+import { piChildEnvironment } from "../application/pi-environment.js";
 import type { Task } from "../domain/task.js";
 
 const WORKER_TIMEOUT_MS = 30 * 60_000;
@@ -54,7 +55,7 @@ export class PiTaskRunner implements TaskRunner {
       try {
         child = spawn("pi", args, {
           cwd: task.cwd,
-          env: process.env,
+          env: piChildEnvironment(),
           shell: false,
           stdio: ["ignore", "pipe", "pipe"],
         });

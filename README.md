@@ -161,8 +161,12 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/context.md` | Generated bounded context injected into chat and Dream Pi processes |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
 
-Secret values are never committed. `service/pi-kit-engine.service` is a template; the service
-installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.
+Secret values are never committed. Pi child processes (chat, local worker, pipeline phases, and
+Dream) are spawned with an environment that strips the engine, web, SearXNG, and Cloudflare tokens
+while keeping `PI_KIT_HOME`, SearXNG settings, mode flags, `PATH`, `HOME`, and model provider
+credentials. Because agents run as the same OS user, `~/.pi-kit/.env` remains readable from disk:
+this prevents accidental inheritance, not a sandbox. `service/pi-kit-engine.service` is a template;
+the service installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.
 
 Memory context is capped by `memory_context_max_chars` in `config.json` (default 8000). The
 orchestrator can read memory with `memory_search` and stage notes under `memory/staging/` with

@@ -6,7 +6,9 @@ export class SystemProcessRunner implements ProcessRunner {
     return new Promise((resolve, reject) => {
       const child = spawn(command, args, {
         cwd: options.cwd,
-        env: options.env === undefined ? process.env : { ...process.env, ...options.env },
+        env: options.inheritEnv === false
+          ? { ...(options.env ?? {}) }
+          : { ...process.env, ...(options.env ?? {}) },
         shell: false,
         stdio: ["pipe", "pipe", "pipe"],
       });

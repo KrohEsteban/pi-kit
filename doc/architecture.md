@@ -137,6 +137,12 @@ service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dr
 
 ## Isolation
 
+- Every Pi child process (chat RPC, local worker, pipeline phases, and Dream) is spawned through
+  `piChildEnvironment`, which removes `PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, `SEARXNG_SECRET`,
+  and `CLOUDFLARED_TOKEN` from the environment while keeping `PI_KIT_HOME`, SearXNG settings, mode
+  flags, `PATH`, `HOME`, model provider credentials, and the remaining operator environment. Agents
+  still run as the same OS user and can read `~/.pi-kit/.env` from disk, so this prevents
+  accidental inheritance and is not a sandbox.
 - The engine is the only process with access to Pi credentials and the projects.
 - The web container runs read-only, without Linux capabilities, as the `node` user.
 - SearXNG publishes only loopback by default.

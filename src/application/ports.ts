@@ -21,6 +21,8 @@ export interface CommandResult {
 export interface RunOptions {
   cwd?: string;
   env?: Record<string, string>;
+  /** When false, the child receives only `env` instead of merging it over `process.env`. */
+  inheritEnv?: boolean;
   stdin?: string;
 }
 
