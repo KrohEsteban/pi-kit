@@ -21,6 +21,46 @@ const PHASE_TIMEOUT_MS = 20 * 60_000;
 export const MAX_PLAN_VERSIONS = 3;
 export const MAX_BUILD_ROUNDS = 2;
 
+export const PHASE_ROLES: Record<TaskPhase, string> = {
+  plan: "planner.md",
+  "plan-review": "plan-reviewer.md",
+  build: "builder.md",
+  "code-review": "code-reviewer.md",
+};
+
+export const PHASE_TOOLS: Record<TaskPhase, string> = {
+  plan: "read,grep,find,ls,web_search",
+  "plan-review": "read,grep,find,ls,web_search",
+  build: "read,write,edit,grep,find,ls,bash,web_search",
+  "code-review": "read,grep,find,ls,bash,web_search",
+};
+
+export interface PipelinePhaseSpec {
+  args: string[];
+  env: Record<string, string>;
+}
+
+export function pipelinePhaseSpec(
+  phase: TaskPhase,
+  options: { extensionPath: string; rolePath: string; prompt: string },
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): PipelinePhaseSpec {
+  return {
+    args: [
+      "--print",
+      "--no-session",
+      "--no-context-files",
+      "--no-extensions",
+      "--extension", options.extensionPath,
+      "--tools", PHASE_TOOLS[phase],
+      "--append-system-prompt", options.rolePath,
+      "--",
+      options.prompt,
+    ],
+    env: piChildEnvironment(baseEnv, { PI_KIT_PHASE_MODE: phase }),
+  };
+}
+
 type Verdict = "APPROVE" | "REQUEST CHANGES" | "COMMENT";
 
 interface RunningPhase {
@@ -135,8 +175,6 @@ export class PiPipelineRunner implements TaskPipeline {
         plan = await this.#phase(
           task,
           "plan",
-          "planner.md",
-          "read,grep,find,ls,web_search",
           this.#planPrompt(task, issue, planVersion, plan, planReview),
         );
         this.#assertNotCancelled(task.id);
@@ -149,8 +187,6 @@ export class PiPipelineRunner implements TaskPipeline {
         planReview = await this.#phase(
           task,
           "plan-review",
-          "plan-reviewer.md",
-          "read,grep,find,ls,web_search",
           this.#planReviewPrompt(task, issue, planVersion, plan),
         );
         this.#assertNotCancelled(task.id);
@@ -180,8 +216,6 @@ export class PiPipelineRunner implements TaskPipeline {
         const buildSummary = await this.#phase(
           task,
           "build",
-          "builder.md",
-          "read,write,edit,grep,find,ls,bash,web_search",
           this.#buildPrompt(task, issue, plan, planReview, buildRound, previousBuild, previousReview),
         );
         this.#assertNotCancelled(task.id);
@@ -233,8 +267,6 @@ export class PiPipelineRunner implements TaskPipeline {
         const review = await this.#phase(
           task,
           "code-review",
-          "code-reviewer.md",
-          "read,grep,find,ls,bash,web_search",
           this.#reviewPrompt(task, issue, plan, baseSha, branch, pullRequest.number, buildRound, previousReview),
         );
         this.#assertNotCancelled(task.id);
@@ -482,26 +514,14 @@ export class PiPipelineRunner implements TaskPipeline {
     return result.stdout;
   }
 
-  async #phase(
-    task: Task,
-    phase: TaskPhase,
-    roleFile: string,
-    tools: string,
-    prompt: string,
-  ): Promise<string> {
+  async #phase(task: Task, phase: TaskPhase, prompt: string): Promise<string> {
     this.#assertNotCancelled(task.id);
-    const args = [
-      "--print",
-      "--no-session",
-      "--no-context-files",
-      "--no-extensions",
-      "--extension", resolve(this.packageRoot, "extensions", "index.ts"),
-      "--tools", tools,
-      "--append-system-prompt", resolve(this.packageRoot, "roles", roleFile),
-      "--",
+    const spec = pipelinePhaseSpec(phase, {
+      extensionPath: resolve(this.packageRoot, "extensions", "index.ts"),
+      rolePath: resolve(this.packageRoot, "roles", PHASE_ROLES[phase]),
       prompt,
-    ];
-    const result = await this.#runPi(task.id, task.cwd, phase, args);
+    }, process.env);
+    const result = await this.#runPi(task.id, task.cwd, spec.args, spec.env);
     if (result.cancelled) throw new AppError("task_cancelled", "Task cancelled", 409);
     if (result.timedOut) {
       const detail = result.stderr.trim();
@@ -542,13 +562,18 @@ export class PiPipelineRunner implements TaskPipeline {
     }
   }
 
-  #runPi(taskId: string, cwd: string, phase: TaskPhase, args: string[]): Promise<PhaseResult> {
+  #runPi(
+    taskId: string,
+    cwd: string,
+    args: string[],
+    env: Record<string, string>,
+  ): Promise<PhaseResult> {
     return new Promise((resolvePromise) => {
       let child: ChildProcessByStdio<null, Readable, Readable>;
       try {
         child = spawn("pi", args, {
           cwd,
-          env: piChildEnvironment(process.env, { PI_KIT_PHASE_MODE: phase }),
+          env,
           shell: false,
           stdio: ["ignore", "pipe", "pipe"],
         });

@@ -7,6 +7,32 @@ import type { Task } from "../domain/task.js";
 import { appendCaptured, scheduleKillEscalation, TERMINATE_GRACE_MS } from "./subprocess.js";
 
 const WORKER_TIMEOUT_MS = 30 * 60_000;
+export const LOCAL_WORKER_TOOLS = "read,write,edit,grep,find,ls,bash,web_search";
+
+export interface LocalWorkerSpec {
+  args: string[];
+  env: Record<string, string>;
+}
+
+export function localWorkerSpec(
+  options: { extensionPath: string; rolePath: string; prompt: string },
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): LocalWorkerSpec {
+  return {
+    args: [
+      "--print",
+      "--no-session",
+      "--no-context-files",
+      "--no-extensions",
+      "--extension", options.extensionPath,
+      "--tools", LOCAL_WORKER_TOOLS,
+      "--append-system-prompt", options.rolePath,
+      "--",
+      options.prompt,
+    ],
+    env: piChildEnvironment(baseEnv),
+  };
+}
 
 interface RunningProcess {
   child: ChildProcessByStdio<null, Readable, Readable>;
@@ -35,22 +61,16 @@ export class PiTaskRunner implements TaskRunner {
         "Do not commit, push, merge, switch branches, or call gh. Do not modify files outside this directory.",
         "Run the relevant checks or demo and finish with a concise summary.",
       ].join("\n");
-      const args = [
-        "--print",
-        "--no-session",
-        "--no-context-files",
-        "--no-extensions",
-        "--extension", resolve(this.packageRoot, "extensions", "index.ts"),
-        "--tools", "read,write,edit,grep,find,ls,bash,web_search",
-        "--append-system-prompt", resolve(this.packageRoot, "roles", "worker.md"),
-        "--",
+      const spec = localWorkerSpec({
+        extensionPath: resolve(this.packageRoot, "extensions", "index.ts"),
+        rolePath: resolve(this.packageRoot, "roles", "worker.md"),
         prompt,
-      ];
+      });
       let child: ChildProcessByStdio<null, Readable, Readable>;
       try {
-        child = spawn("pi", args, {
+        child = spawn("pi", spec.args, {
           cwd: task.cwd,
-          env: piChildEnvironment(),
+          env: spec.env,
           shell: false,
           stdio: ["ignore", "pipe", "pipe"],
         });

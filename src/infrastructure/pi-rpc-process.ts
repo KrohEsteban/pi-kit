@@ -31,6 +31,39 @@ interface RpcResponse {
 export const ORCHESTRATOR_TOOLS =
   "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,task_create,task_update,task_split,task_list";
 
+export interface ChatRpcSpec {
+  args: string[];
+  env: Record<string, string>;
+}
+
+// Explicit extension load keeps chat tools working on hosts without global package registration,
+// while global prompts, skills, and extensions stay enabled; Pi dedupes the package when it is also
+// registered globally.
+export function chatRpcSpec(
+  options: {
+    chatId: string;
+    sessionsDirectory: string;
+    rolePath: string;
+    memoryContextPath: string;
+    extensionPath: string;
+  },
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): ChatRpcSpec {
+  return {
+    args: [
+      "--mode", "rpc",
+      "--session-dir", options.sessionsDirectory,
+      "--session-id", options.chatId,
+      "--extension", options.extensionPath,
+      "--tools", ORCHESTRATOR_TOOLS,
+      "--no-context-files",
+      "--append-system-prompt", options.rolePath,
+      "--append-system-prompt", options.memoryContextPath,
+    ],
+    env: piChildEnvironment(baseEnv),
+  };
+}
+
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -60,21 +93,16 @@ export class PiRpcProcess {
     const rolePath = resolve(this.packageRoot, "roles", "orchestrator.md");
     const memoryContextPath = resolve(this.paths.memoryDirectory, "context.md");
     const extensionPath = resolve(this.packageRoot, "extensions", "index.ts");
-    const child = spawn("pi", [
-      "--mode", "rpc",
-      "--session-dir", this.paths.sessionsDirectory,
-      "--session-id", this.chatId,
-      // Explicit extension load keeps chat tools working on hosts without global package
-      // registration, while global prompts, skills, and extensions stay enabled; Pi dedupes
-      // the package when it is also registered globally.
-      "--extension", extensionPath,
-      "--tools", ORCHESTRATOR_TOOLS,
-      "--no-context-files",
-      "--append-system-prompt", rolePath,
-      "--append-system-prompt", memoryContextPath,
-    ], {
+    const spec = chatRpcSpec({
+      chatId: this.chatId,
+      sessionsDirectory: this.paths.sessionsDirectory,
+      rolePath,
+      memoryContextPath,
+      extensionPath,
+    });
+    const child = spawn("pi", spec.args, {
       cwd: this.paths.home,
-      env: piChildEnvironment(),
+      env: spec.env,
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
     });
