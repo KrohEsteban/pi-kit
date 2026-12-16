@@ -64,6 +64,7 @@ if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
       <div class="composer-wrap">
         <div id="slash-menu" class="slash-menu" role="listbox" hidden></div>
         <div id="attachments" class="attachments" hidden></div>
+        <p id="composer-error" class="form-error composer-error" role="alert" hidden></p>
         <form id="prompt-form" class="composer">
           <label class="icon-button attach-button" title={translate(locale, "chat.attach")} aria-label={translate(locale, "chat.attach")}>
             <input id="file-input" type="file" multiple hidden />
@@ -75,7 +76,6 @@ if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
             rows="1"
             maxlength="32000"
             placeholder={translate(locale, "chat.input")}
-            required
           ></textarea>
           <button id="cancel-run" class="icon-button stop-button" type="button" title={translate(locale, "chat.stop_label")} aria-label={translate(locale, "chat.stop_label")} hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" /></svg>
