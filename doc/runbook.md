@@ -154,14 +154,17 @@ check fails; extension `/pi-kit doctor` prints the same JSON checks. Model crede
 checked by doctor; use `pi auth check --provider <provider>` or `pi auth check --model <model>`.
 
 For `repo_change` tasks the engine runs the four-phase pipeline (`plan`, `plan-review`, `build`,
-`code-review`). Requirements before approval:
+`code-review`). Preflight before any branch change rejects a directory that is not a git repository,
+a dirty worktree, a detached HEAD, a missing `origin` remote, missing git `user.name`/`user.email`,
+and `gh` not authenticated for the repository. Requirements before approval:
 
 - the project directory is a git repository with a clean working tree,
 - an `origin` remote is configured and the branch can be pushed,
 - `git config user.name` and `user.email` are set in the repository,
 - `gh` is authenticated for the target repository.
 
-The engine creates `feat/pi-kit-<short-id>`, commits the build as `[FEAT] <title>`, pushes it, opens
+The engine creates `feat/pi-kit-<short-id>`, commits the build as `[TYPE] <title>` where TYPE comes
+from a leading task-title prefix like `[FIX]` or `[DOCS]` (default `[FEAT]`), pushes it, opens
 a draft PR with `Closes #<issue>`, posts the reviews, and marks the PR ready only when
 `code-review` returns `VERDICT: APPROVE`. `REQUEST CHANGES` loops up to 3 plan versions and up to
 2 build rounds; build rework amends the single commit and lease-pushes the same branch. Exhausted

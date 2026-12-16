@@ -47,6 +47,7 @@ export interface IssuePublisher {
 }
 
 export interface GitHubClient extends IssuePublisher {
+  verifyRepositoryAccess(repository: string): Promise<void>;
   getIssue(repository: string, number: number): Promise<GitHubIssue>;
   commentIssue(repository: string, number: number, body: string): Promise<void>;
   createPullRequest(input: { repository: string; base: string; head: string; title: string; body: string }): Promise<CreatedPullRequest>;

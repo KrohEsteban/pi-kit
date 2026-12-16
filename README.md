@@ -128,7 +128,9 @@ resources, so the orchestrator tools work even when the package is not globally 
 2. `plan-review` (`roles/plan-reviewer.md`, read-only) posts `## Review vN`. `REQUEST CHANGES`
    starts a revised plan with the previous plan and findings (up to 3 versions); `COMMENT` or a
    missing verdict fails immediately.
-3. `build` (`roles/builder.md`) edits the tree; the engine commits with `[FEAT] <title>`, pushes
+3. `build` (`roles/builder.md`) edits the tree; the engine commits with `[TYPE] <title>` (TYPE comes
+   from a leading `[FIX]`/`[DOCS]`/`[REFACTOR]`/`[TEST]`/`[CHORE]`/`[FEAT(scope)]` prefix in the task
+title and defaults to `[FEAT]`), pushes
    `feat/pi-kit-<short-id>`, and opens a draft PR with `Closes #<issue>`.
 4. `code-review` (`roles/code-reviewer.md`) posts its review on the PR. `REQUEST CHANGES` runs a
    builder rework round, amends the single commit, lease-pushes the same branch, and re-reviews
@@ -156,7 +158,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/history.jsonl` | Append-only journal of user/assistant turns |
 | `memory/staging/` | Proposed memory notes from `memory_propose` |
 | `projects.json` | Explicit project allowlist (`id`, `path`, `repository`) |
-| `memory/context.md` | Generated bounded context injected into every session |
+| `memory/context.md` | Generated bounded context injected into chat and Dream Pi processes |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
 
 Secret values are never committed. `service/pi-kit-engine.service` is a template; the service

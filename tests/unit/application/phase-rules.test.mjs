@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { isPhaseBashBlocked } from "../../../dist/application/phase-guard.js";
-import { commitSubject, parseVerdict, PiPipelineRunner, pullRequestBody } from "../../../dist/infrastructure/pi-pipeline-runner.js";
+import { COMMIT_TYPES, commitSubject, parseVerdict, PiPipelineRunner, pullRequestBody } from "../../../dist/infrastructure/pi-pipeline-runner.js";
 import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 
 test("parses review verdicts", () => {
@@ -17,8 +17,26 @@ test("parses review verdicts", () => {
 test("formats commit subjects and PR bodies", () => {
   const task = { id: "t1", title: "fix the thing.", brief: "Do it.", issueNumber: 7 };
   assert.equal(commitSubject(task), "[FEAT] Fix the thing");
+  assert.equal(commitSubject({ ...task, title: "[FIX] fix the thing." }), "[FIX] Fix the thing");
+  assert.equal(commitSubject({ ...task, title: "[docs(readme)] update docs" }), "[DOCS(readme)] Update docs");
+  assert.equal(commitSubject({ ...task, title: "[feat(api)!] change the response" }), "[FEAT(api)!] Change the response");
+  assert.equal(commitSubject({ ...task, title: "[WIP] not a commit type" }), "[FEAT] [WIP] not a commit type");
+  assert.equal(commitSubject({ ...task, title: "   " }), "[FEAT] Implement task");
   assert.match(pullRequestBody(task), /Closes #7/);
   assert.match(pullRequestBody(task), /Do it\./);
+});
+
+test("commit types stay aligned with the pull request grammar", () => {
+  const makefile = readFileSync(resolve("Makefile"), "utf8");
+  const match = /types='([A-Z|]+)'/.exec(makefile);
+  assert.ok(match !== null, "Makefile lint-pr types list is missing");
+  assert.deepEqual([...COMMIT_TYPES], match[1].split("|"));
+  for (const type of COMMIT_TYPES) {
+    assert.equal(
+      commitSubject({ title: `[${type.toLowerCase()}] do the thing.` }),
+      `[${type}] Do the thing`,
+    );
+  }
 });
 
 test("blocks delivery commands during phase runs", () => {
@@ -84,6 +102,9 @@ test("stops after a rejected plan review without creating a PR", async (t) => {
       if (joined === "rev-parse HEAD") return { code: 0, stdout: "abc123\n", stderr: "" };
       if (joined === "rev-parse --is-inside-work-tree") return { code: 0, stdout: "true\n", stderr: "" };
       if (joined === "status --porcelain") return { code: 0, stdout: "", stderr: "" };
+      if (joined === "remote get-url origin") return { code: 0, stdout: "https://example.invalid/owner/demo.git\n", stderr: "" };
+      if (joined === "config user.name") return { code: 0, stdout: "Test\n", stderr: "" };
+      if (joined === "config user.email") return { code: 0, stdout: "test@example.com\n", stderr: "" };
       return { code: 0, stdout: "", stderr: "" };
     }
   }
@@ -91,6 +112,7 @@ test("stops after a rejected plan review without creating a PR", async (t) => {
   class FakeGitHub {
     comments = [];
     createdPrs = [];
+    async verifyRepositoryAccess() {}
     async getIssue(repository, number) {
       return { number, title: "Task", body: "Body", state: "OPEN", url: `https://github.com/${repository}/issues/${number}` };
     }
@@ -173,6 +195,9 @@ test("amends and lease-pushes once, then fails after two rejected build rounds",
         const dirty = existsSync(join(project, "phase-feature.txt"));
         return { code: 0, stdout: dirty ? " M phase-feature.txt\n" : "", stderr: "" };
       }
+      if (joined === "remote get-url origin") return { code: 0, stdout: "https://example.invalid/owner/demo.git\n", stderr: "" };
+      if (joined === "config user.name") return { code: 0, stdout: "Test\n", stderr: "" };
+      if (joined === "config user.email") return { code: 0, stdout: "test@example.com\n", stderr: "" };
       return { code: 0, stdout: "", stderr: "" };
     }
   }
@@ -181,6 +206,7 @@ test("amends and lease-pushes once, then fails after two rejected build rounds",
     prComments = [];
     createdPrs = [];
     readyCalls = [];
+    async verifyRepositoryAccess() {}
     async getIssue(repository, number) {
       return { number, title: "Task", body: "Body", state: "OPEN", url: `https://github.com/${repository}/issues/${number}` };
     }
