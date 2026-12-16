@@ -299,12 +299,16 @@ export class TaskRepository {
   }
 
   public recoverInterrupted(timestamp: string): number {
+    return this.interruptRunning(timestamp, "Interrupted by engine restart");
+  }
+
+  public interruptRunning(timestamp: string, message: string): number {
     const result = this.#database.prepare(`
       UPDATE tasks
-      SET status = 'failed', error = 'Interrupted by engine restart',
+      SET status = 'failed', error = ?,
           finished_at = ?, updated_at = ?
       WHERE status = 'running'
-    `).run(timestamp, timestamp);
+    `).run(message, timestamp, timestamp);
     return Number(result.changes);
   }
 

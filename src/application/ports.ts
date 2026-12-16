@@ -68,6 +68,7 @@ export interface TaskPipeline {
     isCancelled?: () => boolean,
   ): Promise<TaskPipelineResult>;
   cancel(taskId: string): void;
+  dispose?(): Promise<void>;
 }
 
 export interface TaskProcessResult {
