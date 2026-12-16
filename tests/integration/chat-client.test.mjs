@@ -394,6 +394,6 @@ test("attachment validation errors render near the composer, not in messages", {
   input.files = [bigFile];
   input.dispatchEvent("change");
   await flush();
-  assert.equal(chat.elements["composer-error"].textContent, "\"big.bin\" exceeds 10 MB.");
+  assert.equal(chat.elements["composer-error"].textContent, "\"big.bin\" exceeds 10 MiB.");
   assert.equal(chat.elements.messages.querySelector(".form-error"), null);
 });

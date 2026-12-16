@@ -1,4 +1,9 @@
 import { catalogs, type Locale, type TranslationKey } from "../i18n/catalogs.js";
+import {
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+} from "../../src/domain/attachments.js";
 
 interface ChatSummary {
   id: string;
@@ -52,10 +57,6 @@ type ChatEvent =
   | { type: "message"; chatId: string; message: ChatMessage }
   | { type: "notice"; chatId: string; message: string; level: NoticeLevel }
   | { type: "error"; chatId: string; message: string };
-
-const MAX_ATTACHMENTS = 10;
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 function requiredElement<ElementType extends Element>(selector: string): ElementType {
   const element = document.querySelector<ElementType>(selector);

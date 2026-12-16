@@ -54,7 +54,9 @@ an HttpOnly session cookie.
 7. Messages are persisted in Pi's session JSONL; chat metadata lives in SQLite.
 8. Completed user and assistant messages are appended once to `memory/history.jsonl`.
 
-Prompt requests may include up to 10 base64 attachments (10 MB each, 25 MB total). The engine stores
+Prompt requests may include up to 10 base64 attachments (10 MiB each, 25 MiB total) and share a
+40 MiB request-body cap that covers base64 expansion and JSON framing. The engine validates every
+attachment before writing any file and stores
 them under `PI_KIT_HOME/uploads/<chat-id>/` mode 600, sends image attachments to Pi as `images`,
 and appends absolute paths for other files to the prompt text. The chat UI renders streaming text,
 collapsible thinking blocks, live tool cards, attachment chips, and icon-only attach/send/stop
