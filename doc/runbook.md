@@ -175,7 +175,13 @@ feature branch, push, and PR remain. A checkout moved to another branch fails re
 `restore_unsafe` reporting repository, branch, and status.
 Stopping the engine (`systemctl --user stop pi-kit-engine` or SIGTERM) marks running tasks as
 failed with `Interrupted by engine shutdown`, terminates local workers and phase children
-(SIGTERM then SIGKILL with a bounded wait), restores the checkout, and keeps existing artifacts. Versioned phase artifacts
+(SIGTERM then SIGKILL with a bounded wait), restores the checkout, and keeps existing artifacts.
+On engine startup, running tasks are marked failed with `Interrupted by engine restart`; a
+`repo_change` checkout still on its task branch is restored to the recorded base branch, while an
+externally changed checkout is left untouched and the error includes `manual recovery required`
+with repository, branch, and status. Tasks that were `queued` become failed with `Interrupted by
+engine restart while queued` (queued work is not auto-dispatched). Recovery preserves artifacts and
+issue/branch/PR metadata and never calls `gh`. Versioned phase artifacts
 (`plan-vN.md`, `plan-review-vN.md`, `build-vN.md`, `code-review-vN.md`, `issue.json`) are stored
 under `PI_KIT_HOME/tasks/<task-id>/`; bash commands that push, commit, merge, switch branches, or
 call `gh pr/issue/api` are blocked during phases.

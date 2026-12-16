@@ -290,7 +290,7 @@ test("recovery transitions only running tasks and never overwrites a concurrent 
   const repository = new TaskRepository(paths.databaseFile);
   try {
     const service = new TaskService(repository, paths, instantRunner, unusedPublisher);
-    assert.equal(service.recoverInterrupted(), 1);
+    assert.equal(await service.recoverInterrupted(), 1);
   } finally {
     repository.close();
   }

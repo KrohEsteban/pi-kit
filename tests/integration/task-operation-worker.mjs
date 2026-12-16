@@ -49,7 +49,7 @@ try {
     const split = service.splitTask(taskId, JSON.parse(payload || "[]"));
     result = { ok: true, parent: split.parent, children: split.children };
   } else if (operation === "recover") {
-    result = { ok: true, recovered: service.recoverInterrupted() };
+    result = { ok: true, recovered: await service.recoverInterrupted() };
   } else {
     throw new Error(`Unknown operation: ${operation}`);
   }

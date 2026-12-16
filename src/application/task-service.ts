@@ -46,11 +46,49 @@ export class TaskService {
     private readonly publisher: IssuePublisher,
     private readonly now: () => Date = () => new Date(),
     private readonly pipeline: TaskPipeline | null = null,
+    private readonly restoreWorktree?: (cwd: string, baseBranch: string, branch: string) => Promise<void>,
   ) {}
 
-  public recoverInterrupted(): number {
-    const timestamp = this.now().toISOString();
-    return this.repository.transaction(() => this.repository.recoverInterrupted(timestamp));
+  public async recoverInterrupted(): Promise<number> {
+    let recovered = 0;
+    for (const task of this.repository.listRunning()) {
+      let detail = "Interrupted by engine restart";
+      if (task.kind === "repo_change") {
+        if (task.baseBranch !== null && task.branch !== null) {
+          if (this.restoreWorktree === undefined) {
+            detail += `; manual recovery required for ${task.cwd}: worktree restoration is unavailable`;
+          } else {
+            try {
+              await this.restoreWorktree(task.cwd, task.baseBranch, task.branch);
+              detail += `; restored ${task.branch} to ${task.baseBranch} (${task.cwd})`;
+            } catch (error) {
+              detail += `; manual recovery required for ${task.cwd}: ${errorMessage(error)}`;
+            }
+          }
+        } else {
+          detail += `; manual recovery required for ${task.cwd}: no recorded base branch or task branch`;
+        }
+      }
+      const updated = this.repository.transaction(() => {
+        const current = this.repository.find(task.id);
+        if (current === null || current.status !== "running") return null;
+        const finishedAt = this.now().toISOString();
+        current.status = "failed";
+        current.error = truncateOutput(detail);
+        current.finishedAt = finishedAt;
+        current.updatedAt = finishedAt;
+        this.repository.save(current);
+        return current;
+      });
+      if (updated !== null) {
+        recovered += 1;
+        this.emit(updated);
+      }
+    }
+    const queued = this.repository.transaction(() => {
+      return this.repository.failQueued(this.now().toISOString(), "Interrupted by engine restart while queued");
+    });
+    return recovered + queued;
   }
 
   public createTask(input: NewTaskInput): Task {
