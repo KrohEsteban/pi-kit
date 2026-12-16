@@ -1,13 +1,16 @@
 import type { APIRoute } from "astro";
 import { isAuthenticated } from "../../../../lib/auth";
+import { readBody } from "../../../../lib/body";
 import { proxy } from "../../../../lib/engine";
+import { MAX_PROMPT_BODY_BYTES } from "../../../../../src/domain/attachments";
 
 export const POST: APIRoute = async ({ request, params }) => {
   if (!isAuthenticated(request)) return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
-  const raw = await request.text();
+  const body = await readBody(request, MAX_PROMPT_BODY_BYTES);
+  if (!body.ok) return body.response;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(body.text);
   } catch {
     return Response.json({ code: "invalid_json", message: "Request body must be a JSON object" }, { status: 400 });
   }
@@ -24,6 +27,6 @@ export const POST: APIRoute = async ({ request, params }) => {
   return proxy(`/v1/sessions/${encodeURIComponent(params.id ?? "")}/prompt`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: raw,
+    body: body.text,
   });
 };

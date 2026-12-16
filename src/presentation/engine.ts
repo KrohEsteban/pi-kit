@@ -7,6 +7,12 @@ import { ChatService } from "../application/chat-service.js";
 import { MemoryService } from "../application/memory-service.js";
 import { TaskService } from "../application/task-service.js";
 import type { ChatEvent, ImageAttachment } from "../domain/chat.js";
+import {
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
+  MAX_PROMPT_BODY_BYTES,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+} from "../domain/attachments.js";
 import type { RuntimePaths } from "../domain/config.js";
 import type { TaskEvent } from "../domain/task.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
@@ -33,17 +39,24 @@ function json(response: ServerResponse, status: number, body: unknown): void {
   response.end(JSON.stringify(body));
 }
 
-const MAX_ATTACHMENTS = 10;
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+const MAX_ATTACHMENT_MIB = MAX_ATTACHMENT_BYTES / (1024 * 1024);
+const MAX_TOTAL_MIB = MAX_TOTAL_ATTACHMENT_BYTES / (1024 * 1024);
+
+interface PendingAttachment {
+  index: number;
+  name: string;
+  mimeType: string;
+  data: string;
+  buffer: Buffer;
+}
 
 function parseAttachments(raw: unknown, paths: RuntimePaths, chatId: string): { images: ImageAttachment[]; fileLines: string[] } {
   if (raw === undefined || raw === null) return { images: [], fileLines: [] };
   if (!Array.isArray(raw)) throw new AppError("invalid_attachments", "attachments must be an array", 400);
-  if (raw.length > MAX_ATTACHMENTS) throw new AppError("too_many_attachments", `At most ${MAX_ATTACHMENTS} attachments are allowed`, 413);
-  const images: ImageAttachment[] = [];
-  const fileLines: string[] = [];
-  const directory = join(paths.home, "uploads", chatId);
+  if (raw.length > MAX_ATTACHMENTS) {
+    throw new AppError("too_many_attachments", `At most ${MAX_ATTACHMENTS} attachments are allowed`, 413);
+  }
+  const validated: PendingAttachment[] = [];
   let totalBytes = 0;
   for (const [index, item] of raw.entries()) {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
@@ -65,18 +78,25 @@ function parseAttachments(raw: unknown, paths: RuntimePaths, chatId: string): { 
     const buffer = Buffer.from(data, "base64");
     if (buffer.length === 0) throw new AppError("invalid_attachment", `Attachment "${record.name}" is empty`, 400);
     if (buffer.length > MAX_ATTACHMENT_BYTES) {
-      throw new AppError("attachment_too_large", `Attachment "${record.name}" exceeds 10 MB`, 413);
+      throw new AppError("attachment_too_large", `Attachment "${record.name}" exceeds ${MAX_ATTACHMENT_MIB} MiB`, 413);
     }
     totalBytes += buffer.length;
     if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
-      throw new AppError("attachments_too_large", "Attachments exceed 25 MB total", 413);
+      throw new AppError("attachments_too_large", `Attachments exceed ${MAX_TOTAL_MIB} MiB total`, 413);
     }
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const safeName = basename(record.name).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120) || "file";
-    const target = join(directory, `${Date.now()}-${index}-${safeName}`);
-    writeFileSync(target, buffer, { mode: 0o600 });
-    if (record.mimeType.startsWith("image/")) {
-      images.push({ type: "image", data, mimeType: record.mimeType });
+    validated.push({ index, name: record.name, mimeType: record.mimeType, data, buffer });
+  }
+  if (validated.length === 0) return { images: [], fileLines: [] };
+  const directory = join(paths.home, "uploads", chatId);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const images: ImageAttachment[] = [];
+  const fileLines: string[] = [];
+  for (const attachment of validated) {
+    const safeName = basename(attachment.name).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120) || "file";
+    const target = join(directory, `${Date.now()}-${attachment.index}-${safeName}`);
+    writeFileSync(target, attachment.buffer, { mode: 0o600 });
+    if (attachment.mimeType.startsWith("image/")) {
+      images.push({ type: "image", data: attachment.data, mimeType: attachment.mimeType });
     } else {
       fileLines.push(`Attached file: ${target}`);
     }
@@ -217,7 +237,7 @@ export async function startEngine(): Promise<void> {
           return json(response, 200, await chats.getChat(chatId));
         }
         if (action === "prompt" && request.method === "POST") {
-          const input = await body(request, 30_000_000);
+          const input = await body(request, MAX_PROMPT_BODY_BYTES);
           if (input.text !== undefined && typeof input.text !== "string") {
             throw new AppError("invalid_prompt", "text must be a string", 400);
           }

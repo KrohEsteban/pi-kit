@@ -11,6 +11,7 @@ FROM base AS build
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --legacy-peer-deps
 COPY astro.config.mjs tsconfig.json ./
+COPY src/domain ./src/domain
 COPY web ./web
 RUN npm run build:web
 
