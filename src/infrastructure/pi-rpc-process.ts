@@ -125,7 +125,7 @@ export class PiRpcProcess {
   }
 
   public async cancel(): Promise<void> {
-    await this.start();
+    if (!this.#started || this.#child === null) return;
     await this.request({ type: "abort" });
   }
 

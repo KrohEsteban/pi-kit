@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ensureRuntimeConfig, loadEngineSettings, readMemoryContextBudget, readProjects, readSearxngBaseUrl, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+import { ensureRuntimeConfig, loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, readProjects, readSearxngBaseUrl, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 
 function temporaryHome(t) {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-config-test-"));
@@ -63,4 +63,18 @@ test("loads engine settings without exposing tokens in paths", (t) => {
   assert.equal(settings.bind, "10.102.0.1");
   assert.equal(settings.token.length, 64);
   assert.equal(settings.home, paths.home);
+});
+
+test("reads and validates chat lifecycle configuration", (t) => {
+  const paths = temporaryHome(t);
+  ensureRuntimeConfig(paths);
+  assert.deepEqual(readChatLifecycleConfig(paths), { idleTimeoutMs: 900_000, maxResidentChats: 8 });
+  writeFileSync(paths.configFile, JSON.stringify({ chat_idle_timeout_seconds: 0.5, max_resident_chats: 3 }));
+  assert.deepEqual(readChatLifecycleConfig(paths), { idleTimeoutMs: 500, maxResidentChats: 3 });
+  writeFileSync(paths.configFile, JSON.stringify({ chat_idle_timeout_seconds: 0 }));
+  assert.throws(() => readChatLifecycleConfig(paths), /chat_idle_timeout_seconds must be a positive number/);
+  writeFileSync(paths.configFile, JSON.stringify({ max_resident_chats: 0 }));
+  assert.throws(() => readChatLifecycleConfig(paths), /max_resident_chats must be a positive integer/);
+  writeFileSync(paths.configFile, JSON.stringify({ max_resident_chats: 1.5 }));
+  assert.throws(() => readChatLifecycleConfig(paths), /max_resident_chats must be a positive integer/);
 });
