@@ -101,12 +101,13 @@ function mapSummary(row: TaskRow): TaskSummary {
 
 export class TaskRepository {
   readonly #database: DatabaseSync;
+  #inTransaction = false;
 
   public constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.#database = new DatabaseSync(path);
-    this.#database.exec("PRAGMA journal_mode = WAL");
     this.#database.exec("PRAGMA busy_timeout = 5000");
+    this.#database.exec("PRAGMA journal_mode = WAL");
     this.#database.exec(`
       CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY,
@@ -136,7 +137,9 @@ export class TaskRepository {
         started_at TEXT,
         finished_at TEXT,
         output TEXT NOT NULL DEFAULT '',
-        error TEXT
+        error TEXT,
+        publish_claimed_at TEXT,
+        publish_claim_token TEXT
       )
     `);
     this.#migrate();
@@ -162,6 +165,8 @@ export class TaskRepository {
       ["base_sha", "TEXT"],
       ["pr_number", "INTEGER"],
       ["pr_url", "TEXT"],
+      ["publish_claimed_at", "TEXT"],
+      ["publish_claim_token", "TEXT"],
     ];
     for (const [name, definition] of columns) {
       if (!existing.has(name)) this.#database.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${definition}`);
@@ -169,6 +174,22 @@ export class TaskRepository {
     this.#database.exec(
       "UPDATE tasks SET kind = 'local', requires_publish = 0 WHERE kind IN ('personal', 'prototype', 'research')",
     );
+  }
+
+  public transaction<T>(callback: () => T): T {
+    if (this.#inTransaction) throw new Error("Nested task transactions are not supported");
+    this.#database.exec("BEGIN IMMEDIATE");
+    this.#inTransaction = true;
+    try {
+      const result = callback();
+      this.#database.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.#database.exec("ROLLBACK");
+      throw error;
+    } finally {
+      this.#inTransaction = false;
+    }
   }
 
   public create(task: Task): void {
@@ -285,6 +306,32 @@ export class TaskRepository {
       WHERE status = 'running'
     `).run(timestamp, timestamp);
     return Number(result.changes);
+  }
+
+  public claimPublish(id: string, token: string, timestamp: string, staleBefore: string): boolean {
+    const result = this.#database.prepare(`
+      UPDATE tasks
+      SET publish_claimed_at = ?, publish_claim_token = ?
+      WHERE id = ? AND status = 'awaiting_approval'
+        AND (publish_claimed_at IS NULL OR publish_claimed_at <= ?)
+    `).run(timestamp, token, id, staleBefore);
+    return Number(result.changes) > 0;
+  }
+
+  public releasePublishClaim(id: string, token: string): void {
+    this.#database.prepare(`
+      UPDATE tasks
+      SET publish_claimed_at = NULL, publish_claim_token = NULL
+      WHERE id = ? AND publish_claim_token = ?
+    `).run(id, token);
+  }
+
+  public hasActivePublishClaim(id: string, staleBefore: string): boolean {
+    const row = this.#database.prepare(`
+      SELECT COUNT(*) AS count FROM tasks
+      WHERE id = ? AND publish_claimed_at IS NOT NULL AND publish_claimed_at > ?
+    `).get(id, staleBefore) as unknown as { count: number };
+    return row.count > 0;
   }
 
   public close(): void {

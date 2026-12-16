@@ -33,6 +33,22 @@ function fakeDoctorPath(root, { piOk = true } = {}) {
   return `${bin}:${process.env.PATH}`;
 }
 
+test("CLI errors preserve the typed AppError code", () => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-cli-error-test-"));
+  try {
+    const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "task", "get", "missing-task"], {
+      env: { ...process.env, PI_KIT_HOME: join(home, "home") },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    const payload = JSON.parse(result.stderr);
+    assert.equal(payload.code, "task_not_found");
+    assert.match(payload.message, /Task not found/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("CLI doctor emits structured checks and exits zero when required tools pass", () => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-cli-test-"));
   try {

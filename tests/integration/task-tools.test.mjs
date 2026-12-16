@@ -28,8 +28,9 @@ test("extension edits and splits task drafts and supports local projects", { tim
   const jiti = createJiti(import.meta.url);
   const extension = await jiti.import(resolve("extensions/index.ts"));
   const tools = new Map();
+  const commands = new Map();
   extension.default({
-    registerCommand: () => {},
+    registerCommand: (name, options) => commands.set(name, options),
     registerTool: (tool) => tools.set(tool.name, tool),
     on: () => () => {},
   });
@@ -83,4 +84,12 @@ test("extension edits and splits task drafts and supports local projects", { tim
     () => tools.get("task_create").execute("1", { title: "Bad", brief: "Kind", project: "cumple-aye", kind: "repo_change" }),
     /require a project with a repository/,
   );
+
+  let notified = "";
+  await commands.get("pi-kit").handler("task get missing-task", {
+    ui: { notify: (message) => { notified = message; } },
+  });
+  const failure = JSON.parse(notified);
+  assert.equal(failure.code, "task_not_found");
+  assert.match(failure.message, /Task not found/);
 });
