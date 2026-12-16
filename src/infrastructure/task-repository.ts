@@ -298,16 +298,19 @@ export class TaskRepository {
     return rows.map(mapTask);
   }
 
-  public recoverInterrupted(timestamp: string): number {
-    return this.interruptRunning(timestamp, "Interrupted by engine restart");
+  public listRunning(): Task[] {
+    const rows = this.#database.prepare(`
+      SELECT ${SELECT_COLUMNS} FROM tasks WHERE status = 'running' ORDER BY created_at ASC, id ASC
+    `).all() as unknown as TaskRow[];
+    return rows.map(mapTask);
   }
 
-  public interruptRunning(timestamp: string, message: string): number {
+  public failQueued(timestamp: string, message: string): number {
     const result = this.#database.prepare(`
       UPDATE tasks
       SET status = 'failed', error = ?,
           finished_at = ?, updated_at = ?
-      WHERE status = 'running'
+      WHERE status = 'queued'
     `).run(message, timestamp, timestamp);
     return Number(result.changes);
   }

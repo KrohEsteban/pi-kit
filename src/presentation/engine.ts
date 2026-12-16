@@ -23,6 +23,7 @@ import { PiPipelineRunner } from "../infrastructure/pi-pipeline-runner.js";
 import { PiTaskRunner } from "../infrastructure/pi-task-runner.js";
 import { loadEngineSettings, readMemoryContextBudget, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { GhIssuePublisher } from "../infrastructure/gh-issue-publisher.js";
+import { restoreBaseBranch } from "../infrastructure/worktree-restoration.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
 import { TaskRepository } from "../infrastructure/task-repository.js";
 import { AppError, errorMessage } from "../domain/errors.js";
@@ -141,8 +142,9 @@ export async function startEngine(): Promise<void> {
     github,
     () => new Date(),
     new PiPipelineRunner(packageRoot, paths, taskProcessRunner, github),
+    (cwd, baseBranch, branch) => restoreBaseBranch(taskProcessRunner, cwd, baseBranch, branch),
   );
-  tasks.recoverInterrupted();
+  await tasks.recoverInterrupted();
   const streams = new Set<ServerResponse>();
   const broadcast = (event: ChatEvent | TaskEvent): void => {
     const payload = `data: ${JSON.stringify(event)}\n\n`;

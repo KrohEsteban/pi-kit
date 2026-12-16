@@ -307,7 +307,7 @@ test("keeps a cancelled pipeline task cancelled when the pipeline resolves later
   assert.equal(final.output, "");
 });
 
-test("marks tasks interrupted during a previous run as failed", (t) => {
+test("marks tasks interrupted during a previous run as failed", async (t) => {
   const { service, repository, paths } = fixture(t);
   const task = service.createTask({ title: "Interrupted", brief: "brief", project: "demo" });
   task.status = "running";
@@ -320,7 +320,7 @@ test("marks tasks interrupted during a previous run as failed", (t) => {
     new FakePublisher(),
     () => new Date("2026-12-14T12:00:00.000Z"),
   );
-  assert.equal(recovered.recoverInterrupted(), 1);
+  assert.equal(await recovered.recoverInterrupted(), 1);
   const updated = recovered.getTask(task.id);
   assert.equal(updated.status, "failed");
   assert.equal(updated.error, "Interrupted by engine restart");

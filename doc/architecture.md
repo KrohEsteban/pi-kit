@@ -198,6 +198,16 @@ cancelled with the shared SIGTERM/SIGKILL escalation and awaited with a bounded 
 database closes; branch restoration runs through the same cancellation path and artifacts already
 written stay.
 
+On startup, `TaskService.recoverInterrupted` runs before the engine listens. `running` tasks are
+marked failed with `Interrupted by engine restart`; for `repo_change` tasks it reuses
+`restoreBaseBranch` with the recorded base and task branch, appending the restored task and base
+branch names to the error when the checkout was still on the task branch and was cleaned/switched
+back, or
+`manual recovery required ...` (including repository, branch and status) without touching user
+changes when the checkout was changed externally. `queued` tasks are failed with `Interrupted by
+engine restart while queued` instead of being auto-dispatched. Artifacts and issue/branch/PR
+metadata are preserved and recovery never invokes `gh`, pushes, comments, or marks a PR ready.
+
 Each phase is a separate `pi --print --no-session` process with its role file and tool allowlist;
 progress patches (phase, branch, PR) are persisted and broadcast over SSE as they happen. In phase
 mode the extension blocks bash commands that push, commit, merge, rebase, reset, switch branches,
