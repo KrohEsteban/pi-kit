@@ -26,6 +26,9 @@ interface RpcResponse {
   durationMs?: number;
 }
 
+export const ORCHESTRATOR_TOOLS =
+  "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,task_create,task_update,task_split,task_list";
+
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -56,7 +59,7 @@ export class PiRpcProcess {
       "--mode", "rpc",
       "--session-dir", this.paths.sessionsDirectory,
       "--session-id", this.chatId,
-      "--tools", "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,task_create,task_list",
+      "--tools", ORCHESTRATOR_TOOLS,
       "--no-context-files",
       "--append-system-prompt", rolePath,
       "--append-system-prompt", memoryContextPath,

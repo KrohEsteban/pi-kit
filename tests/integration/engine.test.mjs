@@ -112,13 +112,10 @@ test("streams a prompt and restores the chat after an engine restart", { timeout
   assert.ok(args.includes("--append-system-prompt"));
   assert.ok(args.some((arg) => arg.endsWith("memory/context.md")));
   const toolsArg = args.findIndex((arg) => arg === "--tools");
-  assert.match(args[toolsArg + 1], /memory_search/);
-  assert.match(args[toolsArg + 1], /memory_propose/);
-  assert.match(args[toolsArg + 1], /web_search/);
-  assert.match(args[toolsArg + 1], /task_create/);
-  for (const tool of ["read", "bash", "edit", "write", "grep", "find", "ls"]) {
-    assert.match(args[toolsArg + 1], new RegExp(tool));
-  }
+  assert.equal(
+    args[toolsArg + 1],
+    "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,task_create,task_update,task_split,task_list",
+  );
 
   const contextFile = join(context.home, "memory", "context.md");
   assert.ok(existsSync(contextFile));
