@@ -39,7 +39,8 @@ grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
 Open <http://127.0.0.1:7777> and sign in with that token. The chat composer supports image and
 file attachments (up to 10 files, 10 MB each, 25 MB total), streams assistant text, thinking,
 and live tool calls, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
-`ls`, `memory_search`, `memory_propose`, `web_search`, `task_create`, `task_list`). Type `/` to
+`ls`, `memory_search`, `memory_propose`, `web_search`, `task_create`, `task_update`,
+`task_split`, `task_list`). Type `/` to
 open the live command palette: Pi's extension, prompt, and skill commands are discovered from the
 engine, not hardcoded in the web client. Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
