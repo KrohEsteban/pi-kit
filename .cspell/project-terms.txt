@@ -2,6 +2,7 @@ acceso
 acción
 actionlint
 adjunta
+adjuntá
 Adjuntar
 adjunto
 adjuntos

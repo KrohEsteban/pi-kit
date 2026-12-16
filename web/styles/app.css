@@ -130,6 +130,7 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 
 /* Error / misc */
 .form-error { color: var(--danger); font-size: .85rem; }
+.composer-error { margin: 0 0 .5rem; }
 .message-error { width: min(820px, 100%); margin: .5rem auto 1rem; padding: .65rem .85rem; border: 1px solid #6b2534; border-radius: .65rem; background: #2b171d; }
 .notice { width: min(820px, 100%); margin: .55rem auto; padding: .6rem .85rem; border: 1px solid #33415c; border-radius: .65rem; background: #182234; color: #d6e2f5; font-size: .85rem; white-space: pre-wrap; }
 .notice-warning { border-color: #6b5525; background: #2b2417; color: #f0dca8; }

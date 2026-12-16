@@ -77,8 +77,10 @@ const sendButton = requiredElement<HTMLButtonElement>("#send-prompt");
 const fileInput = requiredElement<HTMLInputElement>("#file-input");
 const attachmentsBox = requiredElement<HTMLElement>("#attachments");
 const slashMenu = requiredElement<HTMLElement>("#slash-menu");
+const composerError = requiredElement<HTMLElement>("#composer-error");
 
 let currentChatId: string | null = null;
+let selectionSequence = 0;
 let liveAssistant: HTMLElement | null = null;
 let thinkingPanel: HTMLElement | null = null;
 const toolCards = new Map<string, HTMLElement>();
@@ -90,6 +92,14 @@ let creatingForCommands: Promise<void> | null = null;
 
 function t(key: TranslationKey): string {
   return catalogs[locale][key];
+}
+
+function formatMessage(key: TranslationKey, values: Record<string, string | number>): string {
+  let message = t(key);
+  for (const [name, value] of Object.entries(values)) {
+    message = message.replace(`{${name}}`, () => String(value));
+  }
+  return message;
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -163,6 +173,11 @@ function showError(error: unknown): void {
   element.textContent = error instanceof Error ? error.message : t("chat.error");
   messages.append(element);
   scrollToBottom();
+}
+
+function setComposerError(message: string | null): void {
+  composerError.hidden = message === null;
+  composerError.textContent = message ?? "";
 }
 
 function showNotice(text: string, level: NoticeLevel): void {
@@ -260,14 +275,14 @@ function ensureCommandsSession(): Promise<void> {
   return creatingForCommands;
 }
 
-async function loadCommands(chatId: string): Promise<void> {
+async function loadCommands(chatId: string, sequence: number): Promise<void> {
   try {
     const data = await api<{ commands: PiCommand[] }>(`/api/sessions/${encodeURIComponent(chatId)}/commands`);
-    if (currentChatId !== chatId) return;
+    if (sequence !== selectionSequence) return;
     commands = data.commands;
     updateSlashMenu();
   } catch {
-    if (currentChatId === chatId) commands = [];
+    if (sequence === selectionSequence) commands = [];
   }
 }
 
@@ -297,6 +312,7 @@ function renderAttachments(): void {
     remove.append(iconSvg("M6 6l12 12M18 6 6 18"));
     remove.addEventListener("click", () => {
       pendingAttachments.splice(index, 1);
+      fileInput.value = "";
       renderAttachments();
     });
     chip.append(name, remove);
@@ -305,18 +321,19 @@ function renderAttachments(): void {
 }
 
 async function addFiles(files: FileList | File[]): Promise<void> {
+  setComposerError(null);
   for (const file of Array.from(files)) {
     if (pendingAttachments.length >= MAX_ATTACHMENTS) {
-      showError(new Error(`Máximo ${MAX_ATTACHMENTS} adjuntos.`));
+      setComposerError(formatMessage("chat.attachment_count", { count: MAX_ATTACHMENTS }));
       break;
     }
     if (file.size > MAX_ATTACHMENT_BYTES) {
-      showError(new Error(`"${file.name}" supera 10 MB.`));
+      setComposerError(formatMessage("chat.attachment_size", { name: file.name }));
       continue;
     }
     const total = pendingAttachments.reduce((sum, attachment) => sum + attachment.size, 0) + file.size;
     if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
-      showError(new Error("Los adjuntos superan 25 MB en total."));
+      setComposerError(t("chat.attachment_total"));
       break;
     }
     const buffer = await file.arrayBuffer();
@@ -351,6 +368,7 @@ async function loadSessions(): Promise<void> {
 }
 
 async function selectChat(chatId: string): Promise<void> {
+  const sequence = ++selectionSequence;
   currentChatId = chatId;
   liveAssistant = null;
   thinkingPanel = null;
@@ -358,6 +376,7 @@ async function selectChat(chatId: string): Promise<void> {
   commands = [];
   hideSlashMenu();
   const snapshot = await api<ChatSnapshot>(`/api/sessions/${encodeURIComponent(chatId)}`);
+  if (sequence !== selectionSequence) return;
   chatTitle.textContent = snapshot.summary.title;
   messages.replaceChildren();
   if (snapshot.messages.length === 0) {
@@ -374,7 +393,7 @@ async function selectChat(chatId: string): Promise<void> {
     for (const message of snapshot.messages) appendMessage(message);
   }
   setBusy(snapshot.summary.busy);
-  await Promise.all([loadSessions(), loadCommands(chatId)]);
+  await Promise.all([loadSessions(), loadCommands(chatId, sequence)]);
 }
 
 async function createChat(): Promise<void> {
@@ -449,15 +468,16 @@ function handleToolEvent(event: Extract<ChatEvent, { type: "tool" }>): void {
 
 promptForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!sendButton.hidden) {
-    // allow submit
-  } else {
-    return;
-  }
+  if (sendButton.hidden) return;
   void (async () => {
     try {
       const text = promptInput.value;
-      if (text.trim().length === 0 && pendingAttachments.length === 0) return;
+      if (text.trim().length === 0 && pendingAttachments.length === 0) {
+        setComposerError(t("chat.empty_prompt"));
+        promptInput.focus();
+        return;
+      }
+      setComposerError(null);
       if (currentChatId === null) await createChat();
       if (currentChatId === null) return;
       hideSlashMenu();
@@ -474,11 +494,13 @@ promptForm.addEventListener("submit", (event) => {
       });
       promptInput.value = "";
       promptInput.style.height = "auto";
+      fileInput.value = "";
       pendingAttachments.length = 0;
       renderAttachments();
     } catch (error) {
       setBusy(false);
-      showError(error);
+      const message = error instanceof Error ? error.message : t("chat.error");
+      setComposerError(message);
     }
   })();
 });
@@ -515,7 +537,11 @@ promptInput.addEventListener("input", () => {
   updateSlashMenu();
 });
 
-fileInput.addEventListener("change", () => { void addFiles(fileInput.files ?? []); });
+fileInput.addEventListener("change", () => {
+  const files = Array.from(fileInput.files ?? []);
+  fileInput.value = "";
+  void addFiles(files);
+});
 for (const target of [promptForm, messages]) {
   target.addEventListener("dragover", (event) => { event.preventDefault(); target.classList.add("dragging"); });
   target.addEventListener("dragleave", () => { target.classList.remove("dragging"); });
