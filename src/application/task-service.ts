@@ -266,6 +266,8 @@ export class TaskService {
       return { task: current, wasRunning };
     });
     if (outcome.wasRunning) {
+      // The cancelled status is committed before these synchronous cancel calls, so the
+      // awaiting pipeline cannot overwrite a newer state when it resumes.
       this.runner.cancel(outcome.task.id);
       this.pipeline?.cancel(outcome.task.id);
     }
@@ -327,17 +329,21 @@ export class TaskService {
         if (this.pipeline === null) {
           throw new AppError("pipeline_not_configured", "Phase pipeline is not configured", 500);
         }
-        const pipelineResult = await this.pipeline.run(task, (patch) => {
-          const updated = this.repository.transaction(() => {
-            const current = this.repository.require(id);
-            if (current.status !== "running") return null;
-            Object.assign(current, patch);
-            current.updatedAt = this.now().toISOString();
-            this.repository.save(current);
-            return current;
-          });
-          if (updated !== null) this.emit(updated);
-        });
+        const pipelineResult = await this.pipeline.run(
+          task,
+          (patch) => {
+            const updated = this.repository.transaction(() => {
+              const current = this.repository.require(id);
+              if (current.status !== "running") return null;
+              Object.assign(current, patch);
+              current.updatedAt = this.now().toISOString();
+              this.repository.save(current);
+              return current;
+            });
+            if (updated !== null) this.emit(updated);
+          },
+          () => this.repository.find(id)?.status === "cancelled",
+        );
         const finished = this.repository.transaction(() => {
           const current = this.repository.require(id);
           if (current.status !== "running") return null;
