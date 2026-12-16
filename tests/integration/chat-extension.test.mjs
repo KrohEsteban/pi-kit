@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { DefaultResourceLoader, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { PiRpcProcess } from "../../dist/infrastructure/pi-rpc-process.js";
+import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
+
+const EXTENSION_TOOLS = [
+  "memory_propose",
+  "memory_search",
+  "task_create",
+  "task_list",
+  "task_split",
+  "task_update",
+  "web_search",
+];
+
+async function loadResources({ globalPackage }) {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-resources-"));
+  const agentDir = join(root, "agent");
+  const cwd = join(root, "cwd");
+  mkdirSync(join(agentDir, "prompts"), { recursive: true });
+  mkdirSync(join(agentDir, "skills", "probe-skill"), { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(agentDir, "prompts", "probe.md"), "---\ndescription: Probe prompt\n---\nDo the probe.\n");
+  writeFileSync(
+    join(agentDir, "skills", "probe-skill", "SKILL.md"),
+    "---\nname: probe-skill\ndescription: Probe skill\n---\nSkill body.\n",
+  );
+  if (globalPackage) {
+    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: [resolve(".")] }));
+  }
+  try {
+    const settingsManager = SettingsManager.create(cwd, agentDir);
+    const loader = new DefaultResourceLoader({
+      cwd,
+      agentDir,
+      settingsManager,
+      additionalExtensionPaths: [resolve("extensions/index.ts")],
+      noContextFiles: true,
+    });
+    await loader.reload();
+    const extensionResult = loader.getExtensions();
+    return {
+      extensions: extensionResult.extensions,
+      errors: extensionResult.errors,
+      warnings: extensionResult.warnings ?? [],
+      prompts: loader.getPrompts().prompts.map((prompt) => prompt.name),
+      skills: loader.getSkills().skills.map((skill) => skill.name),
+    };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function waitForArgs(path) {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (existsSync(path)) {
+      try {
+        const parsed = JSON.parse(readFileSync(path, "utf8"));
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      } catch {
+        // The fake Pi may still be writing the file.
+      }
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+  }
+  throw new Error("Timed out waiting for fake Pi arguments");
+}
+
+async function chatLaunchArgs() {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-chat-extension-"));
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  const argsPath = join(root, "args.json");
+  mkdirSync(bin, { recursive: true });
+  const fakePi = join(bin, "pi");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  chmodSync(fakePi, 0o755);
+  const previousPath = process.env.PATH;
+  const previousArgs = process.env.FAKE_PI_ARGS;
+  process.env.PATH = `${bin}:${previousPath ?? ""}`;
+  process.env.FAKE_PI_ARGS = argsPath;
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
+  ensureRuntimeConfig(paths);
+  let rpcProcess;
+  try {
+    rpcProcess = new PiRpcProcess("chat-1", paths, resolve("."), () => {}, () => {});
+    await rpcProcess.start();
+    return await waitForArgs(argsPath);
+  } finally {
+    if (rpcProcess !== undefined) await rpcProcess.stop();
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    if (previousArgs === undefined) delete process.env.FAKE_PI_ARGS;
+    else process.env.FAKE_PI_ARGS = previousArgs;
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("package extension registers its tools and command once without global registration", async () => {
+  const result = await loadResources({ globalPackage: false });
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.extensions.length, 1);
+  const [extension] = result.extensions;
+  assert.deepEqual([...extension.commands.keys()], ["pi-kit"]);
+  assert.deepEqual([...extension.tools.keys()].sort(), EXTENSION_TOOLS);
+});
+
+test("package extension keeps a single registration and global resources when registered globally", async () => {
+  const result = await loadResources({ globalPackage: true });
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.warnings, []);
+  const piKitExtensions = result.extensions.filter((extension) => extension.commands.has("pi-kit"));
+  assert.equal(piKitExtensions.length, 1);
+  assert.deepEqual([...piKitExtensions[0].commands.keys()], ["pi-kit"]);
+  for (const tool of EXTENSION_TOOLS) {
+    const registrations = result.extensions.filter((extension) => extension.tools.has(tool)).length;
+    assert.equal(registrations, 1, `${tool} must be registered exactly once`);
+  }
+  assert.ok(result.prompts.includes("probe"), "global prompt templates remain available");
+  assert.ok(result.skills.includes("probe-skill"), "global skills remain available");
+});
+
+test("chat RPC passes the package extension explicitly without disabling global resources", { timeout: 30_000 }, async () => {
+  const args = await chatLaunchArgs();
+  const extensionIndexes = args.flatMap((arg, index) => (arg === "--extension" ? [index] : []));
+  assert.equal(extensionIndexes.length, 1);
+  assert.equal(args[extensionIndexes[0] + 1], resolve("extensions/index.ts"));
+  for (const flag of ["--no-extensions", "--no-skills", "--no-prompt-templates"]) {
+    assert.ok(!args.includes(flag), `${flag} must not disable global Pi resources`);
+  }
+});

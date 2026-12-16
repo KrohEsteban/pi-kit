@@ -116,6 +116,8 @@ edit outside the project; successful output is stored on the task and in
 `PI_KIT_HOME/tasks/<task-id>/output.md`. Every agent tool list includes the local SearXNG
 `web_search` tool (`PI_KIT_SEARXNG_URL` overrides the runtime bind/port); phases and workers load
 the package extension explicitly so `web_search` and the phase bash guard are active in real runs.
+Web chat sessions also load the package extension explicitly, without disabling global Pi
+resources, so the orchestrator tools work even when the package is not globally registered.
 
 `repo_change` tasks run a four-phase pipeline in a clean git worktree:
 
