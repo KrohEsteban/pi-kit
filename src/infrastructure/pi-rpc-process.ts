@@ -55,10 +55,15 @@ export class PiRpcProcess {
     if (this.#started) return;
     const rolePath = resolve(this.packageRoot, "roles", "orchestrator.md");
     const memoryContextPath = resolve(this.paths.memoryDirectory, "context.md");
+    const extensionPath = resolve(this.packageRoot, "extensions", "index.ts");
     const child = spawn("pi", [
       "--mode", "rpc",
       "--session-dir", this.paths.sessionsDirectory,
       "--session-id", this.chatId,
+      // Explicit extension load keeps chat tools working on hosts without global package
+      // registration, while global prompts, skills, and extensions stay enabled; Pi dedupes
+      // the package when it is also registered globally.
+      "--extension", extensionPath,
       "--tools", ORCHESTRATOR_TOOLS,
       "--no-context-files",
       "--append-system-prompt", rolePath,

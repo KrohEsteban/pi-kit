@@ -95,7 +95,10 @@ from `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT` in `PI_KIT_HOME/.env` (wildcard
 `127.0.0.1`, default `127.0.0.1:8888`). It is active for the orchestrator, the local worker, and
 all four pipeline stages; phases and workers load the package extension explicitly with
 `--no-extensions --extension extensions/index.ts` so `web_search` and the phase bash guard are
-active in real Pi processes.
+active in real Pi processes. Chat RPC sessions pass `--extension extensions/index.ts` without
+disabling discovered resources, so the orchestrator tools and `/pi-kit` load even when the package
+is not registered in global Pi settings, while globally enabled prompts, skills, and extensions
+remain available.
 
 ## Dream consolidation
 
