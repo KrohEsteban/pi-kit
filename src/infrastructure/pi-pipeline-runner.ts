@@ -45,10 +45,25 @@ export function parseVerdict(text: string): Verdict | null {
   return match[1].toUpperCase().replace(/\s+/g, " ") as Verdict;
 }
 
+export const COMMIT_TYPES = ["FEAT", "FIX", "DOCS", "REFACTOR", "TEST", "CHORE", "CI", "BUILD", "PERF", "SECURITY", "REVERT"] as const;
+const TITLE_PREFIX = /^\[([A-Za-z]+)(?:\(([a-z0-9._-]+)\))?(!)?\]\s+(.+)$/;
+
 export function commitSubject(task: Task): string {
-  const trimmed = task.title.trim().replace(/\.+$/, "");
+  const raw = task.title.trim();
+  const match = TITLE_PREFIX.exec(raw);
+  let type = "FEAT";
+  let scope = "";
+  let breaking = "";
+  let summary = raw;
+  if (match?.[1] !== undefined && (COMMIT_TYPES as readonly string[]).includes(match[1].toUpperCase())) {
+    type = match[1].toUpperCase();
+    scope = match[2] === undefined ? "" : `(${match[2]})`;
+    breaking = match[3] ?? "";
+    summary = match[4] ?? "";
+  }
+  const trimmed = summary.trim().replace(/\.+$/, "");
   const title = trimmed.length === 0 ? "Implement task" : `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}`;
-  return `[FEAT] ${title}`;
+  return `[${type}${scope}${breaking}] ${title}`;
 }
 
 export function pullRequestBody(task: Task): string {
@@ -77,9 +92,7 @@ export class PiPipelineRunner implements TaskPipeline {
     if (task.repository === null || task.issueNumber === null) {
       throw new AppError("invalid_repo_task", "repo_change tasks require a repository and a published issue", 500);
     }
-    const baseBranch = (await this.#git(task.cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
-    const baseSha = (await this.#git(task.cwd, ["rev-parse", "HEAD"])).trim();
-    await this.#ensureCleanWorktree(task.cwd);
+    const { baseBranch, baseSha } = await this.#preflight(task.cwd, task.repository);
     const branch = `feat/pi-kit-${task.id.slice(0, 8)}`;
     onProgress({ baseBranch, baseSha, branch });
     const issue = await this.github.getIssue(task.repository, task.issueNumber);
@@ -345,15 +358,48 @@ export class PiPipelineRunner implements TaskPipeline {
     return lines.join("\n");
   }
 
-  async #ensureCleanWorktree(cwd: string): Promise<void> {
-    const inside = (await this.#git(cwd, ["rev-parse", "--is-inside-work-tree"])).trim();
-    if (inside !== "true") {
-      throw new AppError("not_git_repo", "Project is not a git repository", 409);
+  async #preflight(cwd: string, repository: string): Promise<{ baseBranch: string; baseSha: string }> {
+    const inside = await this.runner.run("git", ["rev-parse", "--is-inside-work-tree"], 120_000, { cwd });
+    if (inside.code !== 0 || inside.stdout.trim() !== "true") {
+      throw new AppError("not_git_repo", `Project directory is not a git repository: ${cwd}`, 409);
     }
-    const status = (await this.#git(cwd, ["status", "--porcelain"])).trim();
-    if (status !== "") {
-      throw new AppError("dirty_worktree", "Project working tree must be clean before running a repo_change task", 409);
+    const status = await this.#git(cwd, ["status", "--porcelain"]);
+    if (status.trim() !== "") {
+      throw new AppError(
+        "dirty_worktree",
+        `Project working tree must be clean before running a repo_change task: ${cwd}`,
+        409,
+      );
     }
+    const baseBranch = (await this.#git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+    if (baseBranch === "HEAD" || baseBranch === "") {
+      throw new AppError(
+        "detached_head",
+        `Project repository is on a detached HEAD; check out a base branch before running a repo_change task: ${cwd}`,
+        409,
+      );
+    }
+    const baseSha = (await this.#git(cwd, ["rev-parse", "HEAD"])).trim();
+    const origin = await this.runner.run("git", ["remote", "get-url", "origin"], 120_000, { cwd });
+    if (origin.code !== 0 || origin.stdout.trim() === "") {
+      throw new AppError("missing_origin", `Project repository has no origin remote: ${cwd}`, 409);
+    }
+    const userName = await this.runner.run("git", ["config", "user.name"], 120_000, { cwd });
+    const userEmail = await this.runner.run("git", ["config", "user.email"], 120_000, { cwd });
+    if (
+      userName.code !== 0 ||
+      userEmail.code !== 0 ||
+      userName.stdout.trim() === "" ||
+      userEmail.stdout.trim() === ""
+    ) {
+      throw new AppError(
+        "missing_git_identity",
+        `Project repository is missing git user.name or user.email: ${cwd}`,
+        409,
+      );
+    }
+    await this.github.verifyRepositoryAccess(repository);
+    return { baseBranch, baseSha };
   }
 
   async #git(cwd: string, args: string[]): Promise<string> {

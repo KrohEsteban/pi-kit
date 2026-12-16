@@ -172,7 +172,7 @@ successful output is also written to `tasks/<task-id>/output.md`. `repo_change` 
 4. Run `plan-review` (read-only), post `## Review vN`, and require `VERDICT: APPROVE`.
    `REQUEST CHANGES` starts a revised plan with the previous plan/findings up to 3 versions;
    `COMMENT` or a missing verdict fails immediately.
-5. Run `build`, verify changes, commit `[FEAT] <title>`, push the branch, and open a draft PR.
+5. Run `build`, verify changes, commit `[TYPE] <title>` (TYPE parsed from a leading task-title prefix such as `[FIX]`, default `[FEAT]`), push the branch, and open a draft PR.
 6. Run `code-review` and post it with `gh pr comment`. `REQUEST CHANGES` runs a builder rework
    round, amends the single commit (`git commit --amend --no-edit`), lease-pushes the named branch
    (`--force-with-lease=refs/heads/<branch>:<old-sha>`), and re-reviews up to 2 build rounds;

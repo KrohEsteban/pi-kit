@@ -12,6 +12,19 @@ export class GhIssuePublisher implements GitHubClient {
     return this.#parseNumberedUrl(output, "issues", "issue");
   }
 
+  public async verifyRepositoryAccess(repository: string): Promise<void> {
+    const auth = await this.runner.run("gh", ["auth", "status"], 30_000);
+    if (auth.code !== 0) {
+      const detail = auth.stderr.trim() || auth.stdout.trim() || "gh auth status failed";
+      throw new AppError("gh_not_authenticated", `gh is not authenticated for repository ${repository}: ${detail}`, 409);
+    }
+    const access = await this.runner.run("gh", ["repo", "view", repository, "--json", "nameWithOwner"], 30_000);
+    if (access.code !== 0) {
+      const detail = access.stderr.trim() || access.stdout.trim() || "gh repo view failed";
+      throw new AppError("gh_not_authenticated", `gh cannot access repository ${repository}: ${detail}`, 409);
+    }
+  }
+
   public async getIssue(repository: string, number: number): Promise<GitHubIssue> {
     const output = await this.#gh([
       "issue", "view", String(number), "--repo", repository, "--json", "title,body,state,url",
