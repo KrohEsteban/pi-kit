@@ -192,6 +192,12 @@ checkout is no longer on the task branch, restoration fails with `restore_unsafe
 repository, branch, and status; the original phase error is kept in the combined message. The
 feature branch, push, and PR remain.
 
+On engine shutdown (`TaskService.dispose`), running tasks are first recorded as failed with
+`Interrupted by engine shutdown`, then local workers and `repo_change` phase children are
+cancelled with the shared SIGTERM/SIGKILL escalation and awaited with a bounded wait before the
+database closes; branch restoration runs through the same cancellation path and artifacts already
+written stay.
+
 Each phase is a separate `pi --print --no-session` process with its role file and tool allowlist;
 progress patches (phase, branch, PR) are persisted and broadcast over SSE as they happen. In phase
 mode the extension blocks bash commands that push, commit, merge, rebase, reset, switch branches,

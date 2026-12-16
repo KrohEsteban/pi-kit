@@ -285,7 +285,33 @@ export class TaskService {
   }
 
   public async dispose(): Promise<void> {
-    await this.runner.dispose();
+    const activeRuns = [...this.#runs.entries()];
+    if (activeRuns.length > 0) {
+      this.repository.transaction(() => {
+        const timestamp = this.now().toISOString();
+        for (const [id] of activeRuns) {
+          const current = this.repository.find(id);
+          if (current === null || current.status !== "running") continue;
+          current.status = "failed";
+          current.error = "Interrupted by engine shutdown";
+          current.finishedAt = timestamp;
+          current.updatedAt = timestamp;
+          this.repository.save(current);
+        }
+      });
+    }
+    await Promise.allSettled([
+      this.runner.dispose(),
+      this.pipeline?.dispose?.(),
+    ]);
+    if (activeRuns.length > 0) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        Promise.allSettled(activeRuns.map(([, run]) => run)),
+        new Promise<void>((resolvePromise) => { timer = setTimeout(resolvePromise, 5_000); }),
+      ]);
+      if (timer !== undefined) clearTimeout(timer);
+    }
     this.repository.close();
     this.#listeners.clear();
   }
@@ -361,17 +387,14 @@ export class TaskService {
       const result = await this.runner.run(task);
       const finished = this.repository.transaction(() => {
         const current = this.repository.require(id);
-        if (result.cancelled || current.status === "cancelled") {
-          if (current.status !== "cancelled") {
-            current.status = "cancelled";
-            current.finishedAt = this.now().toISOString();
-            current.updatedAt = current.finishedAt;
-            this.repository.save(current);
-            return current;
-          }
-          return null;
-        }
         if (current.status !== "running") return null;
+        if (result.cancelled) {
+          current.status = "cancelled";
+          current.finishedAt = this.now().toISOString();
+          current.updatedAt = current.finishedAt;
+          this.repository.save(current);
+          return current;
+        }
         const output = truncateOutput(result.stdout);
         current.output = output;
         current.finishedAt = this.now().toISOString();

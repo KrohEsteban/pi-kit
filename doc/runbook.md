@@ -172,7 +172,10 @@ loops leave the task failed (and the PR draft when it exists). After success, fa
 cancellation the project checkout returns to the captured base branch and is left clean (pipeline
 uncommitted/untracked changes are discarded; pre-existing tracked and ignored files stay); the
 feature branch, push, and PR remain. A checkout moved to another branch fails restoration with
-`restore_unsafe` reporting repository, branch, and status. Versioned phase artifacts
+`restore_unsafe` reporting repository, branch, and status.
+Stopping the engine (`systemctl --user stop pi-kit-engine` or SIGTERM) marks running tasks as
+failed with `Interrupted by engine shutdown`, terminates local workers and phase children
+(SIGTERM then SIGKILL with a bounded wait), restores the checkout, and keeps existing artifacts. Versioned phase artifacts
 (`plan-vN.md`, `plan-review-vN.md`, `build-vN.md`, `code-review-vN.md`, `issue.json`) are stored
 under `PI_KIT_HOME/tasks/<task-id>/`; bash commands that push, commit, merge, switch branches, or
 call `gh pr/issue/api` are blocked during phases.

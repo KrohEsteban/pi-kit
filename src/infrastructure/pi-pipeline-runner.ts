@@ -27,6 +27,8 @@ interface RunningPhase {
   child: ChildProcessByStdio<null, Readable, Readable>;
   cancelled: boolean;
   abandon: () => void;
+  closed: Promise<void>;
+  resolveClosed: () => void;
 }
 
 interface PhaseResult {
@@ -521,6 +523,18 @@ export class PiPipelineRunner implements TaskPipeline {
     return output;
   }
 
+  public async dispose(): Promise<void> {
+    const entries = [...this.#children.entries()];
+    for (const [taskId] of entries) this.cancel(taskId);
+    if (entries.length === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.all(entries.map(([, entry]) => entry.closed)),
+      new Promise<void>((resolvePromise) => { timer = setTimeout(resolvePromise, TERMINATE_GRACE_MS * 3); }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+  }
+
   #assertNotCancelled(taskId: string): void {
     const externallyCancelled = this.#cancellationChecks.get(taskId)?.() === true;
     if (this.#cancelledTasks.has(taskId) || externallyCancelled) {
@@ -548,7 +562,9 @@ export class PiPipelineRunner implements TaskPipeline {
         });
         return;
       }
-      const entry: RunningPhase = { child, cancelled: false, abandon: () => {} };
+      let resolveClosed = (): void => {};
+      const closed = new Promise<void>((resolvePromiseClosed) => { resolveClosed = resolvePromiseClosed; });
+      const entry: RunningPhase = { child, cancelled: false, abandon: () => {}, closed, resolveClosed };
       this.#children.set(taskId, entry);
       let stdout = "";
       let stderr = "";
@@ -566,6 +582,7 @@ export class PiPipelineRunner implements TaskPipeline {
         clearTimeout(timeout);
         if (escalationTimer !== undefined) clearTimeout(escalationTimer);
         this.#children.delete(taskId);
+        entry.resolveClosed();
         resolvePromise({ code: code ?? -1, stdout, stderr, cancelled: entry.cancelled, timedOut });
       };
       entry.abandon = () => {
