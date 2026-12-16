@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ProcessRunner } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import { installCliLauncher } from "./cli-launcher.js";
 import type { ComposeManager } from "./compose-manager.js";
 import { ensureRuntimeConfig } from "./runtime-config.js";
 
@@ -18,6 +18,7 @@ export class SystemdManager {
   public async install(): Promise<{ installed: boolean; service: string; timer: string }> {
     ensureRuntimeConfig(this.paths);
     this.compose.linkCurrentPackage();
+    installCliLauncher(this.paths, process.execPath);
     const entrypoint = resolve(this.packageRoot, "bin", "pi-kit.mjs");
     if (!existsSync(entrypoint)) {
       throw new AppError("engine_entrypoint_missing", `Missing ${entrypoint}`, 500);
@@ -27,8 +28,9 @@ export class SystemdManager {
       "{{PI_KIT_ENV_FILE}}": this.paths.envFile,
       "{{NODE_EXECUTABLE}}": process.execPath,
       "{{NODE_BIN_DIR}}": dirname(process.execPath),
-      "{{LOCAL_BIN_DIR}}": join(homedir(), ".local", "bin"),
+      "{{LOCAL_BIN_DIR}}": dirname(this.paths.launcherFile),
       "{{PI_KIT_CURRENT_LINK}}": this.paths.currentLink,
+      "{{PI_KIT_LAUNCHER}}": this.paths.launcherFile,
     };
     const render = (name: string): string => {
       let content = readFileSync(resolve(this.packageRoot, "service", name), "utf8");

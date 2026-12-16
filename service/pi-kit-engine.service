@@ -11,7 +11,7 @@ Environment=PI_KIT_HOME={{PI_KIT_HOME}}
 Environment=PATH={{NODE_BIN_DIR}}:{{LOCAL_BIN_DIR}}:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile={{PI_KIT_ENV_FILE}}
 ExecStartPre=/bin/sh -c 'docker network inspect pi-kit_pi_kit_net >/dev/null 2>&1 || docker network create --subnet "${PI_KIT_SUBNET}" pi-kit_pi_kit_net'
-ExecStart={{NODE_EXECUTABLE}} {{PI_KIT_CURRENT_LINK}}/bin/pi-kit.mjs serve
+ExecStart={{PI_KIT_LAUNCHER}} serve
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=20

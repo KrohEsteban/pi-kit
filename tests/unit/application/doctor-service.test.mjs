@@ -15,9 +15,12 @@ class FakeRunner {
 test("doctor reports prerequisites without creating runtime state", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-doctor-test-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(home, "state") });
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(home, "state"), HOME: home });
   const doctor = new DoctorService(process.cwd(), paths, new FakeRunner());
   const checks = await doctor.check();
   assert.ok(checks.find((check) => check.name === "pi").ok);
   assert.equal(checks.find((check) => check.name === "runtime-config").ok, false);
+  const launcher = checks.find((check) => check.name === "cli-launcher");
+  assert.equal(launcher.ok, false);
+  assert.match(launcher.detail, /not installed/);
 });

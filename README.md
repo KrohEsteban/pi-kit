@@ -29,8 +29,11 @@ Then, inside Pi:
 ```
 
 `start` creates `~/.pi-kit/` with owner-only configuration and secrets, starts the web and
-SearXNG containers from the packaged Compose file, and leaves the package files where they are.
-Read the web token without printing it to logs:
+SearXNG containers from the packaged Compose file, installs the `pi-kit` launcher at
+`~/.local/bin/pi-kit` (executed through `~/.pi-kit/current`, using the Node.js binary detected at
+install time), and leaves the package files where they are. Open a new login shell if
+`~/.local/bin` was just created so it is on `PATH`; `pi-kit doctor` and `pi-kit status` then work
+without invoking `node` manually. Read the web token without printing it to logs:
 
 ```bash
 grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env

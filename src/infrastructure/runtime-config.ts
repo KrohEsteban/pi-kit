@@ -32,6 +32,7 @@ function token(): string {
 
 export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): RuntimePaths {
   const home = resolve(env.PI_KIT_HOME ?? join(homedir(), ".pi-kit"));
+  const userHome = env.HOME ?? homedir();
   return {
     home,
     envFile: join(home, ".env"),
@@ -42,7 +43,8 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
     memoryDirectory: join(home, "memory"),
     databaseFile: join(home, "tasks", "pi-kit.sqlite"),
     currentLink: join(home, "current"),
-    serviceFile: join(homedir(), ".config", "systemd", "user", "pi-kit-engine.service"),
+    serviceFile: join(userHome, ".config", "systemd", "user", "pi-kit-engine.service"),
+    launcherFile: join(userHome, ".local", "bin", "pi-kit"),
   };
 }
 

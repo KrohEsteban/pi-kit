@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readlinkSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readlinkSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -17,7 +17,7 @@ class FakeRunner {
 test("start uses the packaged Compose file and no source copy", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-compose-test-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(home, "state") });
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(home, "state"), HOME: home });
   const runner = new FakeRunner();
   const manager = new ComposeManager(process.cwd(), paths, runner);
   await manager.start(true);
@@ -27,12 +27,13 @@ test("start uses the packaged Compose file and no source copy", async (t) => {
   assert.match(command, /up -d --build/);
   assert.equal(readlinkSync(paths.currentLink), process.cwd());
   assert.equal(existsSync(join(paths.home, "web")), false);
+  assert.equal(statSync(paths.launcherFile).mode & 0o777, 0o755);
 });
 
 test("stop is a no-op before initialization", async (t) => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-stop-test-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(home, "state") });
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(home, "state"), HOME: home });
   const manager = new ComposeManager(process.cwd(), paths, new FakeRunner());
   assert.deepEqual(await manager.stop(), { stopped: false });
 });

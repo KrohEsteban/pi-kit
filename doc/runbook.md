@@ -22,7 +22,10 @@
    pi install git:github.com/KrohEsteban/pi-kit@v0.1.0
    ```
 
-5. Run `/pi-kit start` inside Pi, then verify:
+5. Run `/pi-kit start` inside Pi. It installs the `pi-kit` launcher at `~/.local/bin/pi-kit`,
+   which runs the package through `~/.pi-kit/current` with the Node.js binary detected at
+   install time. Open a new login shell if `~/.local/bin` was just created so it is on `PATH`, then
+   verify:
 
    ```bash
    pi-kit doctor
@@ -35,6 +38,8 @@
    pi-kit service install
    systemctl --user list-timers pi-kit-dream.timer
    ```
+
+   `service install` writes the same launcher and renders the units to execute it.
 
    For the service to start at boot without an interactive login, enable lingering as a separate
    operator step:
@@ -198,8 +203,9 @@ pi-kit restart
 docker compose -f .docker/compose.yaml restart pi-kit-web
 ```
 
-`~/.pi-kit/current` is a symbolic link to the installed package used by the service unit, so the
-service follows the installed version without copying source files.
+`~/.pi-kit/current` is a symbolic link to the installed package used by the `pi-kit` launcher
+and the systemd units, so CLI commands and services follow the installed version without copying
+source files.
 
 ## Releases
 

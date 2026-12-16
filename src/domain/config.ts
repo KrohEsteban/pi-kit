@@ -9,6 +9,7 @@ export interface RuntimePaths {
   databaseFile: string;
   currentLink: string;
   serviceFile: string;
+  launcherFile: string;
 }
 
 export interface EngineSettings {

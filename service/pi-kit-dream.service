@@ -10,5 +10,5 @@ WorkingDirectory={{PI_KIT_HOME}}
 Environment=PI_KIT_HOME={{PI_KIT_HOME}}
 Environment=PATH={{NODE_BIN_DIR}}:{{LOCAL_BIN_DIR}}:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile={{PI_KIT_ENV_FILE}}
-ExecStart={{NODE_EXECUTABLE}} {{PI_KIT_CURRENT_LINK}}/bin/pi-kit.mjs dream
+ExecStart={{PI_KIT_LAUNCHER}} dream
 TimeoutStartSec=1800
