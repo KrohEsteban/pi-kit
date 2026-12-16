@@ -79,6 +79,7 @@ export class DreamService {
     if (result.code !== 0) {
       throw new AppError("dream_failed", result.stderr.trim() || result.stdout.trim() || "Dream process failed", 500);
     }
+    this.memory.refreshContext();
     const newCursor = pending.length > 0 ? records.length : cursor;
     if (pending.length > 0) this.store.writeDreamCursor(this.paths, newCursor);
     if (proposals.length > 0) {

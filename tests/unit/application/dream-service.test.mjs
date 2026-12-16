@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -111,6 +111,44 @@ test("keeps the cursor unchanged when the Dream process fails", async (t) => {
   const result = await dream.run();
   assert.equal(result.processed, 2);
   assert.equal(result.cursor, 2);
+});
+
+test("refreshes context after a successful Dream run and leaves it intact on failure", async (t) => {
+  const { paths, store, memory } = fixture(t);
+  memory.appendHistory("chat-1", "user", "remember the needle");
+  const contextFile = join(paths.memoryDirectory, "context.md");
+  const memoryFile = join(paths.memoryDirectory, "MEMORY.md");
+  memory.refreshContext();
+  const before = readFileSync(contextFile, "utf8");
+  assert.doesNotMatch(before, /dreamed-fact/);
+
+  const runner = {
+    mode: "fail",
+    async run() {
+      const marker = this.mode === "fail" ? "failed-run-marker" : "successful-run-marker";
+      writeFileSync(memoryFile, `# Long-term memory\n\n${marker}\n`);
+      return this.mode === "fail"
+        ? { code: 1, stdout: "", stderr: "boom\n" }
+        : { code: 0, stdout: "ok\n", stderr: "" };
+    },
+  };
+  const dream = new DreamService(memory, store, paths, runner, process.cwd(), 15 * 60_000);
+  await assert.rejects(() => dream.run(), /boom/);
+  const failedContext = readFileSync(contextFile, "utf8");
+  assert.equal(failedContext, before);
+  assert.doesNotMatch(failedContext, /failed-run-marker/);
+  assert.throws(() => readFileSync(join(paths.memoryDirectory, ".dream_cursor"), "utf8"), /ENOENT/);
+
+  runner.mode = "success";
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  const after = readFileSync(contextFile, "utf8");
+  assert.match(after, /successful-run-marker/);
+  assert.doesNotMatch(after, /failed-run-marker/);
+  assert.match(after, /<memory_context>/);
+  assert.ok(after.length <= 8000);
+  assert.equal(statSync(contextFile).mode & 0o777, 0o600);
+  assert.equal(readFileSync(join(paths.memoryDirectory, ".dream_cursor"), "utf8"), "1\n");
 });
 
 test("rejects malformed history and invalid cursors", async (t) => {
