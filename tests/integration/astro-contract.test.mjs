@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 
@@ -36,18 +36,12 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(readFileSync(resolve("web/pages/api/sessions/[id]/commands.ts"), "utf8"), /isAuthenticated/);
 });
 
-test("tasks page and BFF endpoints require authentication", () => {
-  const page = readFileSync(resolve("web/pages/tasks.astro"), "utf8");
-  assert.match(page, /isAuthenticated/);
-  assert.match(page, /scripts\/tasks/);
-  for (const path of [
-    "web/pages/api/tasks/index.ts",
-    "web/pages/api/tasks/[id]/index.ts",
-    "web/pages/api/tasks/[id]/approve.ts",
-    "web/pages/api/tasks/[id]/cancel.ts",
-    "web/pages/api/tasks/[id]/publish.ts",
-    "web/pages/api/tasks/[id]/update.ts",
-  ]) {
-    assert.match(readFileSync(resolve(path), "utf8"), /isAuthenticated/);
-  }
+test("task pages, endpoints, and navigation are removed", () => {
+  assert.equal(existsSync(resolve("web/pages/tasks.astro")), false);
+  assert.equal(existsSync(resolve("web/pages/api/tasks")), false);
+  assert.equal(existsSync(resolve("web/scripts/tasks.ts")), false);
+  const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
+  assert.doesNotMatch(page, /href="\/tasks"/);
+  const catalogs = readFileSync(resolve("web/i18n/catalogs.ts"), "utf8");
+  assert.doesNotMatch(catalogs, /"tasks\.|"nav\.tasks"/);
 });

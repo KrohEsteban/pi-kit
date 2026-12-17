@@ -24,12 +24,13 @@ interface RpcResponse {
   toolName?: string;
   args?: unknown;
   result?: { content?: Array<{ type?: string; text?: string }> };
+  partialResult?: { content?: Array<{ type?: string; text?: string }> };
   isError?: boolean;
   durationMs?: number;
 }
 
 export const ORCHESTRATOR_TOOLS =
-  "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,task_create,task_update,task_split,task_list";
+  "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,developer,reviewer,deliver";
 
 export interface ChatRpcSpec {
   args: string[];
@@ -46,9 +47,15 @@ export function chatRpcSpec(
     rolePath: string;
     memoryContextPath: string;
     extensionPath: string;
+    delegation?: { url: string; token: string };
   },
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): ChatRpcSpec {
+  const env = piChildEnvironment(baseEnv);
+  if (options.delegation !== undefined) {
+    env.PI_KIT_DELEGATION_URL = options.delegation.url;
+    env.PI_KIT_DELEGATION_TOKEN = options.delegation.token;
+  }
   return {
     args: [
       "--mode", "rpc",
@@ -60,7 +67,7 @@ export function chatRpcSpec(
       "--append-system-prompt", options.rolePath,
       "--append-system-prompt", options.memoryContextPath,
     ],
-    env: piChildEnvironment(baseEnv),
+    env,
   };
 }
 
@@ -85,6 +92,7 @@ export class PiRpcProcess {
     private readonly packageRoot: string,
     private readonly emit: (event: ChatEvent) => void,
     private readonly onExit: (chatId: string) => void,
+    private readonly delegation?: { url: string; token: string },
   ) {}
 
   public async start(): Promise<void> {
@@ -99,6 +107,7 @@ export class PiRpcProcess {
       rolePath,
       memoryContextPath,
       extensionPath,
+      ...(this.delegation === undefined ? {} : { delegation: this.delegation }),
     });
     const child = spawn("pi", spec.args, {
       cwd: this.paths.home,
@@ -273,6 +282,23 @@ export class PiRpcProcess {
         name: record.toolName ?? "tool",
         status: "running",
         args,
+      });
+      return;
+    }
+    if (record.type === "tool_execution_update" && record.toolCallId !== undefined) {
+      const output = (record.partialResult?.content ?? [])
+        .filter((block) => block.type === "text" && typeof block.text === "string")
+        .map((block) => block.text ?? "")
+        .join("\n")
+        .slice(0, 2000);
+      this.emit({
+        type: "tool",
+        chatId: this.chatId,
+        toolCallId: record.toolCallId,
+        name: record.toolName ?? "tool",
+        status: "running",
+        args: "",
+        output,
       });
       return;
     }

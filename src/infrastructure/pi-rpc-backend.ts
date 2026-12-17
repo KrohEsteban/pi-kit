@@ -16,6 +16,7 @@ export interface PiRpcBackendOptions {
   maxResidentChats?: number;
   log?: (entry: Record<string, unknown>) => void;
   now?: () => number;
+  delegation?: { url: string; tokenForChat: (chatId: string) => string };
 }
 
 type ProcessStopReason = "idle" | "capacity" | "context";
@@ -34,6 +35,7 @@ export class PiRpcBackend implements ChatBackend {
   readonly #maxResidentChats: number;
   readonly #logger: (entry: Record<string, unknown>) => void;
   readonly #now: () => number;
+  readonly #delegation: { url: string; tokenForChat: (chatId: string) => string } | undefined;
   #allocationChain: Promise<void> = Promise.resolve();
 
   public constructor(
@@ -48,6 +50,7 @@ export class PiRpcBackend implements ChatBackend {
       console.log(JSON.stringify({ level: "info", ...entry }));
     });
     this.#now = options.now ?? (() => Date.now());
+    this.#delegation = options.delegation;
   }
 
   public async createChat(_summary: ChatSummary): Promise<void> {}
@@ -228,6 +231,9 @@ export class PiRpcBackend implements ChatBackend {
                 this.#logger({ event: "chat_process_stop", chat_id: id, reason: "exited" });
               }
             },
+            this.#delegation === undefined
+              ? undefined
+              : { url: this.#delegation.url, token: this.#delegation.tokenForChat(chatId) },
           );
           this.#processes.set(chatId, created);
           this.#contextDigests.set(chatId, contextDigest);

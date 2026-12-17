@@ -114,7 +114,7 @@ test("streams a prompt and restores the chat after an engine restart", { timeout
   const toolsArg = args.findIndex((arg) => arg === "--tools");
   assert.equal(
     args[toolsArg + 1],
-    "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,task_create,task_update,task_split,task_list",
+    "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,developer,reviewer,deliver",
   );
 
   const contextFile = join(context.home, "memory", "context.md");

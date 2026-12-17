@@ -47,12 +47,12 @@ grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
 Open <http://127.0.0.1:7777> and sign in with that token. The chat composer supports image and
 file attachments (up to 10 files, 10 MiB each, 25 MiB total), streams assistant text, thinking,
 and live tool calls, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
-`ls`, `memory_search`, `memory_propose`, `web_search`, `task_create`, `task_update`,
-`task_split`, `task_list`). Type `/` to
+`ls`, `memory_search`, `memory_propose`, `web_search`, `developer`, `reviewer`, `deliver`). Type `/` to
 open the live command palette: Pi's extension, prompt, and skill commands are discovered from the
 engine, not hardcoded in the web client. Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
-`defaultModel`) before chatting.
+`defaultModel`) before chatting. You talk only to the orchestrator in this chat; it delegates
+coding work to the developer and reviewer agents as described below.
 
 To run the engine and the Dream timer as systemd user units:
 
@@ -79,88 +79,54 @@ Or through the Pi command:
 | `/pi-kit status` | Show the Compose services |
 | `/pi-kit doctor` | Check prerequisites, Docker daemon, and runtime state; CLI exits non-zero when a required check fails |
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, and staging files |
-| `/pi-kit project list` / `add` / `remove` | Manage `projects.json` from the CLI or Pi |
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
 | `/pi-kit dream` | Consolidate pending history into `MEMORY.md` and the wiki with a Dream Pi run |
-| `/pi-kit task list` / `task get <id>` | Inspect task proposals and their statuses |
-| `/pi-kit task approve <id>` | Approve a task; it starts in the background and returns promptly |
-| `/pi-kit task cancel <id>` | Cancel an active or draft task and report the resulting status |
 | `/pi-kit service install` | Install and enable the systemd user unit |
 
-The same commands exist in the `pi-kit` CLI. Task approval, publication, and cancellation are
-available in the web `/tasks` page and through `pi-kit task approve <id>`,
-`pi-kit task publish <id>`, and `pi-kit task cancel <id>`.
+The same commands exist in the `pi-kit` CLI.
 
-## Tasks
+## Orchestrator delegation
 
-Tasks are proposed by the orchestrator with the `task_create` tool for a project id configured in
-`projects.json`:
+The operator talks only to the chat orchestrator. The orchestrator can act directly with its full
+toolset when asked, and delegates coding work synchronously in the same chat turn:
 
-```json
-[
-  { "id": "demo", "path": "/home/operator/projects/demo", "repository": "owner/demo" },
-  { "id": "cumple-aye", "path": "/home/operator/projects/cumple-aye" }
-]
-```
+- `developer` in `mode=plan` runs in a clean read-only Pi invocation and returns a plan. The
+  orchestrator presents the plan and waits for operator approval or feedback; plan revisions call
+  `developer` in plan mode again with the feedback.
+- `developer` in `mode=build` receives the operator-approved plan and writes code in the project
+  directory using `read,write,edit,grep,find,ls,bash,web_search`. A mechanical guard blocks writes
+  outside the project directory (including `..` and symlink escapes) or inside `PI_KIT_HOME`, and
+  blocks git delivery commands (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases
+  and unknown git subcommands), `gh`, and shell indirection. It is a guardrail over Pi tool calls,
+  not an OS sandbox.
+- `reviewer` runs in a clean read-only invocation with `read,grep,find,ls,bash,web_search`, where
+  `bash` is restricted mechanically to read-only git commands. It reviews the working-tree diff
+  against the base commit captured at the start of the delegated task and the approved plan. Its
+  answer starts with one verdict line (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`, or
+  `VERDICT: COMMENT`) and lists Blocking, Non-blocking, and out-of-scope findings.
+- In-scope blocking findings loop back to `developer` in build mode automatically and then to
+  `reviewer` again, up to 3 rounds. Non-blocking findings are collected and shown; out-of-scope
+  findings, design changes, disagreement, `COMMENT` or a missing verdict, or an exhausted limit
+  stop the loop and ask the operator. Only the operator approves the plan and the delivery.
+- `deliver` is engine-side and runs only after explicit operator confirmation. The operator can
+  request any delivery form; when unspecified it defaults to a PR (commit on a feature branch,
+  push, open PR). `developer` and `reviewer` never commit, push, or open PRs. Review happens before
+  commit, so there is no draft PR, amend, or force-push during review.
 
-`repository` is optional: personal or temporary projects can run local workers without GitHub.
+Delegation tools are backed by the engine through a per-chat authenticated local channel. The
+engine spawns one-shot Pi children with the role prompt, tool allowlist, cleaned environment, and
+working directory; streams progress as chat tool updates; enforces timeouts and cancellation;
+rejects concurrent delegated runs on the same directory; and stores lightweight run artifacts under
+`PI_KIT_HOME/agent-runs/<id>/` (`prompt.md`, `output.md`, `meta.json`). Idle chat reaping and
+engine shutdown terminate active delegated children. The old task subsystem, `/tasks` page,
+`task_*` tools, task/project CLI commands, and `projects.json` allowlist are removed.
 
-Tasks have one of two kinds: `repo_change` (repository projects) and `local` (projects without a
-repository). The kind is derived from the project by default and can be overridden with `task_create`
-only to `local`. Draft tasks (`awaiting_approval`) can be edited with `task_update` or split with
-`task_split`; the parent becomes `superseded`.
-
-`repo_change` tasks on projects with a repository must publish a GitHub issue before approval:
-use **Publish issue** in `/tasks` or `pi-kit task publish <id>`. The engine creates the issue with
-`gh issue create`, stores `issue_number`, `issue_url`, `published_at`, and `brief_sha256`, and moves
-the task to `ready`. After publication the task cannot be edited or split. Local tasks can be
-approved directly from `awaiting_approval`.
-
-All `local` tasks (prototypes/MVPs, personal projects, experiments, background reports) use one
-generic worker (`roles/worker.md`) with `read,write,edit,grep,find,ls,bash,web_search`. The brief
-defines the deliverable: prototype briefs ask for `decisions.md`, personal briefs edit locally, and
-research is handled by the read-only orchestrator in chat unless a background report is requested.
-Local workers run with a mechanical `tool_call` guard: `write` and `edit` targets are resolved
-(including `..` traversal and symlink targets) and must stay inside the project directory and
-outside `PI_KIT_HOME`; `bash` commands for delivery (`git commit/push/merge/rebase/reset/checkout/
-switch/clean`, git aliases/unknown subcommands, `gh`, and shell indirection such as `bash script.sh`,
-`eval`, or `source`) are blocked after normalizing quoting and global options. This is a guardrail
-on Pi tool calls, not an OS sandbox; the chat orchestrator is not restricted and engine-side artifact
-writes are unaffected.
-
-Only one queued or running task per project directory is allowed. Workers must not commit, push, or
-edit outside the project; successful output is stored on the task and in
-`PI_KIT_HOME/tasks/<task-id>/output.md`. Every agent tool list includes the local SearXNG
-`web_search` tool (`PI_KIT_SEARXNG_URL` overrides the runtime bind/port); phases and workers load
-the package extension explicitly so `web_search` and the phase bash guard are active in real runs.
-Web chat sessions also load the package extension explicitly, without disabling global Pi
-resources, so the orchestrator tools work even when the package is not globally registered.
-
-`repo_change` tasks run a four-phase pipeline on a dedicated feature branch in the project checkout,
-which must start clean:
-
-1. `plan` (`roles/planner.md`, read-only) posts `## Plan vN` on the issue.
-2. `plan-review` (`roles/plan-reviewer.md`, read-only) posts `## Review vN`. `REQUEST CHANGES`
-   starts a revised plan with the previous plan and findings (up to 3 versions); `COMMENT` or a
-   missing verdict fails immediately.
-3. `build` (`roles/builder.md`) edits the tree; the engine commits with `[TYPE] <title>` (TYPE comes
-   from a leading `[FIX]`/`[DOCS]`/`[REFACTOR]`/`[TEST]`/`[CHORE]`/`[FEAT(scope)]` prefix in the task
-title and defaults to `[FEAT]`), pushes
-   `feat/pi-kit-<short-id>`, and opens a draft PR with `Closes #<issue>`.
-4. `code-review` (`roles/code-reviewer.md`) posts its review on the PR. `REQUEST CHANGES` runs a
-   builder rework round, amends the single commit, lease-pushes the same branch, and re-reviews
-   (up to 2 build rounds); `COMMENT` fails immediately; only `VERDICT: APPROVE` marks it ready.
-
-After success, failure, or cancellation the checkout returns to the captured base branch and is
-left clean: uncommitted and untracked (non-ignored) changes created during the task are discarded,
-while tracked and ignored files that existed before the task stay. Feature branches, pushes, and
-PRs remain. If the checkout was moved to another branch externally, restoration fails with
-`restore_unsafe` describing repository, branch, and status without masking the original error.
-
-Phase bash commands that push, commit, merge, rebase, reset, switch branches, clean, or call
-`gh pr/issue/api` are blocked by a mechanical guard. Versioned artifacts (`plan-vN.md`,
-`plan-review-vN.md`, `build-vN.md`, `code-review-vN.md`, `issue.json`) stay under
-`PI_KIT_HOME/tasks/<task-id>/` and tasks expose `phase`, `branch`, `prNumber`, and `prUrl` in `/tasks`.
+The orchestrator, developer, and reviewer tool lists include the local SearXNG `web_search` tool
+(`PI_KIT_SEARXNG_URL` overrides the runtime bind/port). Delegated developer/reviewer invocations
+load the package extension explicitly so `web_search` and the developer/reviewer guards are active
+in real runs. Web chat sessions also load the package extension explicitly, without disabling global
+Pi resources, so the orchestrator and delegation tools work even when the package is not globally
+registered.
 
 ## Configuration and secrets
 
@@ -170,24 +136,24 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | --- | --- |
 | `.env` | Generated tokens and service settings, mode 600 |
 | `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`) |
-| `projects.json` | Explicit project allowlist |
 | `sessions/` | Pi session JSONL files |
-| `tasks/pi-kit.sqlite` | Conversation metadata |
+| `tasks/pi-kit.sqlite` | Engine SQLite database with chat metadata (legacy path) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
 | `memory/MEMORY.md` | Seeded long-term memory index |
 | `memory/wiki/` | Wiki pages and `index.md` |
 | `memory/history.jsonl` | Append-only journal of user/assistant turns |
 | `memory/staging/` | Proposed memory notes from `memory_propose` |
-| `projects.json` | Explicit project allowlist (`id`, `path`, `repository`) |
 | `memory/context.md` | Generated bounded context injected into chat and Dream Pi processes |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
+| `agent-runs/<id>/` | Delegated run prompt, output, and metadata |
 
-Secret values are never committed. Pi child processes (chat, local worker, pipeline phases, and
-Dream) are spawned with an environment that strips the engine, web, SearXNG, and Cloudflare tokens
-while keeping `PI_KIT_HOME`, SearXNG settings, mode flags, `PATH`, `HOME`, and model provider
-credentials. Because agents run as the same OS user, `~/.pi-kit/.env` remains readable from disk:
-this prevents accidental inheritance, not a sandbox. `service/pi-kit-engine.service` is a template;
-the service installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.
+Secret values are never committed. Pi child processes (chat, delegated developer/reviewer, and
+Dream) are spawned with an environment that strips the engine, web, SearXNG, Cloudflare, and
+delegation tokens while keeping `PI_KIT_HOME`, SearXNG settings, mode flags, `PATH`, `HOME`, and
+model provider credentials. The chat child receives only its own per-chat delegation token. Because
+agents run as the same OS user, `~/.pi-kit/.env` remains readable from disk: this prevents
+accidental inheritance, not a sandbox. `service/pi-kit-engine.service` is a template; the service
+installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.
 
 Memory context is capped by `memory_context_max_chars` in `config.json` (default 8000). The
 orchestrator can read memory with `memory_search` and stage notes under `memory/staging/` with

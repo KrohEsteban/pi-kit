@@ -1,4 +1,4 @@
-export type BashGuardMode = "phase" | "worker";
+export type BashGuardMode = "developer" | "reviewer";
 
 export interface BashGuardVerdict {
   blocked: boolean;
@@ -16,7 +16,7 @@ const GIT_DELIVERY_SUBCOMMANDS = new Set([
   "clean",
 ]);
 
-const GIT_SAFE_SUBCOMMANDS = new Set([
+const GIT_REVIEW_SUBCOMMANDS = new Set([
   "status",
   "diff",
   "log",
@@ -38,14 +38,29 @@ const GIT_SAFE_SUBCOMMANDS = new Set([
   "check-attr",
   "show-ref",
   "for-each-ref",
+]);
+
+const GIT_DEVELOPER_SUBCOMMANDS = new Set([
+  ...GIT_REVIEW_SUBCOMMANDS,
   "add",
   "config",
 ]);
 
 const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
-const GH_BLOCKED_SUBCOMMANDS = new Set(["pr", "issue", "api"]);
-const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
-const GH_OPTIONS_WITH_VALUE = new Set(["-R", "--repo", "--hostname", "--config"]);
+const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "--git-dir", "--work-tree", "--namespace"]);
+const GIT_FORBIDDEN_GLOBAL_OPTIONS = new Set([
+  "-c",
+  "--config-env",
+  "--exec-path",
+  "--upload-pack",
+  "--receive-pack",
+]);
+const GIT_FORBIDDEN_REVIEWER_OPTIONS = new Set([
+  "--output",
+  "--open-files-in-pager",
+  "--ext-diff",
+  "--textconv",
+]);
 
 function tokenize(command: string): string[][] {
   const segments: string[][] = [];
@@ -202,6 +217,29 @@ function stripPrefixes(tokens: string[]): string[] {
   return tokens.slice(index);
 }
 
+function leadingAssignment(tokens: string[]): string | undefined {
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index] ?? "";
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) return token;
+    if (token === "env" || token === "command" || token === "exec" || token === "time" || token === "nohup") {
+      index += 1;
+      while (index < tokens.length) {
+        const candidate = tokens[index] ?? "";
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(candidate)) return candidate;
+        if (candidate.startsWith("-")) {
+          index += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    break;
+  }
+  return undefined;
+}
+
 function findSubcommand(tokens: string[], optionsWithValue: Set<string>): string | undefined {
   let index = 0;
   while (index < tokens.length) {
@@ -228,7 +266,38 @@ function blocked(message: string): BashGuardVerdict {
   return { blocked: true, reason: message };
 }
 
+function forbiddenGitGlobalOption(args: string[]): string | undefined {
+  let index = 0;
+  while (index < args.length) {
+    const token = args[index] ?? "";
+    if (token === "--" || !token.startsWith("-")) return undefined;
+    for (const option of GIT_FORBIDDEN_GLOBAL_OPTIONS) {
+      if (token === option || token.startsWith(`${option}=`) || (option === "-c" && token.startsWith("-c"))) {
+        return token;
+      }
+    }
+    if (GIT_OPTIONS_WITH_VALUE.has(token)) index += 2;
+    else index += 1;
+  }
+  return undefined;
+}
+
+function forbiddenReviewerOption(args: string[]): string | undefined {
+  for (const token of args) {
+    for (const option of GIT_FORBIDDEN_REVIEWER_OPTIONS) {
+      if (token === option || token.startsWith(`${option}=`)) return token;
+    }
+  }
+  return undefined;
+}
+
 function analyzeSegment(rawTokens: string[], mode: BashGuardMode): BashGuardVerdict | null {
+  if (mode === "reviewer") {
+    const assignment = leadingAssignment(rawTokens);
+    if (assignment !== undefined) {
+      return blocked(`Blocked by the pi-kit reviewer guard: environment assignment "${assignment}" is not allowed`);
+    }
+  }
   const tokens = stripPrefixes(rawTokens);
   if (tokens.length === 0) return null;
   const name = commandName(tokens[0] ?? "");
@@ -262,28 +331,42 @@ function analyzeSegment(rawTokens: string[], mode: BashGuardMode): BashGuardVerd
   }
 
   if (name === "git") {
+    const forbiddenGlobal = forbiddenGitGlobalOption(args);
+    if (forbiddenGlobal !== undefined) {
+      return blocked(
+        `Blocked by the pi-kit ${mode} guard: git global option "${forbiddenGlobal}" is not allowed`,
+      );
+    }
     const subcommand = findSubcommand(args, GIT_OPTIONS_WITH_VALUE);
     if (subcommand === undefined) return null;
     if (GIT_DELIVERY_SUBCOMMANDS.has(subcommand)) {
       return blocked(`Blocked by the pi-kit ${mode} guard: git ${subcommand} is not allowed`);
     }
-    if (!GIT_SAFE_SUBCOMMANDS.has(subcommand)) {
+    const allowed = mode === "reviewer" ? GIT_REVIEW_SUBCOMMANDS : GIT_DEVELOPER_SUBCOMMANDS;
+    if (!allowed.has(subcommand)) {
       return blocked(
-        `Blocked by the pi-kit ${mode} guard: git subcommand "${subcommand}" is not allowed (aliases and delivery commands are blocked)`,
+        mode === "reviewer"
+          ? `Blocked by the pi-kit reviewer guard: git subcommand "${subcommand}" is not read-only`
+          : `Blocked by the pi-kit ${mode} guard: git subcommand "${subcommand}" is not allowed (aliases and delivery commands are blocked)`,
       );
+    }
+    if (mode === "reviewer") {
+      const forbiddenOption = forbiddenReviewerOption(args);
+      if (forbiddenOption !== undefined) {
+        return blocked(
+          `Blocked by the pi-kit reviewer guard: git option "${forbiddenOption}" is not read-only`,
+        );
+      }
     }
     return null;
   }
 
+  if (mode === "reviewer") {
+    return blocked("Blocked by the pi-kit reviewer guard: only read-only git commands are allowed");
+  }
+
   if (name === "gh") {
-    if (mode === "worker") {
-      return blocked("Blocked by the pi-kit worker guard: gh commands are not allowed");
-    }
-    const subcommand = findSubcommand(args, GH_OPTIONS_WITH_VALUE);
-    if (subcommand !== undefined && GH_BLOCKED_SUBCOMMANDS.has(subcommand)) {
-      return blocked(`Blocked by the pi-kit ${mode} guard: gh ${subcommand} is not allowed`);
-    }
-    return null;
+    return blocked("Blocked by the pi-kit developer guard: gh commands are not allowed");
   }
 
   return null;

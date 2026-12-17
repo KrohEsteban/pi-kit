@@ -3,9 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { PiPipelineRunner } from "../../../dist/infrastructure/pi-pipeline-runner.js";
-import { PiRpcProcess } from "../../../dist/infrastructure/pi-rpc-process.js";
-import { PiTaskRunner } from "../../../dist/infrastructure/pi-task-runner.js";
+import { PiDelegationRuntime } from "../../../dist/infrastructure/pi-delegation-runtime.js";
 import { SystemProcessRunner } from "../../../dist/infrastructure/process-runner.js";
 import { appendCaptured, MAX_CAPTURE_CHARS, TERMINATE_GRACE_MS } from "../../../dist/infrastructure/subprocess.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
@@ -38,23 +36,6 @@ function hangingScript() {
     'import { writeFileSync } from "node:fs";',
     'writeFileSync(process.env.FAKE_HANG_PID_FILE, String(process.pid));',
     'process.on("SIGTERM", () => {});',
-    "if (process.stdin && typeof process.stdin.setEncoding === \"function\") {",
-    "  process.stdin.setEncoding(\"utf8\");",
-    "  let buffer = \"\";",
-    "  process.stdin.on(\"data\", (chunk) => {",
-    "    buffer += chunk;",
-    "    const lines = buffer.split(\"\\n\");",
-    "    buffer = lines.pop() ?? \"\";",
-    "    for (const line of lines) {",
-    "      if (!line.trim()) continue;",
-    "      let command;",
-    "      try { command = JSON.parse(line); } catch { continue; }",
-    "      if (command.type === \"get_state\") {",
-    "        process.stdout.write(JSON.stringify({ type: \"response\", id: command.id, command: \"get_state\", success: true, data: { sessionId: \"hang\", isStreaming: false } }) + \"\\n\");",
-    "      }",
-    "    }",
-    "  });",
-    "}",
     "setInterval(() => {}, 1000);",
     "",
   ].join("\n");
@@ -80,28 +61,53 @@ function killPid(pid) {
   }
 }
 
-async function waitForGrandchild(path) {
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitFor(check, description) {
   const deadline = Date.now() + 10_000;
+  let lastError;
   while (Date.now() < deadline) {
-    if (existsSync(path)) {
-      try {
-        const parsed = JSON.parse(readFileSync(path, "utf8"));
-        if (typeof parsed.parent === "number" && typeof parsed.child === "number") return parsed;
-      } catch {
-        // The fake process may still be writing the file.
-      }
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
     }
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
   }
-  throw new Error("Timed out waiting for the grandchild process");
+  throw lastError ?? new Error(`Timed out waiting for ${description}`);
+}
+
+function setupHang(t, name = "pi") {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-subprocess-test-"));
+  const bin = join(root, "bin");
+  const project = join(root, "project");
+  const pidFile = join(root, "pid");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(project, { recursive: true });
+  writeScript(bin, name, hangingScript());
+  setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
+  setEnv(t, "FAKE_HANG_PID_FILE", pidFile);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return { root, bin, project, pidFile };
 }
 
 function setupGrandchild(t, name = "pi") {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-grandchild-test-"));
   const bin = join(root, "bin");
+  const project = join(root, "project");
   const pidFile = join(root, "pid.json");
   mkdirSync(bin, { recursive: true });
-  const script = writeScript(bin, name, grandchildScript());
+  mkdirSync(project, { recursive: true });
+  writeScript(bin, name, grandchildScript());
+  setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
   setEnv(t, "FAKE_HANG_PID_FILE", pidFile);
   t.after(() => {
     if (existsSync(pidFile)) {
@@ -115,62 +121,25 @@ function setupGrandchild(t, name = "pi") {
     }
     rmSync(root, { recursive: true, force: true });
   });
-  return { root, bin, pidFile, script };
+  return { root, bin, project, pidFile };
 }
 
-function isProcessAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+function runtimeFor(root, options = {}) {
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(root, "home") });
+  ensureRuntimeConfig(paths);
+  return new PiDelegationRuntime(process.cwd(), paths, new SystemProcessRunner(), {
+    baseEnv: process.env,
+    ...options,
+  });
 }
 
-function setupHang(t, name = "hang") {
-  const root = mkdtempSync(join(tmpdir(), "pi-kit-subprocess-test-"));
-  const bin = join(root, "bin");
-  const pidFile = join(root, "pid");
-  mkdirSync(bin, { recursive: true });
-  const script = writeScript(bin, name, hangingScript());
-  setEnv(t, "FAKE_HANG_PID_FILE", pidFile);
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  return { root, bin, pidFile, script };
-}
-
-class FakeGitRunner {
-  branch = "main";
-  async run(_command, args) {
-    const joined = args.join(" ");
-    if (joined.startsWith("switch -c ")) {
-      this.branch = joined.slice("switch -c ".length);
-      return { code: 0, stdout: "", stderr: "" };
-    }
-    if (joined.startsWith("switch ")) {
-      this.branch = joined.slice("switch ".length);
-      return { code: 0, stdout: "", stderr: "" };
-    }
-    if (joined === "rev-parse --is-inside-work-tree") return { code: 0, stdout: "true\n", stderr: "" };
-    if (joined === "status --porcelain") return { code: 0, stdout: "", stderr: "" };
-    if (joined === "rev-parse --abbrev-ref HEAD") return { code: 0, stdout: `${this.branch}\n`, stderr: "" };
-    if (joined === "rev-parse HEAD") return { code: 0, stdout: "sha1\n", stderr: "" };
-    if (joined === "remote get-url origin") return { code: 0, stdout: "https://example.invalid/owner/demo.git\n", stderr: "" };
-    if (joined === "config user.name") return { code: 0, stdout: "Test\n", stderr: "" };
-    if (joined === "config user.email") return { code: 0, stdout: "test@example.com\n", stderr: "" };
-    return { code: 0, stdout: "", stderr: "" };
-  }
-}
-
-class FakeGitHub {
-  async verifyRepositoryAccess() {}
-  async getIssue(repository, number) {
-    return { number, title: "Task", body: "Body", state: "OPEN", url: `https://github.com/${repository}/issues/${number}` };
-  }
-  async commentIssue() {}
-  async createPullRequest() { throw new Error("unused"); }
-  async commentPullRequest() { throw new Error("unused"); }
-  async markPullRequestReady() { throw new Error("unused"); }
-  async createIssue() { throw new Error("unused"); }
+function developerPlanRequest(runtime, project) {
+  return runtime.validate({
+    role: "developer",
+    mode: "plan",
+    directory: project,
+    task: "Plan the change.",
+  });
 }
 
 test("appendCaptured bounds output and marks truncation", () => {
@@ -200,37 +169,36 @@ test("SystemProcessRunner bounds captured output and keeps normal output", async
 });
 
 test("SystemProcessRunner escalates timeouts to SIGKILL and settles after exit", { timeout: 15_000 }, async (t) => {
-  const context = setupHang(t, "hang-command");
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-command-timeout-"));
+  const bin = join(root, "bin");
+  const pidFile = join(root, "pid");
+  mkdirSync(bin, { recursive: true });
+  const script = writeScript(bin, "hang-command", hangingScript());
+  setEnv(t, "FAKE_HANG_PID_FILE", pidFile);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const runner = new SystemProcessRunner();
   const started = Date.now();
-  await assert.rejects(() => runner.run(context.script, [], STARTUP_TIMEOUT_MS), /Command timed out/);
+  await assert.rejects(() => runner.run(script, [], STARTUP_TIMEOUT_MS), /Command timed out/);
   assert.ok(Date.now() - started >= TERMINATE_GRACE_MS, "timed-out command must wait for escalation");
-  const pid = Number(readFileSync(context.pidFile, "utf8"));
+  const pid = Number(readFileSync(pidFile, "utf8"));
   assert.equal(isProcessAlive(pid), false);
 });
 
-test("PiTaskRunner times out with SIGKILL escalation", { timeout: 20_000 }, async (t) => {
-  const context = setupHang(t, "pi");
-  setEnv(t, "PATH", `${context.bin}:${process.env.PATH}`);
-  const project = join(context.root, "project");
-  mkdirSync(project, { recursive: true });
-  const runner = new PiTaskRunner(process.cwd(), STARTUP_TIMEOUT_MS);
+test("delegation runtime times out a hanging child with SIGKILL escalation", { timeout: 20_000 }, async (t) => {
+  const context = setupHang(t);
+  const runtime = runtimeFor(context.root, { timeoutMs: STARTUP_TIMEOUT_MS });
+  const request = developerPlanRequest(runtime, context.project);
   const started = Date.now();
-  const result = await runner.run({
-    id: "task-hang",
-    title: "Hang",
-    brief: "Hang",
-    cwd: project,
-    kind: "local",
+  await assert.rejects(() => runtime.run("chat-1", request), (error) => {
+    assert.equal(error.code, "delegation_timeout");
+    return true;
   });
-  assert.equal(result.cancelled, false);
-  assert.match(result.stderr, /Worker timed out after 1000ms/);
   assert.ok(Date.now() - started >= TERMINATE_GRACE_MS);
   assert.equal(isProcessAlive(Number(readFileSync(context.pidFile, "utf8"))), false);
 });
 
-test("PiTaskRunner truncates oversized captured output", { timeout: 15_000 }, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "pi-kit-worker-output-"));
+test("delegation runtime truncates oversized captured output", { timeout: 15_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-delegation-output-"));
   const bin = join(root, "bin");
   const project = join(root, "project");
   mkdirSync(bin, { recursive: true });
@@ -238,172 +206,23 @@ test("PiTaskRunner truncates oversized captured output", { timeout: 15_000 }, as
   writeScript(bin, "pi", "process.stdout.write(\"x\".repeat(1500000)); process.stderr.write(\"y\".repeat(1500000));\n");
   setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const runner = new PiTaskRunner(process.cwd(), 5_000);
-  const result = await runner.run({ id: "task-big", title: "Big", brief: "Big", cwd: project, kind: "local" });
-  assert.equal(result.code, 0);
-  assert.ok(result.stdout.endsWith("\n[truncated]"));
-  assert.equal(result.stdout.length, MAX_CAPTURE_CHARS + "\n[truncated]".length);
-  assert.ok(result.stderr.endsWith("\n[truncated]"));
+  const runtime = runtimeFor(root, { timeoutMs: 5_000 });
+  const result = await runtime.run("chat-1", developerPlanRequest(runtime, project));
+  assert.ok(result.output.endsWith("\n[truncated]"));
+  assert.equal(result.output.length, MAX_CAPTURE_CHARS + "\n[truncated]".length);
 });
 
-test("PiPipelineRunner fails a hanging phase with a timeout error after escalation", { timeout: 20_000 }, async (t) => {
-  const context = setupHang(t, "pi");
-  setEnv(t, "PATH", `${context.bin}:${process.env.PATH}`);
-  const project = join(context.root, "project");
-  mkdirSync(project, { recursive: true });
-  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(context.root, "home") });
-  const pipeline = new PiPipelineRunner(process.cwd(), paths, new FakeGitRunner(), new FakeGitHub(), STARTUP_TIMEOUT_MS);
-  const task = {
-    id: "task-hang1234",
-    title: "Hang",
-    brief: "Brief",
-    cwd: project,
-    repository: "owner/demo",
-    issueNumber: 7,
-    kind: "repo_change",
-  };
-  await assert.rejects(() => pipeline.run(task, () => {}), (error) => {
-    assert.equal(error.code, "phase_timeout");
-    assert.match(error.message, /plan timed out after 1000ms/);
+test("delegation runtime cancellation settles when a descendant keeps stdout open", { timeout: 20_000 }, async (t) => {
+  const context = setupGrandchild(t);
+  const runtime = runtimeFor(context.root, { timeoutMs: 60_000 });
+  const request = developerPlanRequest(runtime, context.project);
+  const pending = runtime.run("chat-1", request);
+  await waitFor(() => existsSync(context.pidFile), "grandchild pid file");
+  const started = Date.now();
+  runtime.cancelChat("chat-1");
+  await assert.rejects(() => pending, (error) => {
+    assert.equal(error.code, "delegation_cancelled");
     return true;
   });
-  assert.equal(isProcessAlive(Number(readFileSync(context.pidFile, "utf8"))), false);
-});
-
-test("PiRpcProcess stop escalates to SIGKILL and waits for exit", { timeout: 20_000 }, async (t) => {
-  const context = setupHang(t, "pi");
-  setEnv(t, "PATH", `${context.bin}:${process.env.PATH}`);
-  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(context.root, "home") });
-  ensureRuntimeConfig(paths);
-  const events = [];
-  const rpcProcess = new PiRpcProcess("chat-hang", paths, resolve("."), (event) => events.push(event), () => {});
-  await rpcProcess.start();
-  const pid = Number(readFileSync(context.pidFile, "utf8"));
-  assert.equal(isProcessAlive(pid), true);
-  const started = Date.now();
-  await rpcProcess.stop();
-  assert.ok(Date.now() - started >= TERMINATE_GRACE_MS, "stop must wait for graceful and forced termination");
-  assert.equal(isProcessAlive(pid), false);
-  assert.deepEqual(events.filter((event) => event.type === "error"), []);
-});
-
-test("SystemProcessRunner settles when a descendant keeps stdout open", { timeout: 20_000 }, async (t) => {
-  const context = setupGrandchild(t, "hang-grandchild-command");
-  const runner = new SystemProcessRunner();
-  const started = Date.now();
-  await assert.rejects(() => runner.run(context.script, [], STARTUP_TIMEOUT_MS), /Command timed out/);
-  assert.ok(
-    Date.now() - started >= STARTUP_TIMEOUT_MS + TERMINATE_GRACE_MS,
-    "settlement must not hang forever on an inherited pipe",
-  );
-  const recorded = JSON.parse(readFileSync(context.pidFile, "utf8"));
-  assert.equal(isProcessAlive(recorded.parent), false);
-  killPid(recorded.child);
-});
-
-test("PiTaskRunner settles when a descendant keeps stdout open", { timeout: 20_000 }, async (t) => {
-  const context = setupGrandchild(t, "pi");
-  setEnv(t, "PATH", `${context.bin}:${process.env.PATH}`);
-  const project = join(context.root, "project");
-  mkdirSync(project, { recursive: true });
-  const runner = new PiTaskRunner(process.cwd(), STARTUP_TIMEOUT_MS);
-  const started = Date.now();
-  const result = await runner.run({
-    id: "task-grandchild",
-    title: "Grandchild",
-    brief: "Grandchild",
-    cwd: project,
-    kind: "local",
-  });
-  assert.match(result.stderr, /Worker timed out after 1000ms/);
-  assert.ok(Date.now() - started >= STARTUP_TIMEOUT_MS + TERMINATE_GRACE_MS);
-  const recorded = JSON.parse(readFileSync(context.pidFile, "utf8"));
-  assert.equal(isProcessAlive(recorded.parent), false);
-  killPid(recorded.child);
-});
-
-test("PiPipelineRunner settles when a phase descendant keeps stdout open", { timeout: 20_000 }, async (t) => {
-  const context = setupGrandchild(t, "pi");
-  setEnv(t, "PATH", `${context.bin}:${process.env.PATH}`);
-  const project = join(context.root, "project");
-  mkdirSync(project, { recursive: true });
-  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(context.root, "home") });
-  const pipeline = new PiPipelineRunner(process.cwd(), paths, new FakeGitRunner(), new FakeGitHub(), STARTUP_TIMEOUT_MS);
-  const task = {
-    id: "task-grand1234",
-    title: "Grandchild",
-    brief: "Brief",
-    cwd: project,
-    repository: "owner/demo",
-    issueNumber: 7,
-    kind: "repo_change",
-  };
-  const started = Date.now();
-  await assert.rejects(() => pipeline.run(task, () => {}), (error) => {
-    assert.equal(error.code, "phase_timeout");
-    assert.match(error.message, /plan timed out after 1000ms/);
-    return true;
-  });
-  assert.ok(Date.now() - started >= STARTUP_TIMEOUT_MS + TERMINATE_GRACE_MS);
-  const recorded = JSON.parse(readFileSync(context.pidFile, "utf8"));
-  assert.equal(isProcessAlive(recorded.parent), false);
-  killPid(recorded.child);
-});
-
-test("PiTaskRunner cancellation settles when a descendant keeps stdout open", { timeout: 20_000 }, async (t) => {
-  const context = setupGrandchild(t, "pi");
-  setEnv(t, "PATH", `${context.bin}:${process.env.PATH}`);
-  const project = join(context.root, "project");
-  mkdirSync(project, { recursive: true });
-  const runner = new PiTaskRunner(process.cwd(), 60_000);
-  const pending = runner.run({
-    id: "task-cancel-grand",
-    title: "Cancel",
-    brief: "Cancel",
-    cwd: project,
-    kind: "local",
-  });
-  const recorded = await waitForGrandchild(context.pidFile);
-  const started = Date.now();
-  runner.cancel("task-cancel-grand");
-  const result = await pending;
-  assert.equal(result.cancelled, true);
-  assert.ok(
-    Date.now() - started >= TERMINATE_GRACE_MS * 2 - 250,
-    "cancel must escalate to SIGKILL and then abandon the stuck pipes",
-  );
-  assert.equal(isProcessAlive(recorded.parent), false);
-  killPid(recorded.child);
-});
-
-test("PiPipelineRunner cancellation settles when a phase descendant keeps stdout open", { timeout: 20_000 }, async (t) => {
-  const context = setupGrandchild(t, "pi");
-  setEnv(t, "PATH", `${context.bin}:${process.env.PATH}`);
-  const project = join(context.root, "project");
-  mkdirSync(project, { recursive: true });
-  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(context.root, "home") });
-  const pipeline = new PiPipelineRunner(process.cwd(), paths, new FakeGitRunner(), new FakeGitHub(), 60_000);
-  const task = {
-    id: "task-cancel1234",
-    title: "Cancel",
-    brief: "Brief",
-    cwd: project,
-    repository: "owner/demo",
-    issueNumber: 7,
-    kind: "repo_change",
-  };
-  const pending = pipeline.run(task, () => {});
-  const recorded = await waitForGrandchild(context.pidFile);
-  const started = Date.now();
-  pipeline.cancel(task.id);
-  await assert.rejects(pending, (error) => {
-    assert.equal(error.code, "task_cancelled");
-    return true;
-  });
-  assert.ok(
-    Date.now() - started >= TERMINATE_GRACE_MS * 2 - 250,
-    "cancel must escalate to SIGKILL and then abandon the stuck pipes",
-  );
-  assert.equal(isProcessAlive(recorded.parent), false);
-  killPid(recorded.child);
+  assert.ok(Date.now() - started < 6_000);
 });

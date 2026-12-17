@@ -7,7 +7,7 @@ import test from "node:test";
 import { DreamService } from "../../dist/application/dream-service.js";
 import { MemoryService } from "../../dist/application/memory-service.js";
 import { MemoryStore } from "../../dist/infrastructure/memory-store.js";
-import { PiTaskRunner } from "../../dist/infrastructure/pi-task-runner.js";
+import { PiDelegationRuntime } from "../../dist/infrastructure/pi-delegation-runtime.js";
 import { SystemProcessRunner } from "../../dist/infrastructure/process-runner.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
 
@@ -17,6 +17,7 @@ const SECRETS = {
   SEARXNG_SECRET: "search-secret-token",
   CLOUDFLARED_TOKEN: "cloudflare-secret-token",
 };
+const INHERITED_DELEGATION_TOKEN = "inherited-delegation-secret";
 
 const PROVIDER_KEY = "provider-key";
 
@@ -46,6 +47,7 @@ function setup(t) {
   setEnv(t, "OPENAI_API_KEY", PROVIDER_KEY);
   setEnv(t, "PI_KIT_SEARXNG_PORT", "8899");
   for (const [key, value] of Object.entries(SECRETS)) setEnv(t, key, value);
+  setEnv(t, "PI_KIT_DELEGATION_TOKEN", INHERITED_DELEGATION_TOKEN);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return { root, bin, home, envLog };
 }
@@ -55,9 +57,12 @@ function envEntries(path) {
   return lines.map((line) => JSON.parse(line));
 }
 
-function assertNoSecrets(entry) {
+function assertNoSecrets(entry, options = {}) {
   for (const key of Object.keys(SECRETS)) {
     assert.ok(!(key in entry), `${key} must not be inherited by Pi children`);
+  }
+  if (options.allowDelegationToken !== true) {
+    assert.ok(!("PI_KIT_DELEGATION_TOKEN" in entry), "PI_KIT_DELEGATION_TOKEN must not be inherited by Pi children");
   }
 }
 
@@ -132,33 +137,45 @@ test("chat RPC strips engine secrets from its environment", { timeout: 45_000 },
   const entries = envEntries(context.envLog);
   assert.equal(entries.length, 1);
   const [entry] = entries;
-  assertNoSecrets(entry);
+  assertNoSecrets(entry, { allowDelegationToken: true });
   assertKept(entry, context);
-  assert.ok(!("PI_KIT_PHASE_MODE" in entry));
+  assert.equal(typeof entry.PI_KIT_DELEGATION_TOKEN, "string");
+  assert.match(entry.PI_KIT_DELEGATION_TOKEN, /^[a-f0-9]{64}$/);
+  assert.notEqual(entry.PI_KIT_DELEGATION_TOKEN, INHERITED_DELEGATION_TOKEN);
+  assert.equal(entry.PI_KIT_DELEGATION_URL, `${baseUrl}`);
   assert.ok(!("PI_KIT_DREAM_MODE" in entry));
+  assert.ok(!("PI_KIT_DEVELOPER_MODE" in entry));
+  assert.ok(!("PI_KIT_REVIEWER_MODE" in entry));
 });
 
-test("local worker strips engine secrets from its environment", { timeout: 30_000 }, async (t) => {
+test("developer delegation strips engine secrets and sets developer mode flags", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   const project = join(context.root, "project");
   mkdirSync(project, { recursive: true });
-  const runner = new PiTaskRunner(process.cwd());
-  const result = await runner.run({
-    id: "task-worker",
-    title: "Worker task",
-    brief: "Do the work.",
-    cwd: project,
-    kind: "local",
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runtime = new PiDelegationRuntime(process.cwd(), paths, new SystemProcessRunner(), {
+    baseEnv: process.env,
   });
-  assert.equal(result.code, 0, result.stderr);
-  assert.ok(existsSync(join(project, "worker-note.txt")));
+  const request = runtime.validate({
+    role: "developer",
+    mode: "build",
+    directory: project,
+    task: "Create the delegated feature file.",
+    plan: "Write delegated-feature.txt and verify it exists.",
+  });
+  const result = await runtime.run("chat-env", request);
+  assert.match(result.output, /implemented delegated feature/);
+  assert.ok(existsSync(join(project, "delegated-feature.txt")));
   const entries = envEntries(context.envLog);
   assert.equal(entries.length, 1);
   const [entry] = entries;
   assertNoSecrets(entry);
   assertKept(entry, context);
-  assert.ok(!("PI_KIT_PHASE_MODE" in entry));
+  assert.equal(entry.PI_KIT_DEVELOPER_MODE, "1");
+  assert.equal(entry.PI_KIT_DELEGATION_CWD, project);
   assert.ok(!("PI_KIT_DREAM_MODE" in entry));
+  assert.ok(!("PI_KIT_REVIEWER_MODE" in entry));
 });
 
 test("Dream strips engine secrets and keeps its mode flag", { timeout: 30_000 }, async (t) => {
@@ -177,5 +194,6 @@ test("Dream strips engine secrets and keeps its mode flag", { timeout: 30_000 },
   assertNoSecrets(entry);
   assertKept(entry, context);
   assert.equal(entry.PI_KIT_DREAM_MODE, "1");
-  assert.ok(!("PI_KIT_PHASE_MODE" in entry));
+  assert.ok(!("PI_KIT_DEVELOPER_MODE" in entry));
+  assert.ok(!("PI_KIT_REVIEWER_MODE" in entry));
 });

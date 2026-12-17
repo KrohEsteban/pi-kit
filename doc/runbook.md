@@ -87,63 +87,35 @@ or inside Pi with `/pi-kit dream`. Dream consumes pending history lines, writes 
 blocked by a tool guard. A failed Dream run keeps the cursor unchanged so the same slice is retried
 next time. Scheduling Dream with a timer is a follow-up.
 
-## Tasks
+## Orchestrator delegation
 
-Configure the projects the orchestrator may target in `projects.json`:
+The operator talks only to the orchestrator in the web chat. Coding work is delegated
+synchronously in the chat turn: the orchestrator calls `developer` in `mode=plan` and waits for
+operator approval before calling `developer` in `mode=build`, then calls `reviewer` on the
+working-tree diff. In-scope blocking review findings loop back to `developer` automatically up to
+3 rounds; non-blocking findings are shown; out-of-scope findings, `COMMENT` or a missing verdict,
+disagreement, or an exhausted limit are escalated to the operator in chat. Only the operator
+approves the plan and delivery.
 
-```json
-[
-  { "id": "demo", "path": "/home/operator/projects/demo", "repository": "owner/demo" },
-  { "id": "cumple-aye", "path": "/home/operator/projects/cumple-aye" }
-]
-```
+Delegation uses the target project directory passed to the tool; `projects.json` and the old task
+subsystem are removed. Delegated runs are logged under `PI_KIT_HOME/agent-runs/<id>/` with
+`prompt.md`, `output.md`, and `meta.json`. Developer/reviewer never commit, push, or open PRs, and
+only one delegated run per directory can be active. The engine cancels the active delegated child
+when the chat is cancelled or the engine shuts down, and enforces a 20-minute timeout with
+SIGKILL escalation.
 
-`repository` is optional; omit it for personal or temporary projects that do not live on GitHub.
+After the reviewer approves and the operator explicitly confirms delivery, the orchestrator calls
+`deliver`. The operator may request any delivery form; when unspecified the engine defaults to a
+PR (commit on a feature branch, push, and `gh pr create`). The repository must be a git repository
+with an `origin` remote and `gh` authenticated; the engine commits the working-tree changes with
+the given title and never creates an intermediate draft PR or force-pushes. If the operator asks
+for `commit` or `push`, delivery stops at that step.
 
-List, inspect, publish, approve, and cancel tasks:
-
-```bash
-pi-kit task list
-pi-kit task get <id>
-pi-kit task publish <id>
-pi-kit task approve <id>
-pi-kit task cancel <id>
-```
-
-The same task actions are available inside Pi as `/pi-kit task list`, `/pi-kit task get <id>`,
-`/pi-kit task publish <id>`, `/pi-kit task approve <id>`, and `/pi-kit task cancel <id>`. The
-Pi command validates and starts the task, then returns promptly with its queued/running status
-without blocking the chat turn while the worker or pipeline runs; `/pi-kit task get <id>` and the
-web `/tasks` page show the live status, and `/pi-kit task cancel <id>` returns promptly with the
-resulting status or a typed error.
-
-Manage the project allowlist without editing `projects.json` by hand:
-
-```bash
-pi-kit project list
-pi-kit project add demo /home/operator/projects/demo owner/demo
-pi-kit project add cumple-aye /home/operator/projects/cumple-aye
-pi-kit project remove demo
-```
-
-`repo_change` tasks on projects with a `repository` require `task publish` (or **Publish issue**
-in `/tasks`) before approval; the brief is published as a GitHub issue with `gh issue create`.
-Local projects and non-repo tasks approve directly. Draft tasks can be edited by the orchestrator
-(`task_update`, `task_split`) or from `/tasks` (details and edit), while `awaiting_approval`.
-
-`task approve` runs the worker in the foreground; the web `/tasks` page approves through the engine
-so the worker runs in the background. All `local` tasks (MVP/prototype, personal projects,
-background reports) use one generic `roles/worker.md` with code tools plus `web_search`; the brief
-defines the deliverable. Local workers run with a mechanical tool guard that blocks writes outside
-the project directory (including `..` and symlink escapes) or inside `PI_KIT_HOME`, and blocks git/gh
-delivery commands and shell indirection; it is a guardrail over Pi tool calls, not an OS sandbox,
-and the chat orchestrator stays unrestricted. Successful output is also written to
-`PI_KIT_HOME/tasks/<task-id>/output.md`. Workers run in the project directory and do not commit or
-push. Only one queued/running task per project directory is allowed.
-
-`web_search` uses the local SearXNG service; `PI_KIT_SEARXNG_URL` overrides the
-`PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT` values from `PI_KIT_HOME/.env` (default
-`http://127.0.0.1:8888`).
+Guards are mechanical over Pi tool calls, not an OS sandbox: developer build blocks writes outside
+the target directory or inside `PI_KIT_HOME` and blocks git delivery commands and `gh`; reviewer
+allows only read-only git commands in `bash` and rejects write/edit. `web_search` uses the local
+SearXNG service; `PI_KIT_SEARXNG_URL` overrides the `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT`
+values from `PI_KIT_HOME/.env` (default `http://127.0.0.1:8888`).
 
 ## Backup and restore
 
@@ -166,39 +138,6 @@ tar -xzf /safe/path/state.tar.gz -C /safe/restore
 optional `gh`, runtime configuration, and the engine entrypoint. It exits non-zero when a required
 check fails; extension `/pi-kit doctor` prints the same JSON checks. Model credentials are not
 checked by doctor; use `pi auth check --provider <provider>` or `pi auth check --model <model>`.
-
-For `repo_change` tasks the engine runs the four-phase pipeline (`plan`, `plan-review`, `build`,
-`code-review`). Preflight before any branch change rejects a directory that is not a git repository,
-a dirty worktree, a detached HEAD, a missing `origin` remote, missing git `user.name`/`user.email`,
-and `gh` not authenticated for the repository. Requirements before approval:
-
-- the project directory is a git repository with a clean working tree,
-- an `origin` remote is configured and the branch can be pushed,
-- `git config user.name` and `user.email` are set in the repository,
-- `gh` is authenticated for the target repository.
-
-The engine creates `feat/pi-kit-<short-id>`, commits the build as `[TYPE] <title>` where TYPE comes
-from a leading task-title prefix like `[FIX]` or `[DOCS]` (default `[FEAT]`), pushes it, opens
-a draft PR with `Closes #<issue>`, posts the reviews, and marks the PR ready only when
-`code-review` returns `VERDICT: APPROVE`. `REQUEST CHANGES` loops up to 3 plan versions and up to
-2 build rounds; build rework amends the single commit and lease-pushes the same branch. Exhausted
-loops leave the task failed (and the PR draft when it exists). After success, failure, or
-cancellation the project checkout returns to the captured base branch and is left clean (pipeline
-uncommitted/untracked changes are discarded; pre-existing tracked and ignored files stay); the
-feature branch, push, and PR remain. A checkout moved to another branch fails restoration with
-`restore_unsafe` reporting repository, branch, and status.
-Stopping the engine (`systemctl --user stop pi-kit-engine` or SIGTERM) marks running tasks as
-failed with `Interrupted by engine shutdown`, terminates local workers and phase children
-(SIGTERM then SIGKILL with a bounded wait), restores the checkout, and keeps existing artifacts.
-On engine startup, running tasks are marked failed with `Interrupted by engine restart`; a
-`repo_change` checkout still on its task branch is restored to the recorded base branch, while an
-externally changed checkout is left untouched and the error includes `manual recovery required`
-with repository, branch, and status. Tasks that were `queued` become failed with `Interrupted by
-engine restart while queued` (queued work is not auto-dispatched). Recovery preserves artifacts and
-issue/branch/PR metadata and never calls `gh`. Versioned phase artifacts
-(`plan-vN.md`, `plan-review-vN.md`, `build-vN.md`, `code-review-vN.md`, `issue.json`) are stored
-under `PI_KIT_HOME/tasks/<task-id>/`; bash commands that push, commit, merge, switch branches, or
-call `gh pr/issue/api` are blocked during phases.
 
 ## Chat processes
 

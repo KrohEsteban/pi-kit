@@ -1,20 +1,142 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import { validateAgentWrite } from "../application/agent-path-guard.js";
 import { analyzeBashCommand } from "../application/bash-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
-import { validateWorkerWrite } from "../application/worker-path-guard.js";
-import { TASK_KINDS, type TaskKind } from "../domain/task.js";
 import { AppError } from "../domain/errors.js";
 import { readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { parseCommandArgs } from "../presentation/command-args.js";
-import { createMemoryService, createOperations, createTaskService } from "../presentation/operations-factory.js";
+import { createMemoryService, createOperations } from "../presentation/operations-factory.js";
 
 function usage(): string {
   return [
     "Usage: /pi-kit <command> [--tunnel]",
-    "Commands: start, stop, restart, status, doctor, memory status, dream, task list, task get, task approve, task cancel, task publish, project list, project add, project remove, backup, service install",
+    "Commands: start, stop, restart, status, doctor, memory status, dream, backup, service install",
   ].join("\n");
+}
+
+interface DelegationChannel {
+  url: string;
+  token: string;
+}
+
+function delegationChannel(): DelegationChannel {
+  const url = process.env.PI_KIT_DELEGATION_URL;
+  const token = process.env.PI_KIT_DELEGATION_TOKEN;
+  if (url === undefined || url.trim() === "" || token === undefined || token.trim() === "") {
+    throw new Error("Delegation channel is not configured for this chat session");
+  }
+  return { url: url.replace(/\/$/, ""), token };
+}
+
+async function postToEngine(
+  path: string,
+  payload: unknown,
+  signal: AbortSignal | undefined,
+  onProgress?: (message: string) => void,
+): Promise<unknown> {
+  const channel = delegationChannel();
+  const response = await fetch(`${channel.url}${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${channel.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (!response.ok) {
+    let message = `Engine request failed with status ${response.status}`;
+    try {
+      const data = await response.json() as { message?: unknown };
+      if (typeof data.message === "string" && data.message.length > 0) message = data.message;
+    } catch {
+      // Keep the generic status message when the body is not JSON.
+    }
+    throw new Error(message);
+  }
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.includes("application/x-ndjson")) {
+    const data = await response.json() as { result?: unknown };
+    if (data.result === undefined) throw new Error("Engine did not return a result");
+    return data.result;
+  }
+  const reader = response.body?.getReader();
+  if (reader === undefined) throw new Error("Engine returned an empty stream");
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result: unknown;
+  let streamError: string | null = null;
+  const processLine = (line: string): void => {
+    if (line.trim() === "") return;
+    const record = JSON.parse(line) as { type?: unknown; message?: unknown; result?: unknown };
+    if (record.type === "progress" && typeof record.message === "string") {
+      onProgress?.(record.message);
+    } else if (record.type === "result") {
+      result = record.result;
+    } else if (record.type === "error") {
+      streamError = typeof record.message === "string" ? record.message : "Delegated run failed";
+    }
+  };
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) processLine(line);
+  }
+  buffer += decoder.decode();
+  if (buffer.trim() !== "") processLine(buffer);
+  if (streamError !== null) throw new Error(streamError);
+  if (result === undefined) throw new Error("Engine did not return a result");
+  return result;
+}
+
+interface DelegationResultRecord {
+  runId: string;
+  role: string;
+  mode: string | null;
+  directory: string;
+  baseSha: string | null;
+  artifactDirectory: string;
+  output: string;
+}
+
+interface DeliveryResultRecord {
+  mode: string;
+  directory: string;
+  branch: string;
+  baseBranch: string | null;
+  commit: string;
+  prUrl: string | null;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function formatDelegationResult(result: DelegationResultRecord): string {
+  const label = result.role === "developer" ? `developer (${result.mode ?? "plan"})` : "reviewer";
+  return [
+    `${label} completed in ${result.directory}.`,
+    result.baseSha === null ? null : `Base commit: ${result.baseSha}`,
+    `Run artifacts: ${result.artifactDirectory}`,
+    "",
+    result.output,
+  ].filter((line): line is string => line !== null).join("\n");
+}
+
+function formatDeliveryResult(result: DeliveryResultRecord): string {
+  const lines = [
+    `Delivery completed (${result.mode}) in ${result.directory}.`,
+    `Branch: ${result.branch}`,
+  ];
+  if (result.baseBranch !== null) lines.push(`Base branch: ${result.baseBranch}`);
+  lines.push(`Commit: ${result.commit}`);
+  if (result.prUrl !== null) lines.push(`PR: ${result.prUrl}`);
+  return lines.join("\n");
 }
 
 export default function registerPiKit(pi: ExtensionAPI): void {
@@ -22,7 +144,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     description: "Operate the pi-kit engine and Docker services",
     handler: async (args, ctx) => {
       try {
-        const { command, subcommand, flags, args: restArgs, tunnel } = parseCommandArgs(
+        const { command, subcommand, args: restArgs, tunnel } = parseCommandArgs(
           args.trim().split(/\s+/).filter(Boolean),
         );
         const operations = createOperations();
@@ -34,16 +156,6 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         else if (command === "doctor") result = await operations.doctor();
         else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
         else if (command === "dream") result = await operations.dream();
-        else if (command === "task" && subcommand === "list") result = operations.listTasks();
-        else if (command === "task" && subcommand === "get" && flags[0] !== undefined) result = operations.getTask(flags[0]);
-        else if (command === "task" && subcommand === "approve" && flags[0] !== undefined) result = operations.approveTaskQueued(flags[0]);
-        else if (command === "task" && subcommand === "cancel" && flags[0] !== undefined) result = operations.cancelTask(flags[0]);
-        else if (command === "task" && subcommand === "publish" && flags[0] !== undefined) result = await operations.publishTask(flags[0]);
-        else if (command === "project" && subcommand === "list") result = operations.listProjects();
-        else if (command === "project" && subcommand === "add" && flags[0] !== undefined && flags[1] !== undefined) {
-          result = operations.addProject(flags[0], flags[1], flags[2]);
-        }
-        else if (command === "project" && subcommand === "remove" && flags[0] !== undefined) result = operations.removeProject(flags[0]);
         else if (command === "backup") result = await operations.backup(restArgs[0]);
         else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
         else result = { code: "invalid_command", message: usage() };
@@ -70,27 +182,27 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     });
   }
 
-  if (process.env.PI_KIT_WORKER_MODE === "1") {
+  if (process.env.PI_KIT_DEVELOPER_MODE === "1") {
     pi.on("tool_call", (event) => {
       if (event.toolName === "write" || event.toolName === "edit") {
         const input = event.input as { path?: unknown };
         if (typeof input.path !== "string") return undefined;
-        const workspace = process.env.PI_KIT_WORKER_CWD;
+        const workspace = process.env.PI_KIT_DELEGATION_CWD;
         if (workspace === undefined || workspace === "") {
-          return { block: true, reason: "Blocked by the pi-kit worker guard: PI_KIT_WORKER_CWD is not configured" };
+          return { block: true, reason: "Blocked by the pi-kit developer guard: PI_KIT_DELEGATION_CWD is not configured" };
         }
-        const verdict = validateWorkerWrite(input.path, workspace, [resolveRuntimePaths().home]);
+        const verdict = validateAgentWrite(input.path, workspace, [resolveRuntimePaths().home]);
         if (verdict.blocked) {
-          return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit worker guard" };
+          return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit developer guard" };
         }
         return undefined;
       }
       if (event.toolName === "bash") {
         const input = event.input as { command?: unknown };
         if (typeof input.command !== "string") return undefined;
-        const verdict = analyzeBashCommand(input.command, "worker");
+        const verdict = analyzeBashCommand(input.command, "developer");
         if (verdict.blocked) {
-          return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit worker guard" };
+          return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit developer guard" };
         }
         return undefined;
       }
@@ -98,16 +210,19 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     });
   }
 
-  if (process.env.PI_KIT_PHASE_MODE) {
+  if (process.env.PI_KIT_REVIEWER_MODE === "1") {
     pi.on("tool_call", (event) => {
+      if (event.toolName === "write" || event.toolName === "edit") {
+        return { block: true, reason: "Blocked by the pi-kit reviewer guard: reviewer runs are read-only" };
+      }
       if (event.toolName !== "bash") return undefined;
       const input = event.input as { command?: unknown };
       if (typeof input.command !== "string") return undefined;
-      const verdict = analyzeBashCommand(input.command, "phase");
+      const verdict = analyzeBashCommand(input.command, "reviewer");
       if (!verdict.blocked) return undefined;
       return {
         block: true,
-        reason: verdict.reason ?? "Phase runs cannot push, commit, merge, switch branches, or call gh pr/issue/api",
+        reason: verdict.reason ?? "Blocked by the pi-kit reviewer guard: only read-only git commands are allowed",
       };
     });
   }
@@ -206,125 +321,131 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   });
 
   pi.registerTool({
-    name: "task_create",
-    label: "Task Create",
-    description: "Create a task proposal for a configured project. The operator must approve it before any worker runs.",
-    promptSnippet: "Create a task proposal awaiting operator approval",
+    name: "developer",
+    label: "Developer Agent",
+    description: "Delegate planning or implementation to the developer agent in a project directory. Plan mode is read-only; build mode writes code and runs checks using the operator-approved plan.",
+    promptSnippet: "Delegate plan or build work to the developer agent",
     promptGuidelines: [
-      "Use task_create to turn an agreed brief into a task awaiting operator approval; never claim the task is running or done.",
+      "Call developer with mode=plan first, present the plan to the operator, and call mode=build only after the operator approves it.",
+      "For plan revisions, call developer with mode=plan and pass the operator's feedback.",
+      "For build rework, call developer with mode=build, the approved plan, and the blocking review findings in feedback.",
     ],
     parameters: Type.Object({
-      title: Type.String({ description: "Short task title", minLength: 1, maxLength: 200 }),
-      brief: Type.String({ description: "Task brief with goal, acceptance criteria, and constraints", minLength: 1 }),
-      project: Type.String({ description: "Project id from projects.json" }),
-      kind: Type.Optional(StringEnum(["repo_change", "local"] as const, {
-        description: "Task kind; defaults to repo_change for projects with a repository and local otherwise",
-      })),
+      directory: Type.String({ description: "Project directory to work in", minLength: 1 }),
+      mode: StringEnum(["plan", "build"] as const, { description: "Plan (read-only) or build (write and verify)" }),
+      task: Type.String({ description: "Task description and constraints", minLength: 1 }),
+      plan: Type.Optional(Type.String({ description: "Approved plan; required for mode=build" })),
+      feedback: Type.Optional(Type.String({ description: "Operator feedback for a plan revision or review findings for build rework" })),
     }),
-    async execute(_toolCallId, params) {
-      const service = createTaskService();
-      const rawKind = typeof params.kind === "string" ? params.kind : undefined;
-      const kind = rawKind !== undefined && (TASK_KINDS as readonly string[]).includes(rawKind)
-        ? (rawKind as TaskKind)
-        : undefined;
-      const task = service.createTask({
-        title: params.title,
-        brief: params.brief,
-        project: params.project,
-        ...(kind === undefined ? {} : { kind }),
-      });
-      await service.dispose();
-      return {
-        content: [{ type: "text", text: `Task ${task.id} created with kind ${task.kind} and status ${task.status}; waiting for operator review.` }],
-        details: { task },
-      };
+    async execute(_toolCallId, params, signal, onUpdate) {
+      try {
+        const result = await postToEngine(
+          "/v1/delegations",
+          {
+            role: "developer",
+            directory: params.directory,
+            mode: params.mode,
+            task: params.task,
+            ...(params.plan === undefined ? {} : { plan: params.plan }),
+            ...(params.feedback === undefined ? {} : { feedback: params.feedback }),
+          },
+          signal,
+          (message) => onUpdate?.({
+            content: [{ type: "text", text: message }],
+            details: { progress: message },
+          }),
+        );
+        const delegation = result as DelegationResultRecord;
+        return {
+          content: [{ type: "text", text: formatDelegationResult(delegation) }],
+          details: delegation,
+        };
+      } catch (error) {
+        throw new Error(errorMessage(error));
+      }
     },
   });
 
   pi.registerTool({
-    name: "task_update",
-    label: "Task Update",
-    description: "Edit the title, brief, or project of an awaiting_approval task draft.",
-    promptSnippet: "Edit a task draft before approval",
+    name: "reviewer",
+    label: "Reviewer Agent",
+    description: "Delegate a clean-context read-only review of working-tree changes against the approved plan and captured base commit.",
+    promptSnippet: "Delegate a read-only review to the reviewer agent",
     promptGuidelines: [
-      "Use task_update only on awaiting_approval tasks the operator asked to revise.",
+      "Call reviewer after developer build finishes and pass the operator-approved plan.",
+      "Present the reviewer verdict and findings to the operator; only blocking findings within the approved scope should go back to developer automatically, up to 3 rounds.",
     ],
     parameters: Type.Object({
-      id: Type.String({ description: "Task id" }),
-      title: Type.Optional(Type.String({ description: "New task title", minLength: 1, maxLength: 200 })),
-      brief: Type.Optional(Type.String({ description: "New task brief", minLength: 1 })),
-      project: Type.Optional(Type.String({ description: "New project id from projects.json" })),
+      directory: Type.String({ description: "Project directory whose working tree was changed", minLength: 1 }),
+      task: Type.String({ description: "Task description and constraints", minLength: 1 }),
+      plan: Type.String({ description: "The operator-approved plan", minLength: 1 }),
+      baseSha: Type.Optional(Type.String({ description: "Optional base git commit; the engine uses the captured base SHA by default" })),
     }),
-    async execute(_toolCallId, params) {
-      const service = createTaskService();
-      const task = service.updateTask(params.id, {
-        ...(params.title === undefined ? {} : { title: params.title }),
-        ...(params.brief === undefined ? {} : { brief: params.brief }),
-        ...(params.project === undefined ? {} : { project: params.project }),
-      });
-      await service.dispose();
-      return {
-        content: [{ type: "text", text: `Task ${task.id} updated while awaiting approval.` }],
-        details: { task },
-      };
+    async execute(_toolCallId, params, signal, onUpdate) {
+      try {
+        const result = await postToEngine(
+          "/v1/delegations",
+          {
+            role: "reviewer",
+            directory: params.directory,
+            task: params.task,
+            plan: params.plan,
+            ...(params.baseSha === undefined ? {} : { baseSha: params.baseSha }),
+          },
+          signal,
+          (message) => onUpdate?.({
+            content: [{ type: "text", text: message }],
+            details: { progress: message },
+          }),
+        );
+        const delegation = result as DelegationResultRecord;
+        return {
+          content: [{ type: "text", text: formatDelegationResult(delegation) }],
+          details: delegation,
+        };
+      } catch (error) {
+        throw new Error(errorMessage(error));
+      }
     },
   });
 
   pi.registerTool({
-    name: "task_split",
-    label: "Task Split",
-    description: "Replace an awaiting_approval draft with multiple child task drafts.",
-    promptSnippet: "Split a task draft into smaller child drafts",
+    name: "deliver",
+    label: "Deliver Changes",
+    description: "Engine-side delivery of confirmed changes: commit, push, or open a pull request (default). Call only after the operator explicitly confirms delivery.",
+    promptSnippet: "Deliver confirmed changes via the engine (PR by default)",
     promptGuidelines: [
-      "Use task_split when an awaiting_approval task is too large; the parent is marked superseded.",
+      "Call deliver only after the operator explicitly confirms delivery.",
+      "When the operator does not specify a delivery form, use the default mode=pr.",
     ],
     parameters: Type.Object({
-      id: Type.String({ description: "Parent task id" }),
-      tasks: Type.Array(
-        Type.Object({
-          title: Type.String({ description: "Child task title", minLength: 1, maxLength: 200 }),
-          brief: Type.String({ description: "Child task brief", minLength: 1 }),
-        }),
-        { minItems: 1, maxItems: 20 },
-      ),
+      directory: Type.String({ description: "Git repository directory to deliver", minLength: 1 }),
+      title: Type.String({ description: "Commit and PR title", minLength: 1 }),
+      body: Type.Optional(Type.String({ description: "Optional PR body" })),
+      mode: Type.Optional(StringEnum(["commit", "push", "pr"] as const, { description: "Delivery mode; defaults to pr" })),
+      branch: Type.Optional(Type.String({ description: "Optional branch name for PR delivery" })),
     }),
-    async execute(_toolCallId, params) {
-      const service = createTaskService();
-      const result = service.splitTask(params.id, params.tasks);
-      await service.dispose();
-      return {
-        content: [{
-          type: "text",
-          text: `Task ${result.parent.id} superseded by ${result.children.map((child) => child.id).join(", ")}.`,
-        }],
-        details: result,
-      };
-    },
-  });
-
-  pi.registerTool({
-    name: "task_list",
-    label: "Task List",
-    description: "List task proposals and their current statuses.",
-    promptSnippet: "List pi-kit tasks and statuses",
-    promptGuidelines: [
-      "Use task_list to report task status; approval and execution belong to the operator.",
-    ],
-    parameters: Type.Object({}),
-    async execute() {
-      const service = createTaskService();
-      const tasks = service.listTasks();
-      await service.dispose();
-      const text = tasks.length === 0
-        ? "No tasks found."
-        : tasks.map((task) => {
-          const issue = task.issueNumber === null ? "" : ` issue #${task.issueNumber}`;
-          return `${task.id} [${task.status}] ${task.kind} ${task.title} (${task.project}${issue})`;
-        }).join("\n");
-      return {
-        content: [{ type: "text", text }],
-        details: { tasks },
-      };
+    async execute(_toolCallId, params, signal) {
+      try {
+        const result = await postToEngine(
+          "/v1/deliveries",
+          {
+            directory: params.directory,
+            title: params.title,
+            ...(params.body === undefined ? {} : { body: params.body }),
+            ...(params.mode === undefined ? {} : { mode: params.mode }),
+            ...(params.branch === undefined ? {} : { branch: params.branch }),
+          },
+          signal,
+        );
+        const delivery = result as DeliveryResultRecord;
+        return {
+          content: [{ type: "text", text: formatDeliveryResult(delivery) }],
+          details: delivery,
+        };
+      } catch (error) {
+        throw new Error(errorMessage(error));
+      }
     },
   });
 }

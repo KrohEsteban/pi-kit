@@ -60,18 +60,18 @@ export function resolveGuardedPath(inputPath: string, workspace: string): string
   return current;
 }
 
-export interface WorkerWriteVerdict {
+export interface AgentWriteVerdict {
   blocked: boolean;
   reason?: string;
 }
 
-export function validateWorkerWrite(
+export function validateAgentWrite(
   inputPath: string,
   workspace: string,
   protectedRoots: string[] = [],
-): WorkerWriteVerdict {
+): AgentWriteVerdict {
   if (inputPath.length === 0) {
-    return { blocked: true, reason: "Blocked by the pi-kit worker guard: write path is empty" };
+    return { blocked: true, reason: "Blocked by the pi-kit developer guard: write path is empty" };
   }
   const root = resolveGuardedPath(".", workspace);
   const target = resolveGuardedPath(inputPath, workspace);
@@ -80,14 +80,14 @@ export function validateWorkerWrite(
     if (target === resolvedProtected || target.startsWith(`${resolvedProtected}${sep}`)) {
       return {
         blocked: true,
-        reason: `Blocked by the pi-kit worker guard: writes under the protected runtime directory ${protectedRoot} are not allowed`,
+        reason: `Blocked by the pi-kit developer guard: writes under the protected runtime directory ${protectedRoot} are not allowed`,
       };
     }
   }
   if (target === root || !target.startsWith(`${root}${sep}`)) {
     return {
       blocked: true,
-      reason: `Blocked by the pi-kit worker guard: writes must stay inside the project directory ${root}`,
+      reason: `Blocked by the pi-kit developer guard: writes must stay inside the project directory ${root}`,
     };
   }
   return { blocked: false };

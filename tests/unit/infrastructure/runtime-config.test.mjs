@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ensureRuntimeConfig, loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, readProjects, readSearxngBaseUrl, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+import { ensureRuntimeConfig, loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, readSearxngBaseUrl, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 
 function temporaryHome(t) {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-config-test-"));
@@ -18,8 +18,8 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.match(env, /PI_KIT_ENGINE_TOKEN=[a-f0-9]{64}/);
   assert.match(env, /PI_KIT_WEB_TOKEN=[a-f0-9]{64}/);
   assert.equal(statSync(paths.envFile).mode & 0o777, 0o600);
-  assert.equal(readFileSync(paths.projectsFile, "utf8"), "[]\n");
-  assert.equal(statSync(paths.tasksDirectory).mode & 0o777, 0o700);
+  assert.equal(statSync(paths.agentRunsDirectory).mode & 0o777, 0o700);
+  assert.equal(existsSync(join(paths.home, "projects.json")), false, "task project allowlist is no longer seeded");
   for (const file of ["SOUL.md", "USER.md", "AGENTS.md", "memory/MEMORY.md", "memory/wiki/index.md", "memory/history.jsonl"]) {
     assert.ok(existsSync(join(paths.home, file)), `expected ${file}`);
   }
@@ -27,21 +27,12 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(readMemoryContextBudget(paths), 8000);
 });
 
-test("preserves existing tokens and project definitions", (t) => {
+test("preserves existing tokens on repeated initialization", (t) => {
   const paths = temporaryHome(t);
   ensureRuntimeConfig(paths);
   const original = readFileSync(paths.envFile, "utf8");
-  writeFileSync(paths.projectsFile, JSON.stringify([
-    { id: "demo", path: ".", repository: "owner/demo" },
-    { id: "local", path: "." },
-  ]));
   ensureRuntimeConfig(paths);
   assert.equal(readFileSync(paths.envFile, "utf8"), original);
-  const projects = readProjects(paths);
-  assert.equal(projects[0].id, "demo");
-  assert.equal(projects[0].repository, "owner/demo");
-  assert.equal(projects[1].id, "local");
-  assert.equal(projects[1].repository, null);
 });
 
 test("resolves the SearXNG base URL from env or runtime env file", (t) => {

@@ -36,14 +36,15 @@ function fakeDoctorPath(root, { piOk = true } = {}) {
 test("CLI errors preserve the typed AppError code", () => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-cli-error-test-"));
   try {
-    const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "task", "get", "missing-task"], {
-      env: { ...process.env, PI_KIT_HOME: join(home, "home") },
+    const state = join(home, "home");
+    const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "backup", join(state, "backup.tar.gz")], {
+      env: { ...process.env, PI_KIT_HOME: state },
       encoding: "utf8",
     });
     assert.equal(result.status, 1);
     const payload = JSON.parse(result.stderr);
-    assert.equal(payload.code, "task_not_found");
-    assert.match(payload.message, /Task not found/);
+    assert.equal(payload.code, "invalid_backup_path");
+    assert.match(payload.message, /outside PI_KIT_HOME/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -170,15 +171,19 @@ test("service install writes the same launcher and points the units at it", () =
   }
 });
 
-test("CLI task list reports an empty list on a fresh runtime", () => {
+test("removed task and project CLI commands are rejected", () => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-task-cli-test-"));
   try {
-    const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "task", "list"], {
-      env: { ...process.env, PI_KIT_HOME: join(home, "new-home") },
-      encoding: "utf8",
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), []);
+    for (const args of [["task", "list"], ["project", "list"]]) {
+      const result = spawnSync(process.execPath, [resolve("dist/cli.js"), ...args], {
+        env: { ...process.env, PI_KIT_HOME: join(home, "new-home") },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 2, result.stderr);
+      const payload = JSON.parse(result.stdout);
+      assert.equal(payload.code, "invalid_command");
+      assert.doesNotMatch(payload.usage, /task|project/);
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
