@@ -18,7 +18,7 @@ import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
-import { loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import { loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, readReviewReworkRounds, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { PiDelegationRuntime } from "../infrastructure/pi-delegation-runtime.js";
@@ -142,7 +142,10 @@ export async function startEngine(): Promise<void> {
   const packageRoot = findPackageRoot();
   const repository = new ChatRepository(paths.databaseFile);
   const locks = new DirectoryLocks();
-  const delegations = new PiDelegationRuntime(packageRoot, paths, new SystemProcessRunner(), { locks });
+  const delegations = new PiDelegationRuntime(packageRoot, paths, new SystemProcessRunner(), {
+    locks,
+    maxReworkRounds: readReviewReworkRounds(paths),
+  });
   const deliveries = new DeliveryService(new SystemProcessRunner(), paths.home, locks);
   const delegationUrl = `http://${engineUrlHost(settings.bind)}:${settings.port}`;
   const backend = new PiRpcBackend(paths, packageRoot, () => { memory.refreshContext(); }, {

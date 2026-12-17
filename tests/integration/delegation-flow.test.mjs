@@ -134,7 +134,7 @@ test("orchestrator-driven developer/reviewer loop, artifacts, and default PR del
   assert.equal(build.baseSha, context.initialSha);
   assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 1\n");
 
-  const firstReview = await context.runtime.run(
+  const review = await context.runtime.run(
     "chat-flow",
     context.runtime.validate({
       role: "reviewer",
@@ -144,38 +144,17 @@ test("orchestrator-driven developer/reviewer loop, artifacts, and default PR del
     }),
     record,
   );
-  assert.match(firstReview.output, /VERDICT: REQUEST CHANGES/);
-  assert.equal(firstReview.baseSha, context.initialSha);
-
-  const rework = await context.runtime.run(
-    "chat-flow",
-    context.runtime.validate({
-      role: "developer",
-      mode: "build",
-      directory: context.project,
-      task,
-      plan,
-      feedback: "Blocking: fix the implementation.",
-    }),
-    record,
-  );
-  assert.match(rework.output, /implemented delegated feature/);
-  assert.equal(rework.baseSha, context.initialSha);
+  assert.match(review.output, /VERDICT: APPROVE/);
+  assert.equal(review.baseSha, context.initialSha);
+  assert.equal(review.review?.action, "approved");
+  assert.equal(review.review?.verdict, "APPROVE");
+  assert.equal(review.review?.rounds, 2);
+  assert.equal(review.review?.reworkRounds, 1);
+  assert.equal(review.review?.maxReworkRounds, 3);
+  assert.equal(review.review?.reviewRunIds.length, 2);
+  assert.equal(review.review?.reworkRunIds.length, 1);
+  assert.equal(review.review?.question, null);
   assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 2\n");
-
-  const reReview = await context.runtime.run(
-    "chat-flow",
-    context.runtime.validate({
-      role: "reviewer",
-      directory: context.project,
-      task,
-      plan,
-      baseSha: context.initialSha,
-    }),
-    record,
-  );
-  assert.match(reReview.output, /VERDICT: APPROVE/);
-  assert.equal(reReview.baseSha, context.initialSha);
 
   assert.equal(progress.filter((message) => message.includes("developer (plan) started")).length, 2);
   assert.equal(progress.filter((message) => message.includes("developer (build) started")).length, 2);
@@ -219,7 +198,7 @@ test("orchestrator-driven developer/reviewer loop, artifacts, and default PR del
   assert.match(argsLines[2][argsLines[2].length - 1], /Approved plan:/);
   assert.equal(argsLines[3][argsLines[3].indexOf("--tools") + 1], REVIEWER_TOOLS);
   assert.match(argsLines[3][argsLines[3].length - 1], new RegExp(`Base commit: ${context.initialSha}`));
-  assert.match(argsLines[4][argsLines[4].length - 1], /Blocking: fix the implementation/);
+  assert.match(argsLines[4][argsLines[4].length - 1], /fix the implementation/);
 
   const delivered = await context.delivery.deliver({
     directory: context.project,

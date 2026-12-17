@@ -42,6 +42,7 @@ test("delegation and delivery tools stream progress and call the engine channel"
       response.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8" });
       response.write(`${JSON.stringify({ type: "progress", message: `${body.role} started` })}\n`);
       setTimeout(() => {
+        const escalation = body.role === "reviewer" && body.task === "escalate";
         const result = {
           runId: "run-1",
           role: body.role,
@@ -49,7 +50,31 @@ test("delegation and delivery tools stream progress and call the engine channel"
           directory: body.directory,
           baseSha: "abc1234",
           artifactDirectory: "/tmp/agent-runs/run-1",
-          output: body.role === "reviewer" ? "VERDICT: APPROVE\n" : "# Plan\n\n1. Do it.\n",
+          output: escalation
+            ? "VERDICT: COMMENT\n\nBlocking findings:\n- `src/a.ts:1` unclear\n"
+            : body.role === "reviewer"
+              ? "VERDICT: APPROVE\n\nBlocking findings: none.\n"
+              : "# Plan\n\n1. Do it.\n",
+          review: body.role === "reviewer"
+            ? {
+              verdict: escalation ? "COMMENT" : "APPROVE",
+              parseStatus: "valid",
+              verdictLine: escalation ? "VERDICT: COMMENT" : "VERDICT: APPROVE",
+              blocking: escalation ? ["`src/a.ts:1` unclear"] : [],
+              nonBlocking: [],
+              outOfScope: [],
+              action: escalation ? "escalate" : "approved",
+              escalationReason: escalation ? "comment" : null,
+              question: escalation
+                ? "The reviewer returned VERDICT: COMMENT. How do you want to proceed: approve, request changes, or stop?"
+                : null,
+              rounds: escalation ? 1 : 2,
+              reworkRounds: escalation ? 0 : 1,
+              maxReworkRounds: 3,
+              reviewRunIds: ["run-1"],
+              reworkRunIds: [],
+            }
+            : null,
         };
         response.write(`${JSON.stringify({ type: "result", result })}\n`);
         response.end();
@@ -117,8 +142,24 @@ test("delegation and delivery tools stream progress and call the engine channel"
     { directory: "/projects/demo", task: "Add the feature.", plan: "# Plan" },
   );
   assert.match(review.content[0].text, /reviewer completed/);
+  assert.match(review.content[0].text, /Structured review:/);
+  assert.match(review.content[0].text, /Action: approved/);
+  assert.match(review.content[0].text, /Reviewer rounds: 2; developer rework rounds: 1/);
   assert.match(review.content[0].text, /VERDICT: APPROVE/);
   assert.equal(review.details.role, "reviewer");
+  assert.equal(review.details.review.action, "approved");
+  assert.equal(review.details.review.rounds, 2);
+
+  const escalated = await tools.get("reviewer").execute(
+    "call-2b",
+    { directory: "/projects/demo", task: "escalate", plan: "# Plan" },
+  );
+  assert.match(escalated.content[0].text, /Structured review:/);
+  assert.match(escalated.content[0].text, /Action: escalate/);
+  assert.match(escalated.content[0].text, /Escalation reason: comment/);
+  assert.match(escalated.content[0].text, /Question for operator: The reviewer returned VERDICT: COMMENT/);
+  assert.equal(escalated.details.review.action, "escalate");
+  assert.equal(escalated.details.review.escalationReason, "comment");
 
   const delivered = await tools.get("deliver").execute(
     "call-3",
@@ -135,7 +176,7 @@ test("delegation and delivery tools stream progress and call the engine channel"
   assert.ok(!("mode" in deliveryRequest.body), "deliver lets the engine default to PR");
 
   const delegationRequests = requests.filter((request) => request.url === "/v1/delegations");
-  assert.equal(delegationRequests.length, 2);
+  assert.equal(delegationRequests.length, 3);
   assert.equal(delegationRequests[0].authorization, "Bearer chat-token");
   assert.deepEqual(delegationRequests[0].body, {
     role: "developer",
@@ -147,6 +188,12 @@ test("delegation and delivery tools stream progress and call the engine channel"
     role: "reviewer",
     directory: "/projects/demo",
     task: "Add the feature.",
+    plan: "# Plan",
+  });
+  assert.deepEqual(delegationRequests[2].body, {
+    role: "reviewer",
+    directory: "/projects/demo",
+    task: "escalate",
     plan: "# Plan",
   });
 

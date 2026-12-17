@@ -235,6 +235,11 @@ test("engine backs authenticated streaming delegation, artifacts, and default PR
   assert.equal(reviewResult.role, "reviewer");
   assert.equal(reviewResult.baseSha, context.initialSha);
   assert.match(reviewResult.output, /VERDICT: APPROVE/);
+  assert.equal(reviewResult.review.action, "approved");
+  assert.equal(reviewResult.review.verdict, "APPROVE");
+  assert.equal(reviewResult.review.rounds, 1);
+  assert.equal(reviewResult.review.reworkRounds, 0);
+  assert.equal(reviewResult.review.question, null);
 
   writeFileSync(join(context.project, "delegated-feature.txt"), "engine delivered\n");
   const deliveryResponse = await fetch(`${context.baseUrl}/v1/deliveries`, {
