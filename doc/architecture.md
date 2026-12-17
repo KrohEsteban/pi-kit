@@ -131,15 +131,18 @@ operator before decisions; for coding work it delegates synchronously within the
    PRs, and review happens before commit, so there is no draft PR, amend, or force-push loop.
 
 Delegation and delivery tools in the extension post to `/v1/delegations` and `/v1/deliveries` on the
-engine using the chat's per-chat token. The engine validates the request, captures/resolves base
-SHAs per chat and directory, spawns one-shot `pi --print --no-session --no-context-files
---no-extensions --extension extensions/index.ts` children with the role prompt and tool allowlist,
-streams NDJSON progress lines that the extension turns into tool updates, enforces a 20-minute
-timeout with SIGTERM/SIGKILL escalation, cancels active children on chat stop or engine shutdown,
-rejects a second concurrent delegated run on the same directory, and stores `prompt.md`, `output.md`,
-and `meta.json` under `PI_KIT_HOME/agent-runs/<id>/`. Delegated children do not inherit the
-delegation token or other engine secrets. There is no task database, queue, approval state machine,
-or background task runner.
+engine using the chat's per-chat token. The extension client uses `node:http`/`node:https` rather
+than global `fetch`, so Pi's global undici dispatcher and its `httpIdleTimeoutMs` setting (default
+`300000` ms) do not cancel long NDJSON delegation streams; an explicit tool abort still destroys
+the request and cancels the run. The engine validates the request, captures/resolves base SHAs per
+chat and directory, spawns one-shot `pi --print --no-session --no-context-files --no-extensions
+--extension extensions/index.ts` children with the role prompt and tool allowlist, streams NDJSON
+progress lines that the extension turns into tool updates, enforces a 20-minute timeout per child
+invocation with SIGTERM/SIGKILL escalation, cancels active children on chat stop, client request
+abort, or engine shutdown, rejects a second concurrent delegated run on the same directory, and
+stores `prompt.md`, `output.md`, and `meta.json` under `PI_KIT_HOME/agent-runs/<id>/`. Delegated
+children do not inherit the delegation token or other engine secrets. There is no task database,
+queue, approval state machine, or background task runner.
 
 ## Memory foundation
 
