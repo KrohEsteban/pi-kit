@@ -18,9 +18,9 @@ import { AppError, errorMessage } from "../domain/errors.js";
 import { appendCaptured, scheduleKillEscalation, TERMINATE_GRACE_MS } from "./subprocess.js";
 
 export const DELEGATION_TIMEOUT_MS = 20 * 60_000;
-export const DEVELOPER_PLAN_TOOLS = "read,grep,find,ls,web_search";
-export const DEVELOPER_BUILD_TOOLS = "read,write,edit,grep,find,ls,bash,web_search";
-export const REVIEWER_TOOLS = "read,grep,find,ls,bash,web_search";
+export const DEVELOPER_PLAN_TOOLS = "read,grep,find,ls,web_search,web_fetch";
+export const DEVELOPER_BUILD_TOOLS = "read,write,edit,grep,find,ls,bash,web_search,web_fetch";
+export const REVIEWER_TOOLS = "read,grep,find,ls,bash,web_search,web_fetch";
 
 export type DelegationRole = "developer" | "reviewer";
 export type DelegationMode = "plan" | "build";

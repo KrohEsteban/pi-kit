@@ -92,18 +92,18 @@ Cancelling an idle chat does not spawn a Pi process.
 
 The operator talks only to the orchestrator in the main chat. The orchestrator has the full Pi
 toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
-`developer`, `reviewer`, and `deliver`. It acts directly when the operator asks and asks the
+`web_fetch`, `developer`, `reviewer`, and `deliver`. It acts directly when the operator asks and asks the
 operator before decisions; for coding work it delegates synchronously within the same chat turn:
 
-1. `developer` in `mode=plan` runs a clean read-only Pi invocation (`read,grep,find,ls,web_search`)
+1. `developer` in `mode=plan` runs a clean read-only Pi invocation (`read,grep,find,ls,web_search,web_fetch`)
    with `roles/developer.md`. The orchestrator presents the plan and waits for operator approval or
    feedback. A revision repeats plan mode with the feedback.
 2. On explicit operator approval, `developer` in `mode=build` runs with
-   `read,write,edit,grep,find,ls,bash,web_search`, `PI_KIT_DEVELOPER_MODE=1` and
+   `read,write,edit,grep,find,ls,bash,web_search,web_fetch`, `PI_KIT_DEVELOPER_MODE=1` and
    `PI_KIT_DELEGATION_CWD=<directory>`. The guard blocks writes outside that directory or inside
    `PI_KIT_HOME` and blocks delivery commands (`git commit/push/merge/rebase/reset/checkout/switch/
    clean`, aliases/unknown git subcommands), `gh`, and shell indirection.
-3. `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search`) with
+3. `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`) with
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its `bash` guard allows only read-only git
    commands. It reviews the working-tree diff against the base SHA captured at the start of the
    delegated task and the operator-approved plan. The first non-empty line must be a verdict
@@ -156,18 +156,29 @@ History is appended from live `message_end` events. `GET /v1/sessions/:id` resto
 the Pi session without replaying them into the journal, so an engine restart does not duplicate
 history lines.
 
-## Web search
+## Web search and page fetch
 
 The extension registers `web_search`, which calls `GET /search?format=json` on the local SearXNG
-instance and returns titles, URLs, and snippets. The base URL resolves from `PI_KIT_SEARXNG_URL`, or
-from `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT` in `PI_KIT_HOME/.env` (wildcard binds map to
-`127.0.0.1`, default `127.0.0.1:8888`). It is active for the orchestrator and the delegated
-`developer` (plan/build) and `reviewer` invocations. Delegated agent invocations load the package
-extension explicitly with `--no-extensions --extension extensions/index.ts` so `web_search` and the
-role guards are active in real Pi processes. Chat RPC sessions pass `--extension extensions/index.ts`
-without disabling discovered resources, so the orchestrator tools and `/pi-kit` load even when the
-package is not registered in global Pi settings, while globally enabled prompts, skills, and
-extensions remain available.
+instance and returns titles, URLs, and snippets. Queries are trimmed and whitespace-only queries
+are rejected. The base URL resolves from `PI_KIT_SEARXNG_URL`, or from
+`PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT` in `PI_KIT_HOME/.env` (wildcard binds map to
+`127.0.0.1`, default `127.0.0.1:8888`).
+
+The extension also registers `web_fetch`: it validates `http`/`https` URLs, resolves DNS, and
+blocks loopback, RFC1918 private, link-local (including `169.254.169.254`), unique-local, multicast,
+unspecified, and IPv4-mapped private addresses on every hop, including redirects. It enforces
+request timeout, response size, and redirect limits, rejects credentials and unsupported/binary
+content types, extracts HTML title and readable text, returns the final URL, truncates at the
+configured `max_chars` with an explicit marker, and redacts credentials from error URLs. The
+address policy is injectable for offline fixture tests.
+
+Both tools are active for the orchestrator and the delegated `developer` (plan/build) and `reviewer`
+invocations. Delegated agent invocations load the package extension explicitly with
+`--no-extensions --extension extensions/index.ts` so `web_search`, `web_fetch`, and the role guards
+are active in real Pi processes. Chat RPC sessions pass `--extension extensions/index.ts` without
+disabling discovered resources, so the orchestrator tools and `/pi-kit` load even when the package
+is not registered in global Pi settings, while globally enabled prompts, skills, and extensions
+remain available.
 
 ## Dream consolidation
 
@@ -210,7 +221,7 @@ service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dr
 
 ## Deliberate omissions
 
-Background delegated runs that resume after the chat turn ends, parallel worktrees, page-fetch
-research, auto-merge, and deeper GitHub issue sync are not implemented. The old task subsystem
+Background delegated runs that resume after the chat turn ends, parallel worktrees, browser
+automation/JavaScript rendering, auto-merge, and deeper GitHub issue sync are not implemented. The old task subsystem
 (`/tasks`, task tools, `projects.json` allowlist, four-phase pipeline, local worker) has been
 removed.

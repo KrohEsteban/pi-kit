@@ -47,7 +47,7 @@ grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
 Open <http://127.0.0.1:7777> and sign in with that token. The chat composer supports image and
 file attachments (up to 10 files, 10 MiB each, 25 MiB total), streams assistant text, thinking,
 and live tool calls, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
-`ls`, `memory_search`, `memory_propose`, `web_search`, `developer`, `reviewer`, `deliver`). Type `/` to
+`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `deliver`). Type `/` to
 open the live command palette: Pi's extension, prompt, and skill commands are discovered from the
 engine, not hardcoded in the web client. Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
@@ -94,7 +94,7 @@ toolset when asked, and delegates coding work synchronously in the same chat tur
   orchestrator presents the plan and waits for operator approval or feedback; plan revisions call
   `developer` in plan mode again with the feedback.
 - `developer` in `mode=build` receives the operator-approved plan and writes code in the project
-  directory using `read,write,edit,grep,find,ls,bash,web_search`. A mechanical guard blocks writes
+  directory using `read,write,edit,grep,find,ls,bash,web_search,web_fetch`. A mechanical guard blocks writes
   outside the project directory (including `..` and symlink escapes) or inside `PI_KIT_HOME`, and
   blocks git delivery commands (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases
   and unknown git subcommands), `gh`, and shell indirection. It is a guardrail over Pi tool calls,
@@ -127,11 +127,16 @@ engine shutdown terminate active delegated children. The old task subsystem, `/t
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist are removed.
 
 The orchestrator, developer, and reviewer tool lists include the local SearXNG `web_search` tool
-(`PI_KIT_SEARXNG_URL` overrides the runtime bind/port). Delegated developer/reviewer invocations
-load the package extension explicitly so `web_search` and the developer/reviewer guards are active
-in real runs. Web chat sessions also load the package extension explicitly, without disabling global
-Pi resources, so the orchestrator and delegation tools work even when the package is not globally
-registered.
+(`PI_KIT_SEARXNG_URL` overrides the runtime bind/port). The extension also registers `web_fetch`,
+which fetches an `http`/`https` URL with a configurable character limit (`max_chars`, default
+20000), extracts readable HTML text, title, and final URL after redirects, marks truncation
+explicitly, and rejects binary/unsupported content types, oversized responses, excessive
+redirects, timeouts, embedded credentials, non-HTTP schemes, and loopback/private/link-local/
+cloud-metadata addresses by default. `web_search` rejects whitespace-only queries after trimming.
+Delegated developer/reviewer invocations load the package extension explicitly so `web_search`,
+`web_fetch`, and the developer/reviewer guards are active in real runs. Web chat sessions also load
+the package extension explicitly, without disabling global Pi resources, so the orchestrator and
+delegation tools work even when the package is not globally registered.
 
 ## Configuration and secrets
 

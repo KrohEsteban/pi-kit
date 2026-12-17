@@ -13,6 +13,7 @@ const EXTENSION_TOOLS = [
   "memory_propose",
   "memory_search",
   "reviewer",
+  "web_fetch",
   "web_search",
 ];
 
