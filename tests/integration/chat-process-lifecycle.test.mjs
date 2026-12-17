@@ -337,7 +337,7 @@ test("engine applies configured idle timeout and respawns a chat after reaping",
   }));
   setEnv(t, "PI_KIT_HOME", context.paths.home);
 
-  const port = 19_950 + Math.floor(Math.random() * 40);
+  const port = 20_100 + Math.floor(Math.random() * 40);
   const token = "l".repeat(64);
   const baseUrl = `http://127.0.0.1:${port}`;
   let engineStdout = "";

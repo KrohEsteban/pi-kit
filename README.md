@@ -120,6 +120,13 @@ All `local` tasks (prototypes/MVPs, personal projects, experiments, background r
 generic worker (`roles/worker.md`) with `read,write,edit,grep,find,ls,bash,web_search`. The brief
 defines the deliverable: prototype briefs ask for `decisions.md`, personal briefs edit locally, and
 research is handled by the read-only orchestrator in chat unless a background report is requested.
+Local workers run with a mechanical `tool_call` guard: `write` and `edit` targets are resolved
+(including `..` traversal and symlink targets) and must stay inside the project directory and
+outside `PI_KIT_HOME`; `bash` commands for delivery (`git commit/push/merge/rebase/reset/checkout/
+switch/clean`, git aliases/unknown subcommands, `gh`, and shell indirection such as `bash script.sh`,
+`eval`, or `source`) are blocked after normalizing quoting and global options. This is a guardrail
+on Pi tool calls, not an OS sandbox; the chat orchestrator is not restricted and engine-side artifact
+writes are unaffected.
 
 Only one queued or running task per project directory is allowed. Workers must not commit, push, or
 edit outside the project; successful output is stored on the task and in
