@@ -21,6 +21,7 @@ if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
         </form>
       </nav>
     </header>
+    <p id="connection-error" class="form-error connection-error" role="alert" hidden></p>
     <section id="tasks-list" class="task-list" aria-live="polite">
       <p class="muted">{translate(locale, "tasks.empty")}</p>
     </section>

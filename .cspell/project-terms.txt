@@ -101,3 +101,6 @@ yamllint
 Comandos
 respawn
 respawns
+conexión
+perdió
+Reconectando

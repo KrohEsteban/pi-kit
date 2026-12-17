@@ -79,6 +79,7 @@ const fileInput = requiredElement<HTMLInputElement>("#file-input");
 const attachmentsBox = requiredElement<HTMLElement>("#attachments");
 const slashMenu = requiredElement<HTMLElement>("#slash-menu");
 const composerError = requiredElement<HTMLElement>("#composer-error");
+const connectionError = requiredElement<HTMLElement>("#connection-error");
 
 let currentChatId: string | null = null;
 let selectionSequence = 0;
@@ -90,6 +91,8 @@ let commands: PiCommand[] = [];
 let slashItems: PiCommand[] = [];
 let slashIndex = 0;
 let creatingForCommands: Promise<void> | null = null;
+let streamConnected = false;
+let streamNeedsResync = false;
 
 function t(key: TranslationKey): string {
   return catalogs[locale][key];
@@ -179,6 +182,38 @@ function showError(error: unknown): void {
 function setComposerError(message: string | null): void {
   composerError.hidden = message === null;
   composerError.textContent = message ?? "";
+}
+
+function showConnectionError(): void {
+  connectionError.hidden = false;
+  connectionError.textContent = t("connection.error");
+}
+
+function hideConnectionError(): void {
+  connectionError.hidden = true;
+  connectionError.textContent = "";
+}
+
+function markConnectionLost(): void {
+  streamNeedsResync = true;
+  showConnectionError();
+}
+
+function refreshSessions(): void {
+  void loadSessions().catch(markConnectionLost);
+}
+
+async function resyncAfterReconnect(): Promise<void> {
+  try {
+    if (currentChatId !== null) {
+      await selectChat(currentChatId);
+    } else {
+      await loadSessions();
+    }
+    hideConnectionError();
+  } catch {
+    markConnectionLost();
+  }
 }
 
 function showNotice(text: string, level: NoticeLevel): void {
@@ -357,7 +392,7 @@ async function loadSessions(): Promise<void> {
     button.className = "session-item";
     button.dataset.active = String(session.id === currentChatId);
     button.textContent = session.title;
-    button.addEventListener("click", () => { void selectChat(session.id); });
+    button.addEventListener("click", () => { void selectChat(session.id).catch(markConnectionLost); });
     sessionList.append(button);
   }
   if (data.sessions.length === 0) {
@@ -562,13 +597,23 @@ cancelButton.addEventListener("click", () => {
 });
 
 const events = new EventSource("/api/events");
+events.onerror = () => {
+  markConnectionLost();
+};
 events.onmessage = (message) => {
   const event = JSON.parse(message.data as string) as ChatEvent;
-  if (event.type === "ready") return;
+  if (event.type === "ready") {
+    const shouldResync = streamNeedsResync || streamConnected;
+    streamConnected = true;
+    streamNeedsResync = false;
+    hideConnectionError();
+    if (shouldResync) void resyncAfterReconnect();
+    return;
+  }
   if (event.chatId !== currentChatId) return;
   if (event.type === "status") {
     setBusy(event.busy);
-    if (!event.busy) void loadSessions();
+    if (!event.busy) refreshSessions();
   } else if (event.type === "thinking") {
     const details = ensureThinkingPanel();
     const text = details.querySelector<HTMLElement>(".thinking-text");
@@ -596,4 +641,4 @@ events.onmessage = (message) => {
   }
 };
 
-void loadSessions();
+refreshSessions();
