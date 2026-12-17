@@ -104,6 +104,8 @@ test("start installs a PATH-reachable launcher that follows the current link", (
   mkdirSync(fakeBin, { recursive: true });
   writeFileSync(join(fakeBin, "docker"), "#!/bin/sh\nexit 0\n");
   chmodSync(join(fakeBin, "docker"), 0o755);
+  writeFileSync(join(fakeBin, "systemctl"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(fakeBin, "systemctl"), 0o755);
   const env = {
     ...process.env,
     HOME: root,

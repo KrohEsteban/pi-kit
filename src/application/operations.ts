@@ -19,8 +19,10 @@ export class Operations {
     private readonly backupService: BackupService,
   ) {}
 
-  public start(tunnel: boolean) {
-    return this.compose.start(tunnel);
+  public async start(tunnel: boolean) {
+    const engine = await this.systemd.install();
+    const compose = await this.compose.start(tunnel);
+    return { ...compose, engine };
   }
 
   public stop() {
@@ -31,8 +33,10 @@ export class Operations {
     return this.compose.status();
   }
 
-  public restart(tunnel: boolean) {
-    return this.compose.start(tunnel);
+  public async restart(tunnel: boolean) {
+    const engine = await this.systemd.restartEngine();
+    const compose = await this.compose.start(tunnel);
+    return { ...compose, engine };
   }
 
   public serviceInstall() {

@@ -28,12 +28,17 @@ Then, inside Pi:
 /pi-kit start
 ```
 
-`start` creates `~/.pi-kit/` with owner-only configuration and secrets, starts the web and
-SearXNG containers from the packaged Compose file, installs the `pi-kit` launcher at
-`~/.local/bin/pi-kit` (executed through `~/.pi-kit/current`, using the Node.js binary detected at
-install time), and leaves the package files where they are. Open a new login shell if
-`~/.local/bin` was just created so it is on `PATH`; `pi-kit doctor` and `pi-kit status` then work
-without invoking `node` manually. Read the web token without printing it to logs:
+`start` requires a systemd user session: it installs and enables the `pi-kit-engine.service` and
+`pi-kit-dream.timer` user units (rendered into `~/.config/systemd/user/`, executing the `pi-kit`
+launcher through `~/.pi-kit/current`), starts the engine, then creates `~/.pi-kit/` with owner-only
+configuration and secrets and starts the web and SearXNG containers from the packaged Compose
+file. It also installs the `pi-kit` launcher at `~/.local/bin/pi-kit` using the Node.js binary
+detected at install time, and leaves the package files where they are. If systemd user units are
+unavailable, `start` fails with the systemd error and an actionable hint instead of leaving a web
+UI without an engine; on such hosts run the engine manually with `pi-kit serve` and start Compose
+separately. Open a new login shell if `~/.local/bin` was just created so it is on `PATH`;
+`pi-kit doctor` and `pi-kit status` then work without invoking `node` manually. Read the web token
+without printing it to logs:
 
 ```bash
 grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
@@ -68,9 +73,9 @@ Or through the Pi command:
 
 | Command | Purpose |
 | --- | --- |
-| `/pi-kit start [--tunnel]` | Create missing runtime state and start web, SearXNG, and optionally the tunnel |
-| `/pi-kit stop` | Stop the Compose services |
-| `/pi-kit restart [--tunnel]` | Recreate the services from the current package |
+| `/pi-kit start [--tunnel]` | Install/enable engine + Dream systemd user units, start the engine, create runtime state, and start web, SearXNG, and optionally the tunnel |
+| `/pi-kit stop` | Stop the Compose services (the systemd engine unit is managed with systemctl) |
+| `/pi-kit restart [--tunnel]` | Restart an installed and active engine unit, then recreate Compose services from the current package |
 | `/pi-kit status` | Show the Compose services |
 | `/pi-kit doctor` | Check prerequisites, Docker daemon, and runtime state; CLI exits non-zero when a required check fails |
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, and staging files |

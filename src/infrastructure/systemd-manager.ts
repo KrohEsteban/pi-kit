@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { ProcessRunner } from "../application/ports.js";
+import type { CommandResult, ProcessRunner } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
-import { AppError } from "../domain/errors.js";
+import { AppError, errorMessage } from "../domain/errors.js";
 import { installCliLauncher } from "./cli-launcher.js";
 import type { ComposeManager } from "./compose-manager.js";
 import { ensureRuntimeConfig } from "./runtime-config.js";
@@ -47,14 +47,63 @@ export class SystemdManager {
     for (const [templateName, destination] of units) {
       writeFileSync(destination, render(templateName), { encoding: "utf8", mode: 0o644 });
     }
+    const hint = "Ensure a systemd user session is available; on hosts without systemd start the engine manually with \"pi-kit serve\"";
     for (const args of [
       ["--user", "daemon-reload"],
       ["--user", "enable", "--now", "pi-kit-engine.service"],
       ["--user", "enable", "--now", "pi-kit-dream.timer"],
     ]) {
-      const result = await this.runner.run("systemctl", args, 30_000);
-      if (result.code !== 0) throw new AppError("systemd_install_failed", result.stderr || "systemctl failed", 500);
+      await this.#systemctl(args, 30_000, "systemd_install_failed", `systemctl ${args.join(" ")}`, hint);
     }
     return { installed: true, service: "pi-kit-engine.service", timer: "pi-kit-dream.timer" };
+  }
+
+  public async engineActive(): Promise<boolean> {
+    if (!existsSync(this.paths.serviceFile)) return false;
+    try {
+      const result = await this.runner.run(
+        "systemctl",
+        ["--user", "is-active", "pi-kit-engine.service"],
+        30_000,
+      );
+      return result.code === 0 && result.stdout.trim() === "active";
+    } catch {
+      return false;
+    }
+  }
+
+  public async restartEngine(): Promise<{ restarted: boolean }> {
+    ensureRuntimeConfig(this.paths);
+    this.compose.linkCurrentPackage();
+    installCliLauncher(this.paths, process.execPath);
+    if (!(await this.engineActive())) return { restarted: false };
+    await this.#systemctl(
+      ["--user", "restart", "pi-kit-engine.service"],
+      60_000,
+      "systemd_restart_failed",
+      "systemctl --user restart pi-kit-engine.service",
+    );
+    return { restarted: true };
+  }
+
+  async #systemctl(
+    args: string[],
+    timeoutMs: number,
+    failureCode: string,
+    action: string,
+    hint?: string,
+  ): Promise<CommandResult> {
+    const suffix = hint === undefined ? "" : `. ${hint}`;
+    let result: CommandResult;
+    try {
+      result = await this.runner.run("systemctl", args, timeoutMs);
+    } catch (error) {
+      throw new AppError(failureCode, `${action} failed: ${errorMessage(error)}${suffix}`, 500);
+    }
+    if (result.code !== 0) {
+      const detail = result.stderr.trim() || result.stdout.trim() || `systemctl exited with ${result.code}`;
+      throw new AppError(failureCode, `${action} failed: ${detail}${suffix}`, 500);
+    }
+    return result;
   }
 }
