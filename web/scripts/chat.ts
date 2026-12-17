@@ -1,4 +1,5 @@
 import { catalogs, type Locale, type TranslationKey } from "../i18n/catalogs.js";
+import { renderMarkdown } from "../lib/markdown.js";
 import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
@@ -81,9 +82,14 @@ const slashMenu = requiredElement<HTMLElement>("#slash-menu");
 const composerError = requiredElement<HTMLElement>("#composer-error");
 const connectionError = requiredElement<HTMLElement>("#connection-error");
 
+const LIVE_RENDER_INTERVAL_MS = 50;
+
 let currentChatId: string | null = null;
 let selectionSequence = 0;
 let liveAssistant: HTMLElement | null = null;
+let liveAssistantText = "";
+let liveRenderTimer: ReturnType<typeof setTimeout> | null = null;
+let lastLiveRenderAt = 0;
 let thinkingPanel: HTMLElement | null = null;
 const toolCards = new Map<string, HTMLElement>();
 const pendingAttachments: PendingAttachment[] = [];
@@ -120,9 +126,26 @@ function setBusy(busy: boolean): void {
   cancelButton.hidden = !busy;
   fileInput.disabled = busy;
   if (!busy) {
+    clearLiveRenderTimer();
     liveAssistant = null;
+    liveAssistantText = "";
+    lastLiveRenderAt = 0;
     thinkingPanel = null;
   }
+}
+
+function clearLiveRenderTimer(): void {
+  if (liveRenderTimer !== null) {
+    clearTimeout(liveRenderTimer);
+    liveRenderTimer = null;
+  }
+}
+
+function resetLiveState(): void {
+  clearLiveRenderTimer();
+  liveAssistant = null;
+  liveAssistantText = "";
+  lastLiveRenderAt = 0;
 }
 
 function iconSvg(pathData: string): SVGSVGElement {
@@ -149,8 +172,13 @@ function renderMessage(message: ChatMessage): HTMLElement {
   role.className = "message-role";
   role.textContent = t(`chat.role_${message.role}` as TranslationKey);
   const text = document.createElement("div");
-  text.className = "message-text";
-  text.textContent = message.text;
+  if (message.role === "assistant") {
+    text.className = "message-text markdown";
+    renderMarkdown(text, message.text);
+  } else {
+    text.className = "message-text";
+    text.textContent = message.text;
+  }
   body.append(role, text);
   article.append(avatar, body);
   return article;
@@ -161,13 +189,36 @@ function scrollToBottom(): void {
 }
 
 function appendMessage(message: ChatMessage): void {
-  if (message.role === "assistant" && liveAssistant !== null) {
-    liveAssistant.remove();
-    liveAssistant = null;
+  if (message.role === "assistant") {
+    if (liveAssistant !== null) liveAssistant.remove();
+    resetLiveState();
   }
   if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
   messages.append(renderMessage(message));
   scrollToBottom();
+}
+
+function renderLiveAssistant(): void {
+  if (liveAssistant === null) return;
+  const text = liveAssistant.querySelector<HTMLElement>(".message-text");
+  if (text !== null) renderMarkdown(text, liveAssistantText);
+  lastLiveRenderAt = Date.now();
+  scrollToBottom();
+}
+
+function scheduleLiveRender(immediate: boolean): void {
+  if (liveAssistant === null) return;
+  if (immediate || Date.now() - lastLiveRenderAt >= LIVE_RENDER_INTERVAL_MS) {
+    clearLiveRenderTimer();
+    renderLiveAssistant();
+    return;
+  }
+  if (liveRenderTimer !== null) return;
+  const delay = Math.max(0, LIVE_RENDER_INTERVAL_MS - (Date.now() - lastLiveRenderAt));
+  liveRenderTimer = setTimeout(() => {
+    liveRenderTimer = null;
+    renderLiveAssistant();
+  }, delay);
 }
 
 function showError(error: unknown): void {
@@ -406,7 +457,7 @@ async function loadSessions(): Promise<void> {
 async function selectChat(chatId: string): Promise<void> {
   const sequence = ++selectionSequence;
   currentChatId = chatId;
-  liveAssistant = null;
+  resetLiveState();
   thinkingPanel = null;
   toolCards.clear();
   commands = [];
@@ -622,15 +673,19 @@ events.onmessage = (message) => {
   } else if (event.type === "tool") {
     handleToolEvent(event);
   } else if (event.type === "delta") {
+    let firstChunk = false;
     if (liveAssistant === null) {
       if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
       liveAssistant = renderMessage({ id: "live", role: "assistant", text: "" });
       liveAssistant.classList.add("streaming");
       messages.append(liveAssistant);
+      liveAssistantText = "";
+      lastLiveRenderAt = 0;
+      clearLiveRenderTimer();
+      firstChunk = true;
     }
-    const text = liveAssistant.querySelector<HTMLElement>(".message-text");
-    if (text !== null) text.textContent += event.text;
-    scrollToBottom();
+    liveAssistantText += event.text;
+    scheduleLiveRender(firstChunk);
   } else if (event.type === "message") {
     appendMessage(event.message);
   } else if (event.type === "notice") {

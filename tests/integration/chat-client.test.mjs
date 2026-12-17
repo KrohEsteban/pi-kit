@@ -129,12 +129,34 @@ class FakeElement {
 
   querySelector(selector) {
     for (const child of this.children) {
+      if (typeof child.tagName !== "string") continue;
       if (matchesSelector(child, selector)) return child;
       const nested = child.querySelector(selector);
       if (nested !== null) return nested;
     }
     return null;
   }
+
+  querySelectorAll(selector, out = []) {
+    for (const child of this.children) {
+      if (typeof child.tagName !== "string") continue;
+      if (matchesSelector(child, selector)) out.push(child);
+      child.querySelectorAll(selector, out);
+    }
+    return out;
+  }
+}
+
+function collectElements(node, predicate, out = []) {
+  if (node !== null && typeof node === "object" && typeof node.tagName === "string") {
+    if (predicate(node)) out.push(node);
+  }
+  for (const child of node?.children ?? []) collectElements(child, predicate, out);
+  return out;
+}
+
+function delay(ms) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
 
 const ELEMENT_TAGS = {
@@ -183,6 +205,19 @@ async function mountChat(t, options = {}) {
     },
     createElementNS(_namespace, tag) {
       return new FakeElement(tag);
+    },
+    createTextNode(value) {
+      return {
+        nodeType: 3,
+        textContent: String(value),
+        parentNode: null,
+        remove() {
+          if (this.parentNode === null) return;
+          const index = this.parentNode.children.indexOf(this);
+          if (index >= 0) this.parentNode.children.splice(index, 1);
+          this.parentNode = null;
+        },
+      };
     },
   };
 
@@ -510,4 +545,239 @@ test("engine unavailability shows a connection error and recovers on reconnect",
   await flush();
   assert.equal(chat.elements["connection-error"].hidden, true);
   assert.ok(chat.elements["session-list"].textContent.includes("Chat A"));
+});
+
+test("assistant Markdown renders headings, lists, quotes, links, code blocks, tables, and plain user text", { timeout: 20_000 }, async (t) => {
+  const markdown = [
+    "# Title",
+    "",
+    "Some **bold**, *italic*, `inline code`, and [a link](https://example.com/docs).",
+    "",
+    "> quoted line",
+    "",
+    "- one",
+    "- two",
+    "  - nested",
+    "",
+    "1. first",
+    "2. second",
+    "",
+    "```ts",
+    "const x = 1 < 2;",
+    "```",
+    "",
+    "| Name | Value |",
+    "| --- | ---: |",
+    "| A | 1 |",
+    "",
+    "---",
+  ].join("\n");
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [
+      { id: "user-1", role: "user", text: "**not markdown** <b>raw</b>" },
+      { id: "assistant-1", role: "assistant", text: markdown },
+    ],
+  };
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  await flush();
+
+  const assistant = chat.elements.messages.querySelector(".message-assistant");
+  assert.ok(assistant);
+  const heading = assistant.querySelector("h1");
+  assert.ok(heading);
+  assert.equal(heading.textContent, "Title");
+  const strong = assistant.querySelector("strong");
+  assert.ok(strong);
+  assert.equal(strong.textContent, "bold");
+  const emphasis = assistant.querySelector("em");
+  assert.ok(emphasis);
+  assert.equal(emphasis.textContent, "italic");
+  const inlineCode = assistant.querySelector("code");
+  assert.ok(inlineCode);
+  assert.equal(inlineCode.textContent, "inline code");
+  const anchor = assistant.querySelector("a");
+  assert.ok(anchor);
+  assert.equal(anchor.textContent, "a link");
+  assert.equal(anchor.getAttribute("href"), "https://example.com/docs");
+  assert.equal(anchor.getAttribute("target"), "_blank");
+  assert.equal(anchor.getAttribute("rel"), "noopener noreferrer");
+  const quote = assistant.querySelector("blockquote");
+  assert.ok(quote);
+  assert.match(quote.textContent, /quoted line/);
+  const lists = collectElements(assistant, (element) => element.tagName === "ul" || element.tagName === "ol");
+  assert.equal(lists.length, 3);
+  const listItems = collectElements(assistant, (element) => element.tagName === "li").map((element) => element.textContent);
+  assert.ok(listItems.includes("one"));
+  assert.ok(listItems.some((item) => item.startsWith("two")));
+  assert.ok(listItems.includes("nested"));
+  assert.ok(listItems.includes("first"));
+  assert.ok(listItems.includes("second"));
+
+  const codeBlocks = collectElements(assistant, (element) => element.classList.contains("code-block"));
+  assert.equal(codeBlocks.length, 1);
+  const codeLang = assistant.querySelector(".code-lang");
+  assert.ok(codeLang);
+  assert.equal(codeLang.textContent, "ts");
+  const pre = assistant.querySelector("pre");
+  assert.ok(pre);
+  assert.equal(pre.textContent, "const x = 1 < 2;");
+  const table = assistant.querySelector("table");
+  assert.ok(table);
+  const cells = collectElements(table, (element) => element.tagName === "th" || element.tagName === "td").map((element) => element.textContent);
+  assert.deepEqual(cells, ["Name", "Value", "A", "1"]);
+  assert.equal(collectElements(assistant, (element) => element.tagName === "hr").length, 1);
+
+  const userMessage = chat.elements.messages.querySelector(".message-user");
+  assert.ok(userMessage);
+  const userText = userMessage.querySelector(".message-text");
+  assert.ok(userText);
+  assert.equal(userText.textContent, "**not markdown** <b>raw</b>");
+  assert.equal(collectElements(userText, (element) => ["strong", "b", "p"].includes(element.tagName)).length, 0);
+});
+
+test("assistant Markdown sanitizes raw HTML, event handlers, and unsafe URLs", { timeout: 20_000 }, async (t) => {
+  const payload = [
+    "<script>window.pwned = true</script>",
+    "<img src=x onerror=\"window.pwned = true\">",
+    "<svg onload=alert(1)></svg>",
+    "[bad](javascript:alert(1))",
+    "[data](data:text/html,unsafe)",
+    "[good](https://example.com/safe)",
+  ].join("\n\n");
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [{ id: "assistant-xss", role: "assistant", text: payload }],
+  };
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  await flush();
+
+  const assistant = chat.elements.messages.querySelector(".message-assistant");
+  assert.ok(assistant);
+  assert.equal(collectElements(assistant, (element) => ["script", "img", "svg", "iframe"].includes(element.tagName)).length, 0);
+  const anchors = collectElements(assistant, (element) => element.tagName === "a");
+  assert.equal(anchors.length, 1);
+  assert.equal(anchors[0].getAttribute("href"), "https://example.com/safe");
+  assert.equal(anchors[0].getAttribute("rel"), "noopener noreferrer");
+  assert.equal(anchors[0].getAttribute("target"), "_blank");
+  for (const element of collectElements(assistant, () => true)) {
+    for (const [name, value] of Object.entries(element.attributes)) {
+      assert.ok(!name.toLowerCase().startsWith("on"), `unexpected event handler attribute: ${name}`);
+      if (name.toLowerCase() === "href") {
+        assert.doesNotMatch(String(value), /^\s*(?:javascript|data):/i);
+      }
+    }
+  }
+});
+
+test("streaming Markdown re-renders throttled updates without duplicates and final message matches persisted content", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+  });
+  const [events] = chat.eventSources;
+  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  await flush();
+
+  events.emit({ type: "delta", chatId: "chat-a", text: "# Stream Title\n\n- first" });
+  assert.equal(chat.elements.messages.querySelector("h1")?.textContent, "Stream Title");
+  assert.equal(chat.elements.messages.querySelector("li")?.textContent, "first");
+  assert.notEqual(chat.elements.messages.querySelector(".streaming"), null);
+
+  events.emit({ type: "delta", chatId: "chat-a", text: " item\n\n```js\nconst a = 1;\n```" });
+  await delay(80);
+  assert.equal(chat.elements.messages.querySelectorAll("h1").length, 1);
+  assert.equal(chat.elements.messages.querySelectorAll("li").length, 1);
+  assert.equal(chat.elements.messages.querySelector("li")?.textContent, "first item");
+  assert.equal(chat.elements.messages.querySelector(".code-lang")?.textContent, "js");
+  assert.equal(chat.elements.messages.querySelector("pre")?.textContent, "const a = 1;");
+
+  const finalText = "# Stream Title\n\n- first item\n\n```js\nconst a = 1;\n```\n\nDone **now**";
+  events.emit({
+    type: "message",
+    chatId: "chat-a",
+    message: { id: "m2", role: "assistant", text: finalText },
+  });
+  assert.equal(chat.elements.messages.querySelector(".streaming"), null);
+  assert.equal(chat.elements.messages.querySelectorAll("h1").length, 1);
+  assert.equal(chat.elements.messages.querySelectorAll("strong").length, 1);
+  assert.equal(chat.elements.messages.querySelector("strong")?.textContent, "now");
+  assert.equal(chat.elements.messages.textContent.split("Stream Title").length - 1, 1);
+  await delay(80);
+  assert.equal(chat.elements.messages.querySelectorAll("h1").length, 1);
+  assert.equal(chat.elements.messages.querySelectorAll("strong").length, 1);
+});
+
+test("Markdown handles balanced parentheses in links, literal trailing hashes, and loose lists", { timeout: 20_000 }, async (t) => {
+  const markdown = [
+    "[Foo](https://en.wikipedia.org/wiki/Foo_(bar))",
+    "",
+    "# C#",
+    "",
+    "## Title ##",
+    "",
+    "- one",
+    "",
+    "- two",
+    "",
+    "  - nested",
+  ].join("\n");
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [{ id: "assistant-edges", role: "assistant", text: markdown }],
+  };
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  await flush();
+
+  const assistant = chat.elements.messages.querySelector(".message-assistant");
+  assert.ok(assistant);
+  const anchors = collectElements(assistant, (element) => element.tagName === "a");
+  assert.equal(anchors.length, 1);
+  assert.equal(anchors[0].getAttribute("href"), "https://en.wikipedia.org/wiki/Foo_(bar)");
+  assert.equal(anchors[0].textContent, "Foo");
+  assert.doesNotMatch(assistant.textContent, /\)/);
+
+  const h1 = assistant.querySelector("h1");
+  assert.ok(h1);
+  assert.equal(h1.textContent, "C#");
+  const h2 = assistant.querySelector("h2");
+  assert.ok(h2);
+  assert.equal(h2.textContent, "Title");
+
+  const topLists = assistant.querySelectorAll("ul");
+  assert.equal(topLists.length, 2);
+  assert.equal(topLists[0].children.filter((child) => child.tagName === "li").length, 2);
+  const firstItem = topLists[0].children[0];
+  const secondItem = topLists[0].children[1];
+  assert.ok(firstItem);
+  assert.ok(secondItem);
+  assert.equal(firstItem.textContent, "one");
+  assert.ok(secondItem.textContent.startsWith("two"));
+  const nested = secondItem.querySelector("ul");
+  assert.ok(nested);
+  assert.equal(nested.children.length, 1);
+  assert.equal(nested.children[0].textContent, "nested");
 });

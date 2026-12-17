@@ -65,9 +65,15 @@ Prompt requests may include up to 10 base64 attachments (10 MiB each, 25 MiB tot
 40 MiB request-body cap that covers base64 expansion and JSON framing. The engine validates every
 attachment before writing any file and stores them under `PI_KIT_HOME/uploads/<chat-id>/` mode 600,
 sends image attachments to Pi as `images`, and appends absolute paths for other files to the prompt
-text. The chat UI renders streaming text, collapsible thinking blocks, live tool cards (including
-delegation progress updates), attachment chips, and icon-only attach/send/stop controls with
-drag-and-drop.
+text. The chat UI renders sanitized assistant Markdown using a DOM-constructing whitelist renderer
+(no model text assigned to `innerHTML`): headings, lists, blockquotes, safe http/https/mailto links
+with `rel="noopener noreferrer"`, inline code, fenced code blocks with language labels and
+scrollable preformatted layout, and tables. Raw HTML stays inert text, user messages remain plain
+text, and streaming updates are throttled (first chunk immediately, subsequent re-renders coalesced
+to roughly 50 ms) and rebuilt from the accumulated text so the final persisted message replaces the
+live bubble without duplication. The UI also renders collapsible thinking blocks, live tool cards
+(including delegation progress updates), attachment chips, and icon-only attach/send/stop controls
+with drag-and-drop.
 
 The composer's `/` palette calls `GET /v1/sessions/:id/commands`, which proxies Pi's own
 `get_commands` RPC response. Extension, prompt, and skill commands therefore appear without a
