@@ -22,21 +22,25 @@
    pi install git:github.com/KrohEsteban/pi-kit@v0.1.0
    ```
 
-5. Run `/pi-kit start` inside Pi. It installs the `pi-kit` launcher at `~/.local/bin/pi-kit`,
-   which runs the package through `~/.pi-kit/current` with the Node.js binary detected at
-   install time. Open a new login shell if `~/.local/bin` was just created so it is on `PATH`, then
+5. Run `/pi-kit start` inside Pi. It installs and enables the host engine and Dream systemd user
+   units (`pi-kit-engine.service`, `pi-kit-dream.timer`), starts the engine, creates runtime state
+   and secrets, installs the `pi-kit` launcher at `~/.local/bin/pi-kit`, and starts the Compose
+   services. A systemd user session is required: if the units cannot be installed or started,
+   `start` fails with the systemd error and an actionable hint instead of succeeding without an
+   engine; on a host without systemd run the engine manually with `pi-kit serve` and start Compose
+   separately. Open a new login shell if `~/.local/bin` was just created so it is on `PATH`, then
    verify:
 
    ```bash
    pi-kit doctor
    pi-kit status
+   systemctl --user list-timers pi-kit-dream.timer
    ```
 
-6. Optional: install the host engine and Dream timer as systemd user units:
+6. Optional: reinstall the systemd user units without touching Compose:
 
    ```bash
    pi-kit service install
-   systemctl --user list-timers pi-kit-dream.timer
    ```
 
    `service install` writes the same launcher and renders the units to execute it.
@@ -228,8 +232,11 @@ Then restart the services:
 
 ```bash
 pi-kit restart
-docker compose -f .docker/compose.yaml restart pi-kit-web
 ```
+
+`restart` refuses to restart before refreshing `~/.pi-kit/current` and the launcher, then restarts
+`pi-kit-engine.service` when its unit is installed and active, and recreates the Compose services
+from the current package (including rebuilding the web image).
 
 `~/.pi-kit/current` is a symbolic link to the installed package used by the `pi-kit` launcher
 and the systemd units, so CLI commands and services follow the installed version without copying
