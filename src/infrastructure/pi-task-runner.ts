@@ -7,6 +7,7 @@ import type { Task } from "../domain/task.js";
 import { appendCaptured, scheduleKillEscalation, TERMINATE_GRACE_MS } from "./subprocess.js";
 
 const WORKER_TIMEOUT_MS = 30 * 60_000;
+const CANCELLATION_POLL_MS = 100;
 export const LOCAL_WORKER_TOOLS = "read,write,edit,grep,find,ls,bash,web_search";
 
 export interface LocalWorkerSpec {
@@ -50,7 +51,7 @@ export class PiTaskRunner implements TaskRunner {
     private readonly timeoutMs: number = WORKER_TIMEOUT_MS,
   ) {}
 
-  public run(task: Task): Promise<TaskProcessResult> {
+  public run(task: Task, isCancelled: () => boolean = () => false): Promise<TaskProcessResult> {
     return new Promise((resolvePromise) => {
       const prompt = [
         `Task ${task.id}: ${task.title}`,
@@ -92,6 +93,7 @@ export class PiTaskRunner implements TaskRunner {
       let timedOut = false;
       let settled = false;
       let killTimer: NodeJS.Timeout | undefined;
+      let cancelPoll: NodeJS.Timeout | undefined;
       const timeout = setTimeout(() => {
         timedOut = true;
         child.kill("SIGTERM");
@@ -102,6 +104,7 @@ export class PiTaskRunner implements TaskRunner {
         settled = true;
         clearTimeout(timeout);
         if (killTimer !== undefined) clearTimeout(killTimer);
+        if (cancelPoll !== undefined) clearInterval(cancelPoll);
         this.#children.delete(task.id);
         entry.resolveClosed();
         resolvePromise({
@@ -117,6 +120,24 @@ export class PiTaskRunner implements TaskRunner {
         child.stderr.destroy();
         finish(-1);
       };
+      const cancelIfRequested = (): void => {
+        if (entry.cancelled) return;
+        let requested = false;
+        try {
+          requested = isCancelled();
+        } catch {
+          requested = false;
+        }
+        if (!requested) return;
+        entry.cancelled = true;
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill("SIGTERM");
+          scheduleKillEscalation(child, TERMINATE_GRACE_MS, entry.abandon);
+        } else {
+          entry.abandon();
+        }
+      };
+      cancelPoll = setInterval(cancelIfRequested, CANCELLATION_POLL_MS);
       child.stdout.on("data", (chunk: Buffer) => { stdout = appendCaptured(stdout, chunk.toString("utf8")); });
       child.stderr.on("data", (chunk: Buffer) => { stderr = appendCaptured(stderr, chunk.toString("utf8")); });
       child.once("error", (error) => {

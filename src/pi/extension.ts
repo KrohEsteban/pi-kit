@@ -12,7 +12,7 @@ import { createMemoryService, createOperations, createTaskService } from "../pre
 function usage(): string {
   return [
     "Usage: /pi-kit <command> [--tunnel]",
-    "Commands: start, stop, restart, status, doctor, memory status, dream, task list, task get, task publish, project list, project add, project remove, backup, service install",
+    "Commands: start, stop, restart, status, doctor, memory status, dream, task list, task get, task approve, task cancel, task publish, project list, project add, project remove, backup, service install",
   ].join("\n");
 }
 
@@ -35,6 +35,8 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         else if (command === "dream") result = await operations.dream();
         else if (command === "task" && subcommand === "list") result = operations.listTasks();
         else if (command === "task" && subcommand === "get" && flags[0] !== undefined) result = operations.getTask(flags[0]);
+        else if (command === "task" && subcommand === "approve" && flags[0] !== undefined) result = operations.approveTaskQueued(flags[0]);
+        else if (command === "task" && subcommand === "cancel" && flags[0] !== undefined) result = operations.cancelTask(flags[0]);
         else if (command === "task" && subcommand === "publish" && flags[0] !== undefined) result = await operations.publishTask(flags[0]);
         else if (command === "project" && subcommand === "list") result = operations.listProjects();
         else if (command === "project" && subcommand === "add" && flags[0] !== undefined && flags[1] !== undefined) {

@@ -422,7 +422,10 @@ export class TaskService {
         if (finished !== null) this.emit(finished);
         return;
       }
-      const result = await this.runner.run(task);
+      const result = await this.runner.run(
+        task,
+        () => this.repository.find(id)?.status === "cancelled",
+      );
       const finished = this.repository.transaction(() => {
         const current = this.repository.require(id);
         if (current.status !== "running") return null;
