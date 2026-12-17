@@ -29,43 +29,42 @@ function nextCount(name) {
 if (process.argv.includes("--print")) {
   const roleIndex = process.argv.indexOf("--append-system-prompt");
   const rolePath = roleIndex >= 0 ? process.argv[roleIndex + 1] ?? "" : "";
-  if (rolePath.endsWith("planner.md")) {
-    process.stdout.write("# Plan\n\n1. Implement the change and verify it.\n");
-    process.exit(0);
-  }
-  if (rolePath.endsWith("plan-reviewer.md")) {
-    const rejects = Number(process.env.FAKE_PLAN_REJECTS ?? "0");
-    const count = nextCount("plan-review");
-    if (process.env.FAKE_PLAN_REJECT === "1" || count <= rejects) {
-      process.stdout.write("VERDICT: REQUEST CHANGES\n\nBlocking: plan is incomplete.\n");
+  if (rolePath.endsWith("developer.md")) {
+    if (process.env.FAKE_DELEGATE_HANG === "1") {
+      if (process.env.FAKE_DELEGATE_PID_FILE) {
+        writeFileSync(process.env.FAKE_DELEGATE_PID_FILE, String(process.pid));
+      }
+      process.on("SIGTERM", () => {});
+      setInterval(() => {}, 1000);
+      await new Promise(() => {});
+    } else if (process.env.PI_KIT_DEVELOPER_MODE === "1") {
+      const count = nextCount("developer-build");
+      writeFileSync(
+        "delegated-feature.txt",
+        process.env.FAKE_COUNTER_DIR ? `built pass ${count}\n` : "built by developer\n",
+      );
+      process.stdout.write("implemented delegated feature\n");
     } else {
-      process.stdout.write("VERDICT: APPROVE\n\nPlan is executable.\n");
+      process.stdout.write("# Plan\n\n1. Implement the change and verify it.\n");
     }
     process.exit(0);
   }
-  if (rolePath.endsWith("builder.md")) {
-    const count = nextCount("builder");
-    const content = process.env.FAKE_COUNTER_DIR ? `built pass ${count}\n` : "built by pipeline\n";
-    writeFileSync("phase-feature.txt", content);
-    process.stdout.write("implemented feature\n");
-    process.exit(0);
-  }
-  if (rolePath.endsWith("code-reviewer.md")) {
-    const rejects = Number(process.env.FAKE_CODE_REJECTS ?? "0");
-    const count = nextCount("code-review");
+  if (rolePath.endsWith("reviewer.md")) {
+    const forced = process.env.FAKE_REVIEW_VERDICT;
+    if (forced !== undefined && forced !== "") {
+      process.stdout.write(forced);
+      process.exit(0);
+    }
+    const rejects = Number(process.env.FAKE_REVIEW_REJECTS ?? "0");
+    const count = nextCount("reviewer");
     if (count <= rejects) {
       process.stdout.write("VERDICT: REQUEST CHANGES\n\nBlocking: fix the implementation.\n");
     } else {
-      process.stdout.write("VERDICT: APPROVE\n\nNo blocking findings.\n");
+      process.stdout.write("VERDICT: APPROVE\n\nBlocking findings: none.\n");
     }
     process.exit(0);
   }
-  if (process.env.FAKE_WORKER_FAIL === "1") {
-    process.stderr.write("fake worker failure\n");
-    process.exit(1);
-  }
-  writeFileSync("worker-note.txt", "fake worker wrote this\n");
-  process.stdout.write("fake worker done\n");
+  process.stdout.write("fake print output\n");
   process.exit(0);
 }
 
@@ -145,6 +144,13 @@ process.stdin.on("data", (chunk) => {
       write({ type: "agent_start" });
       write({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "Pensando..." } });
       write({ type: "tool_execution_start", toolCallId: "tool-1", toolName: "read", args: { path: "README.md" } });
+      write({
+        type: "tool_execution_update",
+        toolCallId: "tool-1",
+        toolName: "read",
+        args: { path: "README.md" },
+        partialResult: { content: [{ type: "text", text: "tool progress" }], details: {} },
+      });
       write({ type: "tool_execution_end", toolCallId: "tool-1", toolName: "read", result: { content: [{ type: "text", text: "tool result" }] }, isError: false, durationMs: 12 });
       write({ type: "message_end", message: user });
       write({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Fake response" } });

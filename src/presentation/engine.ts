@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { ChatService } from "../application/chat-service.js";
+import { DirectoryLocks } from "../application/directory-locks.js";
 import { MemoryService } from "../application/memory-service.js";
-import { TaskService } from "../application/task-service.js";
 import type { ChatEvent, ImageAttachment } from "../domain/chat.js";
 import {
   MAX_ATTACHMENTS,
@@ -14,25 +14,34 @@ import {
   MAX_TOTAL_ATTACHMENT_BYTES,
 } from "../domain/attachments.js";
 import type { RuntimePaths } from "../domain/config.js";
-import type { TaskEvent } from "../domain/task.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
-import { PiPipelineRunner } from "../infrastructure/pi-pipeline-runner.js";
-import { PiTaskRunner } from "../infrastructure/pi-task-runner.js";
 import { loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
-import { GhIssuePublisher } from "../infrastructure/gh-issue-publisher.js";
-import { restoreBaseBranch } from "../infrastructure/worktree-restoration.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
-import { TaskRepository } from "../infrastructure/task-repository.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import { PiDelegationRuntime } from "../infrastructure/pi-delegation-runtime.js";
+import { DeliveryService } from "../infrastructure/delivery-service.js";
+
+function bearerToken(header: string | undefined): string | undefined {
+  if (header === undefined || !header.startsWith("Bearer ")) return undefined;
+  return header.slice(7);
+}
 
 function authorized(header: string | undefined, token: string): boolean {
-  if (header === undefined || !header.startsWith("Bearer ")) return false;
-  const candidate = Buffer.from(header.slice(7));
+  const bearer = bearerToken(header);
+  if (bearer === undefined) return false;
+  const candidate = Buffer.from(bearer);
   const expected = Buffer.from(token);
   return candidate.length === expected.length && timingSafeEqual(candidate, expected);
+}
+
+function engineUrlHost(bind: string): string {
+  if (bind === "0.0.0.0") return "127.0.0.1";
+  if (bind === "::") return "[::1]";
+  if (bind.includes(":") && !bind.startsWith("[")) return `[${bind}]`;
+  return bind;
 }
 
 function json(response: ServerResponse, status: number, body: unknown): void {
@@ -132,25 +141,21 @@ export async function startEngine(): Promise<void> {
   const chatLifecycle = readChatLifecycleConfig(paths);
   const packageRoot = findPackageRoot();
   const repository = new ChatRepository(paths.databaseFile);
+  const locks = new DirectoryLocks();
+  const delegations = new PiDelegationRuntime(packageRoot, paths, new SystemProcessRunner(), { locks });
+  const deliveries = new DeliveryService(new SystemProcessRunner(), paths.home, locks);
+  const delegationUrl = `http://${engineUrlHost(settings.bind)}:${settings.port}`;
   const backend = new PiRpcBackend(paths, packageRoot, () => { memory.refreshContext(); }, {
     idleTimeoutMs: chatLifecycle.idleTimeoutMs,
     maxResidentChats: chatLifecycle.maxResidentChats,
+    delegation: {
+      url: delegationUrl,
+      tokenForChat: (chatId) => delegations.issueChatToken(chatId),
+    },
   });
   const chats = new ChatService(repository, backend);
-  const taskProcessRunner = new SystemProcessRunner();
-  const github = new GhIssuePublisher(taskProcessRunner);
-  const tasks = new TaskService(
-    new TaskRepository(paths.databaseFile),
-    paths,
-    new PiTaskRunner(packageRoot),
-    github,
-    () => new Date(),
-    new PiPipelineRunner(packageRoot, paths, taskProcessRunner, github),
-    (cwd, baseBranch, branch) => restoreBaseBranch(taskProcessRunner, cwd, baseBranch, branch),
-  );
-  await tasks.recoverInterrupted();
   const streams = new Set<ServerResponse>();
-  const broadcast = (event: ChatEvent | TaskEvent): void => {
+  const broadcast = (event: ChatEvent): void => {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
     for (const stream of streams) stream.write(payload);
   };
@@ -164,15 +169,55 @@ export async function startEngine(): Promise<void> {
     }
     broadcast(event);
   });
-  tasks.subscribe((event) => {
-    broadcast(event);
-  });
 
   const server = createServer(async (request, response) => {
     const requestId = randomUUID();
     try {
       const url = new URL(request.url ?? "/", "http://engine");
       if (url.pathname === "/healthz") return json(response, 200, { ok: true });
+      if ((url.pathname === "/v1/delegations" || url.pathname === "/v1/deliveries") && request.method === "POST") {
+        const token = bearerToken(request.headers.authorization);
+        const chatId = token === undefined ? undefined : delegations.authorizeToken(token);
+        if (chatId === undefined) {
+          return json(response, 401, { code: "unauthorized", message: "Unauthorized", request_id: requestId });
+        }
+        const input = await body(request, 4_000_000);
+        if (url.pathname === "/v1/deliveries") {
+          const result = await deliveries.deliver(input);
+          return json(response, 200, { result });
+        }
+        const delegation = delegations.validate(input);
+        response.writeHead(200, {
+          "content-type": "application/x-ndjson; charset=utf-8",
+          "cache-control": "no-store",
+        });
+        let finished = false;
+        const send = (record: unknown): void => {
+          if (!finished) response.write(`${JSON.stringify(record)}\n`);
+        };
+        const onClose = (): void => {
+          if (finished) return;
+          finished = true;
+          delegations.cancelChat(chatId);
+        };
+        response.on("close", onClose);
+        try {
+          const result = await delegations.run(chatId, delegation, (message) => {
+            send({ type: "progress", message });
+          });
+          send({ type: "result", result });
+        } catch (error) {
+          const appError = error instanceof AppError
+            ? error
+            : new AppError("delegation_failed", errorMessage(error), 500);
+          send({ type: "error", code: appError.code, message: appError.message });
+        } finally {
+          finished = true;
+          response.off("close", onClose);
+          if (!response.writableEnded) response.end();
+        }
+        return;
+      }
       if (!authorized(request.headers.authorization, settings.token)) {
         return json(response, 401, { code: "unauthorized", message: "Unauthorized", request_id: requestId });
       }
@@ -200,41 +245,6 @@ export async function startEngine(): Promise<void> {
         const session = await chats.createChat(typeof input.title === "string" ? input.title : undefined);
         return json(response, 201, { session });
       }
-      if (url.pathname === "/v1/tasks" && request.method === "GET") {
-        return json(response, 200, { tasks: tasks.listTasks() });
-      }
-      const taskMatch = /^\/v1\/tasks\/([a-f0-9-]+)(?:\/(approve|cancel|publish))?$/.exec(url.pathname);
-      if (taskMatch?.[1] !== undefined) {
-        const taskId = taskMatch[1];
-        const action = taskMatch[2];
-        if (action === undefined && request.method === "GET") {
-          return json(response, 200, { task: tasks.getTask(taskId) });
-        }
-        if (action === undefined && request.method === "PATCH") {
-          const input = await body(request);
-          const title = typeof input.title === "string" ? input.title : undefined;
-          const brief = typeof input.brief === "string" ? input.brief : undefined;
-          const project = typeof input.project === "string" ? input.project : undefined;
-          if (input.title !== undefined && title === undefined) throw new AppError("invalid_task_title", "title must be a string", 400);
-          if (input.brief !== undefined && brief === undefined) throw new AppError("invalid_task_brief", "brief must be a string", 400);
-          if (input.project !== undefined && project === undefined) throw new AppError("invalid_project", "project must be a string", 400);
-          const task = tasks.updateTask(taskId, {
-            ...(title === undefined ? {} : { title }),
-            ...(brief === undefined ? {} : { brief }),
-            ...(project === undefined ? {} : { project }),
-          });
-          return json(response, 200, { task });
-        }
-        if (action === "approve" && request.method === "POST") {
-          return json(response, 202, { task: tasks.approve(taskId) });
-        }
-        if (action === "cancel" && request.method === "POST") {
-          return json(response, 200, { task: tasks.cancel(taskId) });
-        }
-        if (action === "publish" && request.method === "POST") {
-          return json(response, 200, { task: await tasks.publishIssue(taskId) });
-        }
-      }
       const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel|commands))?$/.exec(url.pathname);
       if (match?.[1] !== undefined) {
         const chatId = match[1];
@@ -258,6 +268,7 @@ export async function startEngine(): Promise<void> {
           return json(response, 200, { commands: await chats.listCommands(chatId) });
         }
         if (action === "cancel" && request.method === "POST") {
+          delegations.cancelChat(chatId);
           await chats.cancel(chatId);
           return json(response, 200, { cancelled: true });
         }
@@ -283,7 +294,7 @@ export async function startEngine(): Promise<void> {
     for (const stream of streams) stream.end();
     streams.clear();
     server.close(() => {
-      Promise.allSettled([chats.dispose(), tasks.dispose()]).finally(() => { process.exitCode = 0; });
+      Promise.allSettled([chats.dispose(), delegations.dispose()]).finally(() => { process.exitCode = 0; });
     });
   };
   process.once("SIGTERM", shutdown);

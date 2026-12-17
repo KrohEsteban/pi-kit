@@ -1,0 +1,325 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { createJiti } from "jiti";
+import { analyzeBashCommand } from "../../dist/application/bash-guard.js";
+import { resolveGuardedPath, validateAgentWrite } from "../../dist/application/agent-path-guard.js";
+import { readFileSync } from "node:fs";
+
+test("agent path guard blocks traversal, symlink escapes, and protected runtime writes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-agent-path-guard-test-"));
+  const workspace = join(root, "workspace");
+  const outside = join(root, "outside");
+  const state = join(root, "state");
+  mkdirSync(join(workspace, "sub"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(outside, "file.txt"), "outside\n");
+  writeFileSync(join(state, ".env"), "PI_KIT_WEB_TOKEN=secret\n");
+  symlinkSync(outside, join(workspace, "escape-dir"), "dir");
+  symlinkSync(join(outside, "file.txt"), join(workspace, "escape-file"));
+  symlinkSync(join(outside, "new-file.txt"), join(workspace, "dangling-link"));
+  symlinkSync(join(workspace, "sub"), join(workspace, "inside-link"));
+  symlinkSync(state, join(workspace, "state-link"), "dir");
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  writeFileSync(join(root, ".bashrc"), "# bashrc\n");
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  for (const allowedPath of [
+    "new.txt",
+    "sub/file.txt",
+    join(workspace, "absolute/new.txt"),
+    "inside-link/file.txt",
+  ]) {
+    const verdict = validateAgentWrite(allowedPath, workspace, [state]);
+    assert.equal(verdict.blocked, false, `${allowedPath} should be allowed: ${verdict.reason}`);
+  }
+
+  for (const blockedPath of [
+    "../outside/evil.txt",
+    "sub/../../outside/evil.txt",
+    join(outside, "evil.txt"),
+    "escape-dir/evil.txt",
+    "escape-file",
+    "dangling-link",
+    "escape-dir/../outside/evil.txt",
+    "~/.bashrc",
+    "@~/.bashrc",
+    "~/outside/evil.txt",
+  ]) {
+    const verdict = validateAgentWrite(blockedPath, workspace, [state]);
+    assert.equal(verdict.blocked, true, `${blockedPath} should be blocked`);
+    assert.match(verdict.reason, /developer guard/);
+  }
+
+  const protectedVerdict = validateAgentWrite(join(state, ".env"), workspace, [state]);
+  assert.equal(protectedVerdict.blocked, true);
+  assert.match(protectedVerdict.reason, /protected runtime directory/);
+  const symlinkToState = validateAgentWrite("state-link/.env", workspace, [state]);
+  assert.equal(symlinkToState.blocked, true);
+  assert.equal(validateAgentWrite("~/workspace/allowed.txt", workspace, [state]).blocked, false);
+  const tildeState = validateAgentWrite("~/state/.env", workspace, [state]);
+  assert.equal(tildeState.blocked, true);
+  assert.match(tildeState.reason, /protected runtime directory/);
+  const atTildeState = validateAgentWrite("@~/state/.env", workspace, [state]);
+  assert.equal(atTildeState.blocked, true);
+  assert.equal(validateAgentWrite("", workspace, [state]).blocked, true);
+  assert.equal(resolveGuardedPath("escape-dir/evil.txt", workspace), join(outside, "evil.txt"));
+});
+
+test("bash guard blocks delivery for developer and only allows read-only git for reviewer", () => {
+  const developerBlocked = [
+    "git commit -m x",
+    "git push origin main",
+    "git merge main",
+    "git rebase main",
+    "git reset --hard",
+    "git checkout main",
+    "git switch main",
+    "git clean -fd",
+    "g\"it\" commit -m x",
+    "'git' push origin main",
+    "/usr/bin/git commit -m x",
+    "git -C /tmp/repo commit -m x",
+    "git -c user.name=x commit",
+    "git -c diff.external=\"sh -c 'echo pwned > /tmp/out'\" diff",
+    "git --config-env=diff.external=EVIL diff",
+    "git --exec-path=/tmp diff",
+    "git ci",
+    "git commit-tree HEAD",
+    "FOO=1 git push origin main",
+    "env git commit -m x",
+    "command git commit -m x",
+    "gh pr create --draft",
+    "gh issue comment 1 --body x",
+    "gh api repos/o/r/pulls/1/merge",
+    "gh --repo owner/x pr create",
+    "gh -R owner/x issue comment 1",
+    "bash -c \"git commit -m x\"",
+    "sh -c 'gh pr create'",
+    "bash script.sh",
+    "eval \"git commit\"",
+    "source ./setup.sh",
+    ". ./setup.sh",
+    "echo ok && git commit -m x",
+    "echo $(git commit -m x)",
+    "echo `git push origin main`",
+    "echo \"$(git commit -m x)\"",
+    "echo \"`git commit -m x`\"",
+    "echo \"$(gh pr create)\"",
+    "echo \"$(echo $(git push origin main))\"",
+  ];
+  for (const command of developerBlocked) {
+    const verdict = analyzeBashCommand(command, "developer");
+    assert.equal(verdict.blocked, true, `developer should block: ${command}`);
+    assert.match(verdict.reason, /developer guard/);
+  }
+
+  const developerAllowed = [
+    "git diff HEAD~1",
+    "git status --porcelain",
+    "git log --oneline --decorate",
+    "git show HEAD",
+    "git rev-parse HEAD",
+    "git add README.md",
+    "git config user.name",
+    "npm test",
+    "npm run build",
+    "make check",
+    "node --test",
+    "pytest -q",
+    "ls -la",
+    "rg TODO",
+    "bash -c \"npm test\"",
+    "sh -c 'git status'",
+    "echo \"git commit\"",
+    "echo '$(git commit -m x)'",
+    "echo \"$(git status)\"",
+    "npm test && git status",
+  ];
+  for (const command of developerAllowed) {
+    const verdict = analyzeBashCommand(command, "developer");
+    assert.equal(verdict.blocked, false, `developer should allow: ${command} (${verdict.reason})`);
+  }
+
+  const reviewerAllowed = [
+    "git status --porcelain",
+    "git diff HEAD~1",
+    "git diff abc123...HEAD -- src",
+    "git log --oneline --decorate",
+    "git show HEAD",
+    "git rev-parse HEAD",
+    "git ls-files",
+    "git blame README.md",
+    "git grep TODO",
+    "git grep -c TODO",
+    "git -C /tmp/repo diff",
+    "sh -c 'git diff HEAD~1'",
+  ];
+  for (const command of reviewerAllowed) {
+    const verdict = analyzeBashCommand(command, "reviewer");
+    assert.equal(verdict.blocked, false, `reviewer should allow: ${command} (${verdict.reason})`);
+  }
+
+  const reviewerBlocked = [
+    "git commit -m x",
+    "git push origin main",
+    "git checkout main",
+    "git add README.md",
+    "git config user.name",
+    "git -c diff.external=\"sh -c 'echo pwned > /tmp/out'\" diff",
+    "git --config-env=diff.external=EVIL diff",
+    "git --exec-path=/tmp diff",
+    "git --upload-pack=/tmp/x diff",
+    "git rebase main",
+    "git clean -fd",
+    "gh pr create",
+    "gh issue view 1",
+    "npm test",
+    "node --test",
+    "rm -rf build",
+    "ls -la",
+    "bash script.sh",
+    "bash -c \"npm test\"",
+    "eval \"git diff\"",
+    "source ./setup.sh",
+    "echo ok",
+    "git diff HEAD && rm file",
+    "git diff --output=/tmp/leak.patch",
+    "git grep --open-files-in-pager=sh TODO",
+    "git diff --ext-diff",
+    "GIT_EXTERNAL_DIFF=\"sh -c 'echo pwned'\" git diff",
+    "GIT_PAGER=\"sh -c 'echo pwned'\" git -p log",
+    "env GIT_EXTERNAL_DIFF=evil git diff",
+    "sh -c 'GIT_EXTERNAL_DIFF=evil git diff'",
+  ];
+  for (const command of reviewerBlocked) {
+    const verdict = analyzeBashCommand(command, "reviewer");
+    assert.equal(verdict.blocked, true, `reviewer should block: ${command}`);
+    assert.match(verdict.reason, /reviewer guard/);
+  }
+});
+
+test("extension registers developer/reviewer guards only in delegated modes", { timeout: 20_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-agent-guard-test-"));
+  const workspace = join(root, "workspace");
+  const home = join(root, "state");
+  const outside = join(root, "outside");
+  mkdirSync(join(workspace, "sub"), { recursive: true });
+  mkdirSync(home, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(home, ".env"), "PI_KIT_WEB_TOKEN=secret\n");
+  symlinkSync(outside, join(workspace, "escape"), "dir");
+
+  const envKeys = [
+    "PI_KIT_HOME",
+    "PI_KIT_DEVELOPER_MODE",
+    "PI_KIT_DELEGATION_CWD",
+    "PI_KIT_REVIEWER_MODE",
+    "PI_KIT_DREAM_MODE",
+  ];
+  const previous = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const key of envKeys) {
+      const value = previous[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const applyEnv = (values) => {
+    for (const key of envKeys) {
+      const value = values[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+
+  const jiti = createJiti(import.meta.url);
+  const extension = await jiti.import(resolve("extensions/index.ts"));
+  const register = () => {
+    const handlers = new Map();
+    extension.default({
+      registerCommand: () => {},
+      registerTool: () => {},
+      on: (name, handler) => { handlers.set(name, handler); return () => {}; },
+    });
+    return handlers;
+  };
+
+  applyEnv({ PI_KIT_HOME: home });
+  assert.equal(register().has("tool_call"), false, "chat sessions must not register delegated guards");
+
+  applyEnv({
+    PI_KIT_HOME: home,
+    PI_KIT_DEVELOPER_MODE: "1",
+    PI_KIT_DELEGATION_CWD: workspace,
+  });
+  const developerToolCall = register().get("tool_call");
+  assert.ok(developerToolCall);
+  assert.equal(developerToolCall({ toolName: "write", input: { path: "new.txt" } }), undefined);
+  assert.equal(developerToolCall({ toolName: "edit", input: { path: "sub/file.txt" } }), undefined);
+  const traversal = developerToolCall({ toolName: "write", input: { path: "../outside.txt" } });
+  assert.equal(traversal.block, true);
+  assert.match(traversal.reason, /project directory/);
+  const symlinkEscape = developerToolCall({ toolName: "write", input: { path: "escape/evil.txt" } });
+  assert.equal(symlinkEscape.block, true);
+  const runtimeWrite = developerToolCall({ toolName: "write", input: { path: join(home, ".env") } });
+  assert.equal(runtimeWrite.block, true);
+  assert.match(runtimeWrite.reason, /protected runtime directory/);
+
+  for (const command of [
+    "git commit -m x",
+    "g\"it\" commit -m x",
+    "gh --repo owner/demo pr create",
+    "bash script.sh",
+    "eval \"python3 x.py\"",
+    "echo \"$(git commit -m x)\"",
+  ]) {
+    const result = developerToolCall({ toolName: "bash", input: { command } });
+    assert.equal(result.block, true, `developer must block: ${command}`);
+    assert.match(result.reason, /developer guard/);
+  }
+  for (const command of ["git status", "npm test", "sh -c 'npm test'"]) {
+    assert.equal(developerToolCall({ toolName: "bash", input: { command } }), undefined, `developer must allow: ${command}`);
+  }
+
+  applyEnv({ PI_KIT_HOME: home, PI_KIT_REVIEWER_MODE: "1" });
+  const reviewerToolCall = register().get("tool_call");
+  assert.ok(reviewerToolCall);
+  assert.equal(reviewerToolCall({ toolName: "write", input: { path: "new.txt" } }).block, true);
+  assert.equal(reviewerToolCall({ toolName: "edit", input: { path: "new.txt" } }).block, true);
+  assert.equal(reviewerToolCall({ toolName: "read", input: { path: "README.md" } }), undefined);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff HEAD~1" } }), undefined);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git status --porcelain" } }), undefined);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "npm test" } }).block, true);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git commit -m x" } }).block, true);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "bash script.sh" } }).block, true);
+});
+
+test("orchestrator, developer, reviewer and dream roles carry the delegation rules", () => {
+  const orchestrator = readFileSync(resolve("roles/orchestrator.md"), "utf8");
+  assert.match(orchestrator, /developer/);
+  assert.match(orchestrator, /reviewer/);
+  assert.match(orchestrator, /deliver/);
+  assert.match(orchestrator, /Wait for explicit approval/);
+  assert.match(orchestrator, /default PR delivery/);
+
+  const developer = readFileSync(resolve("roles/developer.md"), "utf8");
+  assert.match(developer, /Do not commit, push, merge, rebase, switch branches, clean, or call `gh`/);
+  assert.match(developer, /plan mode/i);
+  assert.match(developer, /approved plan/i);
+
+  const reviewer = readFileSync(resolve("roles/reviewer.md"), "utf8");
+  assert.match(reviewer, /VERDICT: APPROVE/);
+  assert.match(reviewer, /VERDICT: REQUEST CHANGES/);
+  assert.match(reviewer, /out of scope/);
+  assert.match(reviewer, /read-only/i);
+});

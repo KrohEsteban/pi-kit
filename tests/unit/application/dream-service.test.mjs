@@ -178,7 +178,7 @@ test("allows only memory targets during Dream writes", () => {
     "AGENTS.md",
     ".env",
     "config.json",
-    "projects.json",
+    "agent-runs/meta.json",
     "memory/other.md",
     "memory/MEMORY.md.bak",
     "memory/wiki/../SOUL.md",

@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Orchestrator-driven delegation: the chat orchestrator calls `developer` (read-only plan and guarded build as separate clean Pi invocations), `reviewer` (clean-context read-only review with read-only git shell guard), and `deliver` (engine-side commit/push/PR delivery defaulting to a PR) through a per-chat authenticated engine channel with streamed progress updates, timeouts, cancellation, per-directory concurrency rejection, and `PI_KIT_HOME/agent-runs/<id>/` artifacts.
 - Initial installable Pi package and web orchestrator vertical.
 - Durable memory foundation: seeded profiles, bounded memory context, `memory_search`, `memory_propose`, history journal, and `memory status`.
 - On-demand Dream consolidation with cursor/slice handling, a separate Pi role, and a mechanical write guard for protected paths.
@@ -17,3 +18,7 @@ All notable changes to this project are documented here.
 - Operations: Dream timer + staging proposal archival, strict doctor exit and Docker daemon check, `backup`, `project` CLI, task detail/edit in `/tasks` with `PATCH /v1/tasks/:id`, and a tag-triggered GitHub release workflow.
 - Web chat redesign: Open WebUI-style layout, icon-only attach/send/stop controls, image/file attachments with drag-and-drop, streaming thinking and live tool cards, full Pi toolset in the orchestrator, and model-error surfacing; cloudflared now runs on host networking with `TUNNEL_TOKEN` via environment and `--tunnel`/`backup` CLI flag parsing is fixed.
 - Slash commands in the web composer: Pi's live command list (extensions, prompts, and skills) is fetched with `get_commands`, rendered as a keyboard-navigable palette, and executed through the normal prompt path; command notifications stream into the chat.
+
+### Removed
+
+- Removed the task subsystem in favor of orchestrator-driven delegation: task/service/repository/runners, four-phase pipeline, local worker, GitHub issue publisher, worktree restoration, `task_*` tools, `/pi-kit task` and `pi-kit task` commands, `/tasks` page and BFF routes, `/pi-kit project` and `pi-kit project` commands, `projects.json` allowlist, and the old planner/plan-reviewer/builder/code-reviewer/worker role prompts.

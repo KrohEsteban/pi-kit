@@ -6,7 +6,7 @@ import { startEngine } from "./presentation/engine.js";
 import { AppError } from "./domain/errors.js";
 
 async function main(): Promise<void> {
-  const { command, subcommand, flags, args, tunnel } = parseCommandArgs(process.argv.slice(2));
+  const { command, subcommand, args, tunnel } = parseCommandArgs(process.argv.slice(2));
   if (command === "serve") {
     await startEngine();
     return;
@@ -28,22 +28,12 @@ async function main(): Promise<void> {
   }
   else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
   else if (command === "dream") result = await operations.dream();
-  else if (command === "task" && subcommand === "list") result = operations.listTasks();
-  else if (command === "task" && subcommand === "get" && flags[0] !== undefined) result = operations.getTask(flags[0]);
-  else if (command === "task" && subcommand === "approve" && flags[0] !== undefined) result = await operations.approveTask(flags[0]);
-  else if (command === "task" && subcommand === "cancel" && flags[0] !== undefined) result = operations.cancelTask(flags[0]);
-  else if (command === "task" && subcommand === "publish" && flags[0] !== undefined) result = await operations.publishTask(flags[0]);
-  else if (command === "project" && subcommand === "list") result = operations.listProjects();
-  else if (command === "project" && subcommand === "add" && flags[0] !== undefined && flags[1] !== undefined) {
-    result = operations.addProject(flags[0], flags[1], flags[2]);
-  }
-  else if (command === "project" && subcommand === "remove" && flags[0] !== undefined) result = operations.removeProject(flags[0]);
   else if (command === "backup") result = await operations.backup(args[0]);
   else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
   else {
     result = {
       code: "invalid_command",
-      usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream|task list|task get|task approve|task cancel|task publish|project list|project add|project remove|backup|serve|service install> [--tunnel]",
+      usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream|backup|serve|service install> [--tunnel]",
     };
     process.exitCode = 2;
   }

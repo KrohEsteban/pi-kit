@@ -4,18 +4,21 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
 import { DREAM_TOOLS, dreamPiSpec } from "../../dist/application/dream-service.js";
-import { PHASE_ROLES, PHASE_TOOLS, pipelinePhaseSpec } from "../../dist/infrastructure/pi-pipeline-runner.js";
+import {
+  DEVELOPER_BUILD_TOOLS,
+  DEVELOPER_PLAN_TOOLS,
+  REVIEWER_TOOLS,
+  delegatedAgentSpec,
+} from "../../dist/infrastructure/pi-delegation-runtime.js";
 import { ORCHESTRATOR_TOOLS, chatRpcSpec } from "../../dist/infrastructure/pi-rpc-process.js";
-import { LOCAL_WORKER_TOOLS, localWorkerSpec } from "../../dist/infrastructure/pi-task-runner.js";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const CUSTOM_TOOLS = [
+  "deliver",
+  "developer",
   "memory_propose",
   "memory_search",
-  "task_create",
-  "task_list",
-  "task_split",
-  "task_update",
+  "reviewer",
   "web_search",
 ];
 const SECRET_KEYS = [
@@ -23,6 +26,7 @@ const SECRET_KEYS = [
   "PI_KIT_WEB_TOKEN",
   "SEARXNG_SECRET",
   "CLOUDFLARED_TOKEN",
+  "PI_KIT_DELEGATION_TOKEN",
 ];
 
 const BASE_ENV = {
@@ -35,6 +39,7 @@ const BASE_ENV = {
   PI_KIT_WEB_TOKEN: "web-secret",
   SEARXNG_SECRET: "search-secret",
   CLOUDFLARED_TOKEN: "cloudflare-secret",
+  PI_KIT_DELEGATION_TOKEN: "delegation-secret",
 };
 
 function assertChildEnv(env) {
@@ -59,6 +64,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
   const extensionPath = "/pkg/extensions/index.ts";
   const chatRolePath = "/pkg/roles/orchestrator.md";
   const chatContextPath = "/state/pi-kit/memory/context.md";
+  const delegation = { url: "http://127.0.0.1:8787", token: "chat-token" };
 
   const chat = chatRpcSpec(
     {
@@ -67,6 +73,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       rolePath: chatRolePath,
       memoryContextPath: chatContextPath,
       extensionPath,
+      delegation,
     },
     BASE_ENV,
   );
@@ -86,80 +93,73 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "memory_search",
     "memory_propose",
     "web_search",
-    "task_create",
-    "task_update",
-    "task_split",
-    "task_list",
+    "developer",
+    "reviewer",
+    "deliver",
   ].join(","));
-  assertChildEnv(chat.env);
-  assert.ok(!("PI_KIT_PHASE_MODE" in chat.env));
+  for (const key of ["PI_KIT_ENGINE_TOKEN", "PI_KIT_WEB_TOKEN", "SEARXNG_SECRET", "CLOUDFLARED_TOKEN"]) {
+    assert.ok(!(key in chat.env), `${key} must not reach the chat child`);
+  }
+  assert.equal(chat.env.PI_KIT_DELEGATION_URL, delegation.url);
+  assert.equal(chat.env.PI_KIT_DELEGATION_TOKEN, delegation.token);
   assert.ok(!("PI_KIT_DREAM_MODE" in chat.env));
+  assert.ok(!("PI_KIT_DEVELOPER_MODE" in chat.env));
+  assert.ok(!("PI_KIT_REVIEWER_MODE" in chat.env));
 
-  const worker = localWorkerSpec(
-    {
-      extensionPath,
-      rolePath: "/pkg/roles/worker.md",
-      prompt: "do the work",
-      cwd: "/projects/demo",
-    },
-    BASE_ENV,
-  );
-  assert.deepEqual(worker.args, [
+  const specOptions = {
+    extensionPath,
+    developerRolePath: "/pkg/roles/developer.md",
+    reviewerRolePath: "/pkg/roles/reviewer.md",
+    directory: "/projects/demo",
+    prompt: "do the delegated work",
+  };
+  const plan = delegatedAgentSpec({ role: "developer", mode: "plan", directory: "/projects/demo" }, specOptions, BASE_ENV);
+  assert.deepEqual(plan.args, [
     "--print",
     "--no-session",
     "--no-context-files",
     "--no-extensions",
     "--extension", extensionPath,
-    "--tools", LOCAL_WORKER_TOOLS,
-    "--append-system-prompt", "/pkg/roles/worker.md",
-    "--",
-    "do the work",
+    "--tools", DEVELOPER_PLAN_TOOLS,
+    "--append-system-prompt", "/pkg/roles/developer.md",
+    "--", "do the delegated work",
   ]);
-  assert.equal(LOCAL_WORKER_TOOLS, "read,write,edit,grep,find,ls,bash,web_search");
-  assertChildEnv(worker.env);
-  assert.equal(worker.env.PI_KIT_WORKER_MODE, "1");
-  assert.equal(worker.env.PI_KIT_WORKER_CWD, "/projects/demo");
-  assert.ok(!("PI_KIT_PHASE_MODE" in worker.env));
-  assert.ok(!("PI_KIT_DREAM_MODE" in worker.env));
+  assertChildEnv(plan.env);
+  assert.equal(DEVELOPER_PLAN_TOOLS, "read,grep,find,ls,web_search");
+  assert.ok(!plan.args.includes("bash"));
+  assert.ok(!("PI_KIT_DEVELOPER_MODE" in plan.env));
 
-  assert.deepEqual(PHASE_ROLES, {
-    plan: "planner.md",
-    "plan-review": "plan-reviewer.md",
-    build: "builder.md",
-    "code-review": "code-reviewer.md",
-  });
-  assert.deepEqual(PHASE_TOOLS, {
-    plan: "read,grep,find,ls,web_search",
-    "plan-review": "read,grep,find,ls,web_search",
-    build: "read,write,edit,grep,find,ls,bash,web_search",
-    "code-review": "read,grep,find,ls,bash,web_search",
-  });
-  for (const phase of ["plan", "plan-review", "build", "code-review"]) {
-    const rolePath = `/pkg/roles/${PHASE_ROLES[phase]}`;
-    const prompt = `${phase} prompt`;
-    const spec = pipelinePhaseSpec(phase, { extensionPath, rolePath, prompt }, BASE_ENV);
-    assert.deepEqual(spec.args, [
-      "--print",
-      "--no-session",
-      "--no-context-files",
-      "--no-extensions",
-      "--extension", extensionPath,
-      "--tools", PHASE_TOOLS[phase],
-      "--append-system-prompt", rolePath,
-      "--",
-      prompt,
-    ]);
-    assertChildEnv(spec.env);
-    assert.equal(spec.env.PI_KIT_PHASE_MODE, phase);
-    assert.ok(!("PI_KIT_DREAM_MODE" in spec.env));
-    const tools = PHASE_TOOLS[phase].split(",");
-    assert.ok(tools.includes("web_search"), `${phase} must keep web_search`);
-    if (phase === "build" || phase === "code-review") {
-      assert.ok(tools.includes("bash"), `${phase} needs read-only git commands`);
-    } else {
-      assert.ok(!tools.includes("bash") && !tools.includes("edit") && !tools.includes("write"));
-    }
-  }
+  const build = delegatedAgentSpec({ role: "developer", mode: "build", directory: "/projects/demo" }, specOptions, BASE_ENV);
+  assert.deepEqual(build.args, [
+    "--print",
+    "--no-session",
+    "--no-context-files",
+    "--no-extensions",
+    "--extension", extensionPath,
+    "--tools", DEVELOPER_BUILD_TOOLS,
+    "--append-system-prompt", "/pkg/roles/developer.md",
+    "--", "do the delegated work",
+  ]);
+  assertChildEnv(build.env);
+  assert.equal(DEVELOPER_BUILD_TOOLS, "read,write,edit,grep,find,ls,bash,web_search");
+  assert.equal(build.env.PI_KIT_DEVELOPER_MODE, "1");
+  assert.equal(build.env.PI_KIT_DELEGATION_CWD, "/projects/demo");
+
+  const review = delegatedAgentSpec({ role: "reviewer", mode: null, directory: "/projects/demo" }, specOptions, BASE_ENV);
+  assert.deepEqual(review.args, [
+    "--print",
+    "--no-session",
+    "--no-context-files",
+    "--no-extensions",
+    "--extension", extensionPath,
+    "--tools", REVIEWER_TOOLS,
+    "--append-system-prompt", "/pkg/roles/reviewer.md",
+    "--", "do the delegated work",
+  ]);
+  assertChildEnv(review.env);
+  assert.equal(REVIEWER_TOOLS, "read,grep,find,ls,bash,web_search");
+  assert.equal(review.env.PI_KIT_REVIEWER_MODE, "1");
+  assert.ok(!review.args.includes("--tools") || !REVIEWER_TOOLS.split(",").includes("write"));
 
   const dream = dreamPiSpec(
     {
@@ -185,7 +185,6 @@ test("launcher argv and environment contracts are complete for every Pi launcher
   assert.equal(DREAM_TOOLS, "read,write,edit,grep,find,ls,memory_search");
   assertChildEnv(dream.env);
   assert.equal(dream.env.PI_KIT_DREAM_MODE, "1");
-  assert.ok(!("PI_KIT_PHASE_MODE" in dream.env));
   assert.equal(dream.inheritEnv, false);
 });
 
@@ -217,7 +216,7 @@ test("extension entry point registers every documented custom tool and command o
 
   const chatCustomTools = ORCHESTRATOR_TOOLS.split(",").filter((name) => !BUILTIN_TOOLS.includes(name));
   assert.deepEqual(chatCustomTools.sort(), CUSTOM_TOOLS, "every registered custom tool must be in the chat allowlist");
-  for (const launcher of [LOCAL_WORKER_TOOLS, PHASE_TOOLS["plan"], PHASE_TOOLS["plan-review"], PHASE_TOOLS.build, PHASE_TOOLS["code-review"], DREAM_TOOLS]) {
+  for (const launcher of [DEVELOPER_PLAN_TOOLS, DEVELOPER_BUILD_TOOLS, REVIEWER_TOOLS, DREAM_TOOLS]) {
     for (const name of launcher.split(",")) {
       assert.ok(
         BUILTIN_TOOLS.includes(name) || tools.has(name),
@@ -227,14 +226,9 @@ test("extension entry point registers every documented custom tool and command o
   }
 });
 
-test("documented orchestrator and worker tool lists match the launcher allowlists", async () => {
+test("documented orchestrator tool list and role prompt match the chat allowlists", async () => {
   const documentedOrchestrator = readDocumentedOrchestratorTools();
   assert.deepEqual(documentedOrchestrator, ORCHESTRATOR_TOOLS.split(","));
-
-  const readme = readFileSync(resolve("README.md"), "utf8");
-  const workerMatch = /generic worker \(`roles\/worker\.md`\) with `([^`]+)`/.exec(readme);
-  assert.ok(workerMatch !== null, "README must document the local worker tool list");
-  assert.equal(workerMatch[1], LOCAL_WORKER_TOOLS);
 
   const role = readFileSync(resolve("roles/orchestrator.md"), "utf8");
   const universe = new Set([...BUILTIN_TOOLS, ...CUSTOM_TOOLS]);

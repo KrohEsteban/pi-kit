@@ -3,6 +3,7 @@ export const ENGINE_SECRET_KEYS = [
   "PI_KIT_WEB_TOKEN",
   "SEARXNG_SECRET",
   "CLOUDFLARED_TOKEN",
+  "PI_KIT_DELEGATION_TOKEN",
 ] as const;
 
 /**

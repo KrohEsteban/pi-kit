@@ -10,9 +10,8 @@ export interface RuntimePaths {
   home: string;
   envFile: string;
   configFile: string;
-  projectsFile: string;
   sessionsDirectory: string;
-  tasksDirectory: string;
+  agentRunsDirectory: string;
   memoryDirectory: string;
   databaseFile: string;
   currentLink: string;
@@ -25,12 +24,6 @@ export interface EngineSettings {
   port: number;
   token: string;
   home: string;
-}
-
-export interface ProjectDefinition {
-  id: string;
-  path: string;
-  repository: string | null;
 }
 
 export interface DoctorCheck {

@@ -87,7 +87,7 @@ export class DreamService {
     }
     instructions.push(
       "Update memory/MEMORY.md and memory/wiki/ only; write memory/staging/dream-report.md.",
-      "Never modify SOUL.md, USER.md, AGENTS.md, .env, config.json, projects.json, sessions, or tasks.",
+      "Never modify SOUL.md, USER.md, AGENTS.md, .env, config.json, sessions, or agent-runs.",
     );
     const prompt = instructions.join(" ");
     const spec = dreamPiSpec({

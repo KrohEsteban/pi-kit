@@ -7,7 +7,6 @@ import {
   DEFAULT_MAX_RESIDENT_CHATS,
   type ChatLifecycleConfig,
   type EngineSettings,
-  type ProjectDefinition,
   type RuntimePaths,
 } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
@@ -44,9 +43,8 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
     home,
     envFile: join(home, ".env"),
     configFile: join(home, "config.json"),
-    projectsFile: join(home, "projects.json"),
     sessionsDirectory: join(home, "sessions"),
-    tasksDirectory: join(home, "tasks"),
+    agentRunsDirectory: join(home, "agent-runs"),
     memoryDirectory: join(home, "memory"),
     databaseFile: join(home, "tasks", "pi-kit.sqlite"),
     currentLink: join(home, "current"),
@@ -56,7 +54,7 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
 }
 
 export function ensureRuntimeConfig(paths: RuntimePaths): void {
-  for (const directory of [paths.home, paths.sessionsDirectory, paths.tasksDirectory, paths.memoryDirectory]) {
+  for (const directory of [paths.home, paths.sessionsDirectory, paths.agentRunsDirectory, paths.memoryDirectory, dirname(paths.databaseFile)]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
   new MemoryStore().ensureSeed(paths);
@@ -73,10 +71,6 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
       0o600,
     );
   }
-  if (!existsSync(paths.projectsFile)) {
-    writeAtomic(paths.projectsFile, "[]\n", 0o600);
-  }
-
   const values = existsSync(paths.envFile) ? parseEnv(readFileSync(paths.envFile, "utf8")) : new Map<string, string>();
   const defaults: Record<string, string> = {
     PI_KIT_WEB_BIND: "127.0.0.1",
@@ -180,36 +174,4 @@ export function loadEngineSettings(paths: RuntimePaths, env: NodeJS.ProcessEnv =
     token: engineToken,
     home: paths.home,
   };
-}
-
-export function saveProjects(paths: RuntimePaths, projects: ProjectDefinition[]): void {
-  ensureRuntimeConfig(paths);
-  const serialized = projects.map((project) => (
-    project.repository === null
-      ? { id: project.id, path: project.path }
-      : { id: project.id, path: project.path, repository: project.repository }
-  ));
-  writeAtomic(paths.projectsFile, `${JSON.stringify(serialized, null, 2)}\n`, 0o600);
-}
-
-export function readProjects(paths: RuntimePaths): ProjectDefinition[] {
-  ensureRuntimeConfig(paths);
-  const input = JSON.parse(readFileSync(paths.projectsFile, "utf8")) as unknown;
-  if (!Array.isArray(input)) throw new AppError("invalid_projects", "projects.json must contain an array", 500);
-  return input.map((candidate): ProjectDefinition => {
-    if (typeof candidate !== "object" || candidate === null) {
-      throw new AppError("invalid_project", "Every project must be an object", 500);
-    }
-    const project = candidate as Record<string, unknown>;
-    if (typeof project.id !== "string" || typeof project.path !== "string") {
-      throw new AppError("invalid_project", "Every project needs id and path strings", 500);
-    }
-    if (project.repository !== undefined && project.repository !== null && typeof project.repository !== "string") {
-      throw new AppError("invalid_project", "Project repository must be a string when present", 500);
-    }
-    const repository = typeof project.repository === "string" && project.repository.trim() !== ""
-      ? project.repository
-      : null;
-    return { id: project.id, path: resolve(project.path), repository };
-  });
 }
