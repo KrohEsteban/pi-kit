@@ -16,7 +16,7 @@ export interface LocalWorkerSpec {
 }
 
 export function localWorkerSpec(
-  options: { extensionPath: string; rolePath: string; prompt: string },
+  options: { extensionPath: string; rolePath: string; prompt: string; cwd: string },
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): LocalWorkerSpec {
   return {
@@ -31,7 +31,10 @@ export function localWorkerSpec(
       "--",
       options.prompt,
     ],
-    env: piChildEnvironment(baseEnv),
+    env: piChildEnvironment(baseEnv, {
+      PI_KIT_WORKER_MODE: "1",
+      PI_KIT_WORKER_CWD: resolve(options.cwd),
+    }),
   };
 }
 
@@ -66,6 +69,7 @@ export class PiTaskRunner implements TaskRunner {
         extensionPath: resolve(this.packageRoot, "extensions", "index.ts"),
         rolePath: resolve(this.packageRoot, "roles", "worker.md"),
         prompt,
+        cwd: task.cwd,
       });
       let child: ChildProcessByStdio<null, Readable, Readable>;
       try {

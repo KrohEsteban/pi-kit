@@ -176,8 +176,17 @@ GitHub issue via `GhIssuePublisher` (`gh issue create`); publication sets `sourc
 
 Approval moves a task to `queued`, rejects a second active task for the same project directory,
 and starts a background runner. `local` tasks use one generic `PiTaskRunner` with
-`roles/worker.md`, code tools plus `web_search`, and the package extension loaded explicitly;
-successful output is also written to `tasks/<task-id>/output.md`. `repo_change` tasks use
+`roles/worker.md`, code tools plus `web_search`, and the package extension loaded explicitly with
+`PI_KIT_WORKER_MODE=1` and `PI_KIT_WORKER_CWD`; successful output is also written to
+`tasks/<task-id>/output.md`. In worker mode the extension's `tool_call` guard blocks `write`/`edit`
+targets resolved outside the project directory (including `..` and symlink escapes) or inside
+`PI_KIT_HOME`, and blocks `bash` delivery commands through the shared normalized matcher
+(`src/application/bash-guard.ts`) used by pipeline phases: git commit/push/merge/rebase/reset/
+checkout/switch/clean, unknown git subcommands/aliases, `gh` (all in worker mode), and shell
+indirection (`bash script.sh`, `eval`, `source`, nested `sh -c` bodies). Phase mode blocks the same
+git delivery set plus `gh pr/issue/api`. The guard is a guardrail over Pi tool calls, not an OS
+sandbox: dynamic shell tricks can still evade it, engine-side writes such as `output.md` are
+unaffected, and the chat orchestrator remains unrestricted. `repo_change` tasks use
 `PiPipelineRunner`:
 
 1. Run preflight (not a dirty or detached checkout, capture base branch/sha, `origin`, git identity, `gh` repository access) and create `feat/pi-kit-<short-id>`.

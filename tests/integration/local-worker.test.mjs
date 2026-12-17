@@ -49,7 +49,7 @@ test("runs a local worker with extension tools and saves output.md", { timeout: 
   setupService.dispose();
 
   const argsLog = join(root, "args.jsonl");
-  const port = 19_950 + Math.floor(Math.random() * 40);
+  const port = 20_000 + Math.floor(Math.random() * 40);
   const token = "e".repeat(64);
   const baseUrl = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [resolve("dist/cli.js"), "serve"], {

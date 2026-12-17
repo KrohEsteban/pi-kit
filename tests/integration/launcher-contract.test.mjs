@@ -100,6 +100,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       extensionPath,
       rolePath: "/pkg/roles/worker.md",
       prompt: "do the work",
+      cwd: "/projects/demo",
     },
     BASE_ENV,
   );
@@ -116,6 +117,8 @@ test("launcher argv and environment contracts are complete for every Pi launcher
   ]);
   assert.equal(LOCAL_WORKER_TOOLS, "read,write,edit,grep,find,ls,bash,web_search");
   assertChildEnv(worker.env);
+  assert.equal(worker.env.PI_KIT_WORKER_MODE, "1");
+  assert.equal(worker.env.PI_KIT_WORKER_CWD, "/projects/demo");
   assert.ok(!("PI_KIT_PHASE_MODE" in worker.env));
   assert.ok(!("PI_KIT_DREAM_MODE" in worker.env));
 

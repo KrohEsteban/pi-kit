@@ -1,8 +1,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import { analyzeBashCommand } from "../application/bash-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
-import { isPhaseBashBlocked } from "../application/phase-guard.js";
+import { validateWorkerWrite } from "../application/worker-path-guard.js";
 import { TASK_KINDS, type TaskKind } from "../domain/task.js";
 import { AppError } from "../domain/errors.js";
 import { readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
@@ -69,15 +70,44 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     });
   }
 
+  if (process.env.PI_KIT_WORKER_MODE === "1") {
+    pi.on("tool_call", (event) => {
+      if (event.toolName === "write" || event.toolName === "edit") {
+        const input = event.input as { path?: unknown };
+        if (typeof input.path !== "string") return undefined;
+        const workspace = process.env.PI_KIT_WORKER_CWD;
+        if (workspace === undefined || workspace === "") {
+          return { block: true, reason: "Blocked by the pi-kit worker guard: PI_KIT_WORKER_CWD is not configured" };
+        }
+        const verdict = validateWorkerWrite(input.path, workspace, [resolveRuntimePaths().home]);
+        if (verdict.blocked) {
+          return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit worker guard" };
+        }
+        return undefined;
+      }
+      if (event.toolName === "bash") {
+        const input = event.input as { command?: unknown };
+        if (typeof input.command !== "string") return undefined;
+        const verdict = analyzeBashCommand(input.command, "worker");
+        if (verdict.blocked) {
+          return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit worker guard" };
+        }
+        return undefined;
+      }
+      return undefined;
+    });
+  }
+
   if (process.env.PI_KIT_PHASE_MODE) {
     pi.on("tool_call", (event) => {
       if (event.toolName !== "bash") return undefined;
       const input = event.input as { command?: unknown };
       if (typeof input.command !== "string") return undefined;
-      if (!isPhaseBashBlocked(input.command)) return undefined;
+      const verdict = analyzeBashCommand(input.command, "phase");
+      if (!verdict.blocked) return undefined;
       return {
         block: true,
-        reason: "Phase runs cannot push, commit, merge, switch branches, or call gh pr/issue/api",
+        reason: verdict.reason ?? "Phase runs cannot push, commit, merge, switch branches, or call gh pr/issue/api",
       };
     });
   }

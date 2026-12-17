@@ -134,7 +134,10 @@ Local projects and non-repo tasks approve directly. Draft tasks can be edited by
 `task approve` runs the worker in the foreground; the web `/tasks` page approves through the engine
 so the worker runs in the background. All `local` tasks (MVP/prototype, personal projects,
 background reports) use one generic `roles/worker.md` with code tools plus `web_search`; the brief
-defines the deliverable. Successful output is also written to
+defines the deliverable. Local workers run with a mechanical tool guard that blocks writes outside
+the project directory (including `..` and symlink escapes) or inside `PI_KIT_HOME`, and blocks git/gh
+delivery commands and shell indirection; it is a guardrail over Pi tool calls, not an OS sandbox,
+and the chat orchestrator stays unrestricted. Successful output is also written to
 `PI_KIT_HOME/tasks/<task-id>/output.md`. Workers run in the project directory and do not commit or
 push. Only one queued/running task per project directory is allowed.
 
