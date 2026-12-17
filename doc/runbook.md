@@ -110,6 +110,13 @@ pi-kit task approve <id>
 pi-kit task cancel <id>
 ```
 
+The same task actions are available inside Pi as `/pi-kit task list`, `/pi-kit task get <id>`,
+`/pi-kit task publish <id>`, `/pi-kit task approve <id>`, and `/pi-kit task cancel <id>`. The
+Pi command validates and starts the task, then returns promptly with its queued/running status
+without blocking the chat turn while the worker or pipeline runs; `/pi-kit task get <id>` and the
+web `/tasks` page show the live status, and `/pi-kit task cancel <id>` returns promptly with the
+resulting status or a typed error.
+
 Manage the project allowlist without editing `projects.json` by hand:
 
 ```bash

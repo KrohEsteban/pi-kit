@@ -79,7 +79,7 @@ export interface TaskProcessResult {
 }
 
 export interface TaskRunner {
-  run(task: import("../domain/task.js").Task): Promise<TaskProcessResult>;
+  run(task: import("../domain/task.js").Task, isCancelled?: () => boolean): Promise<TaskProcessResult>;
   cancel(taskId: string): void;
   dispose(): Promise<void>;
 }

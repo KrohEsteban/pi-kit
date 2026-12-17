@@ -83,6 +83,8 @@ Or through the Pi command:
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
 | `/pi-kit dream` | Consolidate pending history into `MEMORY.md` and the wiki with a Dream Pi run |
 | `/pi-kit task list` / `task get <id>` | Inspect task proposals and their statuses |
+| `/pi-kit task approve <id>` | Approve a task; it starts in the background and returns promptly |
+| `/pi-kit task cancel <id>` | Cancel an active or draft task and report the resulting status |
 | `/pi-kit service install` | Install and enable the systemd user unit |
 
 The same commands exist in the `pi-kit` CLI. Task approval, publication, and cancellation are

@@ -69,6 +69,11 @@ export class Operations {
     return this.taskService.getTask(id);
   }
 
+  public approveTaskQueued(id: string) {
+    this.taskService.approve(id);
+    return this.taskService.getTask(id);
+  }
+
   public cancelTask(id: string) {
     return this.taskService.cancel(id);
   }
