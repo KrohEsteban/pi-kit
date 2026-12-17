@@ -4,6 +4,7 @@ import { Type } from "typebox";
 import { validateAgentWrite } from "../application/agent-path-guard.js";
 import { analyzeBashCommand } from "../application/bash-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
+import { DEFAULT_WEB_FETCH_MAX_CHARS, MAX_WEB_FETCH_MAX_CHARS, fetchPage } from "../application/web-fetch.js";
 import { AppError } from "../domain/errors.js";
 import { readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { parseCommandArgs } from "../presentation/command-args.js";
@@ -328,9 +329,13 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       limit: Type.Optional(Type.Integer({ description: "Maximum results (default 5, max 10)", minimum: 1, maximum: 10 })),
     }),
     async execute(_toolCallId, params) {
+      const query = params.query.trim();
+      if (query.length === 0) {
+        throw new AppError("invalid_query", "query must not be empty after trimming", 400);
+      }
       const baseUrl = readSearxngBaseUrl(resolveRuntimePaths());
       const url = new URL("/search", baseUrl);
-      url.searchParams.set("q", params.query.trim());
+      url.searchParams.set("q", query);
       url.searchParams.set("format", "json");
       const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
       if (!response.ok) throw new Error(`SearXNG request failed with status ${response.status}`);
@@ -357,6 +362,37 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       return {
         content: [{ type: "text", text }],
         details: { results },
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "web_fetch",
+    label: "Web Fetch",
+    description: "Fetch an http or https URL and return readable text, page title, and final URL. Blocks non-HTTP schemes, credentials, loopback, private, link-local, and cloud metadata addresses by default.",
+    promptSnippet: "Fetch and read a web page by URL",
+    promptGuidelines: [
+      "Use web_fetch to read a page returned by web_search before relying on details not present in the snippet; cite the final URL.",
+      "Only http and https URLs are allowed; localhost, private, link-local, metadata addresses, and embedded-credential URLs are blocked.",
+    ],
+    parameters: Type.Object({
+      url: Type.String({ description: "http or https URL to fetch", minLength: 1, maxLength: 2048 }),
+      max_chars: Type.Optional(Type.Integer({
+        description: `Maximum characters to return (default ${DEFAULT_WEB_FETCH_MAX_CHARS}, max ${MAX_WEB_FETCH_MAX_CHARS})`,
+        minimum: 100,
+        maximum: MAX_WEB_FETCH_MAX_CHARS,
+      })),
+    }),
+    async execute(_toolCallId, params) {
+      const result = await fetchPage(params.url, {
+        maxChars: params.max_chars ?? DEFAULT_WEB_FETCH_MAX_CHARS,
+      });
+      const lines: string[] = [];
+      if (result.title !== null) lines.push(`Title: ${result.title}`);
+      lines.push(`Final URL: ${result.url}`, `Content-Type: ${result.contentType}`, "", result.text);
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: result,
       };
     },
   });

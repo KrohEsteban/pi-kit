@@ -19,6 +19,7 @@ const CUSTOM_TOOLS = [
   "memory_propose",
   "memory_search",
   "reviewer",
+  "web_fetch",
   "web_search",
 ];
 const SECRET_KEYS = [
@@ -93,6 +94,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "memory_search",
     "memory_propose",
     "web_search",
+    "web_fetch",
     "developer",
     "reviewer",
     "deliver",
@@ -125,7 +127,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "--", "do the delegated work",
   ]);
   assertChildEnv(plan.env);
-  assert.equal(DEVELOPER_PLAN_TOOLS, "read,grep,find,ls,web_search");
+  assert.equal(DEVELOPER_PLAN_TOOLS, "read,grep,find,ls,web_search,web_fetch");
   assert.ok(!plan.args.includes("bash"));
   assert.ok(!("PI_KIT_DEVELOPER_MODE" in plan.env));
 
@@ -141,7 +143,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "--", "do the delegated work",
   ]);
   assertChildEnv(build.env);
-  assert.equal(DEVELOPER_BUILD_TOOLS, "read,write,edit,grep,find,ls,bash,web_search");
+  assert.equal(DEVELOPER_BUILD_TOOLS, "read,write,edit,grep,find,ls,bash,web_search,web_fetch");
   assert.equal(build.env.PI_KIT_DEVELOPER_MODE, "1");
   assert.equal(build.env.PI_KIT_DELEGATION_CWD, "/projects/demo");
 
@@ -157,7 +159,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "--", "do the delegated work",
   ]);
   assertChildEnv(review.env);
-  assert.equal(REVIEWER_TOOLS, "read,grep,find,ls,bash,web_search");
+  assert.equal(REVIEWER_TOOLS, "read,grep,find,ls,bash,web_search,web_fetch");
   assert.equal(review.env.PI_KIT_REVIEWER_MODE, "1");
   assert.ok(!review.args.includes("--tools") || !REVIEWER_TOOLS.split(",").includes("write"));
 

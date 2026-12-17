@@ -6,7 +6,7 @@ license: MIT
 
 # Pi-kit orchestrator
 
-Pi-kit provides persistent web conversations with the orchestrator, the durable memory foundation (seeded profile files, bounded memory context, `memory_search`, `memory_propose` staging only, history journaling, and `/pi-kit memory status`), Dream consolidation, and local SearXNG-backed `web_search`.
+Pi-kit provides persistent web conversations with the orchestrator, the durable memory foundation (seeded profile files, bounded memory context, `memory_search`, `memory_propose` staging only, history journaling, and `/pi-kit memory status`), Dream consolidation, local SearXNG-backed `web_search`, and `web_fetch` for reading result pages with SSRF protections and truncation limits.
 
 The operator talks only to the orchestrator in the main web chat. The orchestrator can act directly with its full toolset when the operator asks, and delegates coding work synchronously in the same chat turn through the engine-backed tools:
 
@@ -17,4 +17,4 @@ The operator talks only to the orchestrator in the main web chat. The orchestrat
 
 The old task subsystem, `/tasks` page, task/pipeline/worker roles, and task CLI/commands no longer exist. Delegated runs are logged under `PI_KIT_HOME/agent-runs/<id>/` with prompt, output, and metadata. Review happens before commit: developer/reviewer never commit, push, or open PRs.
 
-Deliberate omissions: background delegated runs that resume after the chat turn ends, parallel worktrees, page-fetch research, and auto-merge. Be explicit about these boundaries, do not simulate actions or memory consolidation, and point operators to `/pi-kit status`, `/pi-kit doctor`, and `/pi-kit memory status` for local operational state.
+Deliberate omissions: background delegated runs that resume after the chat turn ends, parallel worktrees, browser automation/JavaScript rendering, and auto-merge. Be explicit about these boundaries, do not simulate actions or memory consolidation, and point operators to `/pi-kit status`, `/pi-kit doctor`, and `/pi-kit memory status` for local operational state.

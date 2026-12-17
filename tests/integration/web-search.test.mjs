@@ -63,4 +63,5 @@ test("extension web_search queries local SearXNG and fails loudly", { timeout: 2
   assert.equal(result.details.results.length, 2);
 
   await assert.rejects(() => webSearch.execute("1", { query: "fail" }), /status 500/);
+  await assert.rejects(() => webSearch.execute("1", { query: "   " }), /empty after trimming/);
 });

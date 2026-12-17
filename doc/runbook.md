@@ -118,7 +118,10 @@ Guards are mechanical over Pi tool calls, not an OS sandbox: developer build blo
 the target directory or inside `PI_KIT_HOME` and blocks git delivery commands and `gh`; reviewer
 allows only read-only git commands in `bash` and rejects write/edit. `web_search` uses the local
 SearXNG service; `PI_KIT_SEARXNG_URL` overrides the `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT`
-values from `PI_KIT_HOME/.env` (default `http://127.0.0.1:8888`).
+values from `PI_KIT_HOME/.env` (default `http://127.0.0.1:8888`), and rejects whitespace-only
+queries. `web_fetch` reads an `http`/`https` page into readable text with a configurable character
+limit, follows bounded redirects safely, and blocks non-HTTP schemes, credentials, loopback,
+private, link-local, and cloud-metadata addresses on every hop.
 
 ## Backup and restore
 
