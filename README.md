@@ -128,6 +128,15 @@ rejects concurrent delegated runs on the same directory; and stores lightweight 
 engine shutdown terminate active delegated children. The old task subsystem, `/tasks` page,
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist are removed.
 
+Each delegated child invocation has an engine timeout of 20 minutes (`DELEGATION_TIMEOUT_MS`); a
+review loop can run several invocations sequentially. The extension's delegation client uses
+Node's `http`/`https` modules instead of Pi's global `fetch` dispatcher, so Pi's
+`httpIdleTimeoutMs` setting (default `300000` ms in `~/.pi/agent/settings.json` or project
+`.pi/settings.json`) does not abort long delegation streams. Intentional aborts still destroy the
+request and cancel the engine-side child. No host setting change is required for pi-kit
+delegation; operators who raised or disabled `httpIdleTimeoutMs` as a workaround can restore it
+(`0` or `"disabled"` disables Pi's own HTTP idle timeout for other Pi requests).
+
 The orchestrator, developer, and reviewer tool lists include the local SearXNG `web_search` tool
 (`PI_KIT_SEARXNG_URL` overrides the runtime bind/port). The extension also registers `web_fetch`,
 which fetches an `http`/`https` URL with a configurable character limit (`max_chars`, default

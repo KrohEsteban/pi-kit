@@ -1,3 +1,5 @@
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -37,62 +39,120 @@ async function postToEngine(
   signal: AbortSignal | undefined,
   onProgress?: (message: string) => void,
 ): Promise<unknown> {
+  if (signal?.aborted === true) throw new Error("Delegation request aborted");
   const channel = delegationChannel();
-  const response = await fetch(`${channel.url}${path}`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${channel.token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(payload),
-    ...(signal === undefined ? {} : { signal }),
+  const target = new URL(`${channel.url}${path}`);
+  const bodyText = JSON.stringify(payload);
+  return await new Promise<unknown>((resolvePromise, rejectPromise) => {
+    let settled = false;
+    let abortHandler = (): void => {};
+    const finish = (error?: Error, value?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      if (signal !== undefined) signal.removeEventListener("abort", abortHandler);
+      if (error !== undefined) rejectPromise(error);
+      else resolvePromise(value);
+    };
+    const transport = target.protocol === "https:" ? httpsRequest : httpRequest;
+    const req = transport(target, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${channel.token}`,
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(bodyText),
+      },
+    }, (res) => {
+      const statusCode = res.statusCode ?? 0;
+      const header = res.headers["content-type"];
+      const contentType = typeof header === "string" ? header : "";
+      res.setEncoding("utf8");
+      let responseBody = "";
+      if (statusCode < 200 || statusCode >= 300) {
+        res.on("data", (chunk: string) => { responseBody += chunk; });
+        res.once("end", () => {
+          let message = `Engine request failed with status ${statusCode}`;
+          try {
+            const data = JSON.parse(responseBody) as { message?: unknown };
+            if (typeof data.message === "string" && data.message.length > 0) message = data.message;
+          } catch {
+            // Keep the generic status message when the body is not JSON.
+          }
+          finish(new Error(message));
+        });
+        res.once("error", (error) => finish(new Error(error.message)));
+        return;
+      }
+      if (!contentType.includes("application/x-ndjson")) {
+        res.on("data", (chunk: string) => { responseBody += chunk; });
+        res.once("end", () => {
+          try {
+            const data = JSON.parse(responseBody) as { result?: unknown };
+            if (data.result === undefined) finish(new Error("Engine did not return a result"));
+            else finish(undefined, data.result);
+          } catch {
+            finish(new Error("Engine returned invalid JSON"));
+          }
+        });
+        res.once("error", (error) => finish(new Error(error.message)));
+        return;
+      }
+      let buffer = "";
+      let result: unknown;
+      let streamError: string | null = null;
+      const processLine = (line: string): void => {
+        if (line.trim() === "") return;
+        let record: { type?: unknown; message?: unknown; result?: unknown };
+        try {
+          record = JSON.parse(line) as { type?: unknown; message?: unknown; result?: unknown };
+        } catch {
+          streamError = "Engine returned an invalid stream record";
+          return;
+        }
+        if (record.type === "progress" && typeof record.message === "string") {
+          try {
+            onProgress?.(record.message);
+          } catch (error) {
+            streamError = error instanceof Error ? error.message : String(error);
+          }
+        } else if (record.type === "result") {
+          result = record.result;
+        } else if (record.type === "error") {
+          streamError = typeof record.message === "string" ? record.message : "Delegated run failed";
+        }
+      };
+      res.on("data", (chunk: string) => {
+        buffer += chunk;
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          processLine(line);
+          if (streamError !== null) break;
+        }
+        if (streamError !== null) {
+          finish(new Error(streamError));
+          res.destroy();
+          req.destroy();
+        }
+      });
+      res.once("end", () => {
+        if (streamError === null && buffer.trim() !== "") processLine(buffer);
+        if (streamError !== null) finish(new Error(streamError));
+        else if (result === undefined) finish(new Error("Engine did not return a result"));
+        else finish(undefined, result);
+      });
+      res.once("error", (error) => finish(new Error(error.message)));
+    });
+    abortHandler = (): void => {
+      finish(new Error("Delegation request aborted"));
+      req.destroy();
+    };
+    req.once("error", (error) => {
+      if (signal?.aborted === true) finish(new Error("Delegation request aborted"));
+      else finish(new Error(error.message));
+    });
+    if (signal !== undefined) signal.addEventListener("abort", abortHandler, { once: true });
+    req.end(bodyText);
   });
-  if (!response.ok) {
-    let message = `Engine request failed with status ${response.status}`;
-    try {
-      const data = await response.json() as { message?: unknown };
-      if (typeof data.message === "string" && data.message.length > 0) message = data.message;
-    } catch {
-      // Keep the generic status message when the body is not JSON.
-    }
-    throw new Error(message);
-  }
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("application/x-ndjson")) {
-    const data = await response.json() as { result?: unknown };
-    if (data.result === undefined) throw new Error("Engine did not return a result");
-    return data.result;
-  }
-  const reader = response.body?.getReader();
-  if (reader === undefined) throw new Error("Engine returned an empty stream");
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let result: unknown;
-  let streamError: string | null = null;
-  const processLine = (line: string): void => {
-    if (line.trim() === "") return;
-    const record = JSON.parse(line) as { type?: unknown; message?: unknown; result?: unknown };
-    if (record.type === "progress" && typeof record.message === "string") {
-      onProgress?.(record.message);
-    } else if (record.type === "result") {
-      result = record.result;
-    } else if (record.type === "error") {
-      streamError = typeof record.message === "string" ? record.message : "Delegated run failed";
-    }
-  };
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    for (const line of lines) processLine(line);
-  }
-  buffer += decoder.decode();
-  if (buffer.trim() !== "") processLine(buffer);
-  if (streamError !== null) throw new Error(streamError);
-  if (result === undefined) throw new Error("Engine did not return a result");
-  return result;
 }
 
 interface ReviewDecisionRecord {

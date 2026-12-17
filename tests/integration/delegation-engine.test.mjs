@@ -4,6 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { createJiti } from "jiti";
 
 function git(cwd, args) {
   const result = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -259,6 +260,54 @@ test("engine backs authenticated streaming delegation, artifacts, and default PR
 
   const tasksResponse = await fetch(`${context.baseUrl}/v1/tasks`, { headers: channel.headers });
   assert.equal(tasksResponse.status, 404);
+});
+
+test("aborting the extension delegation transport cancels its child and releases the directory", { timeout: 45_000 }, async (t) => {
+  const pidFile = join(tmpdir(), `pi-kit-delegate-client-abort-${Date.now()}-${Math.random()}.pid`);
+  const context = setupContext(t, {
+    FAKE_DELEGATE_HANG: "1",
+    FAKE_DELEGATE_PID_FILE: pidFile,
+  });
+  await context.start();
+  const channel = await chatDelegationChannel(context);
+
+  const previousUrl = process.env.PI_KIT_DELEGATION_URL;
+  const previousToken = process.env.PI_KIT_DELEGATION_TOKEN;
+  process.env.PI_KIT_DELEGATION_URL = context.baseUrl;
+  process.env.PI_KIT_DELEGATION_TOKEN = channel.token;
+  t.after(() => {
+    if (previousUrl === undefined) delete process.env.PI_KIT_DELEGATION_URL;
+    else process.env.PI_KIT_DELEGATION_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.PI_KIT_DELEGATION_TOKEN;
+    else process.env.PI_KIT_DELEGATION_TOKEN = previousToken;
+  });
+  const jiti = createJiti(import.meta.url);
+  const extension = await jiti.import(resolve("extensions/index.ts"));
+  const tools = new Map();
+  extension.default({
+    registerCommand: () => {},
+    registerTool: (tool) => tools.set(tool.name, tool),
+    on: () => () => {},
+  });
+
+  const controller = new AbortController();
+  const pending = tools.get("developer").execute(
+    "call-abort",
+    { directory: context.project, mode: "plan", task: "Hang until client abort." },
+    controller.signal,
+  );
+  await waitFor(() => existsSync(pidFile), "delegated child pid file");
+  const delegatedPid = Number(readFileSync(pidFile, "utf8"));
+  assert.equal(isAlive(delegatedPid), true);
+
+  controller.abort();
+  await assert.rejects(() => pending, /aborted/i);
+  await waitFor(() => !isAlive(delegatedPid), "delegated child exited after client abort");
+  await assert.rejects(
+    () => tools.get("deliver").execute("call-lock", { directory: context.project, title: "[FEAT] Lock check" }),
+    /no working-tree changes/,
+  );
+  rmSync(pidFile, { force: true });
 });
 
 test("cancelling a chat cancels its active delegated child", { timeout: 45_000 }, async (t) => {

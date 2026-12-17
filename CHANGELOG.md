@@ -22,6 +22,10 @@ All notable changes to this project are documented here.
 - Web chat redesign: Open WebUI-style layout, icon-only attach/send/stop controls, image/file attachments with drag-and-drop, streaming thinking and live tool cards, full Pi toolset in the orchestrator, and model-error surfacing; cloudflared now runs on host networking with `TUNNEL_TOKEN` via environment and `--tunnel`/`backup` CLI flag parsing is fixed.
 - Slash commands in the web composer: Pi's live command list (extensions, prompts, and skills) is fetched with `get_commands`, rendered as a keyboard-navigable palette, and executed through the normal prompt path; command notifications stream into the chat.
 
+### Fixed
+
+- Delegation transport no longer uses Pi's global `fetch`/undici dispatcher, so the default 300 s `httpIdleTimeoutMs` no longer cancels long NDJSON delegation streams; explicit tool aborts and chat/engine cancellation still terminate the engine-side child and release the directory lock. Documented the 20-minute per-invocation engine timeout and host `httpIdleTimeoutMs` interaction.
+
 ### Removed
 
 - Removed the task subsystem in favor of orchestrator-driven delegation: task/service/repository/runners, four-phase pipeline, local worker, GitHub issue publisher, worktree restoration, `task_*` tools, `/pi-kit task` and `pi-kit task` commands, `/tasks` page and BFF routes, `/pi-kit project` and `pi-kit project` commands, `projects.json` allowlist, and the old planner/plan-reviewer/builder/code-reviewer/worker role prompts.

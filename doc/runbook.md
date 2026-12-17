@@ -104,8 +104,17 @@ Delegation uses the target project directory passed to the tool; `projects.json`
 subsystem are removed. Delegated runs are logged under `PI_KIT_HOME/agent-runs/<id>/` with
 `prompt.md`, `output.md`, and `meta.json`. Developer/reviewer never commit, push, or open PRs, and
 only one delegated run per directory can be active. The engine cancels the active delegated child
-when the chat is cancelled or the engine shuts down, and enforces a 20-minute timeout with
-SIGKILL escalation.
+when the chat is cancelled, the delegation HTTP client disconnects, or the engine shuts down, and
+enforces a 20-minute timeout per delegated child invocation (`DELEGATION_TIMEOUT_MS`) with
+SIGKILL escalation. A review loop may run several child invocations sequentially.
+
+The delegation client in the Pi extension uses Node `http`/`https`, not Pi's global `fetch`
+dispatcher, so Pi's `httpIdleTimeoutMs` setting (default `300000` ms, configurable in
+`~/.pi/agent/settings.json` or project `.pi/settings.json`; `0` or `"disabled"` disables it) does
+not abort long delegation streams. Do not rely on `httpIdleTimeoutMs` to bound pi-kit delegation;
+the engine timeout above is the effective limit. No host setting change is required for pi-kit: if
+you previously raised or disabled `httpIdleTimeoutMs` as a workaround, you can restore the default;
+that setting still affects other Pi-managed HTTP requests.
 
 After the reviewer approves and the operator explicitly confirms delivery, the orchestrator calls
 `deliver`. The operator may request any delivery form; when unspecified the engine defaults to a
