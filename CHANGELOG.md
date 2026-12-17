@@ -7,6 +7,7 @@ All notable changes to this project are documented here.
 ### Added
 
 - Orchestrator-driven delegation: the chat orchestrator calls `developer` (read-only plan and guarded build as separate clean Pi invocations), `reviewer` (clean-context read-only review with read-only git shell guard), and `deliver` (engine-side commit/push/PR delivery defaulting to a PR) through a per-chat authenticated engine channel with streamed progress updates, timeouts, cancellation, per-directory concurrency rejection, and `PI_KIT_HOME/agent-runs/<id>/` artifacts.
+- Structured review verdicts and escalation: first-line-only verdict parser with markdown normalization (`REQUEST CHANGES`/`REQUEST_CHANGES`), structured Blocking/Non-blocking/Out-of-scope parsing, engine-driven developer rework loop with `review_rework_rounds` (default 3), structured review result returned to the orchestrator, and explicit operator escalation questions for `COMMENT`, missing/invalid verdicts, out-of-scope findings, disagreement, and exhausted rounds.
 - Initial installable Pi package and web orchestrator vertical.
 - Durable memory foundation: seeded profiles, bounded memory context, `memory_search`, `memory_propose`, history journal, and `memory status`.
 - On-demand Dream consolidation with cursor/slice handling, a separate Pi role, and a mechanical write guard for protected paths.

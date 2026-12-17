@@ -106,12 +106,19 @@ operator before decisions; for coding work it delegates synchronously within the
 3. `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search`) with
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its `bash` guard allows only read-only git
    commands. It reviews the working-tree diff against the base SHA captured at the start of the
-   delegated task and the operator-approved plan, starting with one verdict line
-   (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`, or `VERDICT: COMMENT`).
-4. In-scope blocking findings loop automatically through `developer` rework and `reviewer` again,
-   up to 3 rounds; non-blocking findings are collected; out-of-scope findings, design changes,
-   disagreement, `COMMENT`/missing verdict, or an exhausted limit stop the loop and ask the operator
-   in chat. Only the operator approves the plan and delivery.
+   delegated task and the operator-approved plan. The first non-empty line must be a verdict
+   (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`/`REQUEST_CHANGES`, or `VERDICT: COMMENT`,
+   normalized for case and markdown emphasis), followed by separate Blocking, Non-blocking, and
+   Out-of-scope findings sections.
+4. The reviewer delegation call is the engine-driven bounded loop and returns a structured
+   `review` object. In-scope blocking findings from `REQUEST CHANGES` automatically call
+   `developer` in build mode with those findings and re-run `reviewer`, up to `review_rework_rounds`
+   (default 3 rework rounds in `config.json`). `APPROVE` ends the loop; non-blocking findings are
+   returned for the operator; out-of-scope findings never trigger automatic rework. `COMMENT`, a
+   missing or invalid verdict, out-of-scope findings, verdict/finding disagreement, or an exhausted
+   limit stop the loop and return an explicit `review.question`; the orchestrator asks that question
+   in chat instead of retrying or failing silently. Only the operator approves the plan and
+   delivery.
 5. `deliver` runs engine-side only after explicit operator confirmation. It supports commit, push,
    and PR delivery; when the operator does not specify a form the default is a PR (commit on a
    feature branch, push, open PR with `gh`). `developer` and `reviewer` never commit, push, or open

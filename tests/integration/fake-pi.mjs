@@ -55,6 +55,14 @@ if (process.argv.includes("--print")) {
       process.stdout.write(forced);
       process.exit(0);
     }
+    const outputsFile = process.env.FAKE_REVIEW_OUTPUTS_FILE;
+    if (outputsFile !== undefined && outputsFile !== "") {
+      const outputs = JSON.parse(readFileSync(outputsFile, "utf8"));
+      const count = nextCount("reviewer");
+      const index = Math.min(count - 1, outputs.length - 1);
+      process.stdout.write(String(outputs[index] ?? "VERDICT: APPROVE\n"));
+      process.exit(0);
+    }
     const rejects = Number(process.env.FAKE_REVIEW_REJECTS ?? "0");
     const count = nextCount("reviewer");
     if (count <= rejects) {

@@ -6,7 +6,14 @@ import type { Readable } from "node:stream";
 import { DirectoryLocks } from "../application/directory-locks.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
 import type { ProcessRunner } from "../application/ports.js";
-import type { RuntimePaths } from "../domain/config.js";
+import {
+  escalationQuestion,
+  evaluateReview,
+  parseReview,
+  reworkFeedback,
+  type ReviewDecision,
+} from "../application/review.js";
+import { DEFAULT_REVIEW_REWORK_ROUNDS, type RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { appendCaptured, scheduleKillEscalation, TERMINATE_GRACE_MS } from "./subprocess.js";
 
@@ -36,6 +43,7 @@ export interface DelegationResult {
   baseSha: string | null;
   artifactDirectory: string;
   output: string;
+  review: ReviewDecision | null;
 }
 
 export interface DelegatedAgentSpecOptions {
@@ -157,6 +165,12 @@ interface ChildOutcome {
   timedOut: boolean;
 }
 
+interface InvocationResult {
+  runId: string;
+  artifactDirectory: string;
+  output: string;
+}
+
 interface RunMeta {
   id: string;
   chatId: string;
@@ -179,6 +193,7 @@ export class PiDelegationRuntime {
   readonly #baseShas = new Map<string, string>();
   readonly #locks: DirectoryLocks;
   readonly #timeoutMs: number;
+  readonly #maxReworkRounds: number;
   readonly #now: () => Date;
   readonly #baseEnv: NodeJS.ProcessEnv;
 
@@ -188,6 +203,7 @@ export class PiDelegationRuntime {
     private readonly runner: ProcessRunner,
     options: {
       timeoutMs?: number;
+      maxReworkRounds?: number;
       now?: () => Date;
       baseEnv?: NodeJS.ProcessEnv;
       locks?: DirectoryLocks;
@@ -195,6 +211,11 @@ export class PiDelegationRuntime {
   ) {
     this.#locks = options.locks ?? new DirectoryLocks();
     this.#timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
+    const maxReworkRounds = options.maxReworkRounds ?? DEFAULT_REVIEW_REWORK_ROUNDS;
+    if (!Number.isInteger(maxReworkRounds) || maxReworkRounds < 1) {
+      throw new AppError("invalid_review_rework_rounds", "review_rework_rounds must be a positive integer", 500);
+    }
+    this.#maxReworkRounds = maxReworkRounds;
     this.#now = options.now ?? (() => new Date());
     this.#baseEnv = options.baseEnv ?? process.env;
   }
@@ -251,9 +272,6 @@ export class PiDelegationRuntime {
     const chatEntries = this.#activeByChat.get(chatId) ?? new Set<ActiveDelegation>();
     chatEntries.add(entry);
     this.#activeByChat.set(chatId, chatEntries);
-    const label = request.role === "developer" ? `developer (${request.mode ?? "plan"})` : "reviewer";
-    let artifactDirectory: string | null = null;
-    let meta: RunMeta | null = null;
     try {
       if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
       const key = `${chatId}\0${directory}`;
@@ -269,52 +287,156 @@ export class PiDelegationRuntime {
         baseSha = request.baseSha ?? this.#baseShas.get(key) ?? await this.#resolveHead(directory);
         if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
       }
-
-      artifactDirectory = join(this.paths.agentRunsDirectory, runId);
-      mkdirSync(artifactDirectory, { recursive: true, mode: 0o700 });
-      const prompt = this.#prompt(request, baseSha);
-      writeFileSync(join(artifactDirectory, "prompt.md"), `${prompt}\n`, { mode: 0o600 });
-      const startedAt = this.#now().toISOString();
-      meta = {
-        id: runId,
-        chatId,
-        role: request.role,
-        mode: request.mode,
-        directory,
-        status: "running",
-        startedAt,
-        finishedAt: null,
-        exitCode: null,
-        baseSha,
-        error: null,
-      };
-      this.#writeMeta(artifactDirectory, meta);
-
-      const spec = delegatedAgentSpec(request, {
-        extensionPath: resolve(this.packageRoot, "extensions", "index.ts"),
-        developerRolePath: resolve(this.packageRoot, "roles", "developer.md"),
-        reviewerRolePath: resolve(this.packageRoot, "roles", "reviewer.md"),
-        directory,
-        prompt,
-      }, this.#baseEnv);
-
-      let child: ChildProcessByStdio<null, Readable, Readable>;
-      try {
-        child = spawn("pi", spec.args, {
-          cwd: directory,
-          env: spec.env,
-          shell: false,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
-      } catch (error) {
-        const message = errorMessage(error);
-        this.#finishMeta(artifactDirectory, meta, "failed", null, message);
-        throw new AppError("delegation_failed", message, 500);
+      if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
+      if (request.role === "developer") {
+        const invocation = await this.#invoke(entry, chatId, request, baseSha, onProgress);
+        return {
+          runId: invocation.runId,
+          role: request.role,
+          mode: request.mode,
+          directory,
+          baseSha,
+          artifactDirectory: invocation.artifactDirectory,
+          output: invocation.output,
+          review: null,
+        };
       }
-      entry.child = child;
-      onProgress(`${label} started in ${directory} (run ${runId})`);
+      return await this.#runReviewLoop(entry, chatId, request, baseSha, onProgress);
+    } catch (error) {
+      if (entry.child !== null) await this.#terminateEntryIfRunning(entry);
+      throw error;
+    } finally {
+      this.#activeByDirectory.delete(directory);
+      const remaining = this.#activeByChat.get(chatId);
+      remaining?.delete(entry);
+      if (remaining !== undefined && remaining.size === 0) this.#activeByChat.delete(chatId);
+      this.#locks.release(directory);
+      entry.resolveClosed();
+    }
+  }
 
+  async #runReviewLoop(
+    entry: ActiveDelegation,
+    chatId: string,
+    request: DelegationRequest,
+    baseSha: string | null,
+    onProgress: (message: string) => void,
+  ): Promise<DelegationResult> {
+    const reviewRunIds: string[] = [];
+    const reworkRunIds: string[] = [];
+    let reworkRounds = 0;
+    for (let reviewRound = 1; ; reviewRound += 1) {
+      if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
+      const reviewRun = await this.#invoke(entry, chatId, request, baseSha, onProgress);
+      reviewRunIds.push(reviewRun.runId);
+      const parsed = parseReview(reviewRun.output);
+      const evaluation = evaluateReview(parsed, {
+        reworkRounds,
+        maxReworkRounds: this.#maxReworkRounds,
+      });
+      if (evaluation.action === "rework") {
+        if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
+        reworkRounds += 1;
+        const developerRequest: DelegationRequest = {
+          role: "developer",
+          directory: request.directory,
+          task: request.task,
+          mode: "build",
+          plan: request.plan,
+          feedback: reworkFeedback(parsed),
+          baseSha: null,
+        };
+        const reworkRun = await this.#invoke(entry, chatId, developerRequest, baseSha, onProgress);
+        reworkRunIds.push(reworkRun.runId);
+        continue;
+      }
+      const escalationReason = evaluation.action === "escalate" ? evaluation.reason : null;
+      const question = escalationReason === null
+        ? null
+        : escalationQuestion(escalationReason, this.#maxReworkRounds);
+      const review: ReviewDecision = {
+        verdict: parsed.verdict.status === "valid" ? parsed.verdict.verdict : null,
+        parseStatus: parsed.verdict.status,
+        verdictLine: parsed.verdict.line,
+        blocking: parsed.blocking,
+        nonBlocking: parsed.nonBlocking,
+        outOfScope: parsed.outOfScope,
+        action: evaluation.action === "approved" ? "approved" : "escalate",
+        escalationReason,
+        question,
+        rounds: reviewRound,
+        reworkRounds,
+        maxReworkRounds: this.#maxReworkRounds,
+        reviewRunIds,
+        reworkRunIds,
+      };
+      return {
+        runId: reviewRun.runId,
+        role: "reviewer",
+        mode: null,
+        directory: request.directory,
+        baseSha,
+        artifactDirectory: reviewRun.artifactDirectory,
+        output: reviewRun.output,
+        review,
+      };
+    }
+  }
+
+  async #invoke(
+    entry: ActiveDelegation,
+    chatId: string,
+    request: DelegationRequest,
+    baseSha: string | null,
+    onProgress: (message: string) => void,
+  ): Promise<InvocationResult> {
+    const runId = randomUUID();
+    const artifactDirectory = join(this.paths.agentRunsDirectory, runId);
+    mkdirSync(artifactDirectory, { recursive: true, mode: 0o700 });
+    const prompt = this.#prompt(request, baseSha);
+    writeFileSync(join(artifactDirectory, "prompt.md"), `${prompt}\n`, { mode: 0o600 });
+    const startedAt = this.#now().toISOString();
+    const meta: RunMeta = {
+      id: runId,
+      chatId,
+      role: request.role,
+      mode: request.mode,
+      directory: request.directory,
+      status: "running",
+      startedAt,
+      finishedAt: null,
+      exitCode: null,
+      baseSha,
+      error: null,
+    };
+    this.#writeMeta(artifactDirectory, meta);
+    const spec = delegatedAgentSpec(request, {
+      extensionPath: resolve(this.packageRoot, "extensions", "index.ts"),
+      developerRolePath: resolve(this.packageRoot, "roles", "developer.md"),
+      reviewerRolePath: resolve(this.packageRoot, "roles", "reviewer.md"),
+      directory: request.directory,
+      prompt,
+    }, this.#baseEnv);
+    const label = request.role === "developer" ? `developer (${request.mode ?? "plan"})` : "reviewer";
+
+    let child: ChildProcessByStdio<null, Readable, Readable>;
+    try {
+      child = spawn("pi", spec.args, {
+        cwd: request.directory,
+        env: spec.env,
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      const message = errorMessage(error);
+      this.#finishMeta(artifactDirectory, meta, "failed", null, message);
+      throw new AppError("delegation_failed", message, 500);
+    }
+    entry.child = child;
+    try {
+      onProgress(`${label} started in ${request.directory} (run ${runId})`);
       const outcome = await this.#waitForChild(entry);
+      entry.child = null;
       const output = outcome.stdout.trim();
       writeFileSync(join(artifactDirectory, "output.md"), `${output}\n`, { mode: 0o600 });
       meta.exitCode = outcome.code;
@@ -339,35 +461,18 @@ export class PiDelegationRuntime {
         throw new AppError("delegation_failed", message, 500);
       }
       this.#finishMeta(artifactDirectory, meta, "completed", outcome.code, null);
-      return {
-        runId,
-        role: request.role,
-        mode: request.mode,
-        directory,
-        baseSha,
-        artifactDirectory,
-        output,
-      };
+      return { runId, artifactDirectory, output };
     } catch (error) {
-      if (entry.child !== null) await this.#terminateEntryIfRunning(entry);
-      if (artifactDirectory !== null && meta !== null && meta.status === "running") {
-        const status = entry.cancelled ? "cancelled" : "failed";
+      if (meta.status === "running") {
         this.#finishMeta(
           artifactDirectory,
           meta,
-          status,
+          entry.cancelled ? "cancelled" : "failed",
           null,
           entry.cancelled ? "Delegated run cancelled" : errorMessage(error),
         );
       }
       throw error;
-    } finally {
-      this.#activeByDirectory.delete(directory);
-      const remaining = this.#activeByChat.get(chatId);
-      remaining?.delete(entry);
-      if (remaining !== undefined && remaining.size === 0) this.#activeByChat.delete(chatId);
-      this.#locks.release(directory);
-      entry.resolveClosed();
     }
   }
 

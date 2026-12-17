@@ -310,6 +310,8 @@ test("orchestrator, developer, reviewer and dream roles carry the delegation rul
   assert.match(orchestrator, /reviewer/);
   assert.match(orchestrator, /deliver/);
   assert.match(orchestrator, /Wait for explicit approval/);
+  assert.match(orchestrator, /structured review result/);
+  assert.match(orchestrator, /review\.question/);
   assert.match(orchestrator, /default PR delivery/);
 
   const developer = readFileSync(resolve("roles/developer.md"), "utf8");
@@ -320,6 +322,9 @@ test("orchestrator, developer, reviewer and dream roles carry the delegation rul
   const reviewer = readFileSync(resolve("roles/reviewer.md"), "utf8");
   assert.match(reviewer, /VERDICT: APPROVE/);
   assert.match(reviewer, /VERDICT: REQUEST CHANGES/);
-  assert.match(reviewer, /out of scope/);
+  assert.match(reviewer, /## Blocking findings/);
+  assert.match(reviewer, /## Non-blocking findings/);
+  assert.match(reviewer, /## Out-of-scope findings/);
+  assert.match(reviewer, /out-of-scope findings/i);
   assert.match(reviewer, /read-only/i);
 });

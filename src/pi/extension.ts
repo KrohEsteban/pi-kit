@@ -94,6 +94,23 @@ async function postToEngine(
   return result;
 }
 
+interface ReviewDecisionRecord {
+  verdict: string | null;
+  parseStatus: string;
+  verdictLine: string | null;
+  blocking: string[];
+  nonBlocking: string[];
+  outOfScope: string[];
+  action: string;
+  escalationReason: string | null;
+  question: string | null;
+  rounds: number;
+  reworkRounds: number;
+  maxReworkRounds: number;
+  reviewRunIds: string[];
+  reworkRunIds: string[];
+}
+
 interface DelegationResultRecord {
   runId: string;
   role: string;
@@ -102,6 +119,7 @@ interface DelegationResultRecord {
   baseSha: string | null;
   artifactDirectory: string;
   output: string;
+  review?: ReviewDecisionRecord | null;
 }
 
 interface DeliveryResultRecord {
@@ -117,15 +135,38 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function formatFindings(label: string, findings: string[]): string[] {
+  if (findings.length === 0) return [`${label}: none.`];
+  return [`${label}:`, ...findings.map((finding) => `- ${finding}`)];
+}
+
 function formatDelegationResult(result: DelegationResultRecord): string {
   const label = result.role === "developer" ? `developer (${result.mode ?? "plan"})` : "reviewer";
-  return [
+  const header = [
     `${label} completed in ${result.directory}.`,
     result.baseSha === null ? null : `Base commit: ${result.baseSha}`,
     `Run artifacts: ${result.artifactDirectory}`,
-    "",
-    result.output,
-  ].filter((line): line is string => line !== null).join("\n");
+  ].filter((line): line is string => line !== null);
+  if (result.role === "reviewer" && result.review !== undefined && result.review !== null) {
+    const review = result.review;
+    return [
+      ...header,
+      "",
+      "Structured review:",
+      `- Verdict: ${review.verdict ?? review.parseStatus}`,
+      `- Action: ${review.action}`,
+      ...(review.escalationReason === null ? [] : [`- Escalation reason: ${review.escalationReason}`]),
+      `- Reviewer rounds: ${review.rounds}; developer rework rounds: ${review.reworkRounds} (limit ${review.maxReworkRounds})`,
+      ...formatFindings("Blocking findings", review.blocking),
+      ...formatFindings("Non-blocking findings", review.nonBlocking),
+      ...formatFindings("Out-of-scope findings", review.outOfScope),
+      ...(review.question === null ? [] : ["", `Question for operator: ${review.question}`]),
+      "",
+      "Raw review:",
+      result.output,
+    ].join("\n");
+  }
+  return [...header, "", result.output].join("\n");
 }
 
 function formatDeliveryResult(result: DeliveryResultRecord): string {
@@ -328,7 +369,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     promptGuidelines: [
       "Call developer with mode=plan first, present the plan to the operator, and call mode=build only after the operator approves it.",
       "For plan revisions, call developer with mode=plan and pass the operator's feedback.",
-      "For build rework, call developer with mode=build, the approved plan, and the blocking review findings in feedback.",
+      "Automatic review rework is performed by the engine inside the reviewer call; do not call developer for review rework unless the operator asks.",
     ],
     parameters: Type.Object({
       directory: Type.String({ description: "Project directory to work in", minLength: 1 }),
@@ -372,8 +413,9 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     description: "Delegate a clean-context read-only review of working-tree changes against the approved plan and captured base commit.",
     promptSnippet: "Delegate a read-only review to the reviewer agent",
     promptGuidelines: [
-      "Call reviewer after developer build finishes and pass the operator-approved plan.",
-      "Present the reviewer verdict and findings to the operator; only blocking findings within the approved scope should go back to developer automatically, up to 3 rounds.",
+      "Call reviewer once after developer build finishes and pass the operator-approved plan.",
+      "The engine automatically sends in-scope blocking findings back to developer and re-runs reviewer up to the configured limit; it returns a structured review result.",
+      "If the structured review action is escalate, stop and ask the operator the explicit question included in the result; if approved, show non-blocking/out-of-scope notes and ask about delivery.",
     ],
     parameters: Type.Object({
       directory: Type.String({ description: "Project directory whose working tree was changed", minLength: 1 }),

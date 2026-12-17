@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ensureRuntimeConfig, loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, readSearxngBaseUrl, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+import { ensureRuntimeConfig, loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, readReviewReworkRounds, readSearxngBaseUrl, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 
 function temporaryHome(t) {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-config-test-"));
@@ -25,6 +25,7 @@ test("creates only runtime state and owner-only secrets", (t) => {
   }
   assert.equal(statSync(join(paths.home, "SOUL.md")).mode & 0o777, 0o600);
   assert.equal(readMemoryContextBudget(paths), 8000);
+  assert.equal(readReviewReworkRounds(paths), 3);
 });
 
 test("preserves existing tokens on repeated initialization", (t) => {
@@ -68,4 +69,11 @@ test("reads and validates chat lifecycle configuration", (t) => {
   assert.throws(() => readChatLifecycleConfig(paths), /max_resident_chats must be a positive integer/);
   writeFileSync(paths.configFile, JSON.stringify({ max_resident_chats: 1.5 }));
   assert.throws(() => readChatLifecycleConfig(paths), /max_resident_chats must be a positive integer/);
+
+  writeFileSync(paths.configFile, JSON.stringify({ review_rework_rounds: 5 }));
+  assert.equal(readReviewReworkRounds(paths), 5);
+  writeFileSync(paths.configFile, JSON.stringify({ review_rework_rounds: 0 }));
+  assert.throws(() => readReviewReworkRounds(paths), /review_rework_rounds must be a positive integer/);
+  writeFileSync(paths.configFile, JSON.stringify({ review_rework_rounds: 1.5 }));
+  assert.throws(() => readReviewReworkRounds(paths), /review_rework_rounds must be a positive integer/);
 });

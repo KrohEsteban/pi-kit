@@ -99,15 +99,20 @@ toolset when asked, and delegates coding work synchronously in the same chat tur
   blocks git delivery commands (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases
   and unknown git subcommands), `gh`, and shell indirection. It is a guardrail over Pi tool calls,
   not an OS sandbox.
-- `reviewer` runs in a clean read-only invocation with `read,grep,find,ls,bash,web_search`, where
-  `bash` is restricted mechanically to read-only git commands. It reviews the working-tree diff
-  against the base commit captured at the start of the delegated task and the approved plan. Its
-  answer starts with one verdict line (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`, or
-  `VERDICT: COMMENT`) and lists Blocking, Non-blocking, and out-of-scope findings.
-- In-scope blocking findings loop back to `developer` in build mode automatically and then to
-  `reviewer` again, up to 3 rounds. Non-blocking findings are collected and shown; out-of-scope
-  findings, design changes, disagreement, `COMMENT` or a missing verdict, or an exhausted limit
-  stop the loop and ask the operator. Only the operator approves the plan and the delivery.
+- `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search`), where `bash`
+  is restricted mechanically to read-only git commands. It reviews the working-tree diff against
+  the base commit captured at the start of the delegated task and the approved plan, and its first
+  non-empty line must be a verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES` or
+  `VERDICT: REQUEST_CHANGES`, or `VERDICT: COMMENT`, with case/markdown emphasis normalized),
+  followed by Blocking findings, Non-blocking findings, and Out-of-scope findings sections.
+- The reviewer delegation call returns a structured review result and runs the bounded loop inside
+  the engine: `REQUEST CHANGES` with in-scope blocking findings automatically calls `developer` in
+  build mode with those findings and re-runs `reviewer`, up to `review_rework_rounds` (default 3
+  rework rounds, configurable in `config.json`). `APPROVE` ends the loop; non-blocking findings are
+  collected and shown to the operator; out-of-scope findings never trigger automatic rework.
+  `COMMENT`, a missing/invalid verdict, out-of-scope findings, verdict/finding disagreement, or an
+  exhausted limit stop the loop and return an explicit `review.question` for the orchestrator to
+  ask the operator in chat. Only the operator approves the plan and the delivery.
 - `deliver` is engine-side and runs only after explicit operator confirmation. The operator can
   request any delivery form; when unspecified it defaults to a PR (commit on a feature branch,
   push, open PR). `developer` and `reviewer` never commit, push, or open PRs. Review happens before
@@ -135,7 +140,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | Path | Contents |
 | --- | --- |
 | `.env` | Generated tokens and service settings, mode 600 |
-| `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`) |
+| `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`) |
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Engine SQLite database with chat metadata (legacy path) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |

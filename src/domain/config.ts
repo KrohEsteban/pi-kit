@@ -1,5 +1,6 @@
 export const DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS = 900;
 export const DEFAULT_MAX_RESIDENT_CHATS = 8;
+export const DEFAULT_REVIEW_REWORK_ROUNDS = 3;
 
 export interface ChatLifecycleConfig {
   idleTimeoutMs: number;

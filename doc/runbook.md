@@ -92,10 +92,13 @@ next time. Scheduling Dream with a timer is a follow-up.
 The operator talks only to the orchestrator in the web chat. Coding work is delegated
 synchronously in the chat turn: the orchestrator calls `developer` in `mode=plan` and waits for
 operator approval before calling `developer` in `mode=build`, then calls `reviewer` on the
-working-tree diff. In-scope blocking review findings loop back to `developer` automatically up to
-3 rounds; non-blocking findings are shown; out-of-scope findings, `COMMENT` or a missing verdict,
-disagreement, or an exhausted limit are escalated to the operator in chat. Only the operator
-approves the plan and delivery.
+working-tree diff. The reviewer call returns a structured review result and runs the bounded loop
+inside the engine: in-scope blocking findings from `REQUEST CHANGES` call `developer` rework and
+re-run `reviewer` up to `review_rework_rounds` in `config.json` (default 3 rework rounds). `APPROVE`
+ends the loop; non-blocking findings are returned to the operator; out-of-scope findings never
+trigger automatic rework. `COMMENT`, a missing/invalid verdict, out-of-scope findings, verdict
+disagreement, or an exhausted limit stop the loop and return an explicit question that the
+orchestrator asks the operator in chat. Only the operator approves the plan and delivery.
 
 Delegation uses the target project directory passed to the tool; `projects.json` and the old task
 subsystem are removed. Delegated runs are logged under `PI_KIT_HOME/agent-runs/<id>/` with
