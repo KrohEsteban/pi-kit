@@ -88,8 +88,32 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .message-body { min-width: 0; flex: 1; }
 .message-role { margin: 0 0 .25rem; color: var(--muted); font-size: .7rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 .message-text { line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .93rem; }
+.message-text.markdown { white-space: normal; }
+.message-text.markdown > :first-child { margin-top: 0; }
+.message-text.markdown > :last-child { margin-bottom: 0; }
+.message-text.markdown p { margin: .55rem 0; }
+.message-text.markdown h1, .message-text.markdown h2, .message-text.markdown h3,
+.message-text.markdown h4, .message-text.markdown h5, .message-text.markdown h6 { margin: 1rem 0 .45rem; line-height: 1.3; font-weight: 650; }
+.message-text.markdown h1 { font-size: 1.35rem; }
+.message-text.markdown h2 { font-size: 1.2rem; }
+.message-text.markdown h3 { font-size: 1.08rem; }
+.message-text.markdown h4, .message-text.markdown h5, .message-text.markdown h6 { font-size: .96rem; }
+.message-text.markdown ul, .message-text.markdown ol { margin: .5rem 0; padding-left: 1.5rem; }
+.message-text.markdown li { margin: .2rem 0; }
+.message-text.markdown blockquote { margin: .65rem 0; padding: .1rem .85rem; border-left: 3px solid var(--accent); color: var(--muted); }
+.message-text.markdown a { color: var(--accent-soft); text-decoration: underline; text-underline-offset: 2px; }
+.message-text.markdown code { padding: .12rem .35rem; border-radius: .3rem; background: var(--panel-soft); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .84em; }
+.message-text.markdown hr { margin: 1rem 0; border: 0; border-top: 1px solid var(--border); }
+.code-block { margin: .75rem 0; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel-soft); overflow: hidden; }
+.code-header { display: flex; align-items: center; justify-content: space-between; padding: .3rem .65rem; border-bottom: 1px solid var(--border); color: var(--muted); font-size: .72rem; text-transform: lowercase; }
+.code-block pre { margin: 0; padding: .75rem; overflow-x: auto; max-width: 100%; white-space: pre; }
+.code-block pre code { padding: 0; border-radius: 0; background: transparent; font-size: .82rem; line-height: 1.5; }
+.table-wrap { margin: .75rem 0; overflow-x: auto; }
+.message-text.markdown table { width: 100%; border-collapse: collapse; font-size: .86rem; }
+.message-text.markdown th, .message-text.markdown td { padding: .4rem .55rem; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+.message-text.markdown th { background: var(--panel-soft); font-weight: 600; }
 .message-user .message-body { padding: .75rem .95rem; border: 1px solid var(--border); border-radius: .85rem; background: var(--panel); }
-.message-streaming .message-text::after { content: "▍"; margin-left: 2px; color: var(--accent-soft); animation: pulse .8s infinite; }
+.message-streaming .message-text::after, .message.streaming .message-text::after { content: "▍"; margin-left: 2px; color: var(--accent-soft); animation: pulse .8s infinite; }
 
 /* Thinking and tool cards */
 .thinking-panel { margin: .5rem 0 1rem; padding: .65rem .85rem; border: 1px solid var(--border); border-radius: .7rem; background: rgba(27, 27, 31, .55); color: var(--muted); font-size: .8rem; }

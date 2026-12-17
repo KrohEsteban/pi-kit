@@ -111,3 +111,5 @@ pytest
 textconv
 REQUESTCHANGES
 apos
+blockquotes
+noopener

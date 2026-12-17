@@ -46,7 +46,9 @@ grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
 
 Open <http://127.0.0.1:7777> and sign in with that token. The chat composer supports image and
 file attachments (up to 10 files, 10 MiB each, 25 MiB total), streams assistant text, thinking,
-and live tool calls, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
+and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
+inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
+while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
 `ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `deliver`). Type `/` to
 open the live command palette: Pi's extension, prompt, and skill commands are discovered from the
 engine, not hardcoded in the web client. Set a working

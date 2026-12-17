@@ -31,6 +31,13 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(script, /attachments/);
   assert.match(script, /tool-card/);
   assert.match(script, /thinking-panel/);
+  assert.match(script, /renderMarkdown/);
+  const markdown = readFileSync(resolve("web/lib/markdown.ts"), "utf8");
+  assert.doesNotMatch(markdown, /innerHTML/);
+  assert.match(markdown, /noopener noreferrer/);
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+  assert.match(css, /code-block/);
+  assert.match(css, /overflow-x: auto/);
   assert.match(script, /\/commands/);
   assert.match(script, /slash-item/);
   assert.match(readFileSync(resolve("web/pages/api/sessions/[id]/commands.ts"), "utf8"), /isAuthenticated/);
