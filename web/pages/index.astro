@@ -55,6 +55,7 @@ if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
           </p>
         </div>
       </header>
+      <p id="connection-error" class="form-error connection-error" role="alert" hidden></p>
       <section id="messages" class="messages" aria-live="polite">
         <div class="empty-state">
           <span class="empty-symbol">π</span>

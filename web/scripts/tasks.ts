@@ -47,9 +47,20 @@ function requiredElement<ElementType extends Element>(selector: string): Element
 }
 
 const list = requiredElement<HTMLElement>("#tasks-list");
+const connectionError = requiredElement<HTMLElement>("#connection-error");
 
 function t(key: TranslationKey): string {
   return catalogs[locale][key];
+}
+
+function showConnectionError(): void {
+  connectionError.hidden = false;
+  connectionError.textContent = t("connection.error");
+}
+
+function hideConnectionError(): void {
+  connectionError.hidden = true;
+  connectionError.textContent = "";
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -219,8 +230,22 @@ async function load(): Promise<void> {
 }
 
 const events = new EventSource("/api/events");
+let streamConnected = false;
+let streamNeedsResync = false;
+events.onerror = () => {
+  streamNeedsResync = true;
+  showConnectionError();
+};
 events.onmessage = (message) => {
   const event = JSON.parse(message.data as string) as TaskEvent;
+  if (event.type === "ready") {
+    const shouldReload = streamNeedsResync || streamConnected;
+    streamConnected = true;
+    streamNeedsResync = false;
+    hideConnectionError();
+    if (shouldReload) void load();
+    return;
+  }
   if (event.type === "task") void load();
 };
 

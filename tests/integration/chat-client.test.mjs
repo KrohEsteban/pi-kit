@@ -152,6 +152,7 @@ const ELEMENT_TAGS = {
   attachments: "div",
   "slash-menu": "div",
   "composer-error": "p",
+  "connection-error": "p",
 };
 
 async function mountChat(t, options = {}) {
@@ -165,6 +166,9 @@ async function mountChat(t, options = {}) {
   elements["composer-error"].hidden = true;
   elements["composer-error"].setAttribute("role", "alert");
   elements["composer-error"].classList.add("form-error");
+  elements["connection-error"].hidden = true;
+  elements["connection-error"].setAttribute("role", "alert");
+  elements["connection-error"].classList.add("form-error");
   elements.attachments.hidden = true;
   elements["slash-menu"].hidden = true;
 
@@ -202,7 +206,16 @@ async function mountChat(t, options = {}) {
     constructor(url) {
       this.url = url;
       this.onmessage = null;
+      this.onerror = null;
       eventSources.push(this);
+    }
+
+    emit(data) {
+      if (this.onmessage !== null) this.onmessage({ data: JSON.stringify(data) });
+    }
+
+    fail() {
+      if (this.onerror !== null) this.onerror({});
     }
   }
 
@@ -396,4 +409,105 @@ test("attachment validation errors render near the composer, not in messages", {
   await flush();
   assert.equal(chat.elements["composer-error"].textContent, "\"big.bin\" exceeds 10 MiB.");
   assert.equal(chat.elements.messages.querySelector(".form-error"), null);
+});
+
+test("reconnect reloads sessions and replaces in-progress chat rendering from the snapshot", { timeout: 20_000 }, async (t) => {
+  let snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [{ id: "m1", role: "user", text: "hello" }],
+  };
+  let sessionList = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions: sessionList,
+    fetch: async (path) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions: sessionList });
+      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  const [events] = chat.eventSources;
+  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.ok(chat.elements.messages.textContent.includes("hello"));
+
+  events.emit({ type: "delta", chatId: "chat-a", text: "partial answer" });
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "tool-1",
+    name: "bash",
+    status: "running",
+    args: "ls",
+  });
+  assert.ok(chat.elements.messages.textContent.includes("partial answer"));
+  assert.notEqual(chat.elements.messages.querySelector(".tool-card"), null);
+
+  snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: true },
+    messages: [
+      { id: "m1", role: "user", text: "hello" },
+      { id: "m2", role: "assistant", text: "snapshot final" },
+    ],
+  };
+  sessionList = [
+    { id: "chat-a", title: "Chat A", busy: true },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const snapshotCallsBefore = chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a").length;
+  events.fail();
+  assert.equal(chat.elements["connection-error"].hidden, false);
+  assert.equal(chat.elements["connection-error"].getAttribute("role"), "alert");
+  assert.match(chat.elements["connection-error"].textContent, /Connection to the Pi engine was lost/);
+
+  events.emit({ type: "ready" });
+  await flush();
+  const snapshotCallsAfter = chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a").length;
+  assert.ok(snapshotCallsAfter > snapshotCallsBefore, "reconnect must fetch a fresh chat snapshot");
+  assert.equal(chat.elements["connection-error"].hidden, true);
+  assert.ok(chat.elements["session-list"].textContent.includes("Chat B"));
+  assert.ok(chat.elements.messages.textContent.includes("snapshot final"));
+  assert.ok(!chat.elements.messages.textContent.includes("partial answer"));
+  assert.equal(chat.elements.messages.querySelector(".tool-card"), null);
+  assert.equal(chat.elements["cancel-run"].hidden, false, "busy state comes from the snapshot");
+  assert.equal(chat.elements["send-prompt"].hidden, true);
+
+  events.emit({ type: "delta", chatId: "chat-a", text: "continued" });
+  events.emit({
+    type: "message",
+    chatId: "chat-a",
+    message: { id: "m3", role: "assistant", text: "persisted final" },
+  });
+  const text = chat.elements.messages.textContent;
+  assert.ok(text.includes("persisted final"));
+  assert.equal(text.split("persisted final").length - 1, 1);
+  assert.ok(!text.includes("continued"), "final persisted message replaces the live bubble");
+  assert.equal(chat.elements.messages.querySelector(".streaming"), null);
+});
+
+test("engine unavailability shows a connection error and recovers on reconnect", { timeout: 20_000 }, async (t) => {
+  let engineUp = false;
+  const chat = await mountChat(t, {
+    sessions: [],
+    fetch: async (path) => {
+      if (!engineUp) {
+        return jsonResponse({ code: "engine_unavailable", message: "The Pi engine is unavailable" }, false, 502);
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions: [{ id: "chat-a", title: "Chat A", busy: false }] });
+      return undefined;
+    },
+  });
+  const [events] = chat.eventSources;
+  events.fail();
+  await flush();
+  assert.equal(chat.elements["connection-error"].hidden, false);
+  assert.match(chat.elements["connection-error"].textContent, /Connection to the Pi engine was lost/);
+  assert.equal(chat.elements["session-list"].children.length, 0);
+
+  engineUp = true;
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(chat.elements["connection-error"].hidden, true);
+  assert.ok(chat.elements["session-list"].textContent.includes("Chat A"));
 });
