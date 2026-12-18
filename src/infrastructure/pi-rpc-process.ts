@@ -46,7 +46,6 @@ export function chatRpcSpec(
   options: {
     chatId: string;
     sessionsDirectory: string;
-    rolePath: string;
     memoryContextPath: string;
     extensionPath: string;
     delegation?: { url: string; token: string };
@@ -65,8 +64,6 @@ export function chatRpcSpec(
       "--session-id", options.chatId,
       "--extension", options.extensionPath,
       "--tools", ORCHESTRATOR_TOOLS,
-      "--no-context-files",
-      "--append-system-prompt", options.rolePath,
       "--append-system-prompt", options.memoryContextPath,
     ],
     env,
@@ -100,19 +97,17 @@ export class PiRpcProcess {
   public async start(): Promise<void> {
     if (this.#started) return;
     this.#stopping = false;
-    const rolePath = resolve(this.packageRoot, "roles", "orchestrator.md");
     const memoryContextPath = resolve(this.paths.memoryDirectory, "context.md");
     const extensionPath = resolve(this.packageRoot, "extensions", "index.ts");
     const spec = chatRpcSpec({
       chatId: this.chatId,
       sessionsDirectory: this.paths.sessionsDirectory,
-      rolePath,
       memoryContextPath,
       extensionPath,
       ...(this.delegation === undefined ? {} : { delegation: this.delegation }),
     });
     const child = spawn("pi", spec.args, {
-      cwd: this.paths.home,
+      cwd: this.paths.userHome,
       env: spec.env,
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],

@@ -33,7 +33,9 @@ Then, inside Pi:
 launcher through `~/.pi-kit/current`), starts the engine, then creates `~/.pi-kit/` with owner-only
 configuration and secrets and starts the web and SearXNG containers from the packaged Compose
 file. It also installs the `pi-kit` launcher at `~/.local/bin/pi-kit` using the Node.js binary
-detected at install time, and leaves the package files where they are. If systemd user units are
+detected at install time, installs the managed orchestrator instructions at
+`~/.pi/agent/AGENTS.md` (leaving an operator-authored file untouched), and leaves the package files
+where they are. If systemd user units are
 unavailable, `start` fails with the systemd error and an actionable hint instead of leaving a web
 UI without an engine; on such hosts run the engine manually with `pi-kit serve` and start Compose
 separately. Open a new login shell if `~/.local/bin` was just created so it is on `PATH`;
@@ -70,6 +72,20 @@ Or through the Pi command:
 ```text
 /pi-kit service install
 ```
+
+## Orchestrator instructions
+
+The package ships one minimal instruction file, `roles/AGENTS.md`. `pi-kit start`, `pi-kit restart`,
+and `pi-kit service install` install it as `~/.pi/agent/AGENTS.md` (or
+`$PI_CODING_AGENT_DIR/AGENTS.md` when that variable is set). Both a terminal `pi` session and the
+web chat's Pi RPC process load it as a normal Pi context file, so the main agent has the same base
+instructions in both. Project `AGENTS.md`/`CLAUDE.md` files stay additive for terminal sessions; the
+web chat runs from the user's home directory and appends only the generated memory context, so it
+does not load project instructions or duplicate the runtime home's operating-rules `AGENTS.md`.
+Developer, reviewer, and Dream runs pass `--no-context-files` and never receive the orchestrator
+file. A managed `~/.pi/agent/AGENTS.md` is refreshed on install; an operator-authored `AGENTS.md`
+without the pi-kit managed marker, or another Pi agent-directory context file (`AGENTS.override.md`,
+`AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`), is never overwritten (`pi-kit doctor` reports the conflict).
 
 ### Available commands
 
@@ -164,9 +180,13 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/wiki/` | Wiki pages and `index.md` |
 | `memory/history.jsonl` | Append-only journal of user/assistant turns |
 | `memory/staging/` | Proposed memory notes from `memory_propose` |
-| `memory/context.md` | Generated bounded context injected into chat and Dream Pi processes |
+| `memory/context.md` | Generated bounded context injected into chat and Dream processes (`--append-system-prompt`) |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
 | `agent-runs/<id>/` | Delegated run prompt, output, and metadata |
+
+Managed orchestrator instructions live outside `PI_KIT_HOME` at `~/.pi/agent/AGENTS.md` (or under
+`PI_CODING_AGENT_DIR`); the runtime `AGENTS.md` remains the operator-editable operating rules that
+feed the memory context.
 
 Secret values are never committed. Pi child processes (chat, delegated developer/reviewer, and
 Dream) are spawned with an environment that strips the engine, web, SearXNG, Cloudflare, and
@@ -196,7 +216,7 @@ process exits successfully, and consumed staging proposals are archived under
 | `web/` | Astro pages, BFF endpoints, client script, and ES/EN catalogs |
 | `.docker/` | Compose file, toolchain and web images, SearXNG settings |
 | `service/` | systemd user unit template |
-| `roles/`, `skills/`, `prompts/` | Pi resources shipped by the package |
+| `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions) |
 | `tests/` | Unit and integration tests |
 | `doc/` | Architecture and operations |
 

@@ -2,6 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ProcessRunner } from "./ports.js";
 import type { DoctorCheck, RuntimePaths } from "../domain/config.js";
+import { sharedAgentsStatus } from "../infrastructure/agent-instructions.js";
 
 interface CommandCheck {
   command: string;
@@ -69,6 +70,13 @@ export class DoctorService {
       required: false,
       ok: launcherReady,
       detail: launcherReady ? launcher : `not installed; run /pi-kit start or pi-kit service install (${launcher})`,
+    });
+    const sharedAgents = sharedAgentsStatus(this.packageRoot, this.paths);
+    checks.push({
+      name: "orchestrator-instructions",
+      required: false,
+      ok: sharedAgents.ok,
+      detail: sharedAgents.detail,
     });
     return checks;
   }

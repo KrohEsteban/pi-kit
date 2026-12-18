@@ -140,6 +140,7 @@ function makePi(t, options = {}) {
   mkdirSync(bin, { recursive: true });
   const pidLog = join(root, "recorded.log");
   const argsLog = join(root, "args.log");
+  const cwdLog = join(root, "cwd.log");
   const history = join(root, "history.json");
   const releaseFile = join(root, "release");
   writeFileSync(pidLog, "");
@@ -159,6 +160,7 @@ function makePi(t, options = {}) {
   setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
   setEnv(t, "FAKE_PI_PID_LOG", pidLog);
   setEnv(t, "FAKE_PI_ARGS_APPEND", argsLog);
+  setEnv(t, "FAKE_PI_CWD", cwdLog);
   setEnv(t, "FAKE_PI_HISTORY", history);
   setEnv(t, "FAKE_RELEASE_FILE", releaseFile);
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
@@ -167,7 +169,7 @@ function makePi(t, options = {}) {
     for (const line of readLines(pidLog)) killPid(Number(line));
     rmSync(root, { recursive: true, force: true });
   });
-  return { root, home, bin, paths, pidLog, argsLog, history, releaseFile };
+  return { root, home, bin, paths, pidLog, argsLog, cwdLog, history, releaseFile };
 }
 
 function backendFor(context, options = {}) {
@@ -190,6 +192,7 @@ test("reaps an idle chat process, respawns with the same session, and restores h
   assert.equal(readHistory(context.history).length, 2);
   assert.equal(readLines(context.pidLog).length, 1);
   assert.equal(readLines(context.argsLog).length, 1);
+  assert.equal(readFileSync(context.cwdLog, "utf8"), context.paths.userHome);
   assert.ok(logs.some((entry) => entry.event === "chat_process_start" && entry.chat_id === "chat-idle"));
   const firstPid = Number(readLines(context.pidLog)[0]);
 

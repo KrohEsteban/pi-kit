@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { ProcessRunner } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import { installSharedAgentsInstructions } from "./agent-instructions.js";
 import { installCliLauncher } from "./cli-launcher.js";
 import { ensureRuntimeConfig } from "./runtime-config.js";
 
@@ -17,6 +18,7 @@ export class ComposeManager {
     ensureRuntimeConfig(this.paths);
     this.linkCurrentPackage();
     installCliLauncher(this.paths, process.execPath);
+    installSharedAgentsInstructions(this.packageRoot, this.paths);
     const args = this.composeArgs(tunnel ? ["--profile", "tunnel"] : []);
     args.push("up", "-d", "--build");
     const result = await this.runner.run("docker", args, 20 * 60_000);

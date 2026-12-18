@@ -5,11 +5,14 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
-test("package manifest exposes the extension, skill, prompt, and CLI", () => {
+test("package manifest exposes the extension, prompt, shared AGENTS.md, and CLI", () => {
   const manifest = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
   assert.ok(manifest.keywords.includes("pi-package"));
   assert.deepEqual(manifest.pi.extensions, ["./extensions/index.ts"]);
-  assert.equal(manifest.pi.skills[0], "./skills");
+  assert.equal(manifest.pi.skills, undefined);
+  assert.ok(!manifest.files.includes("skills/"));
+  assert.ok(existsSync(resolve("roles/AGENTS.md")));
+  assert.equal(existsSync(resolve("roles/orchestrator.md")), false);
   assert.equal(manifest.bin["pi-kit"], "./bin/pi-kit.mjs");
   assert.equal(manifest.scripts.prepare, undefined);
   assert.equal(manifest.dependencies["@earendil-works/pi-coding-agent"], undefined);
@@ -116,6 +119,9 @@ test("start installs a PATH-reachable launcher that follows the current link", (
   try {
     const started = spawnSync(process.execPath, [resolve("dist/cli.js"), "start"], { env, encoding: "utf8" });
     assert.equal(started.status, 0, started.stderr);
+    const sharedAgents = join(root, ".pi", "agent", "AGENTS.md");
+    assert.equal(readFileSync(sharedAgents, "utf8"), readFileSync(resolve("roles/AGENTS.md"), "utf8"));
+    assert.equal(statSync(sharedAgents).mode & 0o777, 0o644);
     const launcher = join(root, ".local", "bin", "pi-kit");
     assert.ok((statSync(launcher).mode & 0o111) !== 0);
     const launcherContent = readFileSync(launcher, "utf8");
@@ -158,6 +164,7 @@ test("service install writes the same launcher and points the units at it", () =
   try {
     const result = spawnSync(process.execPath, [resolve("dist/cli.js"), "service", "install"], { env, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
+    assert.ok(existsSync(join(root, ".pi", "agent", "AGENTS.md")));
     const launcher = join(root, ".local", "bin", "pi-kit");
     assert.ok((statSync(launcher).mode & 0o111) !== 0);
     const unitDirectory = join(root, ".config", "systemd", "user");

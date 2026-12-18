@@ -39,9 +39,15 @@ function token(): string {
 
 export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): RuntimePaths {
   const home = resolve(env.PI_KIT_HOME ?? join(homedir(), ".pi-kit"));
-  const userHome = env.HOME ?? homedir();
+  const userHome = resolve(env.HOME ?? homedir());
+  const configuredAgentDir = env.PI_CODING_AGENT_DIR?.trim();
+  const agentDirectory = configuredAgentDir !== undefined && configuredAgentDir !== ""
+    ? resolve(configuredAgentDir)
+    : join(userHome, ".pi", "agent");
   return {
     home,
+    userHome,
+    agentDirectory,
     envFile: join(home, ".env"),
     configFile: join(home, "config.json"),
     sessionsDirectory: join(home, "sessions"),

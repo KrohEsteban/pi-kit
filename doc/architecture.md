@@ -53,7 +53,9 @@ an HttpOnly session cookie.
 2. The BFF forwards it to the engine with the internal bearer token.
 3. The engine ensures a Pi RPC process exists for that conversation and issues that chat a fresh
    per-chat delegation token passed as `PI_KIT_DELEGATION_URL` / `PI_KIT_DELEGATION_TOKEN` in its
-   environment.
+   environment. The process runs with cwd set to the user's home directory, context files enabled
+   (loading `~/.pi/agent/AGENTS.md`), and only `memory/context.md` passed with
+   `--append-system-prompt`.
 4. `pi --mode rpc` streams JSONL events on stdout.
 5. The engine maps text deltas, thinking deltas, tool start/update/end events, errors, and completed
    messages to SSE events on `/v1/events`.
@@ -108,8 +110,8 @@ from `@earendil-works/pi-coding-agent`:
   `input`, `editor`), while `PiRpcProcess` immediately replies with an `extension_ui_response` that
   cancels the request and emits a warning notice, so extension dialogs cannot block a web chat.
 - `RpcClient.start()` spawns `node <cliPath>` with a default of `dist/cli.js`; the engine spawns
-  `pi` from `PATH` through `piChildEnvironment` and resolves the role and extension files from the
-  installed package.
+  `pi` from `PATH` through `piChildEnvironment` and resolves the memory context and extension files
+  from the installed package.
 - `RpcClient.stop()` stops reading stdout, sends SIGTERM, escalates to SIGKILL after one second,
   and clears pending requests without rejecting them. `PiRpcProcess.stop()` closes stdin, waits
   through a grace period before SIGTERM/SIGKILL, and rejects pending requests with typed `AppError`
@@ -134,6 +136,28 @@ re-evaluate the official client and examples. Upstream references:
 - [Official RPC extension UI example](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/rpc-extension-ui.ts)
 - [SDK examples](https://github.com/earendil-works/pi/tree/main/packages/coding-agent/examples/sdk)
 - [Real-world integration cited upstream](https://github.com/OpenClaw/OpenClaw)
+
+## Orchestrator instructions
+
+`roles/AGENTS.md` is the only authoritative orchestrator instruction file. It stays minimal
+(identity, delegation and approval flow, memory/status pointers); tool descriptions, prompt
+templates, and these docs carry the details. The file starts with a pi-kit managed marker and is
+installed at `<agent dir>/AGENTS.md` (`~/.pi/agent/AGENTS.md`, or `PI_CODING_AGENT_DIR` when set) by
+`pi-kit start`, `pi-kit restart`, and `pi-kit service install`. A managed file is refreshed
+idempotently; an existing operator-authored `AGENTS.md` without the marker is preserved and reported
+by `pi-kit doctor` (`orchestrator-instructions`). Pi loads only one context file per directory
+(`AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD` in precedence order), so
+any other existing candidate in the agent directory is also treated as a conflict: pi-kit does not
+write `AGENTS.md`, leaves the operator file untouched, and doctor reports the conflict.
+
+Both a terminal `pi` session and the web chat's Pi RPC process load the shared file through Pi's
+normal context-file discovery. Context files are additive, so a terminal session in a project also
+loads that project's `AGENTS.md`/`CLAUDE.md`; the web chat runs from the user's home directory and is
+not inside arbitrary repositories. The web chat appends only the dynamic `memory/context.md`
+(`--append-system-prompt`): SOUL/USER identity, the runtime home's operating-rules `AGENTS.md`,
+MEMORY, and the wiki index appear once there, and the runtime home's `AGENTS.md` is not also loaded
+as a context file because the chat cwd is the user home. Delegated developer/reviewer runs and Dream
+pass `--no-context-files`, so they never receive the orchestrator file.
 
 ## Orchestrator delegation
 
@@ -190,7 +214,8 @@ queue, approval state machine, or background task runner.
 `PI_KIT_HOME` seeds `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md`, `memory/wiki/index.md`,
 and `memory/history.jsonl` only when absent. The engine composes a bounded `<memory_context>`
 section from those files (budget: `memory_context_max_chars`, default 8000), writes it to
-`memory/context.md`, and passes it to chat RPC and Dream processes with `--append-system-prompt`.
+`memory/context.md`, and passes it to chat RPC and Dream processes with `--append-system-prompt`
+(the only system-prompt append for the chat process).
 The context is refreshed at engine startup, after a successful Dream run before the cursor
 advances, and before each chat prompt when a source file changed; in that case the idle chat Pi
 process is restarted so the model receives the new context without an engine restart. Delegated
@@ -249,8 +274,9 @@ service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dr
 ## Operations
 
 - `doctor` checks required commands (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
-  optional `gh`, runtime config, the engine entrypoint, and the CLI launcher; the CLI exits non-zero
-  when a required check fails.
+  optional `gh`, runtime config, the engine entrypoint, the CLI launcher, and the shared
+  orchestrator instructions (`orchestrator-instructions`); the CLI exits non-zero when a required
+  check fails.
 - `BackupService` (`pi-kit backup [path]`) runs `tar -czf` over `PI_KIT_HOME`; destinations inside
   the state directory are rejected and backups are created mode 600.
 - `.github/workflows/release.yml` creates a GitHub release for `v*.*.*` tags.
