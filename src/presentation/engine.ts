@@ -33,6 +33,7 @@ import { SystemProcessRunner } from "../infrastructure/process-runner.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { RpcPiChildRunner } from "../infrastructure/pi-child-runner.js";
 import { PiDelegationRuntime } from "../infrastructure/pi-delegation-runtime.js";
+import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
 
 function bearerToken(header: string | undefined): string | undefined {
   if (header === undefined || !header.startsWith("Bearer ")) return undefined;
@@ -177,6 +178,7 @@ export async function startEngine(): Promise<void> {
     locks,
     maxReworkRounds: readReviewReworkRounds(paths),
     progressIntervalMs: delegationRuntimeConfig.progressIntervalMs,
+    supervision: supervisionInputFromDelegationConfig(delegationRuntimeConfig),
     childRunner,
   });
   const delegationUrl = `http://${engineUrlHost(settings.bind)}:${settings.port}`;

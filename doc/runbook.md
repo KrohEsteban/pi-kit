@@ -128,6 +128,47 @@ invocations sequentially. Progress is streamed as ephemeral chat tool updates at
 milestones and every `delegation_progress_interval_seconds` in `config.json` (default 180; fractional
 seconds accepted), never to `memory/history.jsonl`.
 
+### Supervision
+
+Every delegated child and Dream run has mechanical supervision configured in `config.json`:
+`delegation_stall_timeout_seconds` (default 300; `0` disables stall supervision; fractional seconds
+accepted), `delegation_stall_abort_multiplier` (default 2; finite `>= 1`, hard threshold is timeout
+× multiplier), `delegation_max_changed_files` (default 30; `0` disables drift supervision),
+`delegation_drift_grace_seconds` (default 120; fractional seconds accepted), and
+`delegation_drift_hard_max_changed_files` (default 60; `0` disables the hard max; when both soft and
+hard are enabled the hard max must be greater than the soft limit). Invalid values fail loudly with
+typed errors at config read and before any run artifact or child is created.
+
+Stall supervision applies to every role. Activity is refreshed only by valid Pi child RPC records
+(including `tool_execution_start`, `extension_error`, retries, compaction events, and
+`bash_execution_update`). After the stall timeout without RPC activity the runner emits one
+`stall_warning` per inactivity episode and an immediate progress alert; at timeout × multiplier it
+records `stall_abort`, terminates the child process group with SIGTERM then SIGKILL, preserves
+partial `output.md` (and Dream `report.md` when output exists), and fails with
+`delegation_stalled` for delegations or `dream_stalled` for Dream. **Long in-flight `bash` tool
+calls and Pi compaction emit no RPC events between start and end**, so a legitimate long build or
+compaction can trigger the default 300 s warning and 600 s abort; raise
+`delegation_stall_timeout_seconds` (or the multiplier) for long commands, or set it to `0` to
+disable stall supervision.
+
+Drift supervision applies only to writing invocations (developer build, including automatic
+rework builds) inside a git repository with a captured `baseSha`. Developer plan, reviewer, Dream,
+and non-git directories skip drift and only report changed files. Changed files count tracked,
+untracked, staged, and committed changes since `baseSha`, including pre-existing uncommitted
+working-tree changes. Crossing the soft limit records `drift_warning` and sends exactly one bounded
+RPC `steer` asking the child to stop expanding scope, wrap up, and report; it never asks for a
+revert. If a later tick drops back to the soft limit or below, the warning/grace episode resets but
+no second steer is sent. Otherwise the child is aborted after the grace period with failure reason
+`drift` (`delegation_drift`); crossing the hard max aborts immediately and may skip steering. A
+rejected steer records `drift_steer_failed` once and is never retried.
+
+Supervision events are timestamped in `meta.json` under `supervision` and mirrored to the terminal
+failure reason field `failureReason` (`stalled`, `drift`, `timeout`, etc.); `pi-kit` progress alerts
+ride the existing NDJSON `{type:"progress", message, kind?, elapsedMs?}` contract and never enter
+`memory/history.jsonl`. Dream timeout now surfaces `dream_timeout` (Dream cancellation remains
+`dream_failed`), and Dream's `DreamResult` shape, cursor, staging archive, and partial output rules
+are unchanged. There is no second-model watchdog, loop detector, or new tool.
+
 The delegation client in the Pi extension uses Node `http`/`https`, not Pi's global `fetch`
 dispatcher, so Pi's `httpIdleTimeoutMs` setting (default `300000` ms, configurable in
 `~/.pi/agent/settings.json` or project `.pi/settings.json`; `0` or `"disabled"` disables it) does

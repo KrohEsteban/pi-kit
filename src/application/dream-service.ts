@@ -5,7 +5,16 @@ import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import type { MemoryStore } from "../infrastructure/memory-store.js";
 import type { MemoryService } from "./memory-service.js";
-import { resolveProgressIntervalMs, type PiChildProgress, type PiChildRunRequest, type PiChildRunner } from "./pi-child.js";
+import {
+  resolveProgressIntervalMs,
+  resolveSupervisionConfig,
+  type PiChildProgress,
+  type PiChildRunRequest,
+  type PiChildRunner,
+  type PiChildSupervisionConfig,
+  type PiChildSupervisionEvent,
+  type PiChildSupervisionInput,
+} from "./pi-child.js";
 
 const DREAM_TIMEOUT_MS = 15 * 60_000;
 export const DREAM_TOOLS = "read,write,edit,grep,find,ls,memory_search";
@@ -21,6 +30,7 @@ export interface DreamServiceOptions {
   timeoutMs?: number;
   now?: () => Date;
   progressIntervalMs?: number;
+  supervision?: PiChildSupervisionInput;
 }
 
 interface DreamRunMeta {
@@ -37,6 +47,8 @@ interface DreamRunMeta {
   slice: string | null;
   sliceRemoved: boolean;
   report: string | null;
+  failureReason?: string | null;
+  supervision?: PiChildSupervisionEvent[];
 }
 
 function writeRunFile(runDirectory: string, name: string, content: string): void {
@@ -51,6 +63,7 @@ export class DreamService {
   readonly #timeoutMs: number;
   readonly #now: () => Date;
   readonly #progressIntervalMs: number | undefined;
+  readonly #supervision: PiChildSupervisionConfig;
 
   public constructor(
     private readonly memory: MemoryService,
@@ -65,6 +78,7 @@ export class DreamService {
     this.#progressIntervalMs = options.progressIntervalMs === undefined
       ? undefined
       : resolveProgressIntervalMs(options.progressIntervalMs);
+    this.#supervision = resolveSupervisionConfig(options.supervision);
   }
 
   public pendingCount(): number {
@@ -154,6 +168,13 @@ export class DreamService {
       extensionPath: resolve(this.packageRoot, "extensions", "index.ts"),
       baseEnv: process.env,
       ...(this.#progressIntervalMs === undefined ? {} : { progressIntervalMs: this.#progressIntervalMs }),
+      supervision: {
+        stallTimeoutMs: this.#supervision.stallTimeoutMs,
+        stallAbortMultiplier: this.#supervision.stallAbortMultiplier,
+        maxChangedFiles: 0,
+        driftGraceMs: this.#supervision.driftGraceMs,
+        driftHardMaxChangedFiles: 0,
+      },
       ...(onProgress === undefined ? {} : { onProgress }),
       now: this.#now,
       postRun: () => {
@@ -190,6 +211,12 @@ export class DreamService {
 
     if (outcome.status !== "completed") {
       const message = outcome.error ?? (outcome.stderr.trim() || "Dream process failed");
+      if (outcome.status === "timed_out") {
+        throw new AppError("dream_timeout", message, 500);
+      }
+      if (outcome.failureReason === "stalled") {
+        throw new AppError("dream_stalled", message, 500);
+      }
       throw new AppError("dream_failed", message, 500);
     }
     return {

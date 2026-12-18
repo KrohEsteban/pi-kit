@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 
@@ -46,7 +47,12 @@ const roleName = rolePath.endsWith("developer.md")
       ? "dream"
       : null;
 
-const hangEnabled = roleName === "developer" && process.env.FAKE_DELEGATE_HANG === "1";
+const hangEnabled = process.env.FAKE_ROLE_HANG === "1"
+  || (roleName === "developer" && process.env.FAKE_DELEGATE_HANG === "1");
+
+if (process.env.FAKE_ROLE_PID_FILE) {
+  writeFileSync(process.env.FAKE_ROLE_PID_FILE, String(process.pid));
+}
 
 if (hangEnabled) {
   if (process.env.FAKE_DELEGATE_PID_FILE) {
@@ -88,10 +94,12 @@ function roleOutput(commandMessage) {
   if (roleName === "developer") {
     if (process.env.PI_KIT_DEVELOPER_MODE === "1") {
       const count = nextCount("developer-build");
-      writeFileSync(
-        "delegated-feature.txt",
-        process.env.FAKE_COUNTER_DIR ? `built pass ${count}\n` : "built by developer\n",
-      );
+      if (process.env.FAKE_DRIFT_FILES === undefined) {
+        writeFileSync(
+          "delegated-feature.txt",
+          process.env.FAKE_COUNTER_DIR ? `built pass ${count}\n` : "built by developer\n",
+        );
+      }
       return "implemented delegated feature";
     }
     return "# Plan\n\n1. Implement the change and verify it.";
@@ -124,6 +132,61 @@ function appendPromptLog(record) {
 }
 
 let pendingUi = null;
+let steerReceived = false;
+const steerWaiters = [];
+
+function waitForSteerOrDelay(ms) {
+  if (process.env.FAKE_DRIFT_IGNORE_STEER === "1") {
+    return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+  }
+  if (steerReceived) return Promise.resolve("steer");
+  return new Promise((resolvePromise) => {
+    let timer;
+    const waiter = (value) => {
+      if (timer !== undefined) clearTimeout(timer);
+      resolvePromise(value);
+    };
+    steerWaiters.push(waiter);
+    if (ms <= 0) {
+      timer = setTimeout(() => waiter("delay"), 0);
+    } else {
+      timer = setTimeout(() => waiter("delay"), ms);
+    }
+  });
+}
+
+function createDriftFiles() {
+  const total = Number(process.env.FAKE_DRIFT_FILES ?? "0");
+  if (!Number.isFinite(total) || total <= 0) return;
+  const commits = Math.min(total, Number(process.env.FAKE_DRIFT_COMMITS ?? "0") || 0);
+  const committed = [];
+  for (let index = 0; index < total; index += 1) {
+    const name = `drift-file-${index + 1}.txt`;
+    writeFileSync(name, `drift ${index + 1}\n`);
+    if (index < commits) committed.push(name);
+  }
+  if (committed.length > 0) {
+    try {
+      execFileSync("git", ["add", "--", ...committed], { cwd: process.cwd(), stdio: "ignore" });
+      execFileSync("git", ["commit", "-m", "fake drift commit"], { cwd: process.cwd(), stdio: "ignore" });
+    } catch {
+      // Tests that do not set up a git identity must still be able to run.
+    }
+  }
+}
+
+function handleRoleSteer(command) {
+  if (process.env.FAKE_STEER_LOG) {
+    appendFileSync(process.env.FAKE_STEER_LOG, `${JSON.stringify({ id: command.id, message: command.message })}\n`);
+  }
+  if (process.env.FAKE_STEER_REJECT === "1") {
+    write({ type: "response", id: command.id, command: "steer", success: false, error: "steer rejected by fake" });
+    return;
+  }
+  response(command, { disposition: "queued" });
+  steerReceived = true;
+  for (const waiter of steerWaiters.splice(0)) waiter("steer");
+}
 
 function roleToolEvent() {
   if (roleName === "developer" && process.env.PI_KIT_DEVELOPER_MODE === "1") {
@@ -154,7 +217,8 @@ async function handleRolePrompt(command) {
     return;
   }
 
-  const output = roleOutput(command.message);
+  createDriftFiles();
+  let output = roleOutput(command.message);
   const tool = roleToolEvent();
   write({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "Thinking..." } });
   write({ type: "tool_execution_start", toolCallId: "role-tool-1", toolName: tool.toolName, args: tool.args });
@@ -187,7 +251,12 @@ async function handleRolePrompt(command) {
 
   const delayMs = Number(process.env.FAKE_ROLE_DELAY_MS ?? "0");
   if (Number.isFinite(delayMs) && delayMs > 0) {
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, delayMs));
+    const outcome = await waitForSteerOrDelay(delayMs);
+    if (outcome === "steer") {
+      output = process.env.FAKE_STEER_OUTPUT ?? "wrapped up after scope steer";
+    }
+  } else if (steerReceived && process.env.FAKE_DRIFT_IGNORE_STEER !== "1") {
+    output = process.env.FAKE_STEER_OUTPUT ?? "wrapped up after scope steer";
   }
 
   if (
@@ -316,6 +385,8 @@ process.stdin.on("data", (chunk) => {
         }
       } else if (command.type === "prompt") {
         void handleRolePrompt(command);
+      } else if (command.type === "steer") {
+        handleRoleSteer(command);
       } else {
         response(command);
       }

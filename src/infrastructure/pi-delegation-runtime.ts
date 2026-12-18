@@ -2,12 +2,17 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DirectoryLocks } from "../application/directory-locks.js";
-import { resolveProgressIntervalMs } from "../application/pi-child.js";
+import {
+  resolveProgressIntervalMs,
+  resolveSupervisionConfig,
+} from "../application/pi-child.js";
 import type {
   PiChildProgress,
   PiChildRunRequest,
   PiChildRunner,
+  PiChildSupervisionConfig,
   PiChildSupervisionEvent,
+  PiChildSupervisionInput,
 } from "../application/pi-child.js";
 import type { ProcessRunner } from "../application/ports.js";
 import {
@@ -156,6 +161,7 @@ export class PiDelegationRuntime {
   readonly #timeoutMs: number;
   readonly #maxReworkRounds: number;
   readonly #progressIntervalMs: number;
+  readonly #supervision: PiChildSupervisionConfig;
   readonly #now: () => Date;
   readonly #baseEnv: NodeJS.ProcessEnv;
   readonly #childRunner: PiChildRunner;
@@ -168,6 +174,7 @@ export class PiDelegationRuntime {
       timeoutMs?: number;
       maxReworkRounds?: number;
       progressIntervalMs?: number;
+      supervision?: PiChildSupervisionInput;
       now?: () => Date;
       baseEnv?: NodeJS.ProcessEnv;
       locks?: DirectoryLocks;
@@ -182,6 +189,7 @@ export class PiDelegationRuntime {
     }
     this.#maxReworkRounds = maxReworkRounds;
     this.#progressIntervalMs = resolveProgressIntervalMs(options.progressIntervalMs);
+    this.#supervision = resolveSupervisionConfig(options.supervision);
     this.#now = options.now ?? (() => new Date());
     this.#baseEnv = options.baseEnv ?? process.env;
     this.#childRunner = options.childRunner ?? new RpcPiChildRunner(runner, { now: this.#now });
@@ -403,6 +411,8 @@ export class PiDelegationRuntime {
     const controller = new AbortController();
     if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
     entry.controller = controller;
+    const writing = request.role === "developer" && request.mode === "build";
+    const workspace = baseSha !== null ? { git: true, baseSha } : undefined;
     const childRequest: PiChildRunRequest = {
       runId,
       role: request.role,
@@ -424,7 +434,14 @@ export class PiDelegationRuntime {
         onProgress(progress.message, { kind: progress.kind, elapsedMs: progress.elapsedMs });
       },
       signal: controller.signal,
-      ...(request.role === "developer" && request.mode === "build" ? { workspace: { git: true } } : {}),
+      ...(workspace === undefined ? {} : { workspace }),
+      supervision: {
+        stallTimeoutMs: this.#supervision.stallTimeoutMs,
+        stallAbortMultiplier: this.#supervision.stallAbortMultiplier,
+        maxChangedFiles: writing ? this.#supervision.maxChangedFiles : 0,
+        driftGraceMs: this.#supervision.driftGraceMs,
+        driftHardMaxChangedFiles: writing ? this.#supervision.driftHardMaxChangedFiles : 0,
+      },
       now: this.#now,
     };
     let outcome;
@@ -442,6 +459,12 @@ export class PiDelegationRuntime {
       throw new AppError("delegation_timeout", message, 500);
     }
     if (outcome.status === "failed") {
+      if (outcome.failureReason === "stalled") {
+        throw new AppError("delegation_stalled", outcome.error ?? `${label} stalled`, 500);
+      }
+      if (outcome.failureReason === "drift") {
+        throw new AppError("delegation_drift", outcome.error ?? `${label} aborted for drift`, 500);
+      }
       let message: string;
       if (outcome.failureReason === "empty_output") {
         message = `${label} returned empty output`;
