@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 
-/** In-memory per-directory lock shared by delegation and engine-side delivery. */
+/** In-memory per-directory lock for active delegated runs. */
 export class DirectoryLocks {
   readonly #active = new Set<string>();
 

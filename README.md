@@ -51,7 +51,7 @@ file attachments (up to 10 files, 10 MiB each, 25 MiB total), streams assistant 
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
-`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `deliver`). Type `/` to
+`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`). Type `/` to
 open the live command palette: Pi's extension, prompt, and skill commands are discovered from the
 engine, not hardcoded in the web client. Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
@@ -131,10 +131,13 @@ toolset when asked, and delegates coding work synchronously in the same chat tur
   `COMMENT`, a missing/invalid verdict, out-of-scope findings, verdict/finding disagreement, or an
   exhausted limit stop the loop and return an explicit `review.question` for the orchestrator to
   ask the operator in chat. Only the operator approves the plan and the delivery.
-- `deliver` is engine-side and runs only after explicit operator confirmation. The operator can
-  request any delivery form; when unspecified it defaults to a PR (commit on a feature branch,
-  push, open PR). `developer` and `reviewer` never commit, push, or open PRs. Review happens before
-  commit, so there is no draft PR, amend, or force-push during review.
+- Delivery happens through the orchestrator's `bash` (`git`/`gh`) following the shared
+  `roles/AGENTS.md` recipe and the `create-pr` skill, and only after explicit operator confirmation.
+  The operator can request any delivery form; when unspecified it defaults to a PR (descriptive
+  feature branch, stage and commit the reviewed working-tree changes, push, `gh pr create`). The
+  orchestrator restores the original branch if PR creation fails and never force-pushes.
+  `developer` and `reviewer` never commit, push, or open PRs. Review happens before commit, so
+  there is no draft PR, amend, or force-push during review.
 
 Delegation tools are backed by the engine through a per-chat authenticated local channel. The
 engine spawns one-shot Pi children with the role prompt, tool allowlist, cleaned environment, and

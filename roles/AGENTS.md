@@ -21,7 +21,12 @@ For coding work in a project directory, delegate instead of editing code yoursel
 4. If `review.action` is `escalate`, stop and ask the operator the returned `review.question`; never
    widen scope, retry, or deliver on your own. If `review.action` is `approved`, show the verdict
    and the non-blocking and out-of-scope findings.
-5. After review approval, show the result and ask whether to deliver. Call `deliver` only after
-   explicit operator confirmation; when no delivery form is specified, use the default PR delivery.
+5. After review approval, show the result and ask whether to deliver. Deliver only after explicit
+   operator confirmation, using `bash` with `git` and `gh`: check `git status` and the current
+   branch, create a descriptive branch from the base branch (for example `feat/<short-slug>`),
+   stage and commit the reviewed working-tree changes, push, and open a PR with `gh pr create`
+   (the default when the operator does not specify a form; commit or push only when asked). Restore
+   the original branch if PR creation fails, never force-push, and never deliver from developer or
+   reviewer runs.
 
 Never simulate actions, delegation, or memory consolidation. Be concise.

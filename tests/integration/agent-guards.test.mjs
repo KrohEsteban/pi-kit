@@ -309,11 +309,13 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(instructions, /pi-kit orchestrator/);
   assert.match(instructions, /developer/);
   assert.match(instructions, /reviewer/);
-  assert.match(instructions, /deliver/);
   assert.match(instructions, /explicit operator approval/);
   assert.match(instructions, /structured review result/);
   assert.match(instructions, /review\.question/);
-  assert.match(instructions, /default PR/);
+  assert.match(instructions, /explicit\s+operator confirmation/);
+  assert.match(instructions, /gh pr create/);
+  assert.match(instructions, /never force-push/);
+  assert.doesNotMatch(instructions, /`deliver`/);
   assert.match(instructions, /memory_search/);
   assert.match(instructions, /\/pi-kit status/);
 

@@ -55,14 +55,12 @@ function setupContext(t, extraEnv = {}) {
   const counterDir = join(root, "counters");
   const envLog = join(root, "pi-env.jsonl");
   const argsLog = join(root, "pi-args.jsonl");
-  const ghLog = join(root, "gh.log");
   const history = join(root, "history.json");
   mkdirSync(project, { recursive: true });
   mkdirSync(bin, { recursive: true });
   mkdirSync(counterDir, { recursive: true });
   writeFileSync(envLog, "");
   writeFileSync(argsLog, "");
-  writeFileSync(ghLog, "");
 
   git(root, ["init", "--bare", remote]);
   git(project, ["init", "-b", "main"]);
@@ -77,17 +75,6 @@ function setupContext(t, extraEnv = {}) {
   const fakePi = join(bin, "pi");
   copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
   chmodSync(fakePi, 0o755);
-  const fakeGh = join(bin, "gh");
-  writeFileSync(fakeGh, [
-    "#!/bin/sh",
-    "echo \"$@\" >> \"$FAKE_GH_LOG\"",
-    "case \"$1 $2\" in",
-    "  \"pr create\") echo \"https://github.com/owner/demo/pull/88\" ;;",
-    "  *) echo \"\" ;;",
-    "esac",
-    "",
-  ].join("\n"));
-  chmodSync(fakeGh, 0o755);
 
   const port = 20_300 + Math.floor(Math.random() * 300);
   const token = "e".repeat(64);
@@ -105,7 +92,6 @@ function setupContext(t, extraEnv = {}) {
     initialSha,
     envLog,
     argsLog,
-    ghLog,
     engine: null,
   };
   context.start = async () => {
@@ -122,7 +108,6 @@ function setupContext(t, extraEnv = {}) {
         FAKE_PI_ENV_LOG: envLog,
         FAKE_PI_ARGS_APPEND: argsLog,
         FAKE_COUNTER_DIR: counterDir,
-        FAKE_GH_LOG: ghLog,
         ...extraEnv,
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -169,7 +154,7 @@ function ndjson(text) {
   return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 
-test("engine backs authenticated streaming delegation, artifacts, and default PR delivery", { timeout: 60_000 }, async (t) => {
+test("engine backs authenticated streaming delegation and artifacts", { timeout: 60_000 }, async (t) => {
   const context = setupContext(t);
   await context.start();
   const channel = await chatDelegationChannel(context);
@@ -221,6 +206,13 @@ test("engine backs authenticated streaming delegation, artifacts, and default PR
   assert.ok(!("PI_KIT_ENGINE_TOKEN" in delegatedEntry));
   assert.ok(!("PI_KIT_WEB_TOKEN" in delegatedEntry));
 
+  const removedDelivery = await fetch(`${context.baseUrl}/v1/deliveries`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${context.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ directory: context.project, title: "[FEAT] Removed endpoint" }),
+  });
+  assert.equal(removedDelivery.status, 404, "the /v1/deliveries endpoint is removed");
+
   const reviewResponse = await fetch(`${context.baseUrl}/v1/delegations`, {
     method: "POST",
     headers: { authorization: `Bearer ${channel.token}`, "content-type": "application/json" },
@@ -241,22 +233,6 @@ test("engine backs authenticated streaming delegation, artifacts, and default PR
   assert.equal(reviewResult.review.rounds, 1);
   assert.equal(reviewResult.review.reworkRounds, 0);
   assert.equal(reviewResult.review.question, null);
-
-  writeFileSync(join(context.project, "delegated-feature.txt"), "engine delivered\n");
-  const deliveryResponse = await fetch(`${context.baseUrl}/v1/deliveries`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${channel.token}`, "content-type": "application/json" },
-    body: JSON.stringify({ directory: context.project, title: "[FEAT] Add engine delivery" }),
-  });
-  assert.equal(deliveryResponse.status, 200);
-  const delivered = (await deliveryResponse.json()).result;
-  assert.equal(delivered.mode, "pr");
-  assert.equal(delivered.prUrl, "https://github.com/owner/demo/pull/88");
-  assert.equal(git(context.project, ["log", "-1", "--format=%s", delivered.branch]), "[FEAT] Add engine delivery");
-  assert.equal(git(context.project, ["branch", "--show-current"]), "main");
-  assert.equal(git(context.project, ["status", "--porcelain"]), "");
-  assert.match(git(context.remote, ["branch", "--list", delivered.branch]), new RegExp(delivered.branch));
-  assert.match(readFileSync(context.ghLog, "utf8"), /pr create --base main/);
 
   const tasksResponse = await fetch(`${context.baseUrl}/v1/tasks`, { headers: channel.headers });
   assert.equal(tasksResponse.status, 404);
@@ -303,10 +279,7 @@ test("aborting the extension delegation transport cancels its child and releases
   controller.abort();
   await assert.rejects(() => pending, /aborted/i);
   await waitFor(() => !isAlive(delegatedPid), "delegated child exited after client abort");
-  await assert.rejects(
-    () => tools.get("deliver").execute("call-lock", { directory: context.project, title: "[FEAT] Lock check" }),
-    /no working-tree changes/,
-  );
+  assert.equal(tools.has("deliver"), false);
   rmSync(pidFile, { force: true });
 });
 

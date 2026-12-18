@@ -116,12 +116,15 @@ the engine timeout above is the effective limit. No host setting change is requi
 you previously raised or disabled `httpIdleTimeoutMs` as a workaround, you can restore the default;
 that setting still affects other Pi-managed HTTP requests.
 
-After the reviewer approves and the operator explicitly confirms delivery, the orchestrator calls
-`deliver`. The operator may request any delivery form; when unspecified the engine defaults to a
-PR (commit on a feature branch, push, and `gh pr create`). The repository must be a git repository
-with an `origin` remote and `gh` authenticated; the engine commits the working-tree changes with
-the given title and never creates an intermediate draft PR or force-pushes. If the operator asks
-for `commit` or `push`, delivery stops at that step.
+After the reviewer approves and the operator explicitly confirms delivery, the orchestrator
+delivers with its `bash` (`git`/`gh`) following the shared `roles/AGENTS.md` recipe and the
+`create-pr` skill. The operator may request any delivery form; when unspecified the orchestrator
+defaults to a PR (check status and current branch, create a descriptive feature branch such as
+`feat/<short-slug>`, stage and commit the reviewed working-tree changes, push, and open the PR with
+`gh pr create`). The repository must be a git repository with an `origin` remote and `gh`
+authenticated. The orchestrator restores the original branch if PR creation fails, never creates
+an intermediate draft PR or amends, and never force-pushes. If the operator asks for `commit` or
+`push`, delivery stops at that step.
 
 Guards are mechanical over Pi tool calls, not an OS sandbox: developer build blocks writes outside
 the target directory or inside `PI_KIT_HOME` and blocks git delivery commands and `gh`; reviewer

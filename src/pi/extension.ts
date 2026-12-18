@@ -183,15 +183,6 @@ interface DelegationResultRecord {
   review?: ReviewDecisionRecord | null;
 }
 
-interface DeliveryResultRecord {
-  mode: string;
-  directory: string;
-  branch: string;
-  baseBranch: string | null;
-  commit: string;
-  prUrl: string | null;
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -228,17 +219,6 @@ function formatDelegationResult(result: DelegationResultRecord): string {
     ].join("\n");
   }
   return [...header, "", result.output].join("\n");
-}
-
-function formatDeliveryResult(result: DeliveryResultRecord): string {
-  const lines = [
-    `Delivery completed (${result.mode}) in ${result.directory}.`,
-    `Branch: ${result.branch}`,
-  ];
-  if (result.baseBranch !== null) lines.push(`Base branch: ${result.baseBranch}`);
-  lines.push(`Commit: ${result.commit}`);
-  if (result.prUrl !== null) lines.push(`PR: ${result.prUrl}`);
-  return lines.join("\n");
 }
 
 export default function registerPiKit(pi: ExtensionAPI): void {
@@ -540,46 +520,6 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         return {
           content: [{ type: "text", text: formatDelegationResult(delegation) }],
           details: delegation,
-        };
-      } catch (error) {
-        throw new Error(errorMessage(error));
-      }
-    },
-  });
-
-  pi.registerTool({
-    name: "deliver",
-    label: "Deliver Changes",
-    description: "Engine-side delivery of confirmed changes: commit, push, or open a pull request (default). Call only after the operator explicitly confirms delivery.",
-    promptSnippet: "Deliver confirmed changes via the engine (PR by default)",
-    promptGuidelines: [
-      "Call deliver only after the operator explicitly confirms delivery.",
-      "When the operator does not specify a delivery form, use the default mode=pr.",
-    ],
-    parameters: Type.Object({
-      directory: Type.String({ description: "Git repository directory to deliver", minLength: 1 }),
-      title: Type.String({ description: "Commit and PR title", minLength: 1 }),
-      body: Type.Optional(Type.String({ description: "Optional PR body" })),
-      mode: Type.Optional(StringEnum(["commit", "push", "pr"] as const, { description: "Delivery mode; defaults to pr" })),
-      branch: Type.Optional(Type.String({ description: "Optional branch name for PR delivery" })),
-    }),
-    async execute(_toolCallId, params, signal) {
-      try {
-        const result = await postToEngine(
-          "/v1/deliveries",
-          {
-            directory: params.directory,
-            title: params.title,
-            ...(params.body === undefined ? {} : { body: params.body }),
-            ...(params.mode === undefined ? {} : { mode: params.mode }),
-            ...(params.branch === undefined ? {} : { branch: params.branch }),
-          },
-          signal,
-        );
-        const delivery = result as DeliveryResultRecord;
-        return {
-          content: [{ type: "text", text: formatDeliveryResult(delivery) }],
-          details: delivery,
         };
       } catch (error) {
         throw new Error(errorMessage(error));
