@@ -190,7 +190,12 @@ test("engine backs authenticated streaming delegation and artifacts", { timeout:
   const planRecords = ndjson(await planResponse.text());
   const progress = planRecords.find((record) => record.type === "progress");
   assert.ok(progress);
+  assert.equal(progress.kind, "start");
+  assert.equal(typeof progress.elapsedMs, "number");
   assert.match(progress.message, /developer \(plan\) started/);
+  const progressRecords = planRecords.filter((record) => record.type === "progress");
+  assert.equal(progressRecords.at(-1).kind, "end");
+  assert.match(progressRecords.at(-1).message, /developer \(plan\) finished/);
   const planResult = planRecords.find((record) => record.type === "result").result;
   assert.equal(planResult.role, "developer");
   assert.equal(planResult.mode, "plan");

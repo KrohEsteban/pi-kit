@@ -89,6 +89,12 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
     }
     response.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8" });
     response.write(`${JSON.stringify({ type: "progress", message: `${body.role} started` })}\n`);
+    response.write(`${JSON.stringify({
+      type: "progress",
+      message: `${body.role} running`,
+      kind: "periodic",
+      elapsedMs: 42,
+    })}\n`);
     response.end(`${JSON.stringify({ type: "result", result: resultFor(body) })}\n`);
   });
   await new Promise((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
@@ -129,14 +135,20 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
 
   expectedToken = rotateDelegationCredential(paths, url);
 
+  const progressUpdates = [];
   const plan = await tools.get("developer").execute(
     "call-plan",
     { directory: "/projects/demo", mode: "plan", task: "Plan it." },
     undefined,
-    undefined,
+    (update) => progressUpdates.push(update),
     tuiContext("tui-session-1"),
   );
   assert.match(plan.content[0].text, /developer \(plan\) completed/);
+  assert.deepEqual(
+    progressUpdates.map((update) => update.details.progress),
+    ["developer started", "developer running"],
+    "optional progress fields must remain compatible with the message-only shape",
+  );
   assert.deepEqual(requests[0], {
     authorization: `Bearer ${expectedToken}`,
     body: {

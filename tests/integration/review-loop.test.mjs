@@ -30,6 +30,7 @@ function setup(t, options = {}) {
   const bin = join(root, "bin");
   const counterDir = join(root, "counters");
   const argsLog = join(root, "pi-args.jsonl");
+  const promptLog = join(root, "pi-prompts.jsonl");
   const outputsFile = join(root, "review-outputs.json");
   mkdirSync(project, { recursive: true });
   mkdirSync(bin, { recursive: true });
@@ -50,6 +51,7 @@ function setup(t, options = {}) {
   chmodSync(fakePi, 0o755);
   setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
   setEnv(t, "FAKE_PI_ARGS_APPEND", argsLog);
+  setEnv(t, "FAKE_PROMPT_LOG", promptLog);
   setEnv(t, "FAKE_COUNTER_DIR", counterDir);
   setEnv(t, "FAKE_REVIEW_OUTPUTS_FILE", outputsFile);
 
@@ -79,11 +81,8 @@ function setup(t, options = {}) {
       });
     },
     prompts() {
-      const lines = readFileSync(argsLog, "utf8").trim().split("\n").filter(Boolean);
-      return lines.map((line) => {
-        const args = JSON.parse(line);
-        return args[args.length - 1];
-      });
+      const lines = readFileSync(promptLog, "utf8").trim().split("\n").filter(Boolean);
+      return lines.map((line) => JSON.parse(line).message);
     },
   };
 }

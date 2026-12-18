@@ -9,6 +9,7 @@ import {
   loadEngineSettings,
   readChatLifecycleConfig,
   readDelegationCredential,
+  readDelegationRuntimeConfig,
   readMemoryContextBudget,
   readReviewReworkRounds,
   readSearxngBaseUrl,
@@ -37,6 +38,9 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(statSync(join(paths.home, "SOUL.md")).mode & 0o777, 0o600);
   assert.equal(readMemoryContextBudget(paths), 8000);
   assert.equal(readReviewReworkRounds(paths), 3);
+  assert.deepEqual(readDelegationRuntimeConfig(paths), { progressIntervalMs: 180_000 });
+  const config = JSON.parse(readFileSync(paths.configFile, "utf8"));
+  assert.equal(config.delegation_progress_interval_seconds, 180);
 });
 
 test("preserves existing tokens on repeated initialization", (t) => {
@@ -87,6 +91,35 @@ test("reads and validates chat lifecycle configuration", (t) => {
   assert.throws(() => readReviewReworkRounds(paths), /review_rework_rounds must be a positive integer/);
   writeFileSync(paths.configFile, JSON.stringify({ review_rework_rounds: 1.5 }));
   assert.throws(() => readReviewReworkRounds(paths), /review_rework_rounds must be a positive integer/);
+});
+
+
+test("reads and validates the delegation progress interval in fractional seconds", (t) => {
+  const paths = temporaryHome(t);
+  ensureRuntimeConfig(paths);
+  assert.deepEqual(readDelegationRuntimeConfig(paths), { progressIntervalMs: 180_000 });
+
+  writeFileSync(paths.configFile, JSON.stringify({ locale: "es" }));
+  assert.deepEqual(readDelegationRuntimeConfig(paths), { progressIntervalMs: 180_000 });
+
+  writeFileSync(paths.configFile, JSON.stringify({ delegation_progress_interval_seconds: 0.05 }));
+  assert.deepEqual(readDelegationRuntimeConfig(paths), { progressIntervalMs: 50 });
+
+  writeFileSync(paths.configFile, JSON.stringify({ delegation_progress_interval_seconds: 2.5 }));
+  assert.deepEqual(readDelegationRuntimeConfig(paths), { progressIntervalMs: 2_500 });
+
+  for (const invalid of [0, -1, "180", null, true, 1e308, 1e15, 2_147_483.648]) {
+    writeFileSync(paths.configFile, JSON.stringify({ delegation_progress_interval_seconds: invalid }));
+    assert.throws(
+      () => readDelegationRuntimeConfig(paths),
+      (error) => error.code === "invalid_delegation_progress_interval"
+        && /delegation_progress_interval_seconds must be a positive number/.test(error.message),
+    );
+  }
+  writeFileSync(paths.configFile, JSON.stringify({ delegation_progress_interval_seconds: 2_147_483.647 }));
+  assert.deepEqual(readDelegationRuntimeConfig(paths), { progressIntervalMs: 2_147_483_647 });
+  writeFileSync(paths.configFile, "{ not json");
+  assert.throws(() => readDelegationRuntimeConfig(paths), /config\.json is not valid JSON/);
 });
 
 test("rotates and reads the local delegation credential with owner-only permissions", (t) => {

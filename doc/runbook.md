@@ -83,12 +83,13 @@ pi-kit dream
 ```
 
 or inside Pi with `/pi-kit dream`. Dream consumes pending history lines and pending
-`memory/staging/` proposals, writes its run artifacts under `PI_KIT_HOME/agent-runs/<runId>/`
-(`slice.jsonl`, `report.md`, `meta.json`), and updates `memory/MEMORY.md` and `memory/wiki/`;
+`memory/staging/` proposals, runs the shared RPC child runner, writes its unified run artifacts
+under `PI_KIT_HOME/agent-runs/<runId>/` (`prompt.md`, `output.md`, `report.md`, `meta.json`, plus
+temporary `slice.jsonl` when history is pending), and updates `memory/MEMORY.md` and `memory/wiki/`;
 protected identity files and `memory/staging/` are blocked by a tool guard. On success the derived
 slice is removed, consumed proposals are archived under `memory/archive/staging-<timestamp>/`, and
-`report.md` plus `meta.json` stay for audit; on failure the cursor and staging proposals stay
-unchanged and the slice/partial report/meta remain for retry. `memory/staging/` contains only
+`prompt.md`, `output.md`, `report.md` plus `meta.json` stay for audit; on failure the cursor and
+staging proposals stay unchanged and the slice/partial output/report/meta remain for retry. `memory/staging/` contains only
 pending proposals. Scheduling Dream with a timer is a follow-up.
 
 ## Orchestrator delegation
@@ -115,12 +116,17 @@ not a sandbox. Missing engine or credential produces an actionable error; `pi-ki
 cancellation semantics.
 
 Delegation uses the target project directory passed to the tool; `projects.json` and the old task
-subsystem are removed. Delegated runs are logged under `PI_KIT_HOME/agent-runs/<id>/` with
-`prompt.md`, `output.md`, and `meta.json`. Developer/reviewer never commit, push, or open PRs, and
-only one delegated run per directory can be active. The engine cancels the active delegated child
-when the chat is cancelled, the delegation HTTP client disconnects, or the engine shuts down, and
-enforces a 20-minute timeout per delegated child invocation (`DELEGATION_TIMEOUT_MS`) with
-SIGKILL escalation. A review loop may run several child invocations sequentially.
+subsystem are removed. Delegated runs use the shared RPC child runner (`pi --mode rpc`, prompts on
+stdin, completion on `agent_settled`, auto-cancelled extension UI dialogs) and are logged under
+`PI_KIT_HOME/agent-runs/<id>/` with atomic mode-600 `prompt.md`, `output.md`, and `meta.json` in a
+mode-700 directory. Developer/reviewer never commit, push, or open PRs, and only one delegated run
+per directory can be active. The engine cancels the active delegated child process group on
+cancel/client disconnect/engine shutdown and enforces a 20-minute timeout per delegated child
+invocation (`DELEGATION_TIMEOUT_MS`) with SIGTERM then SIGKILL escalation; cancellation and timeout
+preserve partial output with `cancelled`/`timed_out` metadata. A review loop may run several child
+invocations sequentially. Progress is streamed as ephemeral chat tool updates at start/end/rework
+milestones and every `delegation_progress_interval_seconds` in `config.json` (default 180; fractional
+seconds accepted), never to `memory/history.jsonl`.
 
 The delegation client in the Pi extension uses Node `http`/`https`, not Pi's global `fetch`
 dispatcher, so Pi's `httpIdleTimeoutMs` setting (default `300000` ms, configurable in

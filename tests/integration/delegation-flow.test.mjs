@@ -37,6 +37,7 @@ function setup(t) {
   const bin = join(root, "bin");
   const counterDir = join(root, "counters");
   const argsLog = join(root, "pi-args.jsonl");
+  const promptLog = join(root, "pi-prompts.jsonl");
   mkdirSync(project, { recursive: true });
   mkdirSync(bin, { recursive: true });
   mkdirSync(counterDir, { recursive: true });
@@ -57,6 +58,7 @@ function setup(t) {
 
   setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
   setEnv(t, "FAKE_PI_ARGS_APPEND", argsLog);
+  setEnv(t, "FAKE_PROMPT_LOG", promptLog);
   setEnv(t, "FAKE_COUNTER_DIR", counterDir);
   setEnv(t, "FAKE_REVIEW_REJECTS", "1");
 
@@ -68,7 +70,7 @@ function setup(t) {
     locks,
   });
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  return { root, home, project, remote, binary: bin, paths, locks, runtime, initialSha, argsLog };
+  return { root, home, project, remote, binary: bin, paths, locks, runtime, initialSha, argsLog, promptLog };
 }
 
 test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_000 }, async (t) => {
@@ -169,20 +171,33 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
     "reviewer.md",
   ]);
   for (const args of argsLines) {
-    assert.ok(args.includes("--print"));
+    assert.ok(!args.includes("--print"));
+    assert.equal(args[args.indexOf("--mode") + 1], "rpc");
     assert.ok(args.includes("--no-session"));
+    assert.ok(args.includes("--no-context-files"));
     assert.ok(args.includes("--no-extensions"));
     assert.ok(args.includes("--extension"));
     assert.ok(args.includes("--tools"));
+    assert.ok(!args.some((arg) => arg.includes("Task:")), "prompts travel over stdin, not argv");
   }
   assert.equal(argsLines[0][argsLines[0].indexOf("--tools") + 1], DEVELOPER_PLAN_TOOLS);
   assert.equal(argsLines[1][argsLines[1].indexOf("--tools") + 1], DEVELOPER_PLAN_TOOLS);
-  assert.match(argsLines[1][argsLines[1].length - 1], /Keep the verification step explicit/);
   assert.equal(argsLines[2][argsLines[2].indexOf("--tools") + 1], DEVELOPER_BUILD_TOOLS);
-  assert.match(argsLines[2][argsLines[2].length - 1], /Approved plan:/);
   assert.equal(argsLines[3][argsLines[3].indexOf("--tools") + 1], REVIEWER_TOOLS);
-  assert.match(argsLines[3][argsLines[3].length - 1], new RegExp(`Base commit: ${context.initialSha}`));
-  assert.match(argsLines[4][argsLines[4].length - 1], /fix the implementation/);
+  const prompts = readFileSync(context.promptLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(prompts.length, 6);
+  assert.deepEqual(prompts.map((prompt) => prompt.role), [
+    "developer",
+    "developer",
+    "developer",
+    "reviewer",
+    "developer",
+    "reviewer",
+  ]);
+  assert.match(prompts[1].message, /Keep the verification step explicit/);
+  assert.match(prompts[2].message, /Approved plan:/);
+  assert.match(prompts[3].message, new RegExp(`Base commit: ${context.initialSha}`));
+  assert.match(prompts[4].message, /fix the implementation/);
 });
 
 test("delegation works in a non-git directory and rejects concurrent runs on one directory", { timeout: 30_000 }, async (t) => {

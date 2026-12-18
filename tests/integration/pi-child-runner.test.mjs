@@ -1,0 +1,633 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { createJiti } from "jiti";
+import { DreamService } from "../../dist/application/dream-service.js";
+import { MemoryService } from "../../dist/application/memory-service.js";
+import { MemoryStore } from "../../dist/infrastructure/memory-store.js";
+import { RpcPiChildRunner } from "../../dist/infrastructure/pi-child-runner.js";
+import {
+  DEVELOPER_PLAN_TOOLS,
+  PiDelegationRuntime,
+  REVIEWER_TOOLS,
+} from "../../dist/infrastructure/pi-delegation-runtime.js";
+import { SystemProcessRunner } from "../../dist/infrastructure/process-runner.js";
+import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
+
+function setEnv(t, key, value) {
+  const previous = process.env[key];
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+}
+
+function fakePiFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-pi-child-runner-"));
+  const home = join(root, "home");
+  const project = join(root, "project");
+  const bin = join(root, "bin");
+  mkdirSync(project, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  const fakePi = join(bin, "pi");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  chmodSync(fakePi, 0o755);
+  setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return { root, home, project, bin };
+}
+
+function git(cwd, args) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function delay(ms) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+async function waitFor(check, description) {
+  const deadline = Date.now() + 15_000;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    await delay(40);
+  }
+  throw lastError ?? new Error(`Timed out waiting for ${description}`);
+}
+
+function baseRequest(runId, role, artifactDirectory, project, overrides = {}) {
+  const tools = role === "reviewer" ? REVIEWER_TOOLS : DEVELOPER_PLAN_TOOLS;
+  const rolePath = role === "developer"
+    ? resolve("roles/developer.md")
+    : role === "reviewer"
+      ? resolve("roles/reviewer.md")
+      : resolve("roles/dream.md");
+  return {
+    runId,
+    role,
+    label: `${role} test`,
+    artifactDirectory,
+    prompt: `hello ${role}`,
+    systemPromptPaths: [rolePath],
+    tools: role === "dream" ? "read,write,edit,grep,find,ls,memory_search" : tools,
+    cwd: project,
+    timeoutMs: 5_000,
+    requireOutput: true,
+    outputArtifactFiles: role === "dream" ? ["output.md", "report.md"] : ["output.md"],
+    meta: { id: runId, role, custom: "kept" },
+    extensionPath: resolve("extensions/index.ts"),
+    baseEnv: {
+      ...process.env,
+      PI_KIT_ENGINE_TOKEN: "engine-secret",
+      PI_KIT_WEB_TOKEN: "web-secret",
+      SEARXNG_SECRET: "search-secret",
+      CLOUDFLARED_TOKEN: "cloudflare-secret",
+      PI_KIT_DELEGATION_TOKEN: "delegation-secret",
+    },
+    progressIntervalMs: 50,
+    now: () => new Date("2026-12-14T12:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+test("shared runner launches all roles over RPC, sends prompts on stdin, and writes atomic artifacts", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const argsLog = join(context.root, "args.jsonl");
+  const envLog = join(context.root, "env.jsonl");
+  const promptLog = join(context.root, "prompts.jsonl");
+  setEnv(t, "FAKE_PI_ARGS_APPEND", argsLog);
+  setEnv(t, "FAKE_PI_ENV_LOG", envLog);
+  setEnv(t, "FAKE_PROMPT_LOG", promptLog);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner());
+
+  const cases = [
+    {
+      role: "developer",
+      expected: "# Plan",
+      extraEnv: {},
+    },
+    {
+      role: "reviewer",
+      expected: "VERDICT: APPROVE",
+      extraEnv: { PI_KIT_REVIEWER_MODE: "1" },
+    },
+    {
+      role: "dream",
+      expected: "fake dream ok",
+      extraEnv: { PI_KIT_DREAM_MODE: "1" },
+    },
+  ];
+  for (const [index, testCase] of cases.entries()) {
+    const runId = `run-${index}`;
+    const artifactDirectory = join(paths.agentRunsDirectory, runId);
+    const progress = [];
+    const outcome = await runner.run(baseRequest(runId, testCase.role, artifactDirectory, context.project, {
+      extraEnv: testCase.extraEnv,
+      onProgress: (event) => progress.push(event),
+    }));
+    assert.equal(outcome.status, "completed", `${testCase.role}: ${outcome.error}`);
+    assert.match(outcome.output, new RegExp(testCase.expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.equal(outcome.exitCode, 0);
+    assert.equal(outcome.error, null);
+    assert.equal(statSync(artifactDirectory).mode & 0o777, 0o700);
+    assert.equal(readFileSync(join(artifactDirectory, "prompt.md"), "utf8"), `hello ${testCase.role}\n`);
+    assert.equal(readFileSync(join(artifactDirectory, "output.md"), "utf8"), `${outcome.output}\n`);
+    for (const name of ["prompt.md", "output.md", "meta.json"]) {
+      assert.equal(statSync(join(artifactDirectory, name)).mode & 0o777, 0o600, `${name} mode`);
+    }
+    if (testCase.role === "dream") {
+      assert.equal(readFileSync(join(artifactDirectory, "report.md"), "utf8"), `${outcome.output}\n`);
+      assert.equal(statSync(join(artifactDirectory, "report.md")).mode & 0o777, 0o600);
+    } else {
+      assert.equal(existsSync(join(artifactDirectory, "report.md")), false);
+    }
+    const meta = JSON.parse(readFileSync(join(artifactDirectory, "meta.json"), "utf8"));
+    assert.equal(meta.status, "completed");
+    assert.equal(meta.id, runId);
+    assert.equal(meta.custom, "kept");
+    assert.equal(meta.startedAt, "2026-12-14T12:00:00.000Z");
+    assert.equal(meta.finishedAt, "2026-12-14T12:00:00.000Z");
+    assert.equal(meta.exitCode, 0);
+    assert.equal(meta.error, null);
+    assert.equal(progress[0].kind, "start");
+    assert.match(progress[0].message, new RegExp(`${testCase.role} test started in`));
+    assert.equal(typeof progress[0].elapsedMs, "number");
+    assert.ok(Date.parse(progress[0].lastActivityAt) > 0);
+    assert.equal(progress.at(-1).kind, "end");
+    assert.match(progress.at(-1).message, /finished/);
+  }
+
+  const argsLines = readFileSync(argsLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(argsLines.length, 3);
+  for (const [index, args] of argsLines.entries()) {
+    assert.ok(!args.includes("--print"), "no role child may use --print");
+    assert.equal(args[args.indexOf("--mode") + 1], "rpc");
+    assert.ok(args.includes("--no-session"));
+    assert.ok(args.includes("--no-context-files"));
+    assert.ok(args.includes("--no-extensions"));
+    assert.ok(args.includes("--extension"));
+    assert.ok(args.includes("--tools"));
+    assert.ok(!args.some((arg) => arg.startsWith("hello ")), "prompt must not appear on argv");
+    assert.ok(args.includes(resolve(`roles/${cases[index].role}.md`)));
+  }
+  const envLines = readFileSync(envLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(envLines.length, 3);
+  for (const env of envLines) {
+    for (const key of [
+      "PI_KIT_ENGINE_TOKEN",
+      "PI_KIT_WEB_TOKEN",
+      "SEARXNG_SECRET",
+      "CLOUDFLARED_TOKEN",
+      "PI_KIT_DELEGATION_TOKEN",
+    ]) {
+      assert.ok(!(key in env), `${key} must not reach a Pi child`);
+    }
+  }
+  assert.equal(envLines[1].PI_KIT_REVIEWER_MODE, "1");
+  assert.equal(envLines[2].PI_KIT_DREAM_MODE, "1");
+  const promptLines = readFileSync(promptLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(promptLines.map((line) => [line.role, line.message]), [
+    ["developer", "hello developer"],
+    ["reviewer", "hello reviewer"],
+    ["dream", "hello dream"],
+  ]);
+});
+
+test("auto-cancels extension UI dialogs so a child cannot block", { timeout: 15_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const responseLog = join(context.root, "ui-responses.jsonl");
+  setEnv(t, "FAKE_ROLE_UI_REQUEST", "1");
+  setEnv(t, "FAKE_ROLE_UI_RESPONSE_LOG", responseLog);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner());
+  const started = Date.now();
+  const outcome = await runner.run(baseRequest(
+    "ui-run",
+    "developer",
+    join(paths.agentRunsDirectory, "ui-run"),
+    context.project,
+    { timeoutMs: 12_000 },
+  ));
+  assert.equal(outcome.status, "completed", outcome.error);
+  assert.match(outcome.output, /# Plan/);
+  assert.ok(Date.now() - started < 5_000, "auto-cancelled dialog must not wait for the dialog timeout");
+  const responses = readFileSync(responseLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(responses, [{ id: "fake-dialog-1", cancelled: true }]);
+});
+
+test("emits throttled periodic progress with bounded fields between milestones", { timeout: 15_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  setEnv(t, "FAKE_ROLE_DELAY_MS", "260");
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner());
+  const progress = [];
+  const outcome = await runner.run(baseRequest(
+    "progress-run",
+    "developer",
+    join(paths.agentRunsDirectory, "progress-run"),
+    context.project,
+    { progressIntervalMs: 50, onProgress: (event) => progress.push(event) },
+  ));
+  assert.equal(outcome.status, "completed", outcome.error);
+  assert.equal(progress[0].kind, "start");
+  assert.equal(progress.at(-1).kind, "end");
+  const periodic = progress.filter((event) => event.kind === "periodic");
+  assert.ok(periodic.length >= 2, `expected periodic progress, got ${periodic.length}`);
+  assert.ok(periodic.length <= 10, `progress must be throttled, got ${periodic.length} records`);
+  assert.ok(periodic.some((event) => event.elapsedMs > 0));
+  assert.ok(periodic.every((event) => event.message.length <= 600));
+  assert.ok(periodic.some((event) => event.currentTool === "read"));
+  assert.ok(periodic.some((event) => event.filesTouched.includes("README.md")));
+  assert.ok(periodic.some((event) => event.lastThinking.includes("Thinking")));
+  assert.ok(periodic.some((event) => event.lastAssistantText.includes("# Plan")));
+});
+
+test("delegation rework emits a rework milestone and build progress surfaces git-observed files", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  mkdirSync(context.home, { recursive: true });
+  git(context.project, ["init", "-b", "main"]);
+  git(context.project, ["config", "user.email", "test@example.com"]);
+  git(context.project, ["config", "user.name", "Test"]);
+  writeFileSync(join(context.project, "README.md"), "# demo\n");
+  git(context.project, ["add", "."]);
+  git(context.project, ["commit", "-m", "Initial commit"]);
+  writeFileSync(join(context.project, "untracked-notes.txt"), "scratch\n");
+  const outputsFile = join(context.root, "review-outputs.json");
+  writeFileSync(outputsFile, JSON.stringify([
+    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `src/a.ts:1` fix the bug\n\nNon-blocking findings: none.\nOut-of-scope findings: none.\n",
+    "VERDICT: APPROVE\n\nBlocking findings: none.\nNon-blocking findings: none.\nOut-of-scope findings: none.\n",
+  ]));
+  const counters = join(context.root, "counters");
+  mkdirSync(counters, { recursive: true });
+  setEnv(t, "FAKE_ROLE_DELAY_MS", "240");
+  setEnv(t, "FAKE_REVIEW_OUTPUTS_FILE", outputsFile);
+  setEnv(t, "FAKE_COUNTER_DIR", counters);
+  setEnv(t, "FAKE_BUILD_EXTRA_FILE", "build-git-observed.txt");
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runtime = new PiDelegationRuntime(process.cwd(), paths, new SystemProcessRunner(), {
+    baseEnv: process.env,
+    progressIntervalMs: 180_000,
+  });
+  const progress = [];
+  const result = await runtime.run(
+    "rework-chat",
+    runtime.validate({
+      role: "reviewer",
+      directory: context.project,
+      task: "Review the delegated change.",
+      plan: "# Plan\n\n1. Implement and verify the change.",
+    }),
+    (message, meta) => progress.push({ message, ...meta }),
+  );
+  assert.equal(result.review?.action, "approved");
+  assert.equal(result.review?.reworkRounds, 1);
+  const rework = progress.filter((event) => event.kind === "rework");
+  assert.equal(rework.length, 1);
+  assert.match(rework[0].message, /developer \(build\) rework round 1/);
+  assert.equal(
+    progress.some((event) => event.kind === "periodic"),
+    false,
+    "the default interval must not rely on periodic ticks for git-observed files",
+  );
+  const buildStart = progress.find(
+    (event) => event.kind === "start" && event.message.startsWith("developer (build) started"),
+  );
+  assert.ok(buildStart?.message.includes("untracked-notes.txt"), "build start must include git-observed files");
+  assert.equal(buildStart.message.includes("build-git-observed.txt"), false);
+  const buildEnd = progress.find(
+    (event) => event.kind === "end" && event.message.startsWith("developer (build) finished"),
+  );
+  assert.ok(buildEnd?.message.includes("untracked-notes.txt"));
+  assert.ok(
+    buildEnd?.message.includes("build-git-observed.txt"),
+    "build end must include files observed by a fresh git probe",
+  );
+});
+
+test("rejects non-finite progress intervals before spawning a child", { timeout: 15_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) {
+    assert.throws(
+      () => new PiDelegationRuntime(process.cwd(), paths, new SystemProcessRunner(), {
+        baseEnv: process.env,
+        progressIntervalMs: invalid,
+      }),
+      (error) => error.code === "invalid_delegation_progress_interval",
+    );
+  }
+  const runner = new RpcPiChildRunner(new SystemProcessRunner());
+  await assert.rejects(
+    () => runner.run(baseRequest(
+      "invalid-progress",
+      "developer",
+      join(paths.agentRunsDirectory, "invalid-progress"),
+      context.project,
+      { progressIntervalMs: Number.NaN },
+    )),
+    (error) => error.code === "invalid_delegation_progress_interval",
+  );
+});
+
+test("cancellation and timeout write partial output and map typed delegation errors", { timeout: 45_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const pidFile = join(context.root, "child.pid");
+  setEnv(t, "FAKE_DELEGATE_HANG", "1");
+  setEnv(t, "FAKE_DELEGATE_PID_FILE", pidFile);
+  setEnv(t, "FAKE_ROLE_PARTIAL_OUTPUT", "partial work");
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const processRunner = new SystemProcessRunner();
+
+  const runtime = new PiDelegationRuntime(process.cwd(), paths, processRunner, {
+    baseEnv: process.env,
+    timeoutMs: 60_000,
+    progressIntervalMs: 50,
+  });
+  const pending = runtime.run(
+    "cancel-chat",
+    runtime.validate({
+      role: "developer",
+      mode: "plan",
+      directory: context.project,
+      task: "Cancel with partial output.",
+    }),
+  );
+  await waitFor(() => existsSync(pidFile), "hanging delegated child pid");
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  await delay(150);
+  runtime.cancelChat("cancel-chat");
+  await assert.rejects(() => pending, (error) => {
+    assert.equal(error.code, "delegation_cancelled");
+    return true;
+  });
+  await waitFor(() => !isAlive(pid), "cancelled child exit");
+  let runs = readdirSync(paths.agentRunsDirectory);
+  assert.equal(runs.length, 1);
+  let runDirectory = join(paths.agentRunsDirectory, runs[0]);
+  assert.equal(readFileSync(join(runDirectory, "output.md"), "utf8"), "partial work\n");
+  let meta = JSON.parse(readFileSync(join(runDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.status, "cancelled");
+  assert.equal(meta.error, "Delegated run cancelled");
+  assert.equal(existsSync(join(runDirectory, "prompt.md")), true);
+
+  setEnv(t, "FAKE_ROLE_PARTIAL_OUTPUT", "timed out partial");
+  const runsBeforeTimeout = new Set(readdirSync(paths.agentRunsDirectory));
+  const timeoutRuntime = new PiDelegationRuntime(process.cwd(), paths, processRunner, {
+    baseEnv: process.env,
+    timeoutMs: 250,
+    progressIntervalMs: 50,
+  });
+  await assert.rejects(
+    () => timeoutRuntime.run(
+      "timeout-chat",
+      timeoutRuntime.validate({
+        role: "developer",
+        mode: "plan",
+        directory: context.project,
+        task: "Timeout with partial output.",
+      }),
+    ),
+    (error) => {
+      assert.equal(error.code, "delegation_timeout");
+      assert.match(error.message, /timed out after 250ms/);
+      return true;
+    },
+  );
+  const timeoutPid = Number(readFileSync(pidFile, "utf8"));
+  await waitFor(() => !isAlive(timeoutPid), "timed out child exit");
+  runs = readdirSync(paths.agentRunsDirectory);
+  assert.equal(runs.length, 2);
+  const timeoutRun = runs.find((run) => !runsBeforeTimeout.has(run));
+  assert.ok(timeoutRun);
+  runDirectory = join(paths.agentRunsDirectory, timeoutRun);
+  assert.equal(readFileSync(join(runDirectory, "output.md"), "utf8"), "timed out partial\n");
+  meta = JSON.parse(readFileSync(join(runDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.status, "timed_out");
+  assert.match(meta.error, /timed out after 250ms/);
+  assert.equal(meta.exitCode, null);
+});
+
+test("Dream keeps its result shape and unified artifacts, cursor, archive, and failure state", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const store = new MemoryStore();
+  const memory = new MemoryService(store, paths, 8000);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner());
+  const dream = new DreamService(memory, store, paths, runner, process.cwd(), {
+    progressIntervalMs: 50,
+  });
+  memory.appendHistory("chat-1", "user", "first");
+  memory.appendHistory("chat-1", "assistant", "second");
+  memory.propose("pending.md", "pending idea\n");
+  const progress = [];
+  const result = await dream.run((event) => progress.push(event));
+  assert.deepEqual(result, { ran: true, processed: 2, cursor: 2, output: "fake dream ok" });
+  assert.ok(progress.some((event) => event.kind === "start"));
+  assert.ok(progress.some((event) => event.kind === "end"));
+  assert.equal(progress[0].message.includes("dream started"), true);
+  assert.match(progress.at(-1).message, /dream finished/);
+  const runs = readdirSync(paths.agentRunsDirectory);
+  assert.equal(runs.length, 1);
+  const runDirectory = join(paths.agentRunsDirectory, runs[0]);
+  assert.equal(statSync(runDirectory).mode & 0o777, 0o700);
+  assert.ok(readFileSync(join(runDirectory, "prompt.md"), "utf8").includes("Consolidate 2 pending memory history entries"));
+  assert.equal(readFileSync(join(runDirectory, "output.md"), "utf8"), "fake dream ok\n");
+  assert.equal(readFileSync(join(runDirectory, "report.md"), "utf8"), "fake dream ok\n");
+  const meta = JSON.parse(readFileSync(join(runDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.status, "completed");
+  assert.equal(meta.processed, 2);
+  assert.equal(meta.proposals, 1);
+  assert.equal(meta.cursorAfter, 2);
+  assert.equal(meta.sliceRemoved, true);
+  assert.equal(existsSync(join(runDirectory, "slice.jsonl")), false);
+  assert.equal(readFileSync(join(paths.memoryDirectory, ".dream_cursor"), "utf8"), "2\n");
+  assert.equal(existsSync(join(paths.memoryDirectory, "staging", "pending.md")), false);
+  assert.equal(readdirSync(join(paths.memoryDirectory, "archive")).length, 1);
+
+  memory.appendHistory("chat-1", "user", "third");
+  memory.propose("pending2.md", "pending idea 2\n");
+  setEnv(t, "FAKE_ROLE_OUTPUT", "partial dream");
+  setEnv(t, "FAKE_ROLE_EXIT_CODE", "1");
+  setEnv(t, "FAKE_ROLE_STDERR", "dream boom");
+  await assert.rejects(() => dream.run(), /dream boom/);
+  assert.equal(readFileSync(join(paths.memoryDirectory, ".dream_cursor"), "utf8"), "2\n");
+  const failedRuns = readdirSync(paths.agentRunsDirectory);
+  assert.equal(failedRuns.length, 2);
+  const failedId = failedRuns.find((run) => run !== runs[0]);
+  const failedDirectory = join(paths.agentRunsDirectory, failedId);
+  assert.ok(existsSync(join(failedDirectory, "slice.jsonl")));
+  assert.equal(readFileSync(join(failedDirectory, "output.md"), "utf8"), "partial dream\n");
+  assert.equal(readFileSync(join(failedDirectory, "report.md"), "utf8"), "partial dream\n");
+  const failedMeta = JSON.parse(readFileSync(join(failedDirectory, "meta.json"), "utf8"));
+  assert.equal(failedMeta.status, "failed");
+  assert.equal(failedMeta.exitCode, 1);
+  assert.equal(failedMeta.error, "dream boom");
+  assert.equal(failedMeta.sliceRemoved, false);
+  assert.equal(existsSync(join(paths.memoryDirectory, "staging", "pending2.md")), true);
+  assert.equal(readdirSync(join(paths.memoryDirectory, "archive")).length, 1);
+});
+
+test("engine streams NDJSON progress and extension tool updates without touching history", { timeout: 60_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const home = context.home;
+  const project = context.project;
+  mkdirSync(home, { recursive: true });
+  git(project, ["init", "-b", "main"]);
+  git(project, ["config", "user.email", "test@example.com"]);
+  git(project, ["config", "user.name", "Test"]);
+  writeFileSync(join(project, "README.md"), "# demo\n");
+  git(project, ["add", "."]);
+  git(project, ["commit", "-m", "Initial commit"]);
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({ version: 1, delegation_progress_interval_seconds: 0.05 }),
+  );
+  const argsLog = join(context.root, "args.jsonl");
+  const promptLog = join(context.root, "prompts.jsonl");
+  const port = 21_500 + Math.floor(Math.random() * 300);
+  const token = "c".repeat(64);
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const engine = spawn(process.execPath, [resolve("dist/cli.js"), "serve"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PATH: `${context.bin}:${process.env.PATH}`,
+      PI_KIT_HOME: home,
+      PI_KIT_ENGINE_BIND: "127.0.0.1",
+      PI_KIT_ENGINE_PORT: String(port),
+      PI_KIT_ENGINE_TOKEN: token,
+      FAKE_ROLE_DELAY_MS: "220",
+      FAKE_PI_ARGS_APPEND: argsLog,
+      FAKE_PROMPT_LOG: promptLog,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  t.after(async () => {
+    if (engine.exitCode !== null || engine.signalCode !== null) return;
+    engine.kill("SIGTERM");
+    let forceTimer;
+    try {
+      await Promise.race([
+        new Promise((resolvePromise) => engine.once("close", resolvePromise)),
+        new Promise((resolvePromise) => {
+          forceTimer = setTimeout(() => {
+            engine.kill("SIGKILL");
+            resolvePromise();
+          }, 8_000);
+        }),
+      ]);
+    } finally {
+      if (forceTimer !== undefined) clearTimeout(forceTimer);
+    }
+  });
+  await waitFor(async () => {
+    const response = await fetch(`${baseUrl}/healthz`);
+    return response.ok && existsSync(join(home, "run", "delegation.json"));
+  }, "engine health and credential");
+  const credential = JSON.parse(readFileSync(join(home, "run", "delegation.json"), "utf8"));
+
+  const delegationResponse = await fetch(`${baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${credential.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      role: "developer",
+      mode: "plan",
+      directory: project,
+      task: "Stream progress through the engine.",
+      sessionId: "progress-session-1",
+      sessionMode: "tui",
+    }),
+  });
+  assert.equal(delegationResponse.status, 200);
+  const records = (await delegationResponse.text()).trim().split("\n").map((line) => JSON.parse(line));
+  const progressRecords = records.filter((record) => record.type === "progress");
+  assert.ok(progressRecords.length >= 3, "expected start, periodic, and end progress records");
+  assert.ok(progressRecords.every((record) => typeof record.message === "string"));
+  assert.equal(progressRecords[0].kind, "start");
+  assert.equal(typeof progressRecords[0].elapsedMs, "number");
+  assert.match(progressRecords[0].message, /developer \(plan\) started/);
+  assert.ok(progressRecords.some((record) => record.kind === "periodic"));
+  assert.equal(progressRecords.at(-1).kind, "end");
+  const resultRecord = records.find((record) => record.type === "result");
+  assert.equal(resultRecord.result.role, "developer");
+  assert.match(resultRecord.result.output, /# Plan/);
+  assert.ok(existsSync(join(resultRecord.result.artifactDirectory, "prompt.md")));
+  assert.ok(existsSync(join(resultRecord.result.artifactDirectory, "output.md")));
+  assert.ok(existsSync(join(resultRecord.result.artifactDirectory, "meta.json")));
+
+  const argsLines = readFileSync(argsLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.ok(argsLines.every((args) => !args.includes("--print") && args[args.indexOf("--mode") + 1] === "rpc"));
+  const promptLines = readFileSync(promptLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(promptLines[0].role, "developer");
+  assert.match(promptLines[0].message, /Stream progress through the engine/);
+
+  const previousEnv = {};
+  for (const key of ["PI_KIT_HOME", "PI_KIT_DELEGATION_URL", "PI_KIT_DELEGATION_TOKEN"]) {
+    previousEnv[key] = process.env[key];
+  }
+  process.env.PI_KIT_HOME = home;
+  process.env.PI_KIT_DELEGATION_URL = baseUrl;
+  process.env.PI_KIT_DELEGATION_TOKEN = credential.token;
+  t.after(() => {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const jiti = createJiti(import.meta.url);
+  const extension = await jiti.import(resolve("extensions/index.ts"));
+  const tools = new Map();
+  extension.default({
+    registerCommand: () => {},
+    registerTool: (tool) => tools.set(tool.name, tool),
+    on: () => () => {},
+  });
+  assert.equal(tools.has("dream"), false, "Dream must not be registered as a Pi tool");
+  const updates = [];
+  const toolResult = await tools.get("developer").execute(
+    "call-progress",
+    { directory: project, mode: "plan", task: "Stream progress to the extension tool." },
+    undefined,
+    (update) => updates.push(update),
+    { sessionManager: { getSessionId: () => "progress-session-2" }, mode: "tui" },
+  );
+  assert.ok(updates.length >= 3, `expected tool progress updates, got ${updates.length}`);
+  assert.match(updates[0].details.progress, /developer \(plan\) started/);
+  assert.ok(updates.some((update) => update.details.progress.includes("running")));
+  assert.match(toolResult.content[0].text, /developer \(plan\) completed/);
+  assert.equal(toolResult.details.role, "developer");
+
+  const historyFile = join(home, "memory", "history.jsonl");
+  const history = existsSync(historyFile) ? readFileSync(historyFile, "utf8") : "";
+  assert.doesNotMatch(history, /developer \(plan\) started|running|elapsed|progress/);
+  assert.equal(history.trim(), "", "delegation progress must never enter memory history");
+});

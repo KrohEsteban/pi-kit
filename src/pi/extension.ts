@@ -196,6 +196,16 @@ interface ReviewDecisionRecord {
   reworkRunIds: string[];
 }
 
+interface SupervisionRecord {
+  kind: string;
+  at: string;
+  detail: string;
+  inactiveMs?: number;
+  changedFiles?: number;
+  limit?: number;
+  tool?: string;
+}
+
 interface DelegationResultRecord {
   runId: string;
   role: string;
@@ -205,6 +215,7 @@ interface DelegationResultRecord {
   artifactDirectory: string;
   output: string;
   review?: ReviewDecisionRecord | null;
+  supervision?: SupervisionRecord[];
 }
 
 function errorMessage(error: unknown): string {
@@ -216,6 +227,15 @@ function formatFindings(label: string, findings: string[]): string[] {
   return [`${label}:`, ...findings.map((finding) => `- ${finding}`)];
 }
 
+function formatSupervision(events: SupervisionRecord[] | undefined): string[] {
+  if (events === undefined || events.length === 0) return [];
+  return [
+    "",
+    "Supervision:",
+    ...events.map((event) => `- ${event.at} ${event.kind}: ${event.detail}`),
+  ];
+}
+
 function formatDelegationResult(result: DelegationResultRecord): string {
   const label = result.role === "developer" ? `developer (${result.mode ?? "plan"})` : "reviewer";
   const header = [
@@ -223,10 +243,12 @@ function formatDelegationResult(result: DelegationResultRecord): string {
     result.baseSha === null ? null : `Base commit: ${result.baseSha}`,
     `Run artifacts: ${result.artifactDirectory}`,
   ].filter((line): line is string => line !== null);
+  const supervision = formatSupervision(result.supervision);
   if (result.role === "reviewer" && result.review !== undefined && result.review !== null) {
     const review = result.review;
     return [
       ...header,
+      ...supervision,
       "",
       "Structured review:",
       `- Verdict: ${review.verdict ?? review.parseStatus}`,
@@ -242,7 +264,7 @@ function formatDelegationResult(result: DelegationResultRecord): string {
       result.output,
     ].join("\n");
   }
-  return [...header, "", result.output].join("\n");
+  return [...header, ...supervision, "", result.output].join("\n");
 }
 
 export default function registerPiKit(pi: ExtensionAPI): void {

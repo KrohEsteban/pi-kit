@@ -148,12 +148,17 @@ credential on every start, accepts either credential on `/v1/delegations`, and k
 identity semantics (`chatId` for web chat, Pi session id for terminal sessions). Restarting the
 engine rotates the local credential; a running terminal session re-reads it on the next call and
 does not need to restart Pi. The local channel is same-user trust, not a sandbox: any process
-running as the operator can read the credential file. The engine spawns one-shot Pi children with
-the role prompt, tool allowlist, cleaned environment, and working directory; streams progress as
-chat tool updates; enforces timeouts and cancellation;
-rejects concurrent delegated runs on the same directory; and stores lightweight run artifacts under
-`PI_KIT_HOME/agent-runs/<id>/` (`prompt.md`, `output.md`, `meta.json`). Idle chat reaping and
-engine shutdown terminate active delegated children. The old task subsystem, `/tasks` page,
+running as the operator can read the credential file. The engine spawns every delegated and Dream child through one shared
+streaming runner (`pi --mode rpc --no-session --no-context-files --no-extensions` with the role
+prompt and tool allowlist, prompt sent on stdin), waits for `agent_settled`, auto-cancels
+extension UI dialogs, tracks activity from valid RPC records, and terminates the POSIX child
+process group with SIGTERM then SIGKILL on cancellation, timeout, or shutdown. It streams concise
+progress as chat tool updates at start/end/rework milestones and every
+`delegation_progress_interval_seconds` (default 180; fractional seconds are accepted) without
+writing progress to `memory/history.jsonl`; enforces timeouts and cancellation; rejects concurrent
+delegated runs on the same directory; and stores atomic mode-600 lightweight run artifacts under
+a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory (`prompt.md`, `output.md`, `meta.json`). Idle
+chat reaping and engine shutdown terminate active delegated children. The old task subsystem, `/tasks` page,
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist are removed.
 
 Each delegated child invocation has an engine timeout of 20 minutes (`DELEGATION_TIMEOUT_MS`); a
@@ -185,7 +190,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | --- | --- |
 | `.env` | Generated tokens and service settings, mode 600 |
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
-| `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`) |
+| `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`) |
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Engine SQLite database with chat metadata (legacy path) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
@@ -195,7 +200,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/staging/` | Proposed memory notes from `memory_propose` |
 | `memory/context.md` | Generated bounded context injected into chat and Dream processes (`--append-system-prompt`) |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
-| `agent-runs/<id>/` | Run artifacts: delegated `prompt.md`/`output.md`/`meta.json`; Dream `slice.jsonl`/`report.md`/`meta.json` |
+| `agent-runs/<id>/` | Unified run artifacts: `prompt.md`/`output.md`/`meta.json`; Dream also writes `report.md` and temporarily `slice.jsonl` |
 
 Managed orchestrator instructions live outside `PI_KIT_HOME` at `~/.pi/agent/AGENTS.md` (or under
 `PI_CODING_AGENT_DIR`); the runtime `AGENTS.md` remains the operator-editable operating rules that
@@ -215,14 +220,16 @@ orchestrator can read memory with `memory_search` and stage notes under `memory/
 `memory_propose`; it cannot overwrite identity files.
 
 `/pi-kit dream` reads pending lines from `memory/history.jsonl` after `memory/.dream_cursor` plus
-pending proposals from `memory/staging/`. When there is work, it runs a separate Pi process with
-`roles/dream.md` and writes run artifacts under `PI_KIT_HOME/agent-runs/<runId>/`: `slice.jsonl`
-(the pending history input), `report.md` (the Dream output report), and `meta.json` (status,
-cursor range, counts, error). A mechanical guard blocks writes outside `memory/MEMORY.md` and
-`memory/wiki/`. The cursor advances only when the Dream process exits successfully; consumed
+pending proposals from `memory/staging/`. When there is work, it runs a separate Pi child through
+the shared RPC streaming runner with `roles/dream.md` and writes unified run artifacts under
+`PI_KIT_HOME/agent-runs/<runId>/`: `slice.jsonl` (the pending history input, removed on success),
+`prompt.md`, `output.md`, `report.md` (the Dream output report), and `meta.json` (status, cursor
+range, counts, error). A mechanical guard blocks writes outside `memory/MEMORY.md` and
+`memory/wiki/`. The cursor advances only when the Dream process settles successfully; consumed
 proposals are archived under `memory/archive/staging-<timestamp>/`, the derived slice is removed
-after success, and a failed run keeps the slice and partial report for retry. `memory/staging/`
-contains only pending memory proposals; `memory status` lists those staging files.
+after success, and a failed run keeps the slice and partial `output.md`/`report.md` for retry.
+`memory/staging/` contains only pending memory proposals; `memory status` lists those staging
+files.
 
 ## Repository layout
 

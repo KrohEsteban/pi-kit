@@ -6,8 +6,13 @@ import { Operations } from "../application/operations.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
+import { RpcPiChildRunner } from "../infrastructure/pi-child-runner.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
-import { readMemoryContextBudget, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import {
+  readDelegationRuntimeConfig,
+  readMemoryContextBudget,
+  resolveRuntimePaths,
+} from "../infrastructure/runtime-config.js";
 import { SystemdManager } from "../infrastructure/systemd-manager.js";
 
 export function createMemoryService(): MemoryService {
@@ -24,7 +29,11 @@ export function createOperations(): Operations {
   const doctor = new DoctorService(packageRoot, paths, runner);
   const store = new MemoryStore();
   const memory = new MemoryService(store, paths, readMemoryContextBudget(paths));
-  const dream = new DreamService(memory, store, paths, runner, packageRoot);
+  const childRunner = new RpcPiChildRunner(runner);
+  const delegationConfig = readDelegationRuntimeConfig(paths);
+  const dream = new DreamService(memory, store, paths, childRunner, packageRoot, {
+    progressIntervalMs: delegationConfig.progressIntervalMs,
+  });
   const backup = new BackupService(paths, runner);
   return new Operations(compose, systemd, doctor, memory, dream, backup);
 }
