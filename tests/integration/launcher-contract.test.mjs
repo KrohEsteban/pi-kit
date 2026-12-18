@@ -3,13 +3,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
-import { DREAM_TOOLS, dreamPiSpec } from "../../dist/application/dream-service.js";
+import { DREAM_TOOLS } from "../../dist/application/dream-service.js";
 import {
   DEVELOPER_BUILD_TOOLS,
   DEVELOPER_PLAN_TOOLS,
   REVIEWER_TOOLS,
-  delegatedAgentSpec,
 } from "../../dist/infrastructure/pi-delegation-runtime.js";
+import { buildPiChildArgs } from "../../dist/infrastructure/pi-child-runner.js";
 import { ORCHESTRATOR_TOOLS, chatRpcSpec } from "../../dist/infrastructure/pi-rpc-process.js";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -104,72 +104,79 @@ test("launcher argv and environment contracts are complete for every Pi launcher
   assert.ok(!("PI_KIT_DEVELOPER_MODE" in chat.env));
   assert.ok(!("PI_KIT_REVIEWER_MODE" in chat.env));
 
-  const specOptions = {
+  const delegatedBase = {
     extensionPath,
-    developerRolePath: "/pkg/roles/developer.md",
-    reviewerRolePath: "/pkg/roles/reviewer.md",
-    directory: "/projects/demo",
-    prompt: "do the delegated work",
+    baseEnv: BASE_ENV,
   };
-  const plan = delegatedAgentSpec({ role: "developer", mode: "plan", directory: "/projects/demo" }, specOptions, BASE_ENV);
+  const plan = buildPiChildArgs({
+    ...delegatedBase,
+    tools: DEVELOPER_PLAN_TOOLS,
+    systemPromptPaths: ["/pkg/roles/developer.md"],
+  });
   assert.deepEqual(plan.args, [
-    "--print",
+    "--mode", "rpc",
     "--no-session",
     "--no-context-files",
     "--no-extensions",
     "--extension", extensionPath,
     "--tools", DEVELOPER_PLAN_TOOLS,
     "--append-system-prompt", "/pkg/roles/developer.md",
-    "--", "do the delegated work",
   ]);
+  assert.ok(!plan.args.includes("--print"));
+  assert.ok(!plan.args.some((arg) => arg.includes("do the delegated work")), "prompts travel on stdin, not argv");
   assertChildEnv(plan.env);
   assert.equal(DEVELOPER_PLAN_TOOLS, "read,grep,find,ls,web_search,web_fetch");
   assert.ok(!plan.args.includes("bash"));
   assert.ok(!("PI_KIT_DEVELOPER_MODE" in plan.env));
 
-  const build = delegatedAgentSpec({ role: "developer", mode: "build", directory: "/projects/demo" }, specOptions, BASE_ENV);
+  const build = buildPiChildArgs({
+    ...delegatedBase,
+    tools: DEVELOPER_BUILD_TOOLS,
+    systemPromptPaths: ["/pkg/roles/developer.md"],
+    extraEnv: { PI_KIT_DEVELOPER_MODE: "1", PI_KIT_DELEGATION_CWD: "/projects/demo" },
+  });
   assert.deepEqual(build.args, [
-    "--print",
+    "--mode", "rpc",
     "--no-session",
     "--no-context-files",
     "--no-extensions",
     "--extension", extensionPath,
     "--tools", DEVELOPER_BUILD_TOOLS,
     "--append-system-prompt", "/pkg/roles/developer.md",
-    "--", "do the delegated work",
   ]);
   assertChildEnv(build.env);
   assert.equal(DEVELOPER_BUILD_TOOLS, "read,write,edit,grep,find,ls,bash,web_search,web_fetch");
   assert.equal(build.env.PI_KIT_DEVELOPER_MODE, "1");
   assert.equal(build.env.PI_KIT_DELEGATION_CWD, "/projects/demo");
 
-  const review = delegatedAgentSpec({ role: "reviewer", mode: null, directory: "/projects/demo" }, specOptions, BASE_ENV);
+  const review = buildPiChildArgs({
+    ...delegatedBase,
+    tools: REVIEWER_TOOLS,
+    systemPromptPaths: ["/pkg/roles/reviewer.md"],
+    extraEnv: { PI_KIT_REVIEWER_MODE: "1" },
+  });
   assert.deepEqual(review.args, [
-    "--print",
+    "--mode", "rpc",
     "--no-session",
     "--no-context-files",
     "--no-extensions",
     "--extension", extensionPath,
     "--tools", REVIEWER_TOOLS,
     "--append-system-prompt", "/pkg/roles/reviewer.md",
-    "--", "do the delegated work",
   ]);
   assertChildEnv(review.env);
   assert.equal(REVIEWER_TOOLS, "read,grep,find,ls,bash,web_search,web_fetch");
   assert.equal(review.env.PI_KIT_REVIEWER_MODE, "1");
   assert.ok(!review.args.includes("--tools") || !REVIEWER_TOOLS.split(",").includes("write"));
 
-  const dream = dreamPiSpec(
-    {
-      extensionPath,
-      rolePath: "/pkg/roles/dream.md",
-      memoryContextPath: chatContextPath,
-      prompt: "consolidate",
-    },
-    BASE_ENV,
-  );
+  const dream = buildPiChildArgs({
+    ...delegatedBase,
+    tools: DREAM_TOOLS,
+    systemPromptPaths: ["/pkg/roles/dream.md", chatContextPath],
+    extraEnv: { PI_KIT_DREAM_MODE: "1" },
+  });
   assert.deepEqual(dream.args, [
-    "--print",
+    "--mode", "rpc",
     "--no-session",
     "--no-context-files",
     "--no-extensions",
@@ -177,13 +184,11 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "--tools", DREAM_TOOLS,
     "--append-system-prompt", "/pkg/roles/dream.md",
     "--append-system-prompt", chatContextPath,
-    "--",
-    "consolidate",
   ]);
   assert.equal(DREAM_TOOLS, "read,write,edit,grep,find,ls,memory_search");
   assertChildEnv(dream.env);
   assert.equal(dream.env.PI_KIT_DREAM_MODE, "1");
-  assert.equal(dream.inheritEnv, false);
+  assert.ok(!dream.args.includes("--print"));
 });
 
 test("extension entry point registers every documented custom tool and command once", async () => {
@@ -204,6 +209,7 @@ test("extension entry point registers every documented custom tool and command o
   });
 
   assert.deepEqual([...tools.keys()].sort(), CUSTOM_TOOLS);
+  assert.equal(tools.has("dream"), false, "Dream is not exposed as a Pi tool");
   assert.deepEqual([...commands.keys()], ["pi-kit"]);
   for (const tool of tools.values()) {
     assert.equal(typeof tool.execute, "function", `${tool.name} needs execute`);

@@ -14,12 +14,11 @@ pi-kit-engine (host, systemd user service, 10.102.0.1:8787)
    ▼
 pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    │ authenticated local channel (per-chat token or local operator credential)
-   ├── pi --print (developer plan/build, clean context)
-   ├── pi --print (reviewer, clean context, read-only)
+   ├── shared pi --mode rpc child runner (developer plan/build, reviewer/rework, Dream)
    ▼
    ├── ~/.pi-kit/sessions/     Pi session JSONL
    ├── ~/.pi-kit/run/         local delegation credential + engine URL (mode 600 in mode 700 dir)
-   ├── ~/.pi-kit/agent-runs/   delegated prompt/output/meta and Dream slice/report/meta artifacts
+   ├── ~/.pi-kit/agent-runs/   unified prompt/output/meta and Dream slice/report artifacts
    ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata (legacy path)
    └── configured project directories
 
@@ -44,7 +43,7 @@ an HttpOnly session cookie.
 | --- | --- |
 | `domain/` | Chat and configuration contracts, application errors |
 | `application/` | Chat, memory, Dream, and lifecycle use cases; guards; ports for external boundaries |
-| `infrastructure/` | Pi RPC, delegation runtime, SQLite chat repository, Docker Compose, systemd, process runner, config |
+| `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime, SQLite chat repository, Docker Compose, systemd, process runner, config |
 | `presentation/` | HTTP engine and CLI composition roots |
 | `pi/` | Pi extension registering the `/pi-kit` command, memory/web tools, delegation tools, and role guards |
 
@@ -212,14 +211,26 @@ The engine exposes no delivery tool or `/v1/deliveries` route. The extension cli
 than global `fetch`, so Pi's global undici dispatcher and its `httpIdleTimeoutMs` setting (default
 `300000` ms) do not cancel long NDJSON delegation streams; an explicit tool abort still destroys
 the request and cancels the run. The engine validates the request, captures/resolves base SHAs per
-session and directory, spawns one-shot `pi --print --no-session --no-context-files --no-extensions
---extension extensions/index.ts` children with the role prompt and tool allowlist, streams NDJSON
-progress lines that the extension turns into tool updates, enforces a 20-minute timeout per child
-invocation with SIGTERM/SIGKILL escalation, cancels active children on session stop, client request
-abort, or engine shutdown, rejects a second concurrent delegated run on the same directory, and
-stores `prompt.md`, `output.md`, and `meta.json` under `PI_KIT_HOME/agent-runs/<id>/`. Delegated
-children do not inherit the delegation token or other engine secrets. There is no task database,
-queue, approval state machine, or background task runner.
+session and directory, and launches every delegated invocation and Dream run through one shared
+streaming child runner (`src/application/pi-child.ts` contracts and `src/infrastructure/pi-child-runner.ts`
+RPC executor) with `pi --mode rpc --no-session --no-context-files --no-extensions --extension
+extensions/index.ts --tools <allowlist> --append-system-prompt <role or memory context>`. The prompt
+travels as a `prompt` RPC command on stdin, completion waits for `agent_settled` (not the first
+`agent_end`), extension UI dialogs (`select`, `confirm`, `input`, `editor`) are auto-cancelled so a
+headless child cannot block, stdout is framed strictly on LF/CR with `StringDecoder`, and the child
+process group is terminated with SIGTERM then SIGKILL on cancel, timeout, or shutdown on POSIX.
+The runner updates child activity only for valid RPC records, emits concise progress at start/end
+milestones and every `delegation_progress_interval_seconds` (default 180, fractional seconds
+allowed) of a running invocation, and maps progress to NDJSON records `{type:"progress", message}`
+with optional `kind` and `elapsedMs` fields that the extension turns into tool updates; progress
+is ephemeral and never written to `memory/history.jsonl`. A review loop emits a `rework` milestone
+before the developer rework invocation. Each child invocation has a 20-minute timeout; active
+children are cancelled on session stop, client request abort, or engine shutdown; a second
+concurrent delegated run on the same directory is rejected. The runner writes atomic mode-600
+`prompt.md`, `output.md`, and `meta.json` under a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory
+and preserves partial output with `cancelled`/`timed_out` metadata. Delegated children do not
+inherit the delegation token or other engine secrets. There is no task database, queue, approval
+state machine, or background task runner.
 
 ## Memory foundation
 
@@ -273,21 +284,23 @@ remain available.
 cursor in `memory/.dream_cursor`, plus pending proposals under `memory/staging/`. `memory/staging/`
 holds only pending proposals. When pending entries or proposals exist, Dream creates a run
 directory `PI_KIT_HOME/agent-runs/<runId>/` (mode 700): it writes `slice.jsonl` (pending history
-snapshot, mode 600) when history is pending, `meta.json` (status, cursor before/after, processed
-and proposal counts, exit code, error, artifact paths), refreshes `memory/context.md`, and runs a
-one-shot Pi process with `roles/dream.md`, `--no-session`, `--no-extensions --extension
-extensions/index.ts`, tools `read,write,edit,grep,find,ls,memory_search`, cwd `PI_KIT_HOME`, and
-`PI_KIT_DREAM_MODE=1`. The engine stores the child's final output as `report.md` (mode 600); the
-role reports what it added, updated, and discarded as its final text instead of writing a report
-file.
+snapshot, mode 600) when history is pending, refreshes `memory/context.md`, and runs the shared
+RPC child runner with `roles/dream.md`, the memory context append, `--no-session`,
+`--no-context-files --no-extensions --extension extensions/index.ts`, tools
+`read,write,edit,grep,find,ls,memory_search`, cwd `PI_KIT_HOME`, and `PI_KIT_DREAM_MODE=1`. The
+runner writes atomic mode-600 `prompt.md`, `output.md`, `report.md` (the child's final report),
+and `meta.json` (status, cursor before/after, processed and proposal counts, exit code, error,
+artifact paths). The role reports what it added, updated, and discarded as its final text
+instead of writing a report file, and Dream accepts an optional progress callback for future web
+operations without registering a Dream tool.
 
 The extension registers a `tool_call` guard in Dream mode that blocks `write` and `edit` unless
 the target is `memory/MEMORY.md` or inside `memory/wiki/`; `memory/staging/` is not writable by
 Dream. The cursor is updated only after Pi exits with code 0. On success, consumed staging
 proposals are archived under `memory/archive/staging-<timestamp>/`, the derived `slice.jsonl` is
-removed, and `report.md` plus `meta.json` remain. A failed run leaves pending history and staging
-proposals untouched and keeps `slice.jsonl`, any partial `report.md`, and `meta.json` with the
-error for retry. `pi-kit
+removed, and `prompt.md`, `output.md`, `report.md` plus `meta.json` remain. A failed run leaves
+pending history and staging proposals untouched and keeps `slice.jsonl`, any partial
+`output.md`/`report.md`, and `meta.json` with the error for retry. `pi-kit
 service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dream.timer`
 (`OnCalendar=*-*-* 00/2:00:00`, `Persistent=true`).
 

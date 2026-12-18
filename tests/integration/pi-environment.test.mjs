@@ -7,6 +7,7 @@ import test from "node:test";
 import { DreamService } from "../../dist/application/dream-service.js";
 import { MemoryService } from "../../dist/application/memory-service.js";
 import { MemoryStore } from "../../dist/infrastructure/memory-store.js";
+import { RpcPiChildRunner } from "../../dist/infrastructure/pi-child-runner.js";
 import { PiDelegationRuntime } from "../../dist/infrastructure/pi-delegation-runtime.js";
 import { SystemProcessRunner } from "../../dist/infrastructure/process-runner.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
@@ -185,7 +186,13 @@ test("Dream strips engine secrets and keeps its mode flag", { timeout: 30_000 },
   const store = new MemoryStore();
   const memory = new MemoryService(store, paths, 8000);
   memory.appendHistory("chat-1", "user", "remember this");
-  const dream = new DreamService(memory, store, paths, new SystemProcessRunner(), process.cwd());
+  const dream = new DreamService(
+    memory,
+    store,
+    paths,
+    new RpcPiChildRunner(new SystemProcessRunner()),
+    process.cwd(),
+  );
   const result = await dream.run();
   assert.equal(result.ran, true);
   const entries = envEntries(context.envLog);

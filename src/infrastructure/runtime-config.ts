@@ -4,9 +4,12 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
+  DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS,
   DEFAULT_MAX_RESIDENT_CHATS,
   DEFAULT_REVIEW_REWORK_ROUNDS,
+  MAX_PROGRESS_INTERVAL_MS,
   type ChatLifecycleConfig,
+  type DelegationRuntimeConfig,
   type EngineSettings,
   type RuntimePaths,
 } from "../domain/config.js";
@@ -197,6 +200,7 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
         chat_idle_timeout_seconds: DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
         max_resident_chats: DEFAULT_MAX_RESIDENT_CHATS,
         review_rework_rounds: DEFAULT_REVIEW_REWORK_ROUNDS,
+        delegation_progress_interval_seconds: DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS,
       }, null, 2)}\n`,
       0o600,
     );
@@ -303,6 +307,40 @@ export function readReviewReworkRounds(paths: RuntimePaths): number {
     throw new AppError("invalid_review_rework_rounds", "review_rework_rounds must be a positive integer", 500);
   }
   return value;
+}
+
+export function readDelegationRuntimeConfig(paths: RuntimePaths): DelegationRuntimeConfig {
+  if (!existsSync(paths.configFile)) {
+    return { progressIntervalMs: Math.round(DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS * 1000) };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
+  } catch {
+    throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new AppError("invalid_config", "config.json must contain an object", 500);
+  }
+  const record = parsed as Record<string, unknown>;
+  const value = Object.prototype.hasOwnProperty.call(record, "delegation_progress_interval_seconds")
+    ? record.delegation_progress_interval_seconds
+    : DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS;
+  const progressIntervalMs = typeof value === "number" ? Math.round(value * 1000) : Number.NaN;
+  if (
+    typeof value !== "number"
+    || !Number.isFinite(value)
+    || value <= 0
+    || !Number.isFinite(progressIntervalMs)
+    || progressIntervalMs > MAX_PROGRESS_INTERVAL_MS
+  ) {
+    throw new AppError(
+      "invalid_delegation_progress_interval",
+      "delegation_progress_interval_seconds must be a positive number",
+      500,
+    );
+  }
+  return { progressIntervalMs: Math.max(1, progressIntervalMs) };
 }
 
 export function loadEngineSettings(paths: RuntimePaths, env: NodeJS.ProcessEnv = process.env): EngineSettings {

@@ -203,7 +203,28 @@ test("delegation runtime truncates oversized captured output", { timeout: 15_000
   const project = join(root, "project");
   mkdirSync(bin, { recursive: true });
   mkdirSync(project, { recursive: true });
-  writeScript(bin, "pi", "process.stdout.write(\"x\".repeat(1500000)); process.stderr.write(\"y\".repeat(1500000));\n");
+  const rpcScript = [
+    'import { StringDecoder } from "node:string_decoder";',
+    'const decoder = new StringDecoder("utf8");',
+    'let buffer = "";',
+    'process.stdin.on("data", (chunk) => {',
+    '  buffer += decoder.write(chunk);',
+    '  const lines = buffer.split("\\n");',
+    '  buffer = lines.pop() ?? "";',
+    '  for (const line of lines) {',
+    '    if (!line.trim()) continue;',
+    '    const command = JSON.parse(line);',
+    '    if (command.type !== "prompt") continue;',
+    '    process.stdout.write(JSON.stringify({ type: "response", id: command.id, command: "prompt", success: true, data: { disposition: "started" } }) + "\\n");',
+    '    process.stdout.write(JSON.stringify({ type: "agent_start" }) + "\\n");',
+    '    process.stdout.write(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "x".repeat(1500000) }] } }) + "\\n");',
+    '    process.stderr.write("y".repeat(1500000));',
+    '    process.stdout.write(JSON.stringify({ type: "agent_settled", aborted: false }) + "\\n");',
+    '  }',
+    '});',
+    "",
+  ].join("\n");
+  writeScript(bin, "pi", rpcScript);
   setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runtime = runtimeFor(root, { timeoutMs: 5_000 });

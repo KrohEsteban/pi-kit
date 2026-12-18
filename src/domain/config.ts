@@ -1,10 +1,16 @@
 export const DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS = 900;
 export const DEFAULT_MAX_RESIDENT_CHATS = 8;
 export const DEFAULT_REVIEW_REWORK_ROUNDS = 3;
+export const DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS = 180;
+export const MAX_PROGRESS_INTERVAL_MS = 2_147_483_647;
 
 export interface ChatLifecycleConfig {
   idleTimeoutMs: number;
   maxResidentChats: number;
+}
+
+export interface DelegationRuntimeConfig {
+  progressIntervalMs: number;
 }
 
 export interface RuntimePaths {

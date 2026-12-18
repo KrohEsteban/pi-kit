@@ -24,12 +24,14 @@ import {
   loadEngineSettings,
   publishDelegationCredential,
   readChatLifecycleConfig,
+  readDelegationRuntimeConfig,
   readMemoryContextBudget,
   readReviewReworkRounds,
   resolveRuntimePaths,
 } from "../infrastructure/runtime-config.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import { RpcPiChildRunner } from "../infrastructure/pi-child-runner.js";
 import { PiDelegationRuntime } from "../infrastructure/pi-delegation-runtime.js";
 
 function bearerToken(header: string | undefined): string | undefined {
@@ -165,12 +167,17 @@ export async function startEngine(): Promise<void> {
   const memory = new MemoryService(new MemoryStore(), paths, readMemoryContextBudget(paths));
   memory.refreshContext();
   const chatLifecycle = readChatLifecycleConfig(paths);
+  const delegationRuntimeConfig = readDelegationRuntimeConfig(paths);
   const packageRoot = findPackageRoot();
   const repository = new ChatRepository(paths.databaseFile);
   const locks = new DirectoryLocks();
-  const delegations = new PiDelegationRuntime(packageRoot, paths, new SystemProcessRunner(), {
+  const processRunner = new SystemProcessRunner();
+  const childRunner = new RpcPiChildRunner(processRunner);
+  const delegations = new PiDelegationRuntime(packageRoot, paths, processRunner, {
     locks,
     maxReworkRounds: readReviewReworkRounds(paths),
+    progressIntervalMs: delegationRuntimeConfig.progressIntervalMs,
+    childRunner,
   });
   const delegationUrl = `http://${engineUrlHost(settings.bind)}:${settings.port}`;
   const operatorToken = createDelegationCredential();
@@ -237,8 +244,11 @@ export async function startEngine(): Promise<void> {
         };
         response.on("close", onClose);
         try {
-          const result = await delegations.run(identity, delegation, (message) => {
-            send({ type: "progress", message });
+          const result = await delegations.run(identity, delegation, (message, progress) => {
+            const record: Record<string, unknown> = { type: "progress", message };
+            if (progress?.kind !== undefined) record.kind = progress.kind;
+            if (progress?.elapsedMs !== undefined) record.elapsedMs = progress.elapsedMs;
+            send(record);
           }, sessionMode);
           send({ type: "result", result });
         } catch (error) {
