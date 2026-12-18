@@ -9,13 +9,12 @@ import { DreamService } from "../../dist/application/dream-service.js";
 import { MemoryService } from "../../dist/application/memory-service.js";
 import { MemoryStore } from "../../dist/infrastructure/memory-store.js";
 import { RpcPiChildRunner } from "../../dist/infrastructure/pi-child-runner.js";
-import {
-  DEVELOPER_PLAN_TOOLS,
-  PiDelegationRuntime,
-  REVIEWER_TOOLS,
-} from "../../dist/infrastructure/pi-delegation-runtime.js";
+import { PiDelegationRuntime } from "../../dist/infrastructure/pi-delegation-runtime.js";
 import { SystemProcessRunner } from "../../dist/infrastructure/process-runner.js";
+import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
+
+const ROLES = loadRoleRegistry(process.cwd());
 
 function setEnv(t, key, value) {
   const previous = process.env[key];
@@ -77,12 +76,10 @@ async function waitFor(check, description) {
 }
 
 function baseRequest(runId, role, artifactDirectory, project, overrides = {}) {
-  const tools = role === "reviewer" ? REVIEWER_TOOLS : DEVELOPER_PLAN_TOOLS;
-  const rolePath = role === "developer"
-    ? resolve("roles/developer.md")
-    : role === "reviewer"
-      ? resolve("roles/reviewer.md")
-      : resolve("roles/dream.md");
+  const roleId = role === "developer" ? "developer-plan" : role;
+  const definition = ROLES.get(roleId);
+  const tools = definition.tools.join(",");
+  const rolePath = resolve("roles", definition.prompt);
   return {
     runId,
     role,
@@ -90,7 +87,7 @@ function baseRequest(runId, role, artifactDirectory, project, overrides = {}) {
     artifactDirectory,
     prompt: `hello ${role}`,
     systemPromptPaths: [rolePath],
-    tools: role === "dream" ? "read,write,edit,grep,find,ls,memory_search" : tools,
+    tools,
     cwd: project,
     timeoutMs: 5_000,
     requireOutput: true,

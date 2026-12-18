@@ -4,12 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { isDreamWriteAllowed } from "../../../dist/application/dream-guard.js";
-import { DREAM_TOOLS, DreamService } from "../../../dist/application/dream-service.js";
+import { DreamService } from "../../../dist/application/dream-service.js";
 import { MemoryService } from "../../../dist/application/memory-service.js";
 import { MemoryStore } from "../../../dist/infrastructure/memory-store.js";
+import { loadRoleRegistry } from "../../../dist/infrastructure/role-registry.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 
 const NOW = () => new Date("2026-12-14T12:00:00.000Z");
+const DREAM_ROLE = loadRoleRegistry(process.cwd()).get("dream");
+const DREAM_TOOLS = DREAM_ROLE.tools.join(",");
 
 class FakeChildRunner {
   calls = [];
@@ -129,6 +132,7 @@ test("consolidates pending history once, advances the cursor, and passes the sha
   assert.deepEqual(request.outputArtifactFiles, ["output.md", "report.md"]);
   assert.equal(request.progressIntervalMs, 500);
   assert.equal(request.workspace, undefined, "Dream must not enable git drift supervision");
+  assert.equal(request.driftSupervision, false);
   assert.deepEqual(request.supervision, {
     stallTimeoutMs: 300_000,
     stallAbortMultiplier: 2,

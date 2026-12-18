@@ -18,12 +18,13 @@ import { DreamService } from "../../dist/application/dream-service.js";
 import { MemoryService } from "../../dist/application/memory-service.js";
 import { MemoryStore } from "../../dist/infrastructure/memory-store.js";
 import { RpcPiChildRunner } from "../../dist/infrastructure/pi-child-runner.js";
-import {
-  DEVELOPER_BUILD_TOOLS,
-  PiDelegationRuntime,
-} from "../../dist/infrastructure/pi-delegation-runtime.js";
+import { PiDelegationRuntime } from "../../dist/infrastructure/pi-delegation-runtime.js";
 import { SystemProcessRunner } from "../../dist/infrastructure/process-runner.js";
+import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
+
+const ROLES = loadRoleRegistry(process.cwd());
+const DEVELOPER_BUILD_TOOLS = ROLES.get("developer-build").tools.join(",");
 
 function setEnv(t, key, value) {
   const previous = process.env[key];

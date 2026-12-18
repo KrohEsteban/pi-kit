@@ -1,23 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import type { RoleDefinition } from "../domain/role.js";
 import type { MemoryStore } from "../infrastructure/memory-store.js";
+import { loadRoleRegistry, requireRoleDefinition } from "../infrastructure/role-registry.js";
 import type { MemoryService } from "./memory-service.js";
 import {
   resolveProgressIntervalMs,
   resolveSupervisionConfig,
   type PiChildProgress,
-  type PiChildRunRequest,
   type PiChildRunner,
   type PiChildSupervisionConfig,
   type PiChildSupervisionEvent,
   type PiChildSupervisionInput,
 } from "./pi-child.js";
-
-const DREAM_TIMEOUT_MS = 15 * 60_000;
-export const DREAM_TOOLS = "read,write,edit,grep,find,ls,memory_search";
+import { buildRoleRunRequest } from "./role-spec.js";
 
 export interface DreamResult {
   ran: boolean;
@@ -60,6 +59,7 @@ function writeRunFile(runDirectory: string, name: string, content: string): void
 }
 
 export class DreamService {
+  readonly #role: RoleDefinition;
   readonly #timeoutMs: number;
   readonly #now: () => Date;
   readonly #progressIntervalMs: number | undefined;
@@ -73,7 +73,8 @@ export class DreamService {
     private readonly packageRoot: string,
     options: DreamServiceOptions = {},
   ) {
-    this.#timeoutMs = options.timeoutMs ?? DREAM_TIMEOUT_MS;
+    this.#role = requireRoleDefinition(loadRoleRegistry(packageRoot), "dream");
+    this.#timeoutMs = options.timeoutMs ?? this.#role.timeoutMs;
     this.#now = options.now ?? (() => new Date());
     this.#progressIntervalMs = options.progressIntervalMs === undefined
       ? undefined
@@ -148,33 +149,18 @@ export class DreamService {
     };
 
     const newCursor = pending.length > 0 ? records.length : cursor;
-    const request: PiChildRunRequest = {
+    const request = buildRoleRunRequest(this.#role, {
       runId,
-      role: "dream",
-      label: "dream",
-      artifactDirectory: runDirectory,
       prompt,
-      systemPromptPaths: [
-        resolve(this.packageRoot, "roles", "dream.md"),
-        resolve(this.paths.memoryDirectory, "context.md"),
-      ],
-      tools: DREAM_TOOLS,
+      artifactDirectory: runDirectory,
       cwd: this.paths.home,
-      extraEnv: { PI_KIT_DREAM_MODE: "1" },
-      timeoutMs: this.#timeoutMs,
-      requireOutput: false,
-      outputArtifactFiles: ["output.md", "report.md"],
       meta: meta as unknown as Record<string, unknown>,
-      extensionPath: resolve(this.packageRoot, "extensions", "index.ts"),
+      packageRoot: this.packageRoot,
+      runtimeHome: this.paths.home,
       baseEnv: process.env,
+      supervision: this.#supervision,
+      timeoutMs: this.#timeoutMs,
       ...(this.#progressIntervalMs === undefined ? {} : { progressIntervalMs: this.#progressIntervalMs }),
-      supervision: {
-        stallTimeoutMs: this.#supervision.stallTimeoutMs,
-        stallAbortMultiplier: this.#supervision.stallAbortMultiplier,
-        maxChangedFiles: 0,
-        driftGraceMs: this.#supervision.driftGraceMs,
-        driftHardMaxChangedFiles: 0,
-      },
       ...(onProgress === undefined ? {} : { onProgress }),
       now: this.#now,
       postRun: () => {
@@ -192,7 +178,7 @@ export class DreamService {
           meta.sliceRemoved = true;
         }
       },
-    };
+    });
 
     let outcome;
     try {

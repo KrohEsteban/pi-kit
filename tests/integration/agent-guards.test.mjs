@@ -6,7 +6,12 @@ import test from "node:test";
 import { createJiti } from "jiti";
 import { analyzeBashCommand } from "../../dist/application/bash-guard.js";
 import { resolveGuardedPath, validateAgentWrite } from "../../dist/application/agent-path-guard.js";
+import { resolveSupervisionConfig } from "../../dist/application/pi-child.js";
+import { buildRoleRunRequest } from "../../dist/application/role-spec.js";
+import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
 import { readFileSync } from "node:fs";
+
+const ROLES = loadRoleRegistry(process.cwd());
 
 test("agent path guard blocks traversal, symlink escapes, and protected runtime writes", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-agent-path-guard-test-"));
@@ -207,7 +212,7 @@ test("bash guard blocks delivery for developer and only allows read-only git for
   }
 });
 
-test("extension registers developer/reviewer guards only in delegated modes", { timeout: 20_000 }, async (t) => {
+test("extension selects role guards from definition guard profiles and keeps plan read-only", { timeout: 20_000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-agent-guard-test-"));
   const workspace = join(root, "workspace");
   const home = join(root, "state");
@@ -253,15 +258,41 @@ test("extension registers developer/reviewer guards only in delegated modes", { 
     });
     return handlers;
   };
+  const roleEnv = (id) => {
+    const definition = ROLES.get(id);
+    assert.ok(definition, `missing role ${id}`);
+    const request = buildRoleRunRequest(definition, {
+      runId: `guard-${id}`,
+      prompt: "guard test",
+      artifactDirectory: join(root, "runs", id),
+      cwd: workspace,
+      meta: {},
+      packageRoot: process.cwd(),
+      runtimeHome: home,
+      baseEnv: {},
+      supervision: resolveSupervisionConfig(),
+      baseSha: "abc1234",
+    });
+    return { definition, extraEnv: request.extraEnv };
+  };
 
   applyEnv({ PI_KIT_HOME: home });
   assert.equal(register().has("tool_call"), false, "chat sessions must not register delegated guards");
 
-  applyEnv({
-    PI_KIT_HOME: home,
+  const plan = roleEnv("developer-plan");
+  assert.deepEqual(plan.extraEnv, {}, "developer plan must not add guard env");
+  for (const blockedTool of ["write", "edit", "bash"]) {
+    assert.ok(!plan.definition.tools.includes(blockedTool), `plan allowlist must exclude ${blockedTool}`);
+  }
+  applyEnv({ PI_KIT_HOME: home, ...plan.extraEnv });
+  assert.equal(register().has("tool_call"), false, "developer plan is read-only via allowlist, not a guard handler");
+
+  const build = roleEnv("developer-build");
+  assert.deepEqual(build.extraEnv, {
     PI_KIT_DEVELOPER_MODE: "1",
     PI_KIT_DELEGATION_CWD: workspace,
   });
+  applyEnv({ PI_KIT_HOME: home, ...build.extraEnv });
   const developerToolCall = register().get("tool_call");
   assert.ok(developerToolCall);
   assert.equal(developerToolCall({ toolName: "write", input: { path: "new.txt" } }), undefined);
@@ -277,6 +308,9 @@ test("extension registers developer/reviewer guards only in delegated modes", { 
 
   for (const command of [
     "git commit -m x",
+    "git push origin main",
+    "git rebase main",
+    "git checkout main",
     "g\"it\" commit -m x",
     "gh --repo owner/demo pr create",
     "bash script.sh",
@@ -291,17 +325,54 @@ test("extension registers developer/reviewer guards only in delegated modes", { 
     assert.equal(developerToolCall({ toolName: "bash", input: { command } }), undefined, `developer must allow: ${command}`);
   }
 
-  applyEnv({ PI_KIT_HOME: home, PI_KIT_REVIEWER_MODE: "1" });
+  const reviewer = roleEnv("reviewer");
+  assert.deepEqual(reviewer.extraEnv, { PI_KIT_REVIEWER_MODE: "1" });
+  applyEnv({ PI_KIT_HOME: home, ...reviewer.extraEnv });
   const reviewerToolCall = register().get("tool_call");
   assert.ok(reviewerToolCall);
   assert.equal(reviewerToolCall({ toolName: "write", input: { path: "new.txt" } }).block, true);
   assert.equal(reviewerToolCall({ toolName: "edit", input: { path: "new.txt" } }).block, true);
-  assert.equal(reviewerToolCall({ toolName: "read", input: { path: "README.md" } }), undefined);
+  for (const toolName of ["read", "grep", "find", "ls", "web_search", "web_fetch"]) {
+    assert.equal(reviewerToolCall({ toolName, input: {} }), undefined, `reviewer ${toolName} remains available`);
+  }
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff HEAD~1" } }), undefined);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git status --porcelain" } }), undefined);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git show HEAD" } }), undefined);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "npm test" } }).block, true);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git commit -m x" } }).block, true);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git add README.md" } }).block, true);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "bash script.sh" } }).block, true);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "GIT_EXTERNAL_DIFF=x git diff" } }).block, true);
+
+  const dream = roleEnv("dream");
+  assert.deepEqual(dream.extraEnv, { PI_KIT_DREAM_MODE: "1" });
+  applyEnv({ PI_KIT_HOME: home, ...dream.extraEnv });
+  const dreamToolCall = register().get("tool_call");
+  assert.ok(dreamToolCall);
+  for (const allowed of [
+    "memory/MEMORY.md",
+    "memory/wiki/topic.md",
+    join(home, "memory/wiki/sub/page.md"),
+  ]) {
+    assert.equal(dreamToolCall({ toolName: "write", input: { path: allowed } }), undefined, `dream must allow ${allowed}`);
+  }
+  assert.equal(dreamToolCall({ toolName: "edit", input: { path: "memory/wiki/topic.md" } }), undefined);
+  for (const blocked of [
+    "SOUL.md",
+    "USER.md",
+    "AGENTS.md",
+    ".env",
+    "config.json",
+    "sessions/chat.json",
+    "memory/staging/note.md",
+    "agent-runs/run/meta.json",
+    "memory/wiki/../SOUL.md",
+    "/etc/passwd",
+  ]) {
+    const result = dreamToolCall({ toolName: "write", input: { path: blocked } });
+    assert.equal(result?.block, true, `dream must block ${blocked}`);
+    assert.match(result.reason, /Dream runs may only modify/);
+  }
 });
 
 test("shared AGENTS.md and delegated roles carry the delegation rules", () => {

@@ -121,12 +121,38 @@ stdin, completion on `agent_settled`, auto-cancelled extension UI dialogs) and a
 `PI_KIT_HOME/agent-runs/<id>/` with atomic mode-600 `prompt.md`, `output.md`, and `meta.json` in a
 mode-700 directory. Developer/reviewer never commit, push, or open PRs, and only one delegated run
 per directory can be active. The engine cancels the active delegated child process group on
-cancel/client disconnect/engine shutdown and enforces a 20-minute timeout per delegated child
-invocation (`DELEGATION_TIMEOUT_MS`) with SIGTERM then SIGKILL escalation; cancellation and timeout
-preserve partial output with `cancelled`/`timed_out` metadata. A review loop may run several child
-invocations sequentially. Progress is streamed as ephemeral chat tool updates at start/end/rework
-milestones and every `delegation_progress_interval_seconds` in `config.json` (default 180; fractional
-seconds accepted), never to `memory/history.jsonl`.
+cancel/client disconnect/engine shutdown and enforces the role timeout from `roles/roles.json`
+(20 minutes for developer/reviewer, 15 minutes for Dream) with SIGTERM then SIGKILL escalation;
+cancellation and timeout preserve partial output with `cancelled`/`timed_out` metadata. A review
+loop may run several child invocations sequentially. Progress is streamed as ephemeral chat tool
+updates at start/end/rework milestones and every `delegation_progress_interval_seconds` in
+`config.json` (default 180; fractional seconds accepted), never to `memory/history.jsonl`.
+
+### Role definitions
+
+`roles/roles.json` is the validated manifest for the closed set of four roles; its prompts remain
+the Markdown files under `roles/`:
+
+| Role ID | Prompt | Tools | Guard profile / env | Timeout | Loop | Artifacts and limits |
+| --- | --- | --- | --- | --- | --- | --- |
+| `developer-plan` | `roles/developer.md` | `read,grep,find,ls,web_search,web_fetch` | `none`, no guard env | 20 min | none | `output.md`; read-only by tool allowlist, no drift |
+| `developer-build` | `roles/developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | 20 min | none | `output.md`; writes confined to project, delivery and `gh` blocked, git drift supervision |
+| `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 20 min | `review-rework` | `output.md`; write/edit blocked, bash limited to read-only git, no drift |
+| `dream` | `roles/dream.md` | `read,write,edit,grep,find,ls,memory_search` | `PI_KIT_DREAM_MODE=1` | 15 min | none | `output.md`, `report.md`; writes limited to `memory/MEMORY.md` and `memory/wiki/`, appends `memory/context.md`, no git workspace/drift |
+
+All definitions use clean context (`--no-session --no-context-files`). Change a role in one place:
+edit `roles/roles.json` (prompt filename, tool allowlist, context, timeout, loop,
+workspace/drift flag, or artifact policy), and edit the Markdown prompt file only if the prompt
+itself changes. The `id`, `role`, `mode`, and `guardProfile` values are fixed per role ID by the
+validator (for example `developer-plan` must be `none`, `developer-build` must be `developer`,
+`reviewer` must be `reviewer`, and `dream` must be `dream`); `guardProfile` cannot be changed
+independently of the role ID, and changing a role's guard requires code and validator changes.
+The engine validates the manifest eagerly when `PiDelegationRuntime` or `DreamService` starts,
+failing loudly with typed `AppError` codes (`invalid_role_manifest`,
+`missing_role_prompt`, `unknown_role_tool`, `unknown_guard_profile`, `invalid_role_timeout`,
+`invalid_role_loop`, `invalid_role_context`, `invalid_role_artifact_policy`) on unknown fields,
+tools, profiles, duplicate/missing role IDs, unsafe paths, or guard-profile mismatches. Adding a
+fifth role is not supported by the validator.
 
 ### Supervision
 

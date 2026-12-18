@@ -198,6 +198,34 @@ operator before decisions; for coding work it delegates synchronously within the
    fails, and force-pushing is never allowed. `developer` and `reviewer` never commit, push, or open
    PRs, and review happens before commit, so there is no draft PR, amend, or force-push loop.
 
+### Role definitions
+
+`roles/roles.json` (manifest version 1) is the single validated source for the closed set of four
+role definitions. Provider Markdown prompts (`roles/developer.md`, `roles/reviewer.md`,
+`roles/dream.md`) remain the byte-identical `--append-system-prompt` files:
+
+| Role ID | Prompt | Tools | Guard profile / extra env | Context | Timeout | Loop | Artifacts / workspace |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `developer-plan` | `developer.md` | `read,grep,find,ls,web_search,web_fetch` | `none` / none | clean, no append | 20 min | none | `output.md`, git workspace, no drift |
+| `developer-build` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean, no append | 20 min | none | `output.md`, git workspace, drift supervision |
+| `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean, no append | 20 min | `review-rework` | `output.md`, git workspace, no drift |
+| `dream` | `dream.md` | `read,write,edit,grep,find,ls,memory_search` | `dream` / `PI_KIT_DREAM_MODE=1` | clean, append `memory/context.md` | 15 min | none | `output.md`, `report.md`, no workspace/drift |
+
+`PiDelegationRuntime` and `DreamService` load and validate the manifest eagerly in their
+constructors, so a malformed or inconsistent manifest fails loudly at startup with typed `AppError`
+codes (`invalid_role_manifest`, `missing_role_prompt`, `unknown_role_tool`,
+`unknown_guard_profile`, `invalid_role_timeout`, `invalid_role_loop`, `invalid_role_context`,
+`invalid_role_artifact_policy`). The validator rejects unknown fields, tools, profiles, duplicate
+or missing IDs, unsafe prompt/context/artifact paths, and guard-profile mismatches; adding a role
+requires code support and is outside the closed four-ID validation. `src/application/role-spec.ts`
+turns a definition plus run inputs into the `PiChildRunRequest` consumed by the shared runner, so
+prompts, tool allowlists, guard env flags, timeouts, artifact policy, workspace, and drift
+supervision stay in one place. Guard profiles select the existing extension handlers without new
+environment variables: `none` registers no guard and relies on the tool allowlist, `developer`
+confines writes to the project and blocks delivery/`gh`/shell indirection, `reviewer` blocks
+write/edit and allows only read-only git bash commands, and `dream` allows writes only under
+`memory/MEMORY.md` and `memory/wiki/`.
+
 Delegation tools in the extension post to `/v1/delegations` on the engine. A web chat's Pi RPC
 child authenticates with its per-chat token injected through `PI_KIT_DELEGATION_URL` and
 `PI_KIT_DELEGATION_TOKEN`. Any other Pi session (a terminal `pi` session) has no env token and
@@ -224,8 +252,9 @@ milestones and every `delegation_progress_interval_seconds` (default 180, fracti
 allowed) of a running invocation, and maps progress to NDJSON records `{type:"progress", message}`
 with optional `kind` and `elapsedMs` fields that the extension turns into tool updates; progress
 is ephemeral and never written to `memory/history.jsonl`. A review loop emits a `rework` milestone
-before the developer rework invocation. Each child invocation has a 20-minute timeout; active
-children are cancelled on session stop, client request abort, or engine shutdown; a second
+before the developer rework invocation. Child timeouts come from `roles/roles.json` (20 minutes for
+developer and reviewer, 15 minutes for Dream); active children are cancelled on session stop,
+client request abort, or engine shutdown; a second
 concurrent delegated run on the same directory is rejected. The runner writes atomic mode-600
 `prompt.md`, `output.md`, and `meta.json` under a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory
 and preserves partial output with `cancelled`/`timed_out` metadata. Delegated children do not
@@ -240,8 +269,9 @@ activity, and inactivity emits a one-per-episode immediate progress warning (`st
 SIGTERM→SIGKILL, partial artifact preservation, and typed `delegation_stalled`/`dream_stalled`.
 Long in-flight `bash` calls and compaction emit no child RPC events between start and end, so
 operators raise or disable the stall timeout for those workloads. Drift supervision applies only
-to developer build/rework invocations in git repositories with a valid captured `baseSha`; plan,
-reviewer, Dream, and non-git directories report changed files without drift steering. The runner
+to definitions with `driftSupervision: true` (`developer-build`, including automatic rework) in git
+repositories with a valid captured `baseSha`; plan, reviewer, Dream, and non-git directories report
+changed files without drift steering. The runner
 unions path-limited `git status --porcelain=v1 -z --untracked-files=all`, working-tree `git diff`,
 and `git diff <baseSha>` paths without overlapping probes. Crossing `delegation_max_changed_files`
 (default 30, `0` disables) records `drift_warning` and sends exactly one bounded RPC `steer`
