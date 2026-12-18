@@ -232,6 +232,31 @@ and preserves partial output with `cancelled`/`timed_out` metadata. Delegated ch
 inherit the delegation token or other engine secrets. There is no task database, queue, approval
 state machine, or background task runner.
 
+The shared runner also performs deterministic supervision with no second model and no new tool.
+Stall supervision applies to every delegated role and Dream: only valid child RPC records refresh
+activity, and inactivity emits a one-per-episode immediate progress warning (`stall_warning`) at
+`delegation_stall_timeout_seconds` (default 300, `0` disables) then aborts at timeout ×
+`delegation_stall_abort_multiplier` (default 2, `>= 1`) with `stall_abort`, process-group
+SIGTERM→SIGKILL, partial artifact preservation, and typed `delegation_stalled`/`dream_stalled`.
+Long in-flight `bash` calls and compaction emit no child RPC events between start and end, so
+operators raise or disable the stall timeout for those workloads. Drift supervision applies only
+to developer build/rework invocations in git repositories with a valid captured `baseSha`; plan,
+reviewer, Dream, and non-git directories report changed files without drift steering. The runner
+unions path-limited `git status --porcelain=v1 -z --untracked-files=all`, working-tree `git diff`,
+and `git diff <baseSha>` paths without overlapping probes. Crossing `delegation_max_changed_files`
+(default 30, `0` disables) records `drift_warning` and sends exactly one bounded RPC `steer`
+(`drift_steer`, wrap-up wording, no revert instruction) per invocation; grace is
+`delegation_drift_grace_seconds` (default 120), reset only when changed files return to the soft
+limit, and a rejected steer records `drift_steer_failed` without retry. Crossing
+`delegation_drift_hard_max_changed_files` (default 60, `0` disables) aborts immediately and may
+skip steering; grace expiry or hard max records `drift_abort` and maps to `delegation_drift`.
+Supervision events are written atomically to `meta.json` (`supervision` array, timestamped
+`kind`/`detail`/`inactiveMs`/`changedFiles`/`limit`, and `failureReason`) as they happen so they
+survive a mid-run engine exit, and successful delegation results expose them only as the optional
+`supervision` array while `review`/rework fields stay unchanged. Supervision milestones are
+immediate `{type:"progress", message, kind?, elapsedMs?}` alerts that the extension renders as
+plain progress text without client changes; they never enter `memory/history.jsonl`.
+
 ## Memory foundation
 
 `PI_KIT_HOME` seeds `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md`, `memory/wiki/index.md`,
@@ -290,9 +315,12 @@ RPC child runner with `roles/dream.md`, the memory context append, `--no-session
 `read,write,edit,grep,find,ls,memory_search`, cwd `PI_KIT_HOME`, and `PI_KIT_DREAM_MODE=1`. The
 runner writes atomic mode-600 `prompt.md`, `output.md`, `report.md` (the child's final report),
 and `meta.json` (status, cursor before/after, processed and proposal counts, exit code, error,
-artifact paths). The role reports what it added, updated, and discarded as its final text
-instead of writing a report file, and Dream accepts an optional progress callback for future web
-operations without registering a Dream tool.
+artifact paths, `failureReason`, and timestamped `supervision` events). The role reports what it
+added, updated, and discarded as its final text instead of writing a report file, and Dream accepts
+an optional progress callback for future web operations without registering a Dream tool. Stall
+supervision applies to Dream with no git drift workspace; a stall fails with `dream_stalled`, a
+run timeout fails with `dream_timeout`, and cancellation remains `dream_failed`. `DreamResult`,
+cursor advance, staging archive, and partial artifact retention are unchanged.
 
 The extension registers a `tool_call` guard in Dream mode that blocks `write` and `edit` unless
 the target is `memory/MEMORY.md` or inside `memory/wiki/`; `memory/staging/` is not writable by
@@ -300,7 +328,7 @@ Dream. The cursor is updated only after Pi exits with code 0. On success, consum
 proposals are archived under `memory/archive/staging-<timestamp>/`, the derived `slice.jsonl` is
 removed, and `prompt.md`, `output.md`, `report.md` plus `meta.json` remain. A failed run leaves
 pending history and staging proposals untouched and keeps `slice.jsonl`, any partial
-`output.md`/`report.md`, and `meta.json` with the error for retry. `pi-kit
+`output.md`/`report.md`, and `meta.json` with the error and supervision events for retry. `pi-kit
 service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dream.timer`
 (`OnCalendar=*-*-* 00/2:00:00`, `Persistent=true`).
 

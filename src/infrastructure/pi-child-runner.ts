@@ -6,12 +6,17 @@ import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import {
   boundText,
+  buildDriftSteerMessage,
   formatPiChildProgress,
   isPiChildRpcRecord,
+  isValidGitRevision,
+  mergeChangedPaths,
   parseGitNameOnly,
   parseGitStatusPorcelain,
   resolveOutputArtifactFiles,
   resolveProgressIntervalMs,
+  resolveSupervisionConfig,
+  resolveSupervisionTickMs,
   shouldEmitProgress,
   type PiChildOutcome,
   type PiChildOutcomeStatus,
@@ -90,17 +95,26 @@ function toolPathFromArgs(args: unknown): string | null {
 }
 
 const PROGRESS_FIELD_CHARS = 1000;
+const SUPERVISION_DETAIL_CHARS = 300;
 const GIT_PROBE_TIMEOUT_MS = 5_000;
 const GIT_PROBE_WAIT_MS = GIT_PROBE_TIMEOUT_MS + 250;
+
+type SupervisionTerminationCause = "cancelled" | "timeout" | "stalled" | "drift";
 
 export class RpcPiChildRunner implements PiChildRunner {
   public constructor(
     private readonly processRunner: ProcessRunner = new SystemProcessRunner(),
-    private readonly options: { now?: () => Date; terminateGraceMs?: number } = {},
+    private readonly options: {
+      now?: () => Date;
+      terminateGraceMs?: number;
+      supervisionTickMs?: number;
+    } = {},
   ) {}
 
   public async run(request: PiChildRunRequest): Promise<PiChildOutcome> {
     const progressIntervalMs = resolveProgressIntervalMs(request.progressIntervalMs);
+    const supervision = resolveSupervisionConfig(request.supervision);
+    const supervisionTickMs = resolveSupervisionTickMs(supervision, this.options.supervisionTickMs);
     const now = request.now ?? this.options.now ?? (() => new Date());
     const graceMs = this.options.terminateGraceMs ?? TERMINATE_GRACE_MS;
     const startedAt = now().toISOString();
@@ -111,6 +125,8 @@ export class RpcPiChildRunner implements PiChildRunner {
     meta.finishedAt = null;
     meta.exitCode = null;
     meta.error = null;
+    meta.failureReason = null;
+    meta.supervision = [];
     writeRunFile(request.artifactDirectory, "prompt.md", `${request.prompt}\n`);
     writeRunFile(request.artifactDirectory, "meta.json", `${JSON.stringify(meta, null, 2)}\n`);
 
@@ -118,6 +134,8 @@ export class RpcPiChildRunner implements PiChildRunner {
     if (cancelledEarly) {
       const finishedAt = now().toISOString();
       meta.status = "cancelled";
+      meta.failureReason = "cancelled";
+      meta.supervision = [];
       meta.finishedAt = finishedAt;
       meta.exitCode = null;
       meta.error = "Delegated run cancelled";
@@ -148,20 +166,29 @@ export class RpcPiChildRunner implements PiChildRunner {
       let currentTool: string | null = null;
       let currentToolCallId: string | null = null;
       const filesTouched: string[] = [];
+      const supervisionEvents: PiChildSupervisionEvent[] = [];
+      let latestChangedFiles = 0;
       let lastActivityMs = Date.now();
       let lastEmittedAt: number | null = null;
       let settled = false;
-      let cancelled = false;
-      let timedOut = false;
       let spawnError: string | null = null;
       let rpcError: string | null = null;
       let exitCode: number | null = null;
       let done = false;
+      let terminationCause: SupervisionTerminationCause | null = null;
+      let terminationDetail: string | null = null;
+      let stallWarningActive = false;
+      let driftWarningActive = false;
+      let driftSteered = false;
+      let driftSteerId: string | null = null;
+      let driftGraceStartedAtMs: number | null = null;
+      let supervisionProbeInFlight = false;
       let killTimer: NodeJS.Timeout | undefined;
       let abandonTimer: NodeJS.Timeout | undefined;
       let settleShutdownTimer: NodeJS.Timeout | undefined;
       let timeoutTimer: NodeJS.Timeout | undefined;
       let progressTimer: NodeJS.Timeout | undefined;
+      let supervisionTimer: NodeJS.Timeout | undefined;
       let startEmitted = false;
       let startProbe: Promise<void> | undefined;
 
@@ -182,7 +209,11 @@ export class RpcPiChildRunner implements PiChildRunner {
         }
       };
 
-      const emitProgress = (kind: string, status?: PiChildOutcomeStatus): void => {
+      const emitProgress = (
+        kind: string,
+        status?: PiChildOutcomeStatus,
+        supervisionDetail?: string,
+      ): void => {
         const currentMs = Date.now();
         const milestone = kind !== "periodic";
         if (!shouldEmitProgress(lastEmittedAt, currentMs, progressIntervalMs, milestone)) return;
@@ -198,6 +229,7 @@ export class RpcPiChildRunner implements PiChildRunner {
           kind,
           elapsedMs,
           ...(status === undefined ? {} : { status }),
+          ...(supervisionDetail === undefined ? {} : { supervisionDetail }),
           ...(kind === "start" ? { directory: request.cwd, runId: request.runId } : {}),
           currentTool: progressTool,
           lastAssistantText,
@@ -221,22 +253,59 @@ export class RpcPiChildRunner implements PiChildRunner {
         }
       };
 
-      const probeGitFile = (
+      const writeMeta = (): void => {
+        try {
+          writeRunFile(request.artifactDirectory, "meta.json", `${JSON.stringify(request.meta, null, 2)}\n`);
+        } catch {
+          // Failing to persist in-flight supervision metadata must not mask the run outcome.
+        }
+      };
+
+      const recordSupervisionEvent = (
+        kind: string,
+        detail: string,
+        extras: Pick<PiChildSupervisionEvent, "inactiveMs" | "changedFiles" | "limit" | "tool"> = {},
+      ): void => {
+        const boundedDetail = boundText(detail, SUPERVISION_DETAIL_CHARS);
+        const event: PiChildSupervisionEvent = {
+          kind,
+          at: now().toISOString(),
+          detail: boundedDetail,
+          ...extras,
+        };
+        supervisionEvents.push(event);
+        request.meta.supervision = [...supervisionEvents];
+        if (kind === "stall_abort") request.meta.failureReason = "stalled";
+        if (kind === "drift_abort") request.meta.failureReason = "drift";
+        writeMeta();
+        emitProgress(kind, undefined, boundedDetail);
+      };
+
+      const probeGitPaths = (
         args: string[],
         parse: (raw: string) => string[],
-      ): Promise<void> => this.processRunner.run("git", args, GIT_PROBE_TIMEOUT_MS, { cwd: request.cwd })
-        .then((result) => {
-          if (result.code !== 0) return;
-          for (const path of parse(result.stdout)) addTouched(path);
-        })
-        .catch(() => {});
+      ): Promise<string[]> => this.processRunner.run("git", args, GIT_PROBE_TIMEOUT_MS, { cwd: request.cwd })
+        .then((result) => (result.code === 0 ? parse(result.stdout) : []))
+        .catch(() => []);
 
       const refreshGitFiles = (): Promise<void> => {
         if (request.workspace?.git !== true) return Promise.resolve();
-        return Promise.all([
-          probeGitFile(["status", "--porcelain=v1", "-z"], parseGitStatusPorcelain),
-          probeGitFile(["diff", "--name-only", "-z"], parseGitNameOnly),
-        ]).then(() => undefined);
+        const baseSha = request.workspace.baseSha;
+        const probes: Array<Promise<string[]>> = [
+          probeGitPaths(
+            ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."],
+            parseGitStatusPorcelain,
+          ),
+          probeGitPaths(["diff", "--name-only", "-z", "--", "."], parseGitNameOnly),
+        ];
+        if (isValidGitRevision(baseSha)) {
+          probes.push(probeGitPaths(["diff", "--name-only", "-z", baseSha, "--", "."], parseGitNameOnly));
+        }
+        return Promise.all(probes).then((lists) => {
+          const merged = mergeChangedPaths(...lists);
+          latestChangedFiles = merged.length;
+          for (const path of merged) addTouched(path);
+        });
       };
 
       const refreshGitFilesBounded = async (): Promise<void> => {
@@ -310,12 +379,127 @@ export class RpcPiChildRunner implements PiChildRunner {
         scheduleAbandon();
       };
 
+      const driftEnabled = supervision.maxChangedFiles > 0
+        && request.workspace?.git === true
+        && isValidGitRevision(request.workspace.baseSha)
+        && request.role === "developer";
+
+      const terminateFor = (cause: SupervisionTerminationCause, detail: string): void => {
+        if (done) return;
+        if (cause === "cancelled") {
+          terminationCause = "cancelled";
+          terminationDetail = detail;
+          terminateGroup();
+          return;
+        }
+        if (terminationCause !== null) return;
+        terminationCause = cause;
+        terminationDetail = detail;
+        terminateGroup();
+      };
+
+      const runSupervisionTick = async (): Promise<void> => {
+        if (done || settled || terminationCause !== null) return;
+        const tickNow = Date.now();
+        if (supervision.stallTimeoutMs > 0) {
+          const inactiveMs = Math.max(0, tickNow - lastActivityMs);
+          if (!stallWarningActive && inactiveMs >= supervision.stallTimeoutMs) {
+            stallWarningActive = true;
+            recordSupervisionEvent(
+              "stall_warning",
+              `no child RPC activity for ${inactiveMs}ms (warning threshold ${supervision.stallTimeoutMs}ms)`,
+              { inactiveMs },
+            );
+          }
+          if (supervision.stallAbortMs > 0 && inactiveMs >= supervision.stallAbortMs) {
+            if (!stallWarningActive) {
+              stallWarningActive = true;
+              recordSupervisionEvent(
+                "stall_warning",
+                `no child RPC activity for ${inactiveMs}ms (warning threshold ${supervision.stallTimeoutMs}ms)`,
+                { inactiveMs },
+              );
+            }
+            const detail = `no child RPC activity for ${inactiveMs}ms (hard threshold ${supervision.stallAbortMs}ms)`;
+            recordSupervisionEvent("stall_abort", detail, { inactiveMs });
+            terminateFor("stalled", `${request.label} stalled: ${detail}`);
+            return;
+          }
+        }
+        if (!driftEnabled) return;
+        if (supervisionProbeInFlight) return;
+        supervisionProbeInFlight = true;
+        try {
+          await refreshGitFilesBounded();
+        } catch {
+          // Git probes are non-fatal for supervision.
+        } finally {
+          supervisionProbeInFlight = false;
+        }
+        if (done || settled || terminationCause !== null) return;
+        const changedFiles = latestChangedFiles;
+        const softMax = supervision.maxChangedFiles;
+        const hardMax = supervision.driftHardMaxChangedFiles;
+        if (hardMax > 0 && changedFiles > hardMax) {
+          if (!driftWarningActive) {
+            driftWarningActive = true;
+            driftGraceStartedAtMs = Date.now();
+            recordSupervisionEvent(
+              "drift_warning",
+              `${changedFiles} changed files exceeds soft limit ${softMax}`,
+              { changedFiles, limit: softMax },
+            );
+          }
+          const detail = `${changedFiles} changed files exceeds hard limit ${hardMax}`;
+          recordSupervisionEvent("drift_abort", detail, { changedFiles, limit: hardMax });
+          terminateFor("drift", `${request.label} aborted for drift: ${detail}`);
+          return;
+        }
+        if (changedFiles > softMax) {
+          if (!driftWarningActive) {
+            driftWarningActive = true;
+            driftGraceStartedAtMs = Date.now();
+            recordSupervisionEvent(
+              "drift_warning",
+              `${changedFiles} changed files exceeds soft limit ${softMax}`,
+              { changedFiles, limit: softMax },
+            );
+            if (!driftSteered) {
+              driftSteered = true;
+              const id = `${request.runId}-drift-steer`;
+              driftSteerId = id;
+              const message = buildDriftSteerMessage({ changedFiles, maxChangedFiles: softMax });
+              if (writeCommand({ type: "steer", id, message })) {
+                recordSupervisionEvent("drift_steer", message, { changedFiles, limit: softMax });
+              } else {
+                recordSupervisionEvent(
+                  "drift_steer_failed",
+                  "failed to write steer command to child stdin",
+                  { changedFiles, limit: softMax },
+                );
+              }
+            }
+            return;
+          }
+          const graceStarted = driftGraceStartedAtMs;
+          if (graceStarted !== null && Date.now() - graceStarted >= supervision.driftGraceMs) {
+            const detail = `${changedFiles} changed files exceeds soft limit ${softMax} after ${supervision.driftGraceMs}ms grace`;
+            recordSupervisionEvent("drift_abort", detail, { changedFiles, limit: softMax });
+            terminateFor("drift", `${request.label} aborted for drift: ${detail}`);
+          }
+          return;
+        }
+        driftWarningActive = false;
+        driftGraceStartedAtMs = null;
+      };
+
       const cleanup = (): void => {
         if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
         if (killTimer !== undefined) clearTimeout(killTimer);
         if (abandonTimer !== undefined) clearTimeout(abandonTimer);
         if (settleShutdownTimer !== undefined) clearTimeout(settleShutdownTimer);
         if (progressTimer !== undefined) clearInterval(progressTimer);
+        if (supervisionTimer !== undefined) clearInterval(supervisionTimer);
         request.signal?.removeEventListener("abort", onAbort);
       };
 
@@ -327,11 +511,19 @@ export class RpcPiChildRunner implements PiChildRunner {
         let status: PiChildOutcomeStatus;
         let failureReason: PiChildOutcome["failureReason"] = null;
         let error: string | null = null;
-        if (cancelled) {
+        if (terminationCause === "cancelled") {
           status = "cancelled";
           failureReason = "cancelled";
           error = "Delegated run cancelled";
-        } else if (timedOut) {
+        } else if (terminationCause === "stalled") {
+          status = "failed";
+          failureReason = "stalled";
+          error = terminationDetail ?? `${request.label} stalled`;
+        } else if (terminationCause === "drift") {
+          status = "failed";
+          failureReason = "drift";
+          error = terminationDetail ?? `${request.label} aborted for drift`;
+        } else if (terminationCause === "timeout") {
           status = "timed_out";
           failureReason = "timeout";
           const detail = stderr.trim();
@@ -383,10 +575,12 @@ export class RpcPiChildRunner implements PiChildRunner {
 
         const finishedAt = now().toISOString();
         meta.status = status;
+        meta.failureReason = failureReason;
         meta.startedAt = startedAt;
         meta.finishedAt = finishedAt;
         meta.exitCode = exitCode;
         meta.error = status === "completed" ? null : error;
+        meta.supervision = [...supervisionEvents];
         try {
           writeRunFile(request.artifactDirectory, "meta.json", `${JSON.stringify(meta, null, 2)}\n`);
         } catch {
@@ -398,7 +592,7 @@ export class RpcPiChildRunner implements PiChildRunner {
         }
         await refreshGitFilesBounded();
         emitProgress("end", status);
-        const supervision: PiChildSupervisionEvent[] = [];
+        const supervisionSummary: PiChildSupervisionEvent[] = [...supervisionEvents];
         resolveOutcome({
           status,
           output,
@@ -408,7 +602,7 @@ export class RpcPiChildRunner implements PiChildRunner {
           failureReason,
           startedAt,
           finishedAt,
-          supervision,
+          supervision: supervisionSummary,
         });
       };
 
@@ -424,8 +618,21 @@ export class RpcPiChildRunner implements PiChildRunner {
         if (!isPiChildRpcRecord(parsed)) return;
         const record = parsed;
         lastActivityMs = Date.now();
+        stallWarningActive = false;
         const type = record.type;
         if (type === "response") {
+          if (driftSteerId !== null && record.id === driftSteerId) {
+            if (record.success === false) {
+              const reason = typeof record.error === "string" && record.error !== ""
+                ? record.error
+                : "Pi RPC steer command failed";
+              recordSupervisionEvent("drift_steer_failed", `steer rejected: ${reason}`, {
+                changedFiles: latestChangedFiles,
+                limit: supervision.maxChangedFiles,
+              });
+            }
+            return;
+          }
           if (record.id === promptId && record.success === false) {
             rpcError = typeof record.error === "string" && record.error !== ""
               ? record.error
@@ -496,8 +703,7 @@ export class RpcPiChildRunner implements PiChildRunner {
 
       const onAbort = (): void => {
         if (done) return;
-        cancelled = true;
-        terminateGroup();
+        terminateFor("cancelled", "Delegated run cancelled");
       };
 
       const startFailure = (message: string, reason: PiChildOutcome["failureReason"]): void => {
@@ -546,16 +752,14 @@ export class RpcPiChildRunner implements PiChildRunner {
       });
 
       if (request.signal?.aborted === true) {
-        cancelled = true;
-        terminateGroup();
+        terminateFor("cancelled", "Delegated run cancelled");
       } else {
         request.signal?.addEventListener("abort", onAbort, { once: true });
       }
 
       timeoutTimer = setTimeout(() => {
         if (done) return;
-        timedOut = true;
-        terminateGroup();
+        terminateFor("timeout", `timed out after ${request.timeoutMs}ms`);
       }, Math.max(1, request.timeoutMs));
       timeoutTimer.unref?.();
 
@@ -567,6 +771,11 @@ export class RpcPiChildRunner implements PiChildRunner {
         });
       }, progressIntervalMs);
       progressTimer.unref?.();
+
+      supervisionTimer = setInterval(() => {
+        void runSupervisionTick().catch(() => {});
+      }, supervisionTickMs);
+      supervisionTimer.unref?.();
 
       writeCommand({ type: "prompt", message: request.prompt, id: promptId });
       startProbe = refreshGitFilesBounded();

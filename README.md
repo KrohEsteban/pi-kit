@@ -158,11 +158,22 @@ progress as chat tool updates at start/end/rework milestones and every
 writing progress to `memory/history.jsonl`; enforces timeouts and cancellation; rejects concurrent
 delegated runs on the same directory; and stores atomic mode-600 lightweight run artifacts under
 a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory (`prompt.md`, `output.md`, `meta.json`). Idle
-chat reaping and engine shutdown terminate active delegated children. The old task subsystem, `/tasks` page,
+chat reaping and engine shutdown terminate active delegated children. Deterministic supervision
+warns and aborts stalled children for all roles (activity from valid child RPC records only; long
+in-flight `bash` calls or compaction emit no events, so raise or disable
+`delegation_stall_timeout_seconds` for those workloads), and for developer build/rework git runs
+warns at the soft changed-file limit, sends one bounded wrap-up `steer`, aborts after grace, and
+aborts immediately past the hard max; plan/reviewer/Dream/non-git runs skip drift. Supervision
+events are recorded in `meta.json` and surfaced as optional delegation `supervision` results or
+typed `delegation_stalled`/`delegation_drift`/`dream_stalled`/`dream_timeout` errors. The old task subsystem, `/tasks` page,
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist are removed.
 
 Each delegated child invocation has an engine timeout of 20 minutes (`DELEGATION_TIMEOUT_MS`); a
-review loop can run several invocations sequentially. The extension's delegation client uses
+review loop can run several invocations sequentially. `config.json` supervision defaults are
+`delegation_stall_timeout_seconds` 300 (`0` disables), `delegation_stall_abort_multiplier` 2,
+`delegation_max_changed_files` 30 (`0` disables), `delegation_drift_grace_seconds` 120
+(fractional), and `delegation_drift_hard_max_changed_files` 60 (`0` disables; when both enabled
+hard must exceed soft). Invalid values fail loudly with typed config errors. The extension's delegation client uses
 Node's `http`/`https` modules instead of Pi's global `fetch` dispatcher, so Pi's
 `httpIdleTimeoutMs` setting (default `300000` ms in `~/.pi/agent/settings.json` or project
 `.pi/settings.json`) does not abort long delegation streams. Intentional aborts still destroy the
@@ -190,7 +201,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | --- | --- |
 | `.env` | Generated tokens and service settings, mode 600 |
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
-| `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`) |
+| `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`) |
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Engine SQLite database with chat metadata (legacy path) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |

@@ -53,6 +53,7 @@ class FakeChildRunner {
     request.meta.status = outcome.status;
     request.meta.exitCode = outcome.status === "completed" ? 0 : outcome.exitCode;
     request.meta.error = outcome.status === "completed" ? null : outcome.error;
+    request.meta.supervision = outcome.supervision ?? request.meta.supervision ?? [];
     request.meta.finishedAt = NOW().toISOString();
     return {
       status: outcome.status,
@@ -127,6 +128,14 @@ test("consolidates pending history once, advances the cursor, and passes the sha
   assert.equal(request.requireOutput, false);
   assert.deepEqual(request.outputArtifactFiles, ["output.md", "report.md"]);
   assert.equal(request.progressIntervalMs, 500);
+  assert.equal(request.workspace, undefined, "Dream must not enable git drift supervision");
+  assert.deepEqual(request.supervision, {
+    stallTimeoutMs: 300_000,
+    stallAbortMultiplier: 2,
+    maxChangedFiles: 0,
+    driftGraceMs: 120_000,
+    driftHardMaxChangedFiles: 0,
+  });
   assert.ok(request.extensionPath.endsWith("extensions/index.ts"));
   assert.ok(request.systemPromptPaths[0].endsWith("roles/dream.md"));
   assert.ok(request.systemPromptPaths[1].endsWith("memory/context.md"));
@@ -153,6 +162,49 @@ test("consolidates pending history once, advances the cursor, and passes the sha
   assert.deepEqual(second, { ran: false, processed: 0, cursor: 3 });
   assert.equal(runner.calls.length, 1);
   assert.equal(runDirectories(paths).length, 1, "a no-op Dream run writes no artifacts");
+});
+
+test("maps Dream timeout and stalled outcomes to typed errors and keeps supervision metadata", async (t) => {
+  const { paths, runner, memory, dream } = fixture(t);
+  memory.appendHistory("chat-1", "user", "first");
+  memory.propose("pending.md", "pending idea\n");
+
+  runner.outcome = {
+    status: "timed_out",
+    output: "partial dream",
+    stderr: "",
+    exitCode: null,
+    error: "timed out after 100ms",
+    failureReason: "timeout",
+  };
+  await assert.rejects(
+    () => dream.run(),
+    (error) => error.code === "dream_timeout" && /timed out/.test(error.message),
+  );
+
+  runner.outcome = {
+    status: "failed",
+    output: "partial stalled dream",
+    stderr: "",
+    exitCode: null,
+    error: "dream stalled: no child RPC activity",
+    failureReason: "stalled",
+    supervision: [
+      { kind: "stall_warning", at: "2026-12-14T12:00:00.000Z", detail: "warning", inactiveMs: 300 },
+      { kind: "stall_abort", at: "2026-12-14T12:00:01.000Z", detail: "abort", inactiveMs: 600 },
+    ],
+  };
+  await assert.rejects(
+    () => dream.run(),
+    (error) => error.code === "dream_stalled" && /stalled/.test(error.message),
+  );
+  const failedRequest = runner.calls.at(-1);
+  assert.equal(failedRequest.meta.supervision.length, 2);
+  assert.equal(failedRequest.meta.supervision[1].kind, "stall_abort");
+  assert.equal(failedRequest.meta.status, "failed");
+  assert.throws(() => readFileSync(join(paths.memoryDirectory, ".dream_cursor"), "utf8"), /ENOENT/);
+  assert.deepEqual(stagingFiles(paths), ["pending.md"]);
+  assert.equal(existsSync(join(paths.memoryDirectory, "archive")), false);
 });
 
 test("rejects invalid progress intervals at construction before side effects", (t) => {

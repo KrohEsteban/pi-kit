@@ -2,6 +2,7 @@ import { BackupService } from "../application/backup-service.js";
 import { DoctorService } from "../application/doctor-service.js";
 import { DreamService } from "../application/dream-service.js";
 import { MemoryService } from "../application/memory-service.js";
+import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
 import { Operations } from "../application/operations.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
@@ -33,6 +34,7 @@ export function createOperations(): Operations {
   const delegationConfig = readDelegationRuntimeConfig(paths);
   const dream = new DreamService(memory, store, paths, childRunner, packageRoot, {
     progressIntervalMs: delegationConfig.progressIntervalMs,
+    supervision: supervisionInputFromDelegationConfig(delegationConfig),
   });
   const backup = new BackupService(paths, runner);
   return new Operations(compose, systemd, doctor, memory, dream, backup);
