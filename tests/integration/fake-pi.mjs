@@ -36,6 +36,9 @@ if (process.argv.includes("--print")) {
       if (process.env.FAKE_DELEGATE_PID_FILE) {
         writeFileSync(process.env.FAKE_DELEGATE_PID_FILE, String(process.pid));
       }
+      if (process.env.FAKE_DELEGATE_PID_LOG) {
+        appendFileSync(process.env.FAKE_DELEGATE_PID_LOG, `${process.pid}\n`);
+      }
       process.on("SIGTERM", () => {});
       setInterval(() => {}, 1000);
       await new Promise(() => {});

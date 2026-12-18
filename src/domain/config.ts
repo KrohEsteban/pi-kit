@@ -20,6 +20,8 @@ export interface RuntimePaths {
   currentLink: string;
   serviceFile: string;
   launcherFile: string;
+  runDirectory: string;
+  delegationCredentialFile: string;
 }
 
 export interface EngineSettings {

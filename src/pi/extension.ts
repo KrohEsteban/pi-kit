@@ -1,6 +1,6 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { validateAgentWrite } from "../application/agent-path-guard.js";
@@ -8,7 +8,7 @@ import { analyzeBashCommand } from "../application/bash-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
 import { DEFAULT_WEB_FETCH_MAX_CHARS, MAX_WEB_FETCH_MAX_CHARS, fetchPage } from "../application/web-fetch.js";
 import { AppError } from "../domain/errors.js";
-import { readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import { readDelegationCredential, readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { parseCommandArgs } from "../presentation/command-args.js";
 import { createMemoryService, createOperations } from "../presentation/operations-factory.js";
 
@@ -25,12 +25,36 @@ interface DelegationChannel {
 }
 
 function delegationChannel(): DelegationChannel {
-  const url = process.env.PI_KIT_DELEGATION_URL;
-  const token = process.env.PI_KIT_DELEGATION_TOKEN;
-  if (url === undefined || url.trim() === "" || token === undefined || token.trim() === "") {
-    throw new Error("Delegation channel is not configured for this chat session");
+  const envUrl = process.env.PI_KIT_DELEGATION_URL?.trim();
+  const envToken = process.env.PI_KIT_DELEGATION_TOKEN?.trim();
+  const hasUrl = envUrl !== undefined && envUrl !== "";
+  const hasToken = envToken !== undefined && envToken !== "";
+  if (hasUrl && hasToken) return { url: envUrl.replace(/\/$/, ""), token: envToken };
+  if (hasUrl !== hasToken) {
+    throw new Error(
+      "Delegation channel is not configured: PI_KIT_DELEGATION_URL and PI_KIT_DELEGATION_TOKEN must be set together; unset both to use the local runtime credential (run pi-kit doctor).",
+    );
   }
-  return { url: url.replace(/\/$/, ""), token };
+  const credential = readDelegationCredential(resolveRuntimePaths());
+  return { url: credential.url.replace(/\/$/, ""), token: credential.token };
+}
+
+function unreachableEngineError(channel: DelegationChannel, error: unknown): Error {
+  const detail = error instanceof Error ? error.message : String(error);
+  return new Error(
+    `pi-kit engine is not reachable at ${channel.url}: ${detail}. Start it with pi-kit start and check pi-kit doctor.`,
+  );
+}
+
+function delegationRequestPayload(
+  payload: Record<string, unknown>,
+  ctx?: ExtensionToolContext,
+): Record<string, unknown> {
+  const sessionId = ctx?.sessionManager?.getSessionId?.();
+  if (typeof sessionId === "string" && sessionId.length > 0) payload.sessionId = sessionId;
+  const mode = ctx?.mode;
+  if (typeof mode === "string" && mode.length > 0) payload.sessionMode = mode;
+  return payload;
 }
 
 async function postToEngine(
@@ -79,7 +103,7 @@ async function postToEngine(
           }
           finish(new Error(message));
         });
-        res.once("error", (error) => finish(new Error(error.message)));
+        res.once("error", (error) => finish(unreachableEngineError(channel, error)));
         return;
       }
       if (!contentType.includes("application/x-ndjson")) {
@@ -93,7 +117,7 @@ async function postToEngine(
             finish(new Error("Engine returned invalid JSON"));
           }
         });
-        res.once("error", (error) => finish(new Error(error.message)));
+        res.once("error", (error) => finish(unreachableEngineError(channel, error)));
         return;
       }
       let buffer = "";
@@ -140,7 +164,7 @@ async function postToEngine(
         else if (result === undefined) finish(new Error("Engine did not return a result"));
         else finish(undefined, result);
       });
-      res.once("error", (error) => finish(new Error(error.message)));
+      res.once("error", (error) => finish(unreachableEngineError(channel, error)));
     });
     abortHandler = (): void => {
       finish(new Error("Delegation request aborted"));
@@ -148,7 +172,7 @@ async function postToEngine(
     };
     req.once("error", (error) => {
       if (signal?.aborted === true) finish(new Error("Delegation request aborted"));
-      else finish(new Error(error.message));
+      else finish(unreachableEngineError(channel, error));
     });
     if (signal !== undefined) signal.addEventListener("abort", abortHandler, { once: true });
     req.end(bodyText);
@@ -454,18 +478,18 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       plan: Type.Optional(Type.String({ description: "Approved plan; required for mode=build" })),
       feedback: Type.Optional(Type.String({ description: "Operator feedback for a plan revision or review findings for build rework" })),
     }),
-    async execute(_toolCallId, params, signal, onUpdate) {
+    async execute(_toolCallId, params, signal, onUpdate, ctx) {
       try {
         const result = await postToEngine(
           "/v1/delegations",
-          {
+          delegationRequestPayload({
             role: "developer",
             directory: params.directory,
             mode: params.mode,
             task: params.task,
             ...(params.plan === undefined ? {} : { plan: params.plan }),
             ...(params.feedback === undefined ? {} : { feedback: params.feedback }),
-          },
+          }, ctx),
           signal,
           (message) => onUpdate?.({
             content: [{ type: "text", text: message }],
@@ -499,17 +523,17 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       plan: Type.String({ description: "The operator-approved plan", minLength: 1 }),
       baseSha: Type.Optional(Type.String({ description: "Optional base git commit; the engine uses the captured base SHA by default" })),
     }),
-    async execute(_toolCallId, params, signal, onUpdate) {
+    async execute(_toolCallId, params, signal, onUpdate, ctx) {
       try {
         const result = await postToEngine(
           "/v1/delegations",
-          {
+          delegationRequestPayload({
             role: "reviewer",
             directory: params.directory,
             task: params.task,
             plan: params.plan,
             ...(params.baseSha === undefined ? {} : { baseSha: params.baseSha }),
-          },
+          }, ctx),
           signal,
           (message) => onUpdate?.({
             content: [{ type: "text", text: message }],

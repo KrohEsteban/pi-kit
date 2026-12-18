@@ -1,9 +1,20 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ensureRuntimeConfig, loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, readReviewReworkRounds, readSearxngBaseUrl, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+import {
+  delegationCredentialStatus,
+  ensureRuntimeConfig,
+  loadEngineSettings,
+  readChatLifecycleConfig,
+  readDelegationCredential,
+  readMemoryContextBudget,
+  readReviewReworkRounds,
+  readSearxngBaseUrl,
+  resolveRuntimePaths,
+  rotateDelegationCredential,
+} from "../../../dist/infrastructure/runtime-config.js";
 
 function temporaryHome(t) {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-config-test-"));
@@ -76,4 +87,44 @@ test("reads and validates chat lifecycle configuration", (t) => {
   assert.throws(() => readReviewReworkRounds(paths), /review_rework_rounds must be a positive integer/);
   writeFileSync(paths.configFile, JSON.stringify({ review_rework_rounds: 1.5 }));
   assert.throws(() => readReviewReworkRounds(paths), /review_rework_rounds must be a positive integer/);
+});
+
+test("rotates and reads the local delegation credential with owner-only permissions", (t) => {
+  const paths = temporaryHome(t);
+  ensureRuntimeConfig(paths);
+  const first = rotateDelegationCredential(paths, "http://127.0.0.1:9999/");
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.equal(statSync(paths.runDirectory).mode & 0o777, 0o700);
+  assert.equal(statSync(paths.delegationCredentialFile).mode & 0o777, 0o600);
+  const credential = readDelegationCredential(paths);
+  assert.equal(credential.url, "http://127.0.0.1:9999");
+  assert.equal(credential.token, first);
+  assert.equal(delegationCredentialStatus(paths).ok, true);
+
+  const second = rotateDelegationCredential(paths, "http://127.0.0.1:9999");
+  assert.notEqual(second, first);
+  assert.equal(readDelegationCredential(paths).token, second);
+
+  chmodSync(paths.delegationCredentialFile, 0o644);
+  assert.throws(() => readDelegationCredential(paths), /permissions are too broad/);
+  assert.equal(delegationCredentialStatus(paths).ok, false);
+  chmodSync(paths.delegationCredentialFile, 0o600);
+
+  chmodSync(paths.runDirectory, 0o755);
+  assert.throws(() => readDelegationCredential(paths), /permissions are too broad/);
+  assert.equal(delegationCredentialStatus(paths).ok, false);
+  chmodSync(paths.runDirectory, 0o700);
+
+  writeFileSync(paths.delegationCredentialFile, "not json\n", { mode: 0o600 });
+  assert.throws(() => readDelegationCredential(paths), /not valid JSON/);
+  assert.equal(delegationCredentialStatus(paths).ok, false);
+});
+
+test("missing delegation credential reports an actionable error", (t) => {
+  const paths = temporaryHome(t);
+  ensureRuntimeConfig(paths);
+  assert.throws(() => readDelegationCredential(paths), /Start the pi-kit engine \(pi-kit start\) or run pi-kit doctor/);
+  const status = delegationCredentialStatus(paths);
+  assert.equal(status.ok, false);
+  assert.match(status.detail, /pi-kit start/);
 });

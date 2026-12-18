@@ -12,12 +12,13 @@ pi-kit-web (Docker container, 127.0.0.1:7777)
 pi-kit-engine (host, systemd user service, 10.102.0.1:8787)
    │ one Pi RPC child process per conversation
    ▼
-pi --mode rpc (host, orchestrator chat)
-   │ per-chat authenticated local channel
+pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
+   │ authenticated local channel (per-chat token or local operator credential)
    ├── pi --print (developer plan/build, clean context)
    ├── pi --print (reviewer, clean context, read-only)
    ▼
    ├── ~/.pi-kit/sessions/     Pi session JSONL
+   ├── ~/.pi-kit/run/         local delegation credential + engine URL (mode 600 in mode 700 dir)
    ├── ~/.pi-kit/agent-runs/   delegated prompt/output/meta and Dream slice/report/meta artifacts
    ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata (legacy path)
    └── configured project directories
@@ -198,15 +199,23 @@ operator before decisions; for coding work it delegates synchronously within the
    fails, and force-pushing is never allowed. `developer` and `reviewer` never commit, push, or open
    PRs, and review happens before commit, so there is no draft PR, amend, or force-push loop.
 
-Delegation tools in the extension post to `/v1/delegations` on the engine using the chat's
-per-chat token. The engine exposes no delivery tool or `/v1/deliveries` route. The extension client uses `node:http`/`node:https` rather
+Delegation tools in the extension post to `/v1/delegations` on the engine. A web chat's Pi RPC
+child authenticates with its per-chat token injected through `PI_KIT_DELEGATION_URL` and
+`PI_KIT_DELEGATION_TOKEN`. Any other Pi session (a terminal `pi` session) has no env token and
+reads the local operator credential from `PI_KIT_HOME/run/delegation.json` (mode 600 in a mode 700
+directory), which the engine writes and rotates at every start; the extension re-reads it on each
+call. Every request carries `sessionId` and `sessionMode` from the Pi tool context
+(`ctx.sessionManager.getSessionId()` and `ctx.mode`); the engine authorizes either credential, uses
+`chatId` for per-chat tokens and the validated Pi session id for the operator credential, and
+records the origin in `meta.json`. The local channel is same-user trust, not a sandbox.
+The engine exposes no delivery tool or `/v1/deliveries` route. The extension client uses `node:http`/`node:https` rather
 than global `fetch`, so Pi's global undici dispatcher and its `httpIdleTimeoutMs` setting (default
 `300000` ms) do not cancel long NDJSON delegation streams; an explicit tool abort still destroys
 the request and cancels the run. The engine validates the request, captures/resolves base SHAs per
-chat and directory, spawns one-shot `pi --print --no-session --no-context-files --no-extensions
+session and directory, spawns one-shot `pi --print --no-session --no-context-files --no-extensions
 --extension extensions/index.ts` children with the role prompt and tool allowlist, streams NDJSON
 progress lines that the extension turns into tool updates, enforces a 20-minute timeout per child
-invocation with SIGTERM/SIGKILL escalation, cancels active children on chat stop, client request
+invocation with SIGTERM/SIGKILL escalation, cancels active children on session stop, client request
 abort, or engine shutdown, rejects a second concurrent delegated run on the same directory, and
 stores `prompt.md`, `output.md`, and `meta.json` under `PI_KIT_HOME/agent-runs/<id>/`. Delegated
 children do not inherit the delegation token or other engine secrets. There is no task database,
@@ -299,8 +308,9 @@ service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dr
   `CLOUDFLARED_TOKEN`, and `PI_KIT_DELEGATION_TOKEN` from the environment while keeping
   `PI_KIT_HOME`, SearXNG settings, mode flags, `PATH`, `HOME`, model provider credentials, and the
   remaining operator environment. The chat child then receives only its own per-chat delegation
-  token. Agents still run as the same OS user and can read `~/.pi-kit/.env` from disk, so this
-  prevents accidental inheritance and is not a sandbox.
+  token; the local operator credential (`run/delegation.json`, mode 600) stays readable on disk for
+  same-user terminal sessions. Agents still run as the same OS user and can read `~/.pi-kit/.env`
+  and `run/delegation.json` from disk, so this prevents accidental inheritance and is not a sandbox.
 - The engine is the only process with access to Pi credentials and the projects.
 - The web container runs read-only, without Linux capabilities, as the `node` user.
 - SearXNG publishes only loopback by default.

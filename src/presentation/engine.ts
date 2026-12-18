@@ -18,7 +18,16 @@ import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
-import { loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, readReviewReworkRounds, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
+import {
+  createDelegationCredential,
+  engineUrlHost,
+  loadEngineSettings,
+  publishDelegationCredential,
+  readChatLifecycleConfig,
+  readMemoryContextBudget,
+  readReviewReworkRounds,
+  resolveRuntimePaths,
+} from "../infrastructure/runtime-config.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { PiDelegationRuntime } from "../infrastructure/pi-delegation-runtime.js";
@@ -28,19 +37,37 @@ function bearerToken(header: string | undefined): string | undefined {
   return header.slice(7);
 }
 
+function sameSecret(candidate: string, expected: string): boolean {
+  const left = Buffer.from(candidate);
+  const right = Buffer.from(expected);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
 function authorized(header: string | undefined, token: string): boolean {
   const bearer = bearerToken(header);
   if (bearer === undefined) return false;
-  const candidate = Buffer.from(bearer);
-  const expected = Buffer.from(token);
-  return candidate.length === expected.length && timingSafeEqual(candidate, expected);
+  return sameSecret(bearer, token);
 }
 
-function engineUrlHost(bind: string): string {
-  if (bind === "0.0.0.0") return "127.0.0.1";
-  if (bind === "::") return "[::1]";
-  if (bind.includes(":") && !bind.startsWith("[")) return `[${bind}]`;
-  return bind;
+const SESSION_MODES = new Set(["tui", "rpc", "json", "print"]);
+
+function parseSessionId(raw: unknown): string {
+  if (typeof raw !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(raw)) {
+    throw new AppError(
+      "invalid_session_id",
+      "sessionId is required when using the local delegation credential and must be 1-128 letters, digits, '.', '_', ':', or '-'",
+      400,
+    );
+  }
+  return raw;
+}
+
+function parseSessionMode(raw: unknown): string | null {
+  if (raw === undefined) return null;
+  if (typeof raw !== "string" || !SESSION_MODES.has(raw)) {
+    throw new AppError("invalid_session_mode", "sessionMode must be one of tui, rpc, json, print", 400);
+  }
+  return raw;
 }
 
 function json(response: ServerResponse, status: number, body: unknown): void {
@@ -146,6 +173,7 @@ export async function startEngine(): Promise<void> {
     maxReworkRounds: readReviewReworkRounds(paths),
   });
   const delegationUrl = `http://${engineUrlHost(settings.bind)}:${settings.port}`;
+  const operatorToken = createDelegationCredential();
   const backend = new PiRpcBackend(paths, packageRoot, () => { memory.refreshContext(); }, {
     idleTimeoutMs: chatLifecycle.idleTimeoutMs,
     maxResidentChats: chatLifecycle.maxResidentChats,
@@ -179,11 +207,21 @@ export async function startEngine(): Promise<void> {
       if (url.pathname === "/v1/delegations" && request.method === "POST") {
         const token = bearerToken(request.headers.authorization);
         const chatId = token === undefined ? undefined : delegations.authorizeToken(token);
-        if (chatId === undefined) {
-          return json(response, 401, { code: "unauthorized", message: "Unauthorized", request_id: requestId });
+        const operator = token !== undefined && chatId === undefined && sameSecret(token, operatorToken);
+        if (token === undefined || (chatId === undefined && !operator)) {
+          return json(response, 401, {
+            code: "unauthorized",
+            message: "Delegation credential is invalid or unknown; start the engine and run pi-kit doctor",
+            request_id: requestId,
+          });
         }
         const input = await body(request, 4_000_000);
-        const delegation = delegations.validate(input);
+        const sessionMode = parseSessionMode(input.sessionMode);
+        const identity = chatId !== undefined ? chatId : parseSessionId(input.sessionId);
+        const delegationInput = { ...input };
+        delete delegationInput.sessionId;
+        delete delegationInput.sessionMode;
+        const delegation = delegations.validate(delegationInput);
         response.writeHead(200, {
           "content-type": "application/x-ndjson; charset=utf-8",
           "cache-control": "no-store",
@@ -195,13 +233,13 @@ export async function startEngine(): Promise<void> {
         const onClose = (): void => {
           if (finished) return;
           finished = true;
-          delegations.cancelChat(chatId);
+          delegations.cancelChat(identity);
         };
         response.on("close", onClose);
         try {
-          const result = await delegations.run(chatId, delegation, (message) => {
+          const result = await delegations.run(identity, delegation, (message) => {
             send({ type: "progress", message });
-          });
+          }, sessionMode);
           send({ type: "result", result });
         } catch (error) {
           const appError = error instanceof AppError
@@ -285,6 +323,12 @@ export async function startEngine(): Promise<void> {
     server.once("error", rejectPromise);
     server.listen(settings.port, settings.bind, () => resolvePromise());
   });
+  try {
+    publishDelegationCredential(paths, delegationUrl, operatorToken);
+  } catch (error) {
+    await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+    throw error;
+  }
   console.log(JSON.stringify({ level: "info", message: "pi-kit engine listening", bind: settings.bind, port: settings.port }));
 
   const shutdown = () => {

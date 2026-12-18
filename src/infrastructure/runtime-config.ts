@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -57,7 +57,129 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
     currentLink: join(home, "current"),
     serviceFile: join(userHome, ".config", "systemd", "user", "pi-kit-engine.service"),
     launcherFile: join(userHome, ".local", "bin", "pi-kit"),
+    runDirectory: join(home, "run"),
+    delegationCredentialFile: join(home, "run", "delegation.json"),
   };
+}
+
+export interface DelegationCredential {
+  url: string;
+  token: string;
+}
+
+export function engineUrlHost(bind: string): string {
+  if (bind === "0.0.0.0") return "127.0.0.1";
+  if (bind === "::") return "[::1]";
+  if (bind.includes(":") && !bind.startsWith("[")) return `[${bind}]`;
+  return bind;
+}
+
+export function createDelegationCredential(): string {
+  return token();
+}
+
+export function publishDelegationCredential(paths: RuntimePaths, url: string, value: string): void {
+  mkdirSync(paths.runDirectory, { recursive: true, mode: 0o700 });
+  chmodSync(paths.runDirectory, 0o700);
+  const content = `${JSON.stringify({
+    version: 1,
+    url: url.replace(/\/$/, ""),
+    token: value,
+    issuedAt: new Date().toISOString(),
+  }, null, 2)}\n`;
+  writeAtomic(paths.delegationCredentialFile, content, 0o600);
+}
+
+export function rotateDelegationCredential(paths: RuntimePaths, url: string): string {
+  const value = createDelegationCredential();
+  publishDelegationCredential(paths, url, value);
+  return value;
+}
+
+function checkPrivatePermissions(path: string, expected: string): void {
+  let target;
+  try {
+    target = statSync(path);
+  } catch {
+    return;
+  }
+  if ((target.mode & 0o077) !== 0) {
+    throw new AppError(
+      "delegation_credential_insecure",
+      `Local delegation credential permissions are too broad; ${expected}. Run pi-kit doctor.`,
+      500,
+    );
+  }
+}
+
+export function readDelegationCredential(paths: RuntimePaths): DelegationCredential {
+  let raw: string;
+  try {
+    raw = readFileSync(paths.delegationCredentialFile, "utf8");
+  } catch {
+    throw new AppError(
+      "delegation_credential_missing",
+      `Local delegation channel is not available: no credential at ${paths.delegationCredentialFile}. Start the pi-kit engine (pi-kit start) or run pi-kit doctor.`,
+      503,
+    );
+  }
+  checkPrivatePermissions(paths.runDirectory, "expected directory mode 0700");
+  checkPrivatePermissions(paths.delegationCredentialFile, "expected file mode 0600");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new AppError(
+      "delegation_credential_invalid",
+      `Local delegation credential at ${paths.delegationCredentialFile} is not valid JSON. Start the pi-kit engine (pi-kit start) or run pi-kit doctor.`,
+      500,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new AppError(
+      "delegation_credential_invalid",
+      `Local delegation credential at ${paths.delegationCredentialFile} must be a JSON object. Start the pi-kit engine (pi-kit start) or run pi-kit doctor.`,
+      500,
+    );
+  }
+  const record = parsed as Record<string, unknown>;
+  if (typeof record.url !== "string" || record.url.trim() === "" || typeof record.token !== "string" || record.token.trim() === "") {
+    throw new AppError(
+      "delegation_credential_invalid",
+      `Local delegation credential at ${paths.delegationCredentialFile} must contain url and token strings. Start the pi-kit engine (pi-kit start) or run pi-kit doctor.`,
+      500,
+    );
+  }
+  let url: URL;
+  try {
+    url = new URL(record.url);
+  } catch {
+    throw new AppError(
+      "delegation_credential_invalid",
+      `Local delegation credential at ${paths.delegationCredentialFile} has an invalid url. Start the pi-kit engine (pi-kit start) or run pi-kit doctor.`,
+      500,
+    );
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new AppError(
+      "delegation_credential_invalid",
+      `Local delegation credential at ${paths.delegationCredentialFile} must use an http or https url.`,
+      500,
+    );
+  }
+  return { url: record.url.replace(/\/$/, ""), token: record.token };
+}
+
+export function delegationCredentialStatus(paths: RuntimePaths): { ok: boolean; detail: string } {
+  try {
+    readDelegationCredential(paths);
+    return { ok: true, detail: paths.delegationCredentialFile };
+  } catch (error) {
+    return {
+      ok: false,
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 export function ensureRuntimeConfig(paths: RuntimePaths): void {

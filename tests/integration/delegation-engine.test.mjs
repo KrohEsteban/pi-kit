@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -319,4 +319,229 @@ test("cancelling a chat cancels its active delegated child", { timeout: 45_000 }
   assert.equal(errorRecord.code, "delegation_cancelled");
   await waitFor(() => !isAlive(delegatedPid), "delegated child exited after cancellation");
   rmSync(pidFile, { force: true });
+});
+
+
+test("local operator credential authorizes TUI sessions, validates identity and rotates on restart", { timeout: 60_000 }, async (t) => {
+  const context = setupContext(t);
+  await context.start();
+  const credentialFile = join(context.home, "run", "delegation.json");
+  assert.equal(statSync(join(context.home, "run")).mode & 0o777, 0o700);
+  assert.equal(statSync(credentialFile).mode & 0o777, 0o600);
+  const credential = JSON.parse(readFileSync(credentialFile, "utf8"));
+  assert.equal(credential.url, context.baseUrl);
+
+  const headers = (token) => ({ authorization: `Bearer ${token}`, "content-type": "application/json" });
+  const requestBody = (sessionId, extra = {}) => ({
+    role: "developer",
+    mode: "plan",
+    directory: context.project,
+    task: "Plan the TUI delegated feature.",
+    sessionId,
+    sessionMode: "tui",
+    ...extra,
+  });
+
+  const invalid = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: headers("a".repeat(64)),
+    body: JSON.stringify(requestBody("tui-session-1")),
+  });
+  assert.equal(invalid.status, 401);
+
+  const missingSession = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: headers(credential.token),
+    body: JSON.stringify({
+      role: "developer",
+      mode: "plan",
+      directory: context.project,
+      task: "Missing session id.",
+    }),
+  });
+  assert.equal(missingSession.status, 400);
+  assert.equal((await missingSession.json()).code, "invalid_session_id");
+
+  const malformedSession = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: headers(credential.token),
+    body: JSON.stringify(requestBody("../escape")),
+  });
+  assert.equal(malformedSession.status, 400);
+  assert.equal((await malformedSession.json()).code, "invalid_session_id");
+
+  const badMode = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: headers(credential.token),
+    body: JSON.stringify(requestBody("tui-session-1", { sessionMode: "browser" })),
+  });
+  assert.equal(badMode.status, 400);
+  assert.equal((await badMode.json()).code, "invalid_session_mode");
+
+  const ok = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: headers(credential.token),
+    body: JSON.stringify(requestBody("tui-session-1")),
+  });
+  assert.equal(ok.status, 200);
+  const records = ndjson(await ok.text());
+  const result = records.find((record) => record.type === "result").result;
+  assert.equal(result.role, "developer");
+  assert.equal(result.mode, "plan");
+  assert.match(result.output, /# Plan/);
+  const meta = JSON.parse(readFileSync(join(result.artifactDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.chatId, "tui-session-1");
+  assert.equal(meta.origin, "tui");
+  assert.equal(meta.status, "completed");
+
+  await stopEngine(context.engine);
+  context.engine = null;
+  await context.start();
+  const rotated = JSON.parse(readFileSync(credentialFile, "utf8"));
+  assert.notEqual(rotated.token, credential.token);
+  assert.equal(statSync(credentialFile).mode & 0o777, 0o600);
+
+  const stale = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: headers(credential.token),
+    body: JSON.stringify(requestBody("tui-session-2")),
+  });
+  assert.equal(stale.status, 401);
+
+  const fresh = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: headers(rotated.token),
+    body: JSON.stringify(requestBody("tui-session-2")),
+  });
+  assert.equal(fresh.status, 200);
+  const freshRecords = ndjson(await fresh.text());
+  assert.equal(freshRecords.find((record) => record.type === "result").result.role, "developer");
+});
+
+test("local operator sessions share the per-directory lock and cancel independently", { timeout: 45_000 }, async (t) => {
+  const pidLog = join(tmpdir(), `pi-kit-delegate-pid-log-${Date.now()}-${Math.random()}.log`);
+  const context = setupContext(t, {
+    FAKE_DELEGATE_HANG: "1",
+    FAKE_DELEGATE_PID_LOG: pidLog,
+  });
+  t.after(() => rmSync(pidLog, { force: true }));
+  await context.start();
+  const secondProject = join(context.root, "project-b");
+  mkdirSync(secondProject, { recursive: true });
+  const credential = JSON.parse(readFileSync(join(context.home, "run", "delegation.json"), "utf8"));
+  const auth = { authorization: `Bearer ${credential.token}`, "content-type": "application/json" };
+  const body = (sessionId, directory) => JSON.stringify({
+    role: "developer",
+    mode: "plan",
+    directory,
+    task: "Hang until cancelled.",
+    sessionId,
+    sessionMode: "tui",
+  });
+  const readPidList = () => {
+    try {
+      return readFileSync(pidLog, "utf8").trim().split("\n").filter(Boolean).map(Number);
+    } catch {
+      return [];
+    }
+  };
+
+  const controllerA = new AbortController();
+  const pendingA = fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: auth,
+    body: body("tui-a", context.project),
+    signal: controllerA.signal,
+  });
+  await waitFor(() => readPidList().length === 1, "first delegated child pid");
+  const [pidA] = readPidList();
+  assert.equal(isAlive(pidA), true);
+
+  const busy = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: auth,
+    body: body("tui-b", context.project),
+  });
+  assert.equal(busy.status, 200);
+  const busyRecords = ndjson(await busy.text());
+  assert.equal(busyRecords.find((record) => record.type === "error").code, "delegation_busy");
+
+  const controllerB = new AbortController();
+  const pendingB = fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: auth,
+    body: body("tui-b", secondProject),
+    signal: controllerB.signal,
+  });
+  await waitFor(() => readPidList().length === 2, "second delegated child pid");
+  const [, pidB] = readPidList();
+  assert.equal(isAlive(pidB), true);
+
+  controllerA.abort();
+  try {
+    await pendingA;
+    assert.fail("expected aborted request");
+  } catch (error) {
+    assert.match(String(error), /abort/i);
+  }
+  await waitFor(() => !isAlive(pidA), "first delegated child exited");
+  assert.equal(isAlive(pidB), true, "cancelling one session must not cancel another session");
+
+  controllerB.abort();
+  try {
+    await pendingB;
+    assert.fail("expected aborted request");
+  } catch (error) {
+    assert.match(String(error), /abort/i);
+  }
+  await waitFor(() => !isAlive(pidB), "second delegated child exited");
+});
+
+
+test("a failed engine start on an occupied port preserves the published credential", { timeout: 45_000 }, async (t) => {
+  const context = setupContext(t);
+  await context.start();
+  const credentialFile = join(context.home, "run", "delegation.json");
+  const credentialBefore = JSON.parse(readFileSync(credentialFile, "utf8"));
+
+  const duplicate = spawn(process.execPath, [resolve("dist/cli.js"), "serve"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PATH: `${context.bin}:${process.env.PATH}`,
+      PI_KIT_HOME: context.home,
+      PI_KIT_ENGINE_BIND: "127.0.0.1",
+      PI_KIT_ENGINE_PORT: String(context.port),
+      PI_KIT_ENGINE_TOKEN: context.token,
+      FAKE_PI_HISTORY: join(context.root, "unused-history.json"),
+      FAKE_PI_ENV_LOG: join(context.root, "unused-env.jsonl"),
+      FAKE_PI_ARGS_APPEND: join(context.root, "unused-args.jsonl"),
+      FAKE_COUNTER_DIR: join(context.root, "unused-counters"),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const duplicateExit = await new Promise((resolvePromise) => {
+    duplicate.once("close", (code) => resolvePromise(code));
+  });
+  assert.notEqual(duplicateExit, 0, "starting on an occupied port must fail");
+
+  const credentialAfter = JSON.parse(readFileSync(credentialFile, "utf8"));
+  assert.equal(credentialAfter.token, credentialBefore.token, "failed startup must not rotate the published credential");
+  assert.equal(statSync(credentialFile).mode & 0o777, 0o600);
+
+  const ok = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${credentialBefore.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      role: "developer",
+      mode: "plan",
+      directory: context.project,
+      task: "Still authorized after failed duplicate start.",
+      sessionId: "tui-session-1",
+      sessionMode: "tui",
+    }),
+  });
+  assert.equal(ok.status, 200);
+  const records = ndjson(await ok.text());
+  assert.equal(records.find((record) => record.type === "result").result.role, "developer");
 });
