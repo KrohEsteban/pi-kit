@@ -25,6 +25,7 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- Dream run artifacts moved out of `memory/staging/` into `PI_KIT_HOME/agent-runs/<runId>/` (`slice.jsonl`, `report.md`, `meta.json`), so staging contains only pending proposals and `memory status` no longer lists residual Dream files. The engine captures the final Dream output as the report, the Dream write guard no longer permits staging writes, the derived slice is removed on success and retained on failure, and cursor/archive semantics are unchanged.
 - Delegation transport no longer uses Pi's global `fetch`/undici dispatcher, so the default 300 s `httpIdleTimeoutMs` no longer cancels long NDJSON delegation streams; explicit tool aborts and chat/engine cancellation still terminate the engine-side child and release the directory lock. Documented the 20-minute per-invocation engine timeout and host `httpIdleTimeoutMs` interaction.
 - Handled chat prompts (`data.disposition: "handled"` from an extension command or input handler) now clear the chat busy state and arm idle reaping immediately instead of waiting for an `agent_settled` event that never arrives. `doc/architecture.md` records the decision to keep `PiRpcProcess` over the official `RpcClient`, with upstream protocol and example references and the extension-dialog auto-cancel behavior.
 

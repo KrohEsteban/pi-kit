@@ -19,6 +19,18 @@ class FakeRunner {
   }
 }
 
+function stagingFiles(paths) {
+  const directory = join(paths.memoryDirectory, "staging");
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name);
+}
+
+function runDirectories(paths) {
+  return existsSync(paths.agentRunsDirectory) ? readdirSync(paths.agentRunsDirectory) : [];
+}
+
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-dream-test-"));
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
@@ -51,9 +63,25 @@ test("consolidates pending history once and advances the cursor", async (t) => {
   assert.equal(result.output, "dream summary");
   assert.equal(readFileSync(join(paths.memoryDirectory, ".dream_cursor"), "utf8"), "3\n");
 
-  const slice = readFileSync(join(home, "memory", "staging", "dream-slice.jsonl"), "utf8").trim().split("\n");
-  assert.equal(slice.length, 3);
-  assert.deepEqual(slice.map((line) => JSON.parse(line).text), ["first", "second", "third"]);
+  const runs = runDirectories(paths);
+  assert.equal(runs.length, 1);
+  const runDirectory = join(paths.agentRunsDirectory, runs[0]);
+  assert.equal(statSync(runDirectory).mode & 0o777, 0o700);
+  assert.equal(existsSync(join(runDirectory, "slice.jsonl")), false, "derived slice is removed after success");
+  assert.equal(readFileSync(join(runDirectory, "report.md"), "utf8"), "dream summary\n");
+  assert.equal(statSync(join(runDirectory, "report.md")).mode & 0o777, 0o600);
+  const meta = JSON.parse(readFileSync(join(runDirectory, "meta.json"), "utf8"));
+  assert.equal(statSync(join(runDirectory, "meta.json")).mode & 0o777, 0o600);
+  assert.equal(meta.status, "completed");
+  assert.equal(meta.processed, 3);
+  assert.equal(meta.cursorBefore, 0);
+  assert.equal(meta.cursorAfter, 3);
+  assert.equal(meta.exitCode, 0);
+  assert.equal(meta.error, null);
+  assert.equal(meta.slice, `agent-runs/${runs[0]}/slice.jsonl`);
+  assert.equal(meta.sliceRemoved, true);
+  assert.equal(meta.report, `agent-runs/${runs[0]}/report.md`);
+  assert.deepEqual(stagingFiles(paths), [], "Dream writes nothing under memory/staging");
 
   assert.equal(runner.calls.length, 1);
   const call = runner.calls[0];
@@ -70,12 +98,17 @@ test("consolidates pending history once and advances the cursor", async (t) => {
   assert.ok(call.args.some((arg) => arg.endsWith("roles/dream.md")));
   assert.ok(call.args.some((arg) => arg.endsWith("memory/context.md")));
   const separator = call.args.indexOf("--");
-  assert.match(call.args[separator + 1], /Consolidate 3 pending memory history entries/);
+  assert.match(
+    call.args[separator + 1],
+    new RegExp(`Consolidate 3 pending memory history entries from agent-runs/${runs[0]}/slice\\.jsonl`),
+  );
+  assert.ok(!call.args[separator + 1].includes("memory/staging/dream-report.md"));
   assert.equal(result.output, "dream summary");
 
   const second = await dream.run();
   assert.deepEqual(second, { ran: false, processed: 0, cursor: 3 });
   assert.equal(runner.calls.length, 1);
+  assert.equal(runDirectories(paths).length, 1, "a no-op Dream run writes no artifacts");
 });
 
 test("consolidates staging proposals without history and archives them", async (t) => {
@@ -95,22 +128,135 @@ test("consolidates staging proposals without history and archives them", async (
     readFileSync(join(paths.memoryDirectory, "archive", archives[0], "notes", "idea.md"), "utf8"),
     "durable idea\n",
   );
+  const runs = runDirectories(paths);
+  assert.equal(runs.length, 1);
+  const meta = JSON.parse(readFileSync(join(paths.agentRunsDirectory, runs[0], "meta.json"), "utf8"));
+  assert.equal(meta.processed, 0);
+  assert.equal(meta.proposals, 1);
+  assert.equal(meta.slice, null);
+  assert.equal(meta.sliceRemoved, false);
+  assert.deepEqual(stagingFiles(paths), []);
   assert.deepEqual(await dream.run(), { ran: false, processed: 0, cursor: 0 });
   assert.equal(runner.calls.length, 1);
+  assert.equal(runDirectories(paths).length, 1);
 });
 
-test("keeps the cursor unchanged when the Dream process fails", async (t) => {
+test("keeps the cursor and artifacts on a failed run, then removes the slice on retry success", async (t) => {
   const { paths, runner, memory, dream } = fixture(t);
   memory.appendHistory("chat-1", "user", "first");
-  runner.result = { code: 1, stdout: "", stderr: "boom\n" };
+  memory.propose("pending.md", "pending idea\n");
+  runner.result = { code: 1, stdout: "partial report\n", stderr: "boom\n" };
   await assert.rejects(() => dream.run(), /boom/);
   assert.throws(() => readFileSync(join(paths.memoryDirectory, ".dream_cursor"), "utf8"), /ENOENT/);
+
+  const failedRuns = runDirectories(paths);
+  assert.equal(failedRuns.length, 1);
+  const failedDirectory = join(paths.agentRunsDirectory, failedRuns[0]);
+  assert.equal(statSync(failedDirectory).mode & 0o777, 0o700);
+  assert.equal(statSync(join(failedDirectory, "slice.jsonl")).mode & 0o777, 0o600);
+  assert.equal(statSync(join(failedDirectory, "report.md")).mode & 0o777, 0o600);
+  assert.equal(statSync(join(failedDirectory, "meta.json")).mode & 0o777, 0o600);
+  assert.equal(readFileSync(join(failedDirectory, "slice.jsonl"), "utf8").trim(), JSON.stringify({
+    timestamp: "2026-12-14T12:00:00.000Z",
+    chat_id: "chat-1",
+    role: "user",
+    text: "first",
+  }));
+  assert.equal(readFileSync(join(failedDirectory, "report.md"), "utf8"), "partial report\n");
+  const failedMeta = JSON.parse(readFileSync(join(failedDirectory, "meta.json"), "utf8"));
+  assert.equal(failedMeta.status, "failed");
+  assert.equal(failedMeta.exitCode, 1);
+  assert.equal(failedMeta.error, "boom");
+  assert.equal(failedMeta.cursorAfter, null);
+  assert.equal(failedMeta.sliceRemoved, false);
+  assert.deepEqual(stagingFiles(paths), ["pending.md"], "failed run leaves staging proposals untouched");
+  assert.equal(existsSync(join(paths.memoryDirectory, "archive")), false, "failed run archives nothing");
 
   memory.appendHistory("chat-1", "assistant", "second");
   runner.result = { code: 0, stdout: "ok\n", stderr: "" };
   const result = await dream.run();
   assert.equal(result.processed, 2);
   assert.equal(result.cursor, 2);
+  const runs = runDirectories(paths);
+  assert.equal(runs.length, 2);
+  const completedRun = runs.find((run) => run !== failedRuns[0]);
+  assert.ok(completedRun);
+  const completedDirectory = join(paths.agentRunsDirectory, completedRun);
+  assert.equal(existsSync(join(completedDirectory, "slice.jsonl")), false);
+  const completedMeta = JSON.parse(readFileSync(join(completedDirectory, "meta.json"), "utf8"));
+  assert.equal(completedMeta.status, "completed");
+  assert.equal(completedMeta.cursorBefore, 0);
+  assert.equal(completedMeta.cursorAfter, 2);
+  assert.equal(completedMeta.sliceRemoved, true);
+  assert.equal(existsSync(join(failedDirectory, "slice.jsonl")), true, "the failed run keeps its slice");
+  assert.deepEqual(stagingFiles(paths), [], "successful retry archives the proposal");
+  const archives = readdirSync(join(paths.memoryDirectory, "archive"));
+  assert.equal(archives.length, 1);
+  assert.ok(existsSync(join(paths.memoryDirectory, "archive", archives[0], "pending.md")));
+});
+
+test("records failed meta and keeps the slice when the Dream runner throws", async (t) => {
+  const { paths, memory } = fixture(t);
+  memory.appendHistory("chat-1", "user", "first");
+  memory.propose("pending.md", "pending idea\n");
+  const runner = { async run() { throw new Error("spawn failed"); } };
+  const dream = new DreamService(memory, new MemoryStore(), paths, runner, process.cwd(), 15 * 60_000);
+  await assert.rejects(() => dream.run(), /spawn failed/);
+  const runs = runDirectories(paths);
+  assert.equal(runs.length, 1);
+  const runDirectory = join(paths.agentRunsDirectory, runs[0]);
+  assert.equal(statSync(runDirectory).mode & 0o777, 0o700);
+  assert.equal(statSync(join(runDirectory, "slice.jsonl")).mode & 0o777, 0o600);
+  assert.equal(statSync(join(runDirectory, "meta.json")).mode & 0o777, 0o600);
+  assert.equal(existsSync(join(runDirectory, "slice.jsonl")), true);
+  assert.equal(existsSync(join(runDirectory, "report.md")), false);
+  const meta = JSON.parse(readFileSync(join(runDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.status, "failed");
+  assert.equal(meta.exitCode, null);
+  assert.equal(meta.error, "spawn failed");
+  assert.equal(meta.sliceRemoved, false);
+  assert.deepEqual(stagingFiles(paths), ["pending.md"], "staging proposals stay untouched when the runner throws");
+  assert.equal(existsSync(join(paths.memoryDirectory, "archive")), false);
+  assert.throws(() => readFileSync(join(paths.memoryDirectory, ".dream_cursor"), "utf8"), /ENOENT/);
+});
+
+test("records failed meta when a post-child completion step throws", async (t) => {
+  const { paths, memory, runner } = fixture(t);
+  memory.appendHistory("chat-1", "user", "first");
+  memory.propose("pending.md", "pending idea\n");
+  let refreshes = 0;
+  const brokenMemory = {
+    refreshContext() {
+      refreshes += 1;
+      if (refreshes >= 2) throw new Error("context refresh failed");
+    },
+    seed() {},
+  };
+  const dream = new DreamService(
+    brokenMemory,
+    new MemoryStore(),
+    paths,
+    runner,
+    process.cwd(),
+    15 * 60_000,
+    () => new Date("2026-12-14T12:00:00.000Z"),
+  );
+  await assert.rejects(() => dream.run(), /context refresh failed/);
+  const runs = runDirectories(paths);
+  assert.equal(runs.length, 1);
+  const runDirectory = join(paths.agentRunsDirectory, runs[0]);
+  const meta = JSON.parse(readFileSync(join(runDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.status, "failed");
+  assert.equal(meta.exitCode, 0);
+  assert.equal(meta.error, "context refresh failed");
+  assert.equal(meta.finishedAt, "2026-12-14T12:00:00.000Z");
+  assert.equal(meta.cursorAfter, null);
+  assert.equal(meta.sliceRemoved, false);
+  assert.equal(existsSync(join(runDirectory, "slice.jsonl")), true);
+  assert.equal(readFileSync(join(runDirectory, "report.md"), "utf8"), "dream summary\n");
+  assert.throws(() => readFileSync(join(paths.memoryDirectory, ".dream_cursor"), "utf8"), /ENOENT/);
+  assert.deepEqual(stagingFiles(paths), ["pending.md"]);
+  assert.equal(existsSync(join(paths.memoryDirectory, "archive")), false);
 });
 
 test("refreshes context after a successful Dream run and leaves it intact on failure", async (t) => {
@@ -169,7 +315,6 @@ test("allows only memory targets during Dream writes", () => {
   const home = "/tmp/pi-kit-home";
   assert.equal(isDreamWriteAllowed("memory/MEMORY.md", home), true);
   assert.equal(isDreamWriteAllowed("@memory/wiki/topic.md", home), true);
-  assert.equal(isDreamWriteAllowed("memory/staging/dream-report.md", home), true);
   assert.equal(isDreamWriteAllowed("/tmp/pi-kit-home/memory/wiki/page.md", home), true);
 
   for (const blocked of [
@@ -179,6 +324,8 @@ test("allows only memory targets during Dream writes", () => {
     ".env",
     "config.json",
     "agent-runs/meta.json",
+    "memory/staging/dream-report.md",
+    "memory/staging/notes/idea.md",
     "memory/other.md",
     "memory/MEMORY.md.bak",
     "memory/wiki/../SOUL.md",

@@ -1,7 +1,7 @@
 import { resolve, sep } from "node:path";
 
 const ALLOWED_FILES = ["memory/MEMORY.md"];
-const ALLOWED_DIRECTORIES = ["memory/wiki", "memory/staging"];
+const ALLOWED_DIRECTORIES = ["memory/wiki"];
 
 export function isDreamWriteAllowed(inputPath: string, home: string): boolean {
   const normalized = inputPath.startsWith("@") ? inputPath.slice(1) : inputPath;

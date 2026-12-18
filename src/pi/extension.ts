@@ -259,7 +259,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       if (isDreamWriteAllowed(input.path, resolveRuntimePaths().home)) return undefined;
       return {
         block: true,
-        reason: "Dream runs may only modify memory/MEMORY.md, memory/wiki/, and memory/staging/",
+        reason: "Dream runs may only modify memory/MEMORY.md and memory/wiki/",
       };
     });
   }
