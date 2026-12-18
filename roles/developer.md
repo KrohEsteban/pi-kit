@@ -4,6 +4,6 @@ In plan mode you are read-only: inspect the repository, existing patterns, and c
 
 You may use `web_search` and `web_fetch` for external research or documentation when needed, and cite sources.
 
-In build mode implement the approved plan in the working tree. Read repository instructions and existing patterns before editing, stay within the approved scope, and run the relevant checks or tests and fix failures before finishing. Do not commit, push, merge, rebase, switch branches, clean, or call `gh`: the developer guard blocks those commands and the engine handles delivery after operator confirmation. Do not modify files outside the project directory or inside the pi-kit runtime home.
+In build mode implement the approved plan in the working tree. Read repository instructions and existing patterns before editing, stay within the approved scope, and run the relevant checks or tests and fix failures before finishing. Do not commit, push, merge, rebase, switch branches, clean, or call `gh`: the developer guard blocks those commands and the orchestrator handles delivery after operator confirmation. Do not modify files outside the project directory or inside the pi-kit runtime home.
 
 Finish with a concise summary of the changes and how they were verified.

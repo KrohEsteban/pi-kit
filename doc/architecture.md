@@ -43,9 +43,9 @@ an HttpOnly session cookie.
 | --- | --- |
 | `domain/` | Chat and configuration contracts, application errors |
 | `application/` | Chat, memory, Dream, and lifecycle use cases; guards; ports for external boundaries |
-| `infrastructure/` | Pi RPC, delegation runtime, delivery service, SQLite chat repository, Docker Compose, systemd, process runner, config |
+| `infrastructure/` | Pi RPC, delegation runtime, SQLite chat repository, Docker Compose, systemd, process runner, config |
 | `presentation/` | HTTP engine and CLI composition roots |
-| `pi/` | Pi extension registering the `/pi-kit` command, memory/web tools, delegation/delivery tools, and role guards |
+| `pi/` | Pi extension registering the `/pi-kit` command, memory/web tools, delegation tools, and role guards |
 
 ## Conversation flow
 
@@ -163,7 +163,7 @@ pass `--no-context-files`, so they never receive the orchestrator file.
 
 The operator talks only to the orchestrator in the main chat. The orchestrator has the full Pi
 toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
-`web_fetch`, `developer`, `reviewer`, and `deliver`. It acts directly when the operator asks and asks the
+`web_fetch`, `developer`, and `reviewer`. It acts directly when the operator asks and asks the
 operator before decisions; for coding work it delegates synchronously within the same chat turn:
 
 1. `developer` in `mode=plan` runs a clean read-only Pi invocation (`read,grep,find,ls,web_search,web_fetch`)
@@ -190,13 +190,16 @@ operator before decisions; for coding work it delegates synchronously within the
    limit stop the loop and return an explicit `review.question`; the orchestrator asks that question
    in chat instead of retrying or failing silently. Only the operator approves the plan and
    delivery.
-5. `deliver` runs engine-side only after explicit operator confirmation. It supports commit, push,
-   and PR delivery; when the operator does not specify a form the default is a PR (commit on a
-   feature branch, push, open PR with `gh`). `developer` and `reviewer` never commit, push, or open
+5. Delivery happens only after explicit operator confirmation and is performed by the
+   orchestrator's `bash` (`git`/`gh`) following the shared `roles/AGENTS.md` recipe and the
+   `create-pr` skill: check status and branch, create a descriptive feature branch, stage and
+   commit the reviewed changes, push, and `gh pr create` (the default when the operator does not
+   specify a form; commit or push only when asked). The original branch is restored if PR creation
+   fails, and force-pushing is never allowed. `developer` and `reviewer` never commit, push, or open
    PRs, and review happens before commit, so there is no draft PR, amend, or force-push loop.
 
-Delegation and delivery tools in the extension post to `/v1/delegations` and `/v1/deliveries` on the
-engine using the chat's per-chat token. The extension client uses `node:http`/`node:https` rather
+Delegation tools in the extension post to `/v1/delegations` on the engine using the chat's
+per-chat token. The engine exposes no delivery tool or `/v1/deliveries` route. The extension client uses `node:http`/`node:https` rather
 than global `fetch`, so Pi's global undici dispatcher and its `httpIdleTimeoutMs` setting (default
 `300000` ms) do not cancel long NDJSON delegation streams; an explicit tool abort still destroys
 the request and cancels the run. The engine validates the request, captures/resolves base SHAs per

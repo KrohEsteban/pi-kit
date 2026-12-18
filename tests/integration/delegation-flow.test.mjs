@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { DirectoryLocks } from "../../dist/application/directory-locks.js";
-import { DeliveryService } from "../../dist/infrastructure/delivery-service.js";
 import {
   DEVELOPER_BUILD_TOOLS,
   DEVELOPER_PLAN_TOOLS,
@@ -38,11 +37,9 @@ function setup(t) {
   const bin = join(root, "bin");
   const counterDir = join(root, "counters");
   const argsLog = join(root, "pi-args.jsonl");
-  const ghLog = join(root, "gh.log");
   mkdirSync(project, { recursive: true });
   mkdirSync(bin, { recursive: true });
   mkdirSync(counterDir, { recursive: true });
-  writeFileSync(ghLog, "");
 
   git(root, ["init", "--bare", remote]);
   git(project, ["init", "-b", "main"]);
@@ -57,23 +54,11 @@ function setup(t) {
   const fakePi = join(bin, "pi");
   copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
   chmodSync(fakePi, 0o755);
-  const fakeGh = join(bin, "gh");
-  writeFileSync(fakeGh, [
-    "#!/bin/sh",
-    "echo \"$@\" >> \"$FAKE_GH_LOG\"",
-    "case \"$1 $2\" in",
-    "  \"pr create\") echo \"https://github.com/owner/demo/pull/77\" ;;",
-    "  *) echo \"\" ;;",
-    "esac",
-    "",
-  ].join("\n"));
-  chmodSync(fakeGh, 0o755);
 
   setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
   setEnv(t, "FAKE_PI_ARGS_APPEND", argsLog);
   setEnv(t, "FAKE_COUNTER_DIR", counterDir);
   setEnv(t, "FAKE_REVIEW_REJECTS", "1");
-  setEnv(t, "FAKE_GH_LOG", ghLog);
 
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
   ensureRuntimeConfig(paths);
@@ -82,12 +67,11 @@ function setup(t) {
     baseEnv: process.env,
     locks,
   });
-  const delivery = new DeliveryService(new SystemProcessRunner(), paths.home, locks);
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  return { root, home, project, remote, binary: bin, paths, locks, runtime, delivery, initialSha, argsLog, ghLog };
+  return { root, home, project, remote, binary: bin, paths, locks, runtime, initialSha, argsLog };
 }
 
-test("orchestrator-driven developer/reviewer loop, artifacts, and default PR delivery", { timeout: 60_000 }, async (t) => {
+test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_000 }, async (t) => {
   const context = setup(t);
   const task = "Add a delegated feature file with verification.";
   const plan = "# Plan\n\n1. Create delegated-feature.txt and verify it exists.";
@@ -199,73 +183,6 @@ test("orchestrator-driven developer/reviewer loop, artifacts, and default PR del
   assert.equal(argsLines[3][argsLines[3].indexOf("--tools") + 1], REVIEWER_TOOLS);
   assert.match(argsLines[3][argsLines[3].length - 1], new RegExp(`Base commit: ${context.initialSha}`));
   assert.match(argsLines[4][argsLines[4].length - 1], /fix the implementation/);
-
-  const delivered = await context.delivery.deliver({
-    directory: context.project,
-    title: "[FEAT] Add delegated feature",
-  });
-  assert.equal(delivered.mode, "pr");
-  assert.equal(delivered.baseBranch, "main");
-  assert.match(delivered.branch, /^feat\/pi-kit-/);
-  assert.equal(delivered.prUrl, "https://github.com/owner/demo/pull/77");
-  assert.equal(delivered.commit, git(context.project, ["rev-parse", delivered.branch]));
-  assert.equal(git(context.project, ["branch", "--show-current"]), "main", "PR delivery restores the base branch");
-  assert.equal(git(context.project, ["rev-parse", "HEAD"]), context.initialSha);
-  assert.equal(git(context.project, ["log", "-1", "--format=%s", delivered.branch]), "[FEAT] Add delegated feature");
-  assert.equal(git(context.project, ["status", "--porcelain"]), "");
-  assert.match(git(context.remote, ["branch", "--list", delivered.branch]), new RegExp(delivered.branch));
-  const ghCalls = () => readFileSync(context.ghLog, "utf8").trim().split("\n").filter(Boolean);
-  assert.equal(ghCalls().length, 1);
-  assert.match(ghCalls()[0], /pr create --base main/);
-  assert.match(ghCalls()[0], new RegExp(`--head ${delivered.branch}`));
-  assert.match(ghCalls()[0], /--title \[FEAT\] Add delegated feature/);
-  assert.match(ghCalls()[0], /--body \[FEAT\] Add delegated feature/);
-
-  writeFileSync(join(context.project, "second-pr.txt"), "second pr\n");
-  const secondDelivered = await context.delivery.deliver({
-    directory: context.project,
-    title: "[FEAT] Add second feature",
-  });
-  assert.equal(secondDelivered.mode, "pr");
-  assert.equal(secondDelivered.baseBranch, "main");
-  assert.notEqual(secondDelivered.branch, delivered.branch);
-  assert.equal(git(context.project, ["branch", "--show-current"]), "main");
-  assert.equal(git(context.project, ["status", "--porcelain"]), "");
-  assert.equal(git(context.project, ["merge-base", "main", secondDelivered.branch]), context.initialSha);
-  assert.equal(git(context.project, ["rev-list", "--count", `main..${secondDelivered.branch}`]), "1");
-  assert.equal(ghCalls().length, 2);
-  assert.match(ghCalls()[1], /pr create --base main/);
-  assert.match(ghCalls()[1], new RegExp(`--head ${secondDelivered.branch}`));
-
-  writeFileSync(join(context.project, "extra.txt"), "extra\n");
-  const committed = await context.delivery.deliver({
-    directory: context.project,
-    title: "[CHORE] Add extra",
-    mode: "commit",
-  });
-  assert.equal(committed.mode, "commit");
-  assert.equal(committed.prUrl, null);
-  assert.equal(committed.branch, "main");
-  assert.equal(ghCalls().length, 2);
-
-  writeFileSync(join(context.project, "extra-two.txt"), "extra two\n");
-  const pushed = await context.delivery.deliver({
-    directory: context.project,
-    title: "[CHORE] Add extra two",
-    mode: "push",
-  });
-  assert.equal(pushed.mode, "push");
-  assert.equal(pushed.prUrl, null);
-  assert.equal(git(context.remote, ["rev-parse", "main"]), git(context.project, ["rev-parse", "HEAD"]));
-
-  await assert.rejects(
-    () => context.delivery.deliver({ directory: context.project, title: "[CHORE] Nothing" }),
-    (error) => {
-      assert.equal(error.code, "delivery_no_changes");
-      assert.equal(error.httpStatus, 409);
-      return true;
-    },
-  );
 });
 
 test("delegation works in a non-git directory and rejects concurrent runs on one directory", { timeout: 30_000 }, async (t) => {
@@ -317,13 +234,6 @@ test("delegation works in a non-git directory and rejects concurrent runs on one
       return true;
     },
   );
-  await assert.rejects(
-    () => context.delivery.deliver({ directory: context.project, title: "[CHORE] Busy" }),
-    (error) => {
-      assert.equal(error.code, "directory_busy");
-      return true;
-    },
-  );
   context.runtime.cancelChat("chat-busy");
   await assert.rejects(() => hanging, (error) => {
     assert.equal(error.code, "delegation_cancelled");
@@ -331,7 +241,7 @@ test("delegation works in a non-git directory and rejects concurrent runs on one
   });
 });
 
-test("same-tick runs and deliveries reserve the directory synchronously", { timeout: 30_000 }, async (t) => {
+test("same-tick runs reserve the directory synchronously", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   const request = (task) => context.runtime.validate({
     role: "developer",
@@ -349,17 +259,6 @@ test("same-tick runs and deliveries reserve the directory synchronously", { time
   const firstResult = await first;
   assert.match(firstResult.output, /# Plan/);
   assert.equal(context.runtime.isDirectoryBusy(context.project), false);
-
-  writeFileSync(join(context.project, "race-delivery.txt"), "race delivery\n");
-  const deliveries = await Promise.allSettled([
-    context.delivery.deliver({ directory: context.project, title: "[FEAT] Race delivery one" }),
-    context.delivery.deliver({ directory: context.project, title: "[FEAT] Race delivery two" }),
-  ]);
-  const fulfilled = deliveries.filter((result) => result.status === "fulfilled");
-  const rejected = deliveries.filter((result) => result.status === "rejected");
-  assert.equal(fulfilled.length, 1);
-  assert.equal(rejected.length, 1);
-  assert.equal(rejected[0].reason.code, "directory_busy");
   assert.equal(context.locks.isLocked(context.project), false);
 });
 

@@ -22,7 +22,7 @@ async function readBody(request) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-test("delegation and delivery tools stream progress and call the engine channel", { timeout: 30_000 }, async (t) => {
+test("delegation tools stream progress and call the engine channel", { timeout: 30_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-delegation-tools-"));
   const requests = [];
   const server = createServer(async (request, response) => {
@@ -81,20 +81,6 @@ test("delegation and delivery tools stream progress and call the engine channel"
       }, 100);
       return;
     }
-    if (request.url === "/v1/deliveries") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({
-        result: {
-          mode: body.mode ?? "pr",
-          directory: body.directory,
-          branch: body.branch ?? "feat/pi-kit-abc123",
-          baseBranch: "main",
-          commit: "deadbeef",
-          prUrl: (body.mode ?? "pr") === "pr" ? "https://github.com/owner/demo/pull/1" : null,
-        },
-      }));
-      return;
-    }
     response.writeHead(404, { "content-type": "application/json" });
     response.end(JSON.stringify({ code: "not_found", message: "Not found" }));
   });
@@ -119,6 +105,7 @@ test("delegation and delivery tools stream progress and call the engine channel"
     on: () => () => {},
   });
 
+  assert.equal(tools.has("deliver"), false, "the deliver tool is removed");
   const updates = [];
   const started = Date.now();
   const plan = await tools.get("developer").execute(
@@ -160,20 +147,6 @@ test("delegation and delivery tools stream progress and call the engine channel"
   assert.match(escalated.content[0].text, /Question for operator: The reviewer returned VERDICT: COMMENT/);
   assert.equal(escalated.details.review.action, "escalate");
   assert.equal(escalated.details.review.escalationReason, "comment");
-
-  const delivered = await tools.get("deliver").execute(
-    "call-3",
-    { directory: "/projects/demo", title: "[FEAT] Add feature" },
-  );
-  assert.match(delivered.content[0].text, /Delivery completed \(pr\)/);
-  assert.match(delivered.content[0].text, /https:\/\/github\.com\/owner\/demo\/pull\/1/);
-  assert.equal(delivered.details.mode, "pr");
-
-  const deliveryRequest = requests.find((request) => request.url === "/v1/deliveries");
-  assert.ok(deliveryRequest);
-  assert.equal(deliveryRequest.authorization, "Bearer chat-token");
-  assert.equal(deliveryRequest.body.title, "[FEAT] Add feature");
-  assert.ok(!("mode" in deliveryRequest.body), "deliver lets the engine default to PR");
 
   const delegationRequests = requests.filter((request) => request.url === "/v1/delegations");
   assert.equal(delegationRequests.length, 3);

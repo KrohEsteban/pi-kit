@@ -22,7 +22,6 @@ import { loadEngineSettings, readChatLifecycleConfig, readMemoryContextBudget, r
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { PiDelegationRuntime } from "../infrastructure/pi-delegation-runtime.js";
-import { DeliveryService } from "../infrastructure/delivery-service.js";
 
 function bearerToken(header: string | undefined): string | undefined {
   if (header === undefined || !header.startsWith("Bearer ")) return undefined;
@@ -146,7 +145,6 @@ export async function startEngine(): Promise<void> {
     locks,
     maxReworkRounds: readReviewReworkRounds(paths),
   });
-  const deliveries = new DeliveryService(new SystemProcessRunner(), paths.home, locks);
   const delegationUrl = `http://${engineUrlHost(settings.bind)}:${settings.port}`;
   const backend = new PiRpcBackend(paths, packageRoot, () => { memory.refreshContext(); }, {
     idleTimeoutMs: chatLifecycle.idleTimeoutMs,
@@ -178,17 +176,13 @@ export async function startEngine(): Promise<void> {
     try {
       const url = new URL(request.url ?? "/", "http://engine");
       if (url.pathname === "/healthz") return json(response, 200, { ok: true });
-      if ((url.pathname === "/v1/delegations" || url.pathname === "/v1/deliveries") && request.method === "POST") {
+      if (url.pathname === "/v1/delegations" && request.method === "POST") {
         const token = bearerToken(request.headers.authorization);
         const chatId = token === undefined ? undefined : delegations.authorizeToken(token);
         if (chatId === undefined) {
           return json(response, 401, { code: "unauthorized", message: "Unauthorized", request_id: requestId });
         }
         const input = await body(request, 4_000_000);
-        if (url.pathname === "/v1/deliveries") {
-          const result = await deliveries.deliver(input);
-          return json(response, 200, { result });
-        }
         const delegation = delegations.validate(input);
         response.writeHead(200, {
           "content-type": "application/x-ndjson; charset=utf-8",

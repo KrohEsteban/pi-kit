@@ -14,7 +14,6 @@ import { ORCHESTRATOR_TOOLS, chatRpcSpec } from "../../dist/infrastructure/pi-rp
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const CUSTOM_TOOLS = [
-  "deliver",
   "developer",
   "memory_propose",
   "memory_search",
@@ -95,7 +94,6 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "web_fetch",
     "developer",
     "reviewer",
-    "deliver",
   ].join(","));
   for (const key of ["PI_KIT_ENGINE_TOKEN", "PI_KIT_WEB_TOKEN", "SEARXNG_SECRET", "CLOUDFLARED_TOKEN"]) {
     assert.ok(!(key in chat.env), `${key} must not reach the chat child`);
@@ -231,12 +229,15 @@ test("documented orchestrator tool list and AGENTS.md instructions match the cha
   assert.deepEqual(documentedOrchestrator, ORCHESTRATOR_TOOLS.split(","));
 
   const instructions = readFileSync(resolve("roles/AGENTS.md"), "utf8");
-  for (const tool of ["developer", "reviewer", "deliver", "memory_search", "memory_propose", "web_search", "web_fetch"]) {
+  for (const tool of ["developer", "reviewer", "memory_search", "memory_propose", "web_search", "web_fetch"]) {
     assert.ok(instructions.includes(`\`${tool}\``), `AGENTS.md must mention ${tool}`);
   }
   assert.match(instructions, /explicit operator approval/);
   assert.match(instructions, /review\.question/);
-  assert.match(instructions, /default PR/);
+  assert.match(instructions, /explicit\s+operator confirmation/);
+  assert.match(instructions, /gh pr create/);
+  assert.match(instructions, /never force-push/);
+  assert.doesNotMatch(instructions, /`deliver`/);
   assert.equal(existsSync(resolve("roles/orchestrator.md")), false);
   assert.equal(existsSync(resolve("skills/pi-kit-orchestrator")), false);
 
