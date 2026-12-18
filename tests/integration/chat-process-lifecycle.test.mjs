@@ -222,6 +222,21 @@ test("reaps an idle chat process, respawns with the same session, and restores h
   assert.equal(isAlive(recorded[1]), false);
 });
 
+test("handled prompt clears busy without agent_settled and is idle-reaped", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { useFakePi: true });
+  const { backend, logs } = backendFor(context, { idleTimeoutMs: 120 });
+  await backend.prompt("chat-handled", "/pi-kit status");
+  assert.equal(backend.isBusy("chat-handled"), false);
+  await waitFor(
+    () => logs.some((entry) =>
+      entry.event === "chat_process_reap" && entry.chat_id === "chat-handled" && entry.reason === "idle"),
+    "handled chat idle reap",
+  );
+  const pid = Number(readLines(context.pidLog)[0]);
+  await waitFor(() => !isAlive(pid), "handled child exit");
+  await backend.dispose();
+});
+
 test("never reaps a busy chat and reaps it after it settles and goes idle", { timeout: 30_000 }, async (t) => {
   const context = makePi(t);
   const { backend, logs } = backendFor(context, { idleTimeoutMs: 80 });

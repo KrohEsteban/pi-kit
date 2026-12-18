@@ -25,6 +25,7 @@ All notable changes to this project are documented here.
 ### Fixed
 
 - Delegation transport no longer uses Pi's global `fetch`/undici dispatcher, so the default 300 s `httpIdleTimeoutMs` no longer cancels long NDJSON delegation streams; explicit tool aborts and chat/engine cancellation still terminate the engine-side child and release the directory lock. Documented the 20-minute per-invocation engine timeout and host `httpIdleTimeoutMs` interaction.
+- Handled chat prompts (`data.disposition: "handled"` from an extension command or input handler) now clear the chat busy state and arm idle reaping immediately instead of waiting for an `agent_settled` event that never arrives. `doc/architecture.md` records the decision to keep `PiRpcProcess` over the official `RpcClient`, with upstream protocol and example references and the extension-dialog auto-cancel behavior.
 
 ### Removed
 
