@@ -26,4 +26,8 @@ test("doctor reports prerequisites without creating runtime state", async (t) =>
   const sharedAgents = checks.find((check) => check.name === "orchestrator-instructions");
   assert.equal(sharedAgents.ok, false);
   assert.match(sharedAgents.detail, /not installed/);
+  const credential = checks.find((check) => check.name === "delegation-credential");
+  assert.equal(credential.required, false);
+  assert.equal(credential.ok, false);
+  assert.match(credential.detail, /pi-kit start/);
 });

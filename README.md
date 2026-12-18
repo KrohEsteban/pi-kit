@@ -139,9 +139,18 @@ toolset when asked, and delegates coding work synchronously in the same chat tur
   `developer` and `reviewer` never commit, push, or open PRs. Review happens before commit, so
   there is no draft PR, amend, or force-push during review.
 
-Delegation tools are backed by the engine through a per-chat authenticated local channel. The
-engine spawns one-shot Pi children with the role prompt, tool allowlist, cleaned environment, and
-working directory; streams progress as chat tool updates; enforces timeouts and cancellation;
+Delegation tools are backed by the engine through an authenticated local channel. A web chat's Pi
+RPC child receives its own per-chat token in `PI_KIT_DELEGATION_URL`/`PI_KIT_DELEGATION_TOKEN`;
+a terminal `pi` session (no env token) reads the local operator credential at
+`PI_KIT_HOME/run/delegation.json` (mode 600 in a mode 700 directory) at call time and identifies
+itself with the Pi session id and mode from the tool context. The engine writes and rotates that
+credential on every start, accepts either credential on `/v1/delegations`, and keeps the same
+identity semantics (`chatId` for web chat, Pi session id for terminal sessions). Restarting the
+engine rotates the local credential; a running terminal session re-reads it on the next call and
+does not need to restart Pi. The local channel is same-user trust, not a sandbox: any process
+running as the operator can read the credential file. The engine spawns one-shot Pi children with
+the role prompt, tool allowlist, cleaned environment, and working directory; streams progress as
+chat tool updates; enforces timeouts and cancellation;
 rejects concurrent delegated runs on the same directory; and stores lightweight run artifacts under
 `PI_KIT_HOME/agent-runs/<id>/` (`prompt.md`, `output.md`, `meta.json`). Idle chat reaping and
 engine shutdown terminate active delegated children. The old task subsystem, `/tasks` page,
@@ -175,6 +184,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | Path | Contents |
 | --- | --- |
 | `.env` | Generated tokens and service settings, mode 600 |
+| `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
 | `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`) |
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Engine SQLite database with chat metadata (legacy path) |
@@ -194,9 +204,10 @@ feed the memory context.
 Secret values are never committed. Pi child processes (chat, delegated developer/reviewer, and
 Dream) are spawned with an environment that strips the engine, web, SearXNG, Cloudflare, and
 delegation tokens while keeping `PI_KIT_HOME`, SearXNG settings, mode flags, `PATH`, `HOME`, and
-model provider credentials. The chat child receives only its own per-chat delegation token. Because
-agents run as the same OS user, `~/.pi-kit/.env` remains readable from disk: this prevents
-accidental inheritance, not a sandbox. `service/pi-kit-engine.service` is a template; the service
+model provider credentials. The chat child receives only its own per-chat delegation token; the
+local operator delegation credential stays on disk at `run/delegation.json` (mode 600). Because
+agents run as the same OS user, `~/.pi-kit/.env` and `run/delegation.json` remain readable from
+disk: this prevents accidental inheritance, not a sandbox. `service/pi-kit-engine.service` is a template; the service
 installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.
 
 Memory context is capped by `memory_context_max_chars` in `config.json` (default 8000). The

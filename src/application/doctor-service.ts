@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { ProcessRunner } from "./ports.js";
 import type { DoctorCheck, RuntimePaths } from "../domain/config.js";
 import { sharedAgentsStatus } from "../infrastructure/agent-instructions.js";
+import { delegationCredentialStatus } from "../infrastructure/runtime-config.js";
 
 interface CommandCheck {
   command: string;
@@ -77,6 +78,13 @@ export class DoctorService {
       required: false,
       ok: sharedAgents.ok,
       detail: sharedAgents.detail,
+    });
+    const delegationCredential = delegationCredentialStatus(this.paths);
+    checks.push({
+      name: "delegation-credential",
+      required: false,
+      ok: delegationCredential.ok,
+      detail: delegationCredential.detail,
     });
     return checks;
   }

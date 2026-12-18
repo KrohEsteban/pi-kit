@@ -93,8 +93,8 @@ pending proposals. Scheduling Dream with a timer is a follow-up.
 
 ## Orchestrator delegation
 
-The operator talks only to the orchestrator in the web chat. Coding work is delegated
-synchronously in the chat turn: the orchestrator calls `developer` in `mode=plan` and waits for
+The operator talks only to the orchestrator in the web chat or a terminal `pi` session. Coding work
+is delegated synchronously in the chat turn: the orchestrator calls `developer` in `mode=plan` and waits for
 operator approval before calling `developer` in `mode=build`, then calls `reviewer` on the
 working-tree diff. The reviewer call returns a structured review result and runs the bounded loop
 inside the engine: in-scope blocking findings from `REQUEST CHANGES` call `developer` rework and
@@ -103,6 +103,16 @@ ends the loop; non-blocking findings are returned to the operator; out-of-scope 
 trigger automatic rework. `COMMENT`, a missing/invalid verdict, out-of-scope findings, verdict
 disagreement, or an exhausted limit stop the loop and return an explicit question that the
 orchestrator asks the operator in chat. Only the operator approves the plan and delivery.
+
+Delegation works from the web chat and from a terminal `pi` session. Web chat RPC children receive
+a per-chat token in `PI_KIT_DELEGATION_URL`/`PI_KIT_DELEGATION_TOKEN`; terminal sessions read the
+local operator credential at `PI_KIT_HOME/run/delegation.json` (mode 600 in a mode 700 directory) on
+each tool call. The engine writes and rotates that credential whenever it starts, accepts either
+credential on `/v1/delegations`, and records the caller's Pi session id and mode. Restarting the
+engine does not require restarting a terminal `pi` session. The local credential is same-user trust,
+not a sandbox. Missing engine or credential produces an actionable error; `pi-kit doctor` reports a
+`delegation-credential` check. Both paths share the same single-flight lock, artifacts, timeouts and
+cancellation semantics.
 
 Delegation uses the target project directory passed to the tool; `projects.json` and the old task
 subsystem are removed. Delegated runs are logged under `PI_KIT_HOME/agent-runs/<id>/` with
@@ -157,8 +167,9 @@ tar -xzf /safe/path/state.tar.gz -C /safe/restore
 ## Doctor
 
 `pi-kit doctor` checks required tools (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
-optional `gh`, runtime configuration, the engine entrypoint, the CLI launcher, and the shared
-orchestrator instructions (`orchestrator-instructions`). It exits non-zero when a required check
+optional `gh`, runtime configuration, the engine entrypoint, the CLI launcher, the shared
+orchestrator instructions (`orchestrator-instructions`), and the local delegation credential
+(`delegation-credential`). It exits non-zero when a required check
 fails; extension `/pi-kit doctor` prints the same JSON checks. Model credentials are not checked by
 doctor; use `pi auth check --provider <provider>` or `pi auth check --model <model>`.
 
@@ -269,5 +280,7 @@ image publishes no numeric release tag.
 ## Secrets and rotation
 
 Secrets live only in `~/.pi-kit/.env`, which is created with mode 600 and never committed. To rotate
-a token, edit the file and restart the engine or the web container. Do not print tokens in logs or
-paste them into a repository.
+a token, edit the file and restart the engine or the web container. The local delegation credential
+(`~/.pi-kit/run/delegation.json`, mode 600 in a mode 700 directory) is rotated automatically when
+the engine starts; manual rotation is just an engine restart. Do not print tokens in logs or paste
+them into a repository.

@@ -183,6 +183,7 @@ interface RunMeta {
   exitCode: number | null;
   baseSha: string | null;
   error: string | null;
+  origin: string | null;
 }
 
 export class PiDelegationRuntime {
@@ -245,6 +246,7 @@ export class PiDelegationRuntime {
     chatId: string,
     request: DelegationRequest,
     onProgress: (message: string) => void = () => {},
+    origin: string | null = null,
   ): Promise<DelegationResult> {
     const directory = request.directory;
     if (!this.#locks.tryAcquire(directory)) {
@@ -289,7 +291,7 @@ export class PiDelegationRuntime {
       }
       if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
       if (request.role === "developer") {
-        const invocation = await this.#invoke(entry, chatId, request, baseSha, onProgress);
+        const invocation = await this.#invoke(entry, chatId, request, baseSha, onProgress, origin);
         return {
           runId: invocation.runId,
           role: request.role,
@@ -301,7 +303,7 @@ export class PiDelegationRuntime {
           review: null,
         };
       }
-      return await this.#runReviewLoop(entry, chatId, request, baseSha, onProgress);
+      return await this.#runReviewLoop(entry, chatId, request, baseSha, onProgress, origin);
     } catch (error) {
       if (entry.child !== null) await this.#terminateEntryIfRunning(entry);
       throw error;
@@ -321,13 +323,14 @@ export class PiDelegationRuntime {
     request: DelegationRequest,
     baseSha: string | null,
     onProgress: (message: string) => void,
+    origin: string | null,
   ): Promise<DelegationResult> {
     const reviewRunIds: string[] = [];
     const reworkRunIds: string[] = [];
     let reworkRounds = 0;
     for (let reviewRound = 1; ; reviewRound += 1) {
       if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
-      const reviewRun = await this.#invoke(entry, chatId, request, baseSha, onProgress);
+      const reviewRun = await this.#invoke(entry, chatId, request, baseSha, onProgress, origin);
       reviewRunIds.push(reviewRun.runId);
       const parsed = parseReview(reviewRun.output);
       const evaluation = evaluateReview(parsed, {
@@ -346,7 +349,7 @@ export class PiDelegationRuntime {
           feedback: reworkFeedback(parsed),
           baseSha: null,
         };
-        const reworkRun = await this.#invoke(entry, chatId, developerRequest, baseSha, onProgress);
+        const reworkRun = await this.#invoke(entry, chatId, developerRequest, baseSha, onProgress, origin);
         reworkRunIds.push(reworkRun.runId);
         continue;
       }
@@ -389,6 +392,7 @@ export class PiDelegationRuntime {
     request: DelegationRequest,
     baseSha: string | null,
     onProgress: (message: string) => void,
+    origin: string | null,
   ): Promise<InvocationResult> {
     const runId = randomUUID();
     const artifactDirectory = join(this.paths.agentRunsDirectory, runId);
@@ -408,6 +412,7 @@ export class PiDelegationRuntime {
       exitCode: null,
       baseSha,
       error: null,
+      origin,
     };
     this.#writeMeta(artifactDirectory, meta);
     const spec = delegatedAgentSpec(request, {
