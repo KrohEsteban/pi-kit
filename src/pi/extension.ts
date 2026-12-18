@@ -8,6 +8,7 @@ import { analyzeBashCommand } from "../application/bash-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
 import { DEFAULT_WEB_FETCH_MAX_CHARS, MAX_WEB_FETCH_MAX_CHARS, fetchPage } from "../application/web-fetch.js";
 import { AppError } from "../domain/errors.js";
+import { guardProfileFromEnv, type GuardProfile } from "../domain/role.js";
 import { readDelegationCredential, readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { parseCommandArgs } from "../presentation/command-args.js";
 import { createMemoryService, createOperations } from "../presentation/operations-factory.js";
@@ -267,6 +268,68 @@ function formatDelegationResult(result: DelegationResultRecord): string {
   return [...header, ...supervision, "", result.output].join("\n");
 }
 
+function registerGuard(pi: ExtensionAPI, profile: GuardProfile): void {
+  if (profile === "dream") {
+    pi.on("tool_call", (event) => {
+      if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
+      const input = event.input as { path?: unknown };
+      if (typeof input.path !== "string") return undefined;
+      if (isDreamWriteAllowed(input.path, resolveRuntimePaths().home)) return undefined;
+      return {
+        block: true,
+        reason: "Dream runs may only modify memory/MEMORY.md and memory/wiki/",
+      };
+    });
+    return;
+  }
+
+  if (profile === "developer") {
+    pi.on("tool_call", (event) => {
+      if (event.toolName === "write" || event.toolName === "edit") {
+        const input = event.input as { path?: unknown };
+        if (typeof input.path !== "string") return undefined;
+        const workspace = process.env.PI_KIT_DELEGATION_CWD;
+        if (workspace === undefined || workspace === "") {
+          return { block: true, reason: "Blocked by the pi-kit developer guard: PI_KIT_DELEGATION_CWD is not configured" };
+        }
+        const verdict = validateAgentWrite(input.path, workspace, [resolveRuntimePaths().home]);
+        if (verdict.blocked) {
+          return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit developer guard" };
+        }
+        return undefined;
+      }
+      if (event.toolName === "bash") {
+        const input = event.input as { command?: unknown };
+        if (typeof input.command !== "string") return undefined;
+        const verdict = analyzeBashCommand(input.command, "developer");
+        if (verdict.blocked) {
+          return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit developer guard" };
+        }
+        return undefined;
+      }
+      return undefined;
+    });
+    return;
+  }
+
+  if (profile === "reviewer") {
+    pi.on("tool_call", (event) => {
+      if (event.toolName === "write" || event.toolName === "edit") {
+        return { block: true, reason: "Blocked by the pi-kit reviewer guard: reviewer runs are read-only" };
+      }
+      if (event.toolName !== "bash") return undefined;
+      const input = event.input as { command?: unknown };
+      if (typeof input.command !== "string") return undefined;
+      const verdict = analyzeBashCommand(input.command, "reviewer");
+      if (!verdict.blocked) return undefined;
+      return {
+        block: true,
+        reason: verdict.reason ?? "Blocked by the pi-kit reviewer guard: only read-only git commands are allowed",
+      };
+    });
+  }
+}
+
 export default function registerPiKit(pi: ExtensionAPI): void {
   pi.registerCommand("pi-kit", {
     description: "Operate the pi-kit engine and Docker services",
@@ -297,63 +360,9 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     },
   });
 
-  if (process.env.PI_KIT_DREAM_MODE === "1") {
-    pi.on("tool_call", (event) => {
-      if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
-      const input = event.input as { path?: unknown };
-      if (typeof input.path !== "string") return undefined;
-      if (isDreamWriteAllowed(input.path, resolveRuntimePaths().home)) return undefined;
-      return {
-        block: true,
-        reason: "Dream runs may only modify memory/MEMORY.md and memory/wiki/",
-      };
-    });
-  }
-
-  if (process.env.PI_KIT_DEVELOPER_MODE === "1") {
-    pi.on("tool_call", (event) => {
-      if (event.toolName === "write" || event.toolName === "edit") {
-        const input = event.input as { path?: unknown };
-        if (typeof input.path !== "string") return undefined;
-        const workspace = process.env.PI_KIT_DELEGATION_CWD;
-        if (workspace === undefined || workspace === "") {
-          return { block: true, reason: "Blocked by the pi-kit developer guard: PI_KIT_DELEGATION_CWD is not configured" };
-        }
-        const verdict = validateAgentWrite(input.path, workspace, [resolveRuntimePaths().home]);
-        if (verdict.blocked) {
-          return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit developer guard" };
-        }
-        return undefined;
-      }
-      if (event.toolName === "bash") {
-        const input = event.input as { command?: unknown };
-        if (typeof input.command !== "string") return undefined;
-        const verdict = analyzeBashCommand(input.command, "developer");
-        if (verdict.blocked) {
-          return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit developer guard" };
-        }
-        return undefined;
-      }
-      return undefined;
-    });
-  }
-
-  if (process.env.PI_KIT_REVIEWER_MODE === "1") {
-    pi.on("tool_call", (event) => {
-      if (event.toolName === "write" || event.toolName === "edit") {
-        return { block: true, reason: "Blocked by the pi-kit reviewer guard: reviewer runs are read-only" };
-      }
-      if (event.toolName !== "bash") return undefined;
-      const input = event.input as { command?: unknown };
-      if (typeof input.command !== "string") return undefined;
-      const verdict = analyzeBashCommand(input.command, "reviewer");
-      if (!verdict.blocked) return undefined;
-      return {
-        block: true,
-        reason: verdict.reason ?? "Blocked by the pi-kit reviewer guard: only read-only git commands are allowed",
-      };
-    });
-  }
+  // Exactly one guard profile is selected per child (single-profile invariant, precedence
+  // developer > reviewer > dream); only that profile registers a tool_call handler.
+  registerGuard(pi, guardProfileFromEnv(process.env));
 
   pi.registerTool({
     name: "memory_search",

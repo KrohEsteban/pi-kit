@@ -168,8 +168,9 @@ events are recorded in `meta.json` and surfaced as optional delegation `supervis
 typed `delegation_stalled`/`delegation_drift`/`dream_stalled`/`dream_timeout` errors. The old task subsystem, `/tasks` page,
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist are removed.
 
-Each delegated child invocation has an engine timeout of 20 minutes (`DELEGATION_TIMEOUT_MS`); a
-review loop can run several invocations sequentially. `config.json` supervision defaults are
+Each delegated child invocation uses the timeout from its validated role definition in
+`roles/roles.json` (20 minutes for developer/reviewer, 15 minutes for Dream); a review loop can run
+several invocations sequentially. `config.json` supervision defaults are
 `delegation_stall_timeout_seconds` 300 (`0` disables), `delegation_stall_abort_multiplier` 2,
 `delegation_max_changed_files` 30 (`0` disables), `delegation_drift_grace_seconds` 120
 (fractional), and `delegation_drift_hard_max_changed_files` 60 (`0` disables; when both enabled

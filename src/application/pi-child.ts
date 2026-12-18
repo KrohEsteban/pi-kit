@@ -9,8 +9,9 @@ import {
   type DelegationRuntimeConfig,
 } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import type { PiChildRole } from "../domain/role.js";
 
-export type PiChildRole = "developer" | "reviewer" | "dream";
+export type { PiChildRole } from "../domain/role.js";
 
 export type PiChildOutcomeStatus = "completed" | "failed" | "cancelled" | "timed_out";
 
@@ -90,6 +91,7 @@ export interface PiChildRunRequest {
   postRun?: (context: PiChildPostRunContext) => void | Promise<void>;
   signal?: AbortSignal;
   workspace?: { git: boolean; baseSha?: string | null };
+  driftSupervision?: boolean;
   supervision?: PiChildSupervisionInput;
   now?: () => Date;
 }

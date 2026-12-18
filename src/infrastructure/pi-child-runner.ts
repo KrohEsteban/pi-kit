@@ -382,7 +382,7 @@ export class RpcPiChildRunner implements PiChildRunner {
       const driftEnabled = supervision.maxChangedFiles > 0
         && request.workspace?.git === true
         && isValidGitRevision(request.workspace.baseSha)
-        && request.role === "developer";
+        && request.driftSupervision === true;
 
       const terminateFor = (cause: SupervisionTerminationCause, detail: string): void => {
         if (done) return;

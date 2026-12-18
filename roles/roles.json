@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "roles": [
+    {
+      "id": "developer-plan",
+      "role": "developer",
+      "mode": "plan",
+      "label": "developer (plan)",
+      "prompt": "developer.md",
+      "tools": ["read", "grep", "find", "ls", "web_search", "web_fetch"],
+      "guardProfile": "none",
+      "context": {
+        "mode": "clean",
+        "session": "none",
+        "appendSystemPromptFiles": []
+      },
+      "timeoutMs": 1200000,
+      "loop": "none",
+      "workspace": "git",
+      "driftSupervision": false,
+      "artifacts": {
+        "requireOutput": true,
+        "files": ["output.md"]
+      }
+    },
+    {
+      "id": "developer-build",
+      "role": "developer",
+      "mode": "build",
+      "label": "developer (build)",
+      "prompt": "developer.md",
+      "tools": ["read", "write", "edit", "grep", "find", "ls", "bash", "web_search", "web_fetch"],
+      "guardProfile": "developer",
+      "context": {
+        "mode": "clean",
+        "session": "none",
+        "appendSystemPromptFiles": []
+      },
+      "timeoutMs": 1200000,
+      "loop": "none",
+      "workspace": "git",
+      "driftSupervision": true,
+      "artifacts": {
+        "requireOutput": true,
+        "files": ["output.md"]
+      }
+    },
+    {
+      "id": "reviewer",
+      "role": "reviewer",
+      "label": "reviewer",
+      "prompt": "reviewer.md",
+      "tools": ["read", "grep", "find", "ls", "bash", "web_search", "web_fetch"],
+      "guardProfile": "reviewer",
+      "context": {
+        "mode": "clean",
+        "session": "none",
+        "appendSystemPromptFiles": []
+      },
+      "timeoutMs": 1200000,
+      "loop": "review-rework",
+      "workspace": "git",
+      "driftSupervision": false,
+      "artifacts": {
+        "requireOutput": true,
+        "files": ["output.md"]
+      }
+    },
+    {
+      "id": "dream",
+      "role": "dream",
+      "label": "dream",
+      "prompt": "dream.md",
+      "tools": ["read", "write", "edit", "grep", "find", "ls", "memory_search"],
+      "guardProfile": "dream",
+      "context": {
+        "mode": "clean",
+        "session": "none",
+        "appendSystemPromptFiles": ["memory/context.md"]
+      },
+      "timeoutMs": 900000,
+      "loop": "none",
+      "workspace": "none",
+      "driftSupervision": false,
+      "artifacts": {
+        "requireOutput": false,
+        "files": ["output.md", "report.md"]
+      }
+    }
+  ]
+}

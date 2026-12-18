@@ -5,14 +5,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { DirectoryLocks } from "../../dist/application/directory-locks.js";
-import {
-  DEVELOPER_BUILD_TOOLS,
-  DEVELOPER_PLAN_TOOLS,
-  PiDelegationRuntime,
-  REVIEWER_TOOLS,
-} from "../../dist/infrastructure/pi-delegation-runtime.js";
+import { PiDelegationRuntime } from "../../dist/infrastructure/pi-delegation-runtime.js";
 import { SystemProcessRunner } from "../../dist/infrastructure/process-runner.js";
+import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
+
+const ROLES = loadRoleRegistry(process.cwd());
+const DEVELOPER_PLAN_TOOLS = ROLES.get("developer-plan").tools.join(",");
+const DEVELOPER_BUILD_TOOLS = ROLES.get("developer-build").tools.join(",");
+const REVIEWER_TOOLS = ROLES.get("reviewer").tools.join(",");
 
 function git(cwd, args) {
   const result = spawnSync("git", args, { cwd, encoding: "utf8" });

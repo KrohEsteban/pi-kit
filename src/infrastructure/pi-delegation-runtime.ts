@@ -8,12 +8,12 @@ import {
 } from "../application/pi-child.js";
 import type {
   PiChildProgress,
-  PiChildRunRequest,
   PiChildRunner,
   PiChildSupervisionConfig,
   PiChildSupervisionEvent,
   PiChildSupervisionInput,
 } from "../application/pi-child.js";
+import { buildRoleRunRequest } from "../application/role-spec.js";
 import type { ProcessRunner } from "../application/ports.js";
 import {
   escalationQuestion,
@@ -27,13 +27,10 @@ import {
   type RuntimePaths,
 } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import type { RoleDefinition, RoleId, RoleRegistry } from "../domain/role.js";
 import { RpcPiChildRunner } from "./pi-child-runner.js";
+import { loadRoleRegistry, requireRoleDefinition } from "./role-registry.js";
 import { TERMINATE_GRACE_MS } from "./subprocess.js";
-
-export const DELEGATION_TIMEOUT_MS = 20 * 60_000;
-export const DEVELOPER_PLAN_TOOLS = "read,grep,find,ls,web_search,web_fetch";
-export const DEVELOPER_BUILD_TOOLS = "read,write,edit,grep,find,ls,bash,web_search,web_fetch";
-export const REVIEWER_TOOLS = "read,grep,find,ls,bash,web_search,web_fetch";
 
 export type DelegationRole = "developer" | "reviewer";
 export type DelegationMode = "plan" | "build";
@@ -158,7 +155,8 @@ export class PiDelegationRuntime {
   readonly #tokensToChat = new Map<string, string>();
   readonly #baseShas = new Map<string, string>();
   readonly #locks: DirectoryLocks;
-  readonly #timeoutMs: number;
+  readonly #roles: RoleRegistry;
+  readonly #timeoutOverrideMs: number | undefined;
   readonly #maxReworkRounds: number;
   readonly #progressIntervalMs: number;
   readonly #supervision: PiChildSupervisionConfig;
@@ -181,8 +179,9 @@ export class PiDelegationRuntime {
       childRunner?: PiChildRunner;
     } = {},
   ) {
+    this.#roles = loadRoleRegistry(packageRoot);
     this.#locks = options.locks ?? new DirectoryLocks();
-    this.#timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
+    this.#timeoutOverrideMs = options.timeoutMs;
     const maxReworkRounds = options.maxReworkRounds ?? DEFAULT_REVIEW_REWORK_ROUNDS;
     if (!Number.isInteger(maxReworkRounds) || maxReworkRounds < 1) {
       throw new AppError("invalid_review_rework_rounds", "review_rework_rounds must be a positive integer", 500);
@@ -262,21 +261,22 @@ export class PiDelegationRuntime {
         if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
       }
       if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
-      if (request.role === "developer") {
-        const invocation = await this.#invoke(entry, chatId, request, baseSha, onProgress, origin);
-        return {
-          runId: invocation.runId,
-          role: request.role,
-          mode: request.mode,
-          directory,
-          baseSha,
-          artifactDirectory: invocation.artifactDirectory,
-          output: invocation.output,
-          review: null,
-          ...(invocation.supervision.length > 0 ? { supervision: invocation.supervision } : {}),
-        };
+      const definition = this.#definitionFor(request);
+      if (definition.loop === "review-rework") {
+        return await this.#runReviewLoop(entry, chatId, request, baseSha, onProgress, origin);
       }
-      return await this.#runReviewLoop(entry, chatId, request, baseSha, onProgress, origin);
+      const invocation = await this.#invoke(entry, chatId, request, baseSha, onProgress, origin);
+      return {
+        runId: invocation.runId,
+        role: request.role,
+        mode: request.mode,
+        directory,
+        baseSha,
+        artifactDirectory: invocation.artifactDirectory,
+        output: invocation.output,
+        review: null,
+        ...(invocation.supervision.length > 0 ? { supervision: invocation.supervision } : {}),
+      };
     } catch (error) {
       if (entry.controller !== null) entry.controller.abort();
       throw error;
@@ -378,7 +378,8 @@ export class PiDelegationRuntime {
     const runId = randomUUID();
     const artifactDirectory = join(this.paths.agentRunsDirectory, runId);
     const prompt = this.#prompt(request, baseSha);
-    const label = request.role === "developer" ? `developer (${request.mode ?? "plan"})` : "reviewer";
+    const definition = this.#definitionFor(request);
+    const label = definition.label;
     const meta: RunMeta = {
       id: runId,
       chatId,
@@ -393,57 +394,28 @@ export class PiDelegationRuntime {
       error: null,
       origin,
     };
-    const tools = request.role === "developer"
-      ? (request.mode === "build" ? DEVELOPER_BUILD_TOOLS : DEVELOPER_PLAN_TOOLS)
-      : REVIEWER_TOOLS;
-    const extraEnv: Record<string, string> = {};
-    if (request.role === "developer" && request.mode === "build") {
-      extraEnv.PI_KIT_DEVELOPER_MODE = "1";
-      extraEnv.PI_KIT_DELEGATION_CWD = resolve(request.directory);
-    } else if (request.role === "reviewer") {
-      extraEnv.PI_KIT_REVIEWER_MODE = "1";
-    }
-    const rolePath = resolve(
-      this.packageRoot,
-      "roles",
-      request.role === "developer" ? "developer.md" : "reviewer.md",
-    );
     const controller = new AbortController();
     if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
     entry.controller = controller;
-    const writing = request.role === "developer" && request.mode === "build";
-    const workspace = baseSha !== null ? { git: true, baseSha } : undefined;
-    const childRequest: PiChildRunRequest = {
+    const childRequest = buildRoleRunRequest(definition, {
       runId,
-      role: request.role,
-      label,
-      artifactDirectory,
       prompt,
-      systemPromptPaths: [rolePath],
-      tools,
+      artifactDirectory,
       cwd: request.directory,
-      extraEnv,
-      timeoutMs: this.#timeoutMs,
-      requireOutput: true,
-      outputArtifactFiles: ["output.md"],
       meta: meta as unknown as Record<string, unknown>,
-      extensionPath: resolve(this.packageRoot, "extensions", "index.ts"),
+      packageRoot: this.packageRoot,
+      runtimeHome: this.paths.home,
       baseEnv: this.#baseEnv,
+      supervision: this.#supervision,
       progressIntervalMs: this.#progressIntervalMs,
       onProgress: (progress: PiChildProgress) => {
         onProgress(progress.message, { kind: progress.kind, elapsedMs: progress.elapsedMs });
       },
       signal: controller.signal,
-      ...(workspace === undefined ? {} : { workspace }),
-      supervision: {
-        stallTimeoutMs: this.#supervision.stallTimeoutMs,
-        stallAbortMultiplier: this.#supervision.stallAbortMultiplier,
-        maxChangedFiles: writing ? this.#supervision.maxChangedFiles : 0,
-        driftGraceMs: this.#supervision.driftGraceMs,
-        driftHardMaxChangedFiles: writing ? this.#supervision.driftHardMaxChangedFiles : 0,
-      },
       now: this.#now,
-    };
+      baseSha,
+      ...(this.#timeoutOverrideMs === undefined ? {} : { timeoutMs: this.#timeoutOverrideMs }),
+    });
     let outcome;
     try {
       outcome = await this.#childRunner.run(childRequest);
@@ -455,7 +427,7 @@ export class PiDelegationRuntime {
     }
     if (outcome.status === "timed_out") {
       const detail = outcome.stderr.trim();
-      const message = `${label} timed out after ${this.#timeoutMs}ms${detail.length > 0 ? `: ${detail}` : ""}`;
+      const message = `${label} timed out after ${childRequest.timeoutMs}ms${detail.length > 0 ? `: ${detail}` : ""}`;
       throw new AppError("delegation_timeout", message, 500);
     }
     if (outcome.status === "failed") {
@@ -513,6 +485,13 @@ export class PiDelegationRuntime {
     if (entry.cancelled) return;
     entry.cancelled = true;
     entry.controller?.abort();
+  }
+
+  #definitionFor(request: DelegationRequest): RoleDefinition {
+    const id: RoleId = request.role === "developer"
+      ? (request.mode === "build" ? "developer-build" : "developer-plan")
+      : "reviewer";
+    return requireRoleDefinition(this.#roles, id);
   }
 
   #prompt(request: DelegationRequest, baseSha: string | null): string {
