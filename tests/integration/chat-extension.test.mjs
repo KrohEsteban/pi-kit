@@ -134,3 +134,49 @@ test("chat RPC passes the package extension explicitly without disabling global 
     assert.ok(!args.includes(flag), `${flag} must not disable global Pi resources`);
   }
 });
+
+test("shared agent AGENTS.md is loaded additively and isolated from runtime rules and project files", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-context-scope-"));
+  const agentDir = join(root, ".pi", "agent");
+  const runtimeHome = join(root, "runtime");
+  const project = join(root, "projects", "demo");
+  const claudeProject = join(root, "projects", "claude-only");
+  mkdirSync(agentDir, { recursive: true });
+  mkdirSync(runtimeHome, { recursive: true });
+  mkdirSync(project, { recursive: true });
+  mkdirSync(claudeProject, { recursive: true });
+  const sharedPath = join(agentDir, "AGENTS.md");
+  const runtimeAgents = join(runtimeHome, "AGENTS.md");
+  const projectAgents = join(project, "AGENTS.md");
+  const projectClaude = join(claudeProject, "CLAUDE.md");
+  writeFileSync(sharedPath, readFileSync(resolve("roles/AGENTS.md"), "utf8"));
+  writeFileSync(runtimeAgents, "# Operating rules\n\nruntime rules\n");
+  writeFileSync(projectAgents, "# Project\n\nproject rules\n");
+  writeFileSync(projectClaude, "# Claude\n\nproject claude rules\n");
+  const loadAgentsFiles = async (cwd, noContextFiles = false) => {
+    const settingsManager = SettingsManager.create(cwd, agentDir);
+    const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noContextFiles });
+    await loader.reload();
+    return loader.getAgentsFiles().agentsFiles.map((file) => file.path);
+  };
+  try {
+    const web = await loadAgentsFiles(root);
+    assert.ok(web.includes(sharedPath), "web chat at user home loads the shared agent AGENTS.md");
+    assert.ok(!web.includes(runtimeAgents), "runtime operating rules are not loaded a second time as context");
+    assert.ok(!web.includes(projectAgents), "web chat does not load project AGENTS.md files");
+    assert.ok(!web.includes(projectClaude), "web chat does not load project CLAUDE.md files");
+
+    const terminal = await loadAgentsFiles(project);
+    assert.ok(terminal.includes(sharedPath), "terminal session loads the shared agent AGENTS.md");
+    assert.ok(terminal.includes(projectAgents), "project AGENTS.md is additive in terminal sessions");
+
+    const claudeTerminal = await loadAgentsFiles(claudeProject);
+    assert.ok(claudeTerminal.includes(sharedPath), "terminal session loads the shared agent AGENTS.md");
+    assert.ok(claudeTerminal.includes(projectClaude), "project CLAUDE.md is additive when no AGENTS.md exists");
+
+    const delegated = await loadAgentsFiles(project, true);
+    assert.deepEqual(delegated, [], "delegated/Dream --no-context-files isolation excludes the shared file");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

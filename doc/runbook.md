@@ -24,8 +24,8 @@
 
 5. Run `/pi-kit start` inside Pi. It installs and enables the host engine and Dream systemd user
    units (`pi-kit-engine.service`, `pi-kit-dream.timer`), starts the engine, creates runtime state
-   and secrets, installs the `pi-kit` launcher at `~/.local/bin/pi-kit`, and starts the Compose
-   services. A systemd user session is required: if the units cannot be installed or started,
+   and secrets, installs the `pi-kit` launcher at `~/.local/bin/pi-kit`, installs the shared
+   orchestrator instructions at `~/.pi/agent/AGENTS.md`, and starts the Compose services. A systemd user session is required: if the units cannot be installed or started,
    `start` fails with the systemd error and an actionable hint instead of succeeding without an
    engine; on a host without systemd run the engine manually with `pi-kit serve` and start Compose
    separately. Open a new login shell if `~/.local/bin` was just created so it is on `PATH`, then
@@ -150,13 +150,35 @@ tar -xzf /safe/path/state.tar.gz -C /safe/restore
 ## Doctor
 
 `pi-kit doctor` checks required tools (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
-optional `gh`, runtime configuration, and the engine entrypoint. It exits non-zero when a required
-check fails; extension `/pi-kit doctor` prints the same JSON checks. Model credentials are not
-checked by doctor; use `pi auth check --provider <provider>` or `pi auth check --model <model>`.
+optional `gh`, runtime configuration, the engine entrypoint, the CLI launcher, and the shared
+orchestrator instructions (`orchestrator-instructions`). It exits non-zero when a required check
+fails; extension `/pi-kit doctor` prints the same JSON checks. Model credentials are not checked by
+doctor; use `pi auth check --provider <provider>` or `pi auth check --model <model>`.
+
+## Orchestrator instructions
+
+The package ships the minimal orchestrator instructions as `roles/AGENTS.md`. `pi-kit start`,
+`pi-kit restart`, and `pi-kit service install` install a managed copy at
+`~/.pi/agent/AGENTS.md` (or `$PI_CODING_AGENT_DIR/AGENTS.md` when set). The file begins with a
+pi-kit managed marker; install/refresh is idempotent. If an `AGENTS.md` without the marker already
+exists there, pi-kit leaves it untouched and `orchestrator-instructions` in `pi-kit doctor` reports
+the conflict. Pi loads only one context file per directory in the order `AGENTS.override.md`,
+`AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`, so any of those files already present in the
+agent directory is treated as the same conflict and pi-kit does not write `AGENTS.md`: review the
+file, then move it aside (or set `AGENTS.override.md` yourself) or copy the package instructions
+into your own file if you want to manage it yourself.
+
+A terminal `pi` session and the web chat's Pi RPC process both load the shared file as a normal Pi
+context file. Terminal sessions additionally load project `AGENTS.md`/`CLAUDE.md`; the web chat runs
+from the user's home directory and receives the runtime rules and memory only through the generated
+`memory/context.md` append, so those rules are not loaded twice. Developer, reviewer, and Dream runs
+use `--no-context-files` and do not receive the orchestrator file.
 
 ## Chat processes
 
-Idle chat Pi processes are stopped after `chat_idle_timeout_seconds` (default 900) and the next
+Chat Pi RPC processes run from the user's home directory, load Pi context files such as the shared
+`~/.pi/agent/AGENTS.md`, and append only the generated `memory/context.md`. Idle chat Pi processes
+are stopped after `chat_idle_timeout_seconds` (default 900) and the next
 prompt reopens the same session without duplicating history. Busy chats are never reaped.
 `max_resident_chats` (default 8) caps resident processes: at the cap the least-recently-used idle
 chat is reaped, and if every resident chat is busy a new chat prompt fails with `chat_capacity`

@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import type { CommandResult, ProcessRunner } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import { installSharedAgentsInstructions } from "./agent-instructions.js";
 import { installCliLauncher } from "./cli-launcher.js";
 import type { ComposeManager } from "./compose-manager.js";
 import { ensureRuntimeConfig } from "./runtime-config.js";
@@ -19,6 +20,7 @@ export class SystemdManager {
     ensureRuntimeConfig(this.paths);
     this.compose.linkCurrentPackage();
     installCliLauncher(this.paths, process.execPath);
+    installSharedAgentsInstructions(this.packageRoot, this.paths);
     const entrypoint = resolve(this.packageRoot, "bin", "pi-kit.mjs");
     if (!existsSync(entrypoint)) {
       throw new AppError("engine_entrypoint_missing", `Missing ${entrypoint}`, 500);
@@ -76,6 +78,7 @@ export class SystemdManager {
     ensureRuntimeConfig(this.paths);
     this.compose.linkCurrentPackage();
     installCliLauncher(this.paths, process.execPath);
+    installSharedAgentsInstructions(this.packageRoot, this.paths);
     if (!(await this.engineActive())) return { restarted: false };
     await this.#systemctl(
       ["--user", "restart", "pi-kit-engine.service"],

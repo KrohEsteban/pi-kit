@@ -304,15 +304,18 @@ test("extension registers developer/reviewer guards only in delegated modes", { 
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "bash script.sh" } }).block, true);
 });
 
-test("orchestrator, developer, reviewer and dream roles carry the delegation rules", () => {
-  const orchestrator = readFileSync(resolve("roles/orchestrator.md"), "utf8");
-  assert.match(orchestrator, /developer/);
-  assert.match(orchestrator, /reviewer/);
-  assert.match(orchestrator, /deliver/);
-  assert.match(orchestrator, /Wait for explicit approval/);
-  assert.match(orchestrator, /structured review result/);
-  assert.match(orchestrator, /review\.question/);
-  assert.match(orchestrator, /default PR delivery/);
+test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
+  const instructions = readFileSync(resolve("roles/AGENTS.md"), "utf8");
+  assert.match(instructions, /pi-kit orchestrator/);
+  assert.match(instructions, /developer/);
+  assert.match(instructions, /reviewer/);
+  assert.match(instructions, /deliver/);
+  assert.match(instructions, /explicit operator approval/);
+  assert.match(instructions, /structured review result/);
+  assert.match(instructions, /review\.question/);
+  assert.match(instructions, /default PR/);
+  assert.match(instructions, /memory_search/);
+  assert.match(instructions, /\/pi-kit status/);
 
   const developer = readFileSync(resolve("roles/developer.md"), "utf8");
   assert.match(developer, /Do not commit, push, merge, rebase, switch branches, clean, or call `gh`/);

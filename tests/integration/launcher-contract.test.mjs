@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
@@ -63,7 +63,6 @@ function readDocumentedOrchestratorTools() {
 
 test("launcher argv and environment contracts are complete for every Pi launcher", () => {
   const extensionPath = "/pkg/extensions/index.ts";
-  const chatRolePath = "/pkg/roles/orchestrator.md";
   const chatContextPath = "/state/pi-kit/memory/context.md";
   const delegation = { url: "http://127.0.0.1:8787", token: "chat-token" };
 
@@ -71,7 +70,6 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     {
       chatId: "chat-1",
       sessionsDirectory: "/state/pi-kit/sessions",
-      rolePath: chatRolePath,
       memoryContextPath: chatContextPath,
       extensionPath,
       delegation,
@@ -84,11 +82,11 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "--session-id", "chat-1",
     "--extension", extensionPath,
     "--tools", ORCHESTRATOR_TOOLS,
-    "--no-context-files",
-    "--append-system-prompt", chatRolePath,
     "--append-system-prompt", chatContextPath,
   ]);
   assert.ok(!chat.args.includes("--no-extensions"), "chat must keep global Pi resources enabled");
+  assert.ok(!chat.args.includes("--no-context-files"), "chat must load the shared agent-dir AGENTS.md context file");
+  assert.equal(chat.args.filter((arg) => arg === "--append-system-prompt").length, 1);
   assert.equal(ORCHESTRATOR_TOOLS, [
     ...BUILTIN_TOOLS,
     "memory_search",
@@ -228,16 +226,19 @@ test("extension entry point registers every documented custom tool and command o
   }
 });
 
-test("documented orchestrator tool list and role prompt match the chat allowlists", async () => {
+test("documented orchestrator tool list and AGENTS.md instructions match the chat allowlist", async () => {
   const documentedOrchestrator = readDocumentedOrchestratorTools();
   assert.deepEqual(documentedOrchestrator, ORCHESTRATOR_TOOLS.split(","));
 
-  const role = readFileSync(resolve("roles/orchestrator.md"), "utf8");
-  const universe = new Set([...BUILTIN_TOOLS, ...CUSTOM_TOOLS]);
-  const roleTools = new Set(
-    [...role.matchAll(/`([a-z_]+)`/g)].map((entry) => entry[1]).filter((name) => universe.has(name)),
-  );
-  assert.deepEqual([...roleTools].sort(), ORCHESTRATOR_TOOLS.split(",").sort());
+  const instructions = readFileSync(resolve("roles/AGENTS.md"), "utf8");
+  for (const tool of ["developer", "reviewer", "deliver", "memory_search", "memory_propose", "web_search", "web_fetch"]) {
+    assert.ok(instructions.includes(`\`${tool}\``), `AGENTS.md must mention ${tool}`);
+  }
+  assert.match(instructions, /explicit operator approval/);
+  assert.match(instructions, /review\.question/);
+  assert.match(instructions, /default PR/);
+  assert.equal(existsSync(resolve("roles/orchestrator.md")), false);
+  assert.equal(existsSync(resolve("skills/pi-kit-orchestrator")), false);
 
   const jiti = createJiti(import.meta.url);
   const extension = await jiti.import(resolve("extensions/index.ts"));

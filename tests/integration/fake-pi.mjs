@@ -10,6 +10,8 @@ const argsAppend = process.env.FAKE_PI_ARGS_APPEND;
 if (argsAppend) appendFileSync(argsAppend, `${JSON.stringify(process.argv.slice(2))}\n`);
 const envLog = process.env.FAKE_PI_ENV_LOG;
 if (envLog) appendFileSync(envLog, `${JSON.stringify(process.env)}\n`);
+const cwdPath = process.env.FAKE_PI_CWD;
+if (cwdPath) writeFileSync(cwdPath, process.cwd());
 
 function nextCount(name) {
   const directory = process.env.FAKE_COUNTER_DIR;

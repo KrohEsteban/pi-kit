@@ -9,6 +9,8 @@ export interface ChatLifecycleConfig {
 
 export interface RuntimePaths {
   home: string;
+  userHome: string;
+  agentDirectory: string;
   envFile: string;
   configFile: string;
   sessionsDirectory: string;

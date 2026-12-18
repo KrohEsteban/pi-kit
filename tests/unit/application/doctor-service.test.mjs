@@ -23,4 +23,7 @@ test("doctor reports prerequisites without creating runtime state", async (t) =>
   const launcher = checks.find((check) => check.name === "cli-launcher");
   assert.equal(launcher.ok, false);
   assert.match(launcher.detail, /not installed/);
+  const sharedAgents = checks.find((check) => check.name === "orchestrator-instructions");
+  assert.equal(sharedAgents.ok, false);
+  assert.match(sharedAgents.detail, /not installed/);
 });
