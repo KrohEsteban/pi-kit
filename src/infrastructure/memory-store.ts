@@ -224,9 +224,7 @@ export class MemoryStore {
   }
 
   public listStagingProposals(paths: RuntimePaths): string[] {
-    const excluded = new Set(["memory/staging/dream-slice.jsonl", "memory/staging/dream-report.md"]);
-    return listFiles(join(paths.memoryDirectory, "staging"), paths.home, () => true)
-      .filter((file) => !excluded.has(file));
+    return listFiles(join(paths.memoryDirectory, "staging"), paths.home, () => true);
   }
 
   public archiveStaging(paths: RuntimePaths, files: string[], timestamp: string): string {
@@ -243,11 +241,4 @@ export class MemoryStore {
     return relativePosix(paths.home, archiveRoot);
   }
 
-  public writeSlice(paths: RuntimePaths, records: MemoryHistoryRecord[]): string {
-    const relativePath = "memory/staging/dream-slice.jsonl";
-    const target = join(paths.home, relativePath);
-    const content = records.map((record) => JSON.stringify(record)).join("\n");
-    writeFileAtomic(target, `${content}\n`, 0o600);
-    return relativePath;
-  }
 }

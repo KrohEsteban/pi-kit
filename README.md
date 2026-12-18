@@ -185,7 +185,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/staging/` | Proposed memory notes from `memory_propose` |
 | `memory/context.md` | Generated bounded context injected into chat and Dream processes (`--append-system-prompt`) |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
-| `agent-runs/<id>/` | Delegated run prompt, output, and metadata |
+| `agent-runs/<id>/` | Run artifacts: delegated `prompt.md`/`output.md`/`meta.json`; Dream `slice.jsonl`/`report.md`/`meta.json` |
 
 Managed orchestrator instructions live outside `PI_KIT_HOME` at `~/.pi/agent/AGENTS.md` (or under
 `PI_CODING_AGENT_DIR`); the runtime `AGENTS.md` remains the operator-editable operating rules that
@@ -203,12 +203,15 @@ Memory context is capped by `memory_context_max_chars` in `config.json` (default
 orchestrator can read memory with `memory_search` and stage notes under `memory/staging/` with
 `memory_propose`; it cannot overwrite identity files.
 
-`/pi-kit dream` reads pending lines from `memory/history.jsonl` after `memory/.dream_cursor`, also
-includes pending files from `memory/staging/`, writes `memory/staging/dream-slice.jsonl`, and runs a
-separate Pi process with `roles/dream.md`. A mechanical guard blocks writes outside
-`memory/MEMORY.md`, `memory/wiki/`, and `memory/staging/`. The cursor advances only when the Dream
-process exits successfully, and consumed staging proposals are archived under
-`memory/archive/staging-<timestamp>/`.
+`/pi-kit dream` reads pending lines from `memory/history.jsonl` after `memory/.dream_cursor` plus
+pending proposals from `memory/staging/`. When there is work, it runs a separate Pi process with
+`roles/dream.md` and writes run artifacts under `PI_KIT_HOME/agent-runs/<runId>/`: `slice.jsonl`
+(the pending history input), `report.md` (the Dream output report), and `meta.json` (status,
+cursor range, counts, error). A mechanical guard blocks writes outside `memory/MEMORY.md` and
+`memory/wiki/`. The cursor advances only when the Dream process exits successfully; consumed
+proposals are archived under `memory/archive/staging-<timestamp>/`, the derived slice is removed
+after success, and a failed run keeps the slice and partial report for retry. `memory/staging/`
+contains only pending memory proposals; `memory status` lists those staging files.
 
 ## Repository layout
 

@@ -18,7 +18,7 @@ pi --mode rpc (host, orchestrator chat)
    ├── pi --print (reviewer, clean context, read-only)
    ▼
    ├── ~/.pi-kit/sessions/     Pi session JSONL
-   ├── ~/.pi-kit/agent-runs/   delegated prompt/output/meta artifacts
+   ├── ~/.pi-kit/agent-runs/   delegated prompt/output/meta and Dream slice/report/meta artifacts
    ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata (legacy path)
    └── configured project directories
 
@@ -261,16 +261,24 @@ remain available.
 ## Dream consolidation
 
 `/pi-kit dream` and `pi-kit dream` read the pending slice of `memory/history.jsonl` after the
-cursor in `memory/.dream_cursor`, plus pending proposals under `memory/staging/` (excluding the
-slice and report). When pending entries or proposals exist, Dream writes the history slice to
-`memory/staging/dream-slice.jsonl`, refreshes `memory/context.md`, and runs a one-shot Pi process
-with `roles/dream.md`, `--no-session`, `--no-extensions --extension extensions/index.ts`, tools
-`read,write,edit,grep,find,ls,memory_search`, cwd `PI_KIT_HOME`, and `PI_KIT_DREAM_MODE=1`.
+cursor in `memory/.dream_cursor`, plus pending proposals under `memory/staging/`. `memory/staging/`
+holds only pending proposals. When pending entries or proposals exist, Dream creates a run
+directory `PI_KIT_HOME/agent-runs/<runId>/` (mode 700): it writes `slice.jsonl` (pending history
+snapshot, mode 600) when history is pending, `meta.json` (status, cursor before/after, processed
+and proposal counts, exit code, error, artifact paths), refreshes `memory/context.md`, and runs a
+one-shot Pi process with `roles/dream.md`, `--no-session`, `--no-extensions --extension
+extensions/index.ts`, tools `read,write,edit,grep,find,ls,memory_search`, cwd `PI_KIT_HOME`, and
+`PI_KIT_DREAM_MODE=1`. The engine stores the child's final output as `report.md` (mode 600); the
+role reports what it added, updated, and discarded as its final text instead of writing a report
+file.
 
 The extension registers a `tool_call` guard in Dream mode that blocks `write` and `edit` unless
-the target is `memory/MEMORY.md`, inside `memory/wiki/`, or inside `memory/staging/`. The cursor is
-updated only after Pi exits with code 0; a failed run leaves pending history untouched, and
-reviewed staging proposals are archived under `memory/archive/staging-<timestamp>/`. `pi-kit
+the target is `memory/MEMORY.md` or inside `memory/wiki/`; `memory/staging/` is not writable by
+Dream. The cursor is updated only after Pi exits with code 0. On success, consumed staging
+proposals are archived under `memory/archive/staging-<timestamp>/`, the derived `slice.jsonl` is
+removed, and `report.md` plus `meta.json` remain. A failed run leaves pending history and staging
+proposals untouched and keeps `slice.jsonl`, any partial `report.md`, and `meta.json` with the
+error for retry. `pi-kit
 service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dream.timer`
 (`OnCalendar=*-*-* 00/2:00:00`, `Persistent=true`).
 

@@ -82,10 +82,14 @@ Run Dream consolidation on demand:
 pi-kit dream
 ```
 
-or inside Pi with `/pi-kit dream`. Dream consumes pending history lines, writes a slice under
-`memory/staging/`, and updates `memory/MEMORY.md` and `memory/wiki/`; protected identity files are
-blocked by a tool guard. A failed Dream run keeps the cursor unchanged so the same slice is retried
-next time. Scheduling Dream with a timer is a follow-up.
+or inside Pi with `/pi-kit dream`. Dream consumes pending history lines and pending
+`memory/staging/` proposals, writes its run artifacts under `PI_KIT_HOME/agent-runs/<runId>/`
+(`slice.jsonl`, `report.md`, `meta.json`), and updates `memory/MEMORY.md` and `memory/wiki/`;
+protected identity files and `memory/staging/` are blocked by a tool guard. On success the derived
+slice is removed, consumed proposals are archived under `memory/archive/staging-<timestamp>/`, and
+`report.md` plus `meta.json` stay for audit; on failure the cursor and staging proposals stay
+unchanged and the slice/partial report/meta remain for retry. `memory/staging/` contains only
+pending proposals. Scheduling Dream with a timer is a follow-up.
 
 ## Orchestrator delegation
 

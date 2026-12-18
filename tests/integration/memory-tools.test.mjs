@@ -89,7 +89,11 @@ test("extension blocks protected writes during Dream runs", async (t) => {
   assert.ok(toolCall);
   assert.deepEqual(
     toolCall({ toolName: "write", input: { path: "SOUL.md" } }),
-    { block: true, reason: "Dream runs may only modify memory/MEMORY.md, memory/wiki/, and memory/staging/" },
+    { block: true, reason: "Dream runs may only modify memory/MEMORY.md and memory/wiki/" },
+  );
+  assert.deepEqual(
+    toolCall({ toolName: "write", input: { path: "memory/staging/dream-report.md" } }),
+    { block: true, reason: "Dream runs may only modify memory/MEMORY.md and memory/wiki/" },
   );
   assert.equal(toolCall({ toolName: "edit", input: { path: "memory/wiki/topic.md" } }), undefined);
   assert.equal(toolCall({ toolName: "write", input: { path: "memory/MEMORY.md" } }), undefined);
