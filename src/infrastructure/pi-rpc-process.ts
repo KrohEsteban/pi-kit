@@ -37,6 +37,8 @@ export interface ChatRpcSpec {
   env: Record<string, string>;
 }
 
+export type PromptDisposition = "started" | "queued" | "handled";
+
 // Explicit extension load keeps chat tools working on hosts without global package registration,
 // while global prompts, skills, and extensions stay enabled; Pi dedupes the package when it is also
 // registered globally.
@@ -138,11 +140,14 @@ export class PiRpcProcess {
     });
   }
 
-  public async prompt(text: string, images?: ImageAttachment[]): Promise<void> {
+  public async prompt(text: string, images?: ImageAttachment[]): Promise<PromptDisposition> {
     await this.start();
     const command: Record<string, unknown> = { type: "prompt", message: text };
     if (images !== undefined && images.length > 0) command.images = images;
-    await this.request(command);
+    const data = await this.request(command) as { disposition?: unknown } | null | undefined;
+    const disposition = data?.disposition;
+    if (disposition === "handled" || disposition === "queued" || disposition === "started") return disposition;
+    return "started";
   }
 
   public async commands(): Promise<PiCommand[]> {

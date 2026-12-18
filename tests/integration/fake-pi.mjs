@@ -135,7 +135,6 @@ process.stdin.on("data", (chunk) => {
         message: "pi-kit doctor: ok",
         notifyType: "info",
       });
-      write({ type: "agent_settled", aborted: false });
     } else if (command.type === "prompt") {
       const history = loadHistory();
       const user = message("user", command.message);

@@ -65,7 +65,11 @@ export class PiRpcBackend implements ChatBackend {
     this.emit({ type: "status", chatId, busy: true });
     try {
       const digest = this.#syncContext();
-      await this.#withLease(chatId, digest, (process) => process.prompt(text, images));
+      const disposition = await this.#withLease(chatId, digest, (process) => process.prompt(text, images));
+      if (disposition === "handled") {
+        this.#busy.delete(chatId);
+        this.emit({ type: "status", chatId, busy: false });
+      }
     } catch (error) {
       this.#busy.delete(chatId);
       this.emit({ type: "status", chatId, busy: false });

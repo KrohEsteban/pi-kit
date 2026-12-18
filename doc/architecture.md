@@ -82,6 +82,11 @@ normal prompt route, so Pi expands skills and prompt templates itself. Extension
 streamed as `notice` SSE events and rendered inline; interactive extension dialogs are declined with
 a warning instead of blocking the session.
 
+Every `prompt` RPC response carries `data.disposition`. `started` and `queued` keep the chat busy
+until `agent_settled`, while `handled` means an extension command or input handler consumed the
+prompt without starting a run, so the engine clears busy and arms idle reaping immediately instead
+of waiting for an `agent_settled` event that never arrives.
+
 A conversation is restored after an engine restart by reopening the same session id through a new
 Pi RPC process. The engine does not copy session content into SQLite.
 
@@ -93,6 +98,42 @@ fails with `chat_capacity` (HTTP 503). Lifecycle events are logged as JSON
 (`chat_process_start`, `chat_process_reap`, `chat_process_respawn`, `chat_process_stop`) with chat
 id and reason only, never secrets. Cancelling a chat also cancels its active delegated child.
 Cancelling an idle chat does not spawn a Pi process.
+
+## Pi RPC client decision
+
+The engine keeps its own `PiRpcProcess` JSONL client instead of adopting the official `RpcClient`
+from `@earendil-works/pi-coding-agent`:
+
+- `RpcClient` has no public API to answer `extension_ui_request` dialogs (`select`, `confirm`,
+  `input`, `editor`), while `PiRpcProcess` immediately replies with an `extension_ui_response` that
+  cancels the request and emits a warning notice, so extension dialogs cannot block a web chat.
+- `RpcClient.start()` spawns `node <cliPath>` with a default of `dist/cli.js`; the engine spawns
+  `pi` from `PATH` through `piChildEnvironment` and resolves the role and extension files from the
+  installed package.
+- `RpcClient.stop()` stops reading stdout, sends SIGTERM, escalates to SIGKILL after one second,
+  and clears pending requests without rejecting them. `PiRpcProcess.stop()` closes stdin, waits
+  through a grace period before SIGTERM/SIGKILL, and rejects pending requests with typed `AppError`
+  codes.
+- `@earendil-works/pi-coding-agent` is a `peerDependencies: "*"` entry, not a runtime dependency
+  (asserted by `tests/integration/package-smoke.test.mjs`); importing `RpcClient` in the engine
+  would couple the host service to the installed Pi version and its transitive dependencies.
+
+Revisit this decision if the chat needs RPC commands the wrapper does not expose (fork, tree,
+compact, session stats, export) or if a runtime dependency on the Pi package is accepted; then
+re-evaluate the official client and examples. Upstream references:
+
+- [Pi toolkit](https://github.com/earendil-works/pi)
+- [RPC mode](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc.md)
+- [RPC commands](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc-commands.md)
+- [RPC extension UI](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/rpc-extension-ui.md)
+- [JSON event stream](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/json.md)
+- [CLI integration modes](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli-integration.md)
+- [SDK](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md)
+- [`RpcClient` source](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/modes/rpc/rpc-client.ts)
+- [Official RPC client example](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/rpc-client.ts)
+- [Official RPC extension UI example](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/examples/rpc-extension-ui.ts)
+- [SDK examples](https://github.com/earendil-works/pi/tree/main/packages/coding-agent/examples/sdk)
+- [Real-world integration cited upstream](https://github.com/OpenClaw/OpenClaw)
 
 ## Orchestrator delegation
 
