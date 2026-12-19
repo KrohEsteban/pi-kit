@@ -259,10 +259,14 @@ within the same chat turn:
 5. Delivery happens only after explicit operator confirmation and is performed by the
    orchestrator's `bash` (`git`/`gh`) following the shared `roles/AGENTS.md` recipe and the
    `create-pr` skill: check status and branch, create a descriptive feature branch, stage and
-   commit the reviewed changes, push, and `gh pr create` (the default when the operator does not
-   specify a form; commit or push only when asked). The original branch is restored if PR creation
-   fails, and force-pushing is never allowed. `developer` and `reviewer` never commit, push, or open
-   PRs, and review happens before commit, so there is no draft PR, amend, or force-push loop.
+   commit the reviewed changes, push, and open a draft PR with `gh pr create --draft` (the default
+   when the operator does not specify a form; commit or push only when asked). The original branch
+   is restored if PR creation fails. `developer` and `reviewer` never commit, push, post PR
+   comments, or open PRs. The orchestrator relays the reviewer's read-only findings as PR comments
+   and sends every comment back to the developer to fix in the working tree, repeating review
+   until a round has zero comments; only then does it mark the PR ready with `gh pr ready` and stop
+   for operator merge. Branch updates amend the single PR commit and use `git push
+   --force-with-lease` on the PR's own branch only, never a shared or base branch.
 
 ### Role definitions
 
@@ -397,7 +401,10 @@ invocations. Delegated agent invocations load the package extension explicitly w
 are active in real Pi processes. Chat RPC sessions pass `--extension extensions/index.ts` without
 disabling discovered resources, so the orchestrator tools and `/pi-kit` load even when the package
 is not registered in global Pi settings, while globally enabled prompts, skills, and extensions
-remain available.
+remain available. The package also ships eleven developer skills under `skills/<name>/SKILL.md`,
+exposed through `pi.skills` (`["./skills"]`) in `package.json` and included in the published
+`files` whitelist, so Pi discovers them as explicit package resources; `make lint-skills` validates
+their Agent Skills frontmatter as part of `make check`.
 
 ## Dream consolidation
 

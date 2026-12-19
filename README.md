@@ -173,10 +173,13 @@ toolset when asked, and delegates coding work synchronously in the same chat tur
 - Delivery happens through the orchestrator's `bash` (`git`/`gh`) following the shared
   `roles/AGENTS.md` recipe and the `create-pr` skill, and only after explicit operator confirmation.
   The operator can request any delivery form; when unspecified it defaults to a PR (descriptive
-  feature branch, stage and commit the reviewed working-tree changes, push, `gh pr create`). The
-  orchestrator restores the original branch if PR creation fails and never force-pushes.
-  `developer` and `reviewer` never commit, push, or open PRs. Review happens before commit, so
-  there is no draft PR, amend, or force-push during review.
+  feature branch, stage and commit the reviewed working-tree changes, push, and open a draft PR
+  with `gh pr create --draft`). The orchestrator restores the original branch if PR creation fails.
+  `developer` and `reviewer` never commit, push, post PR comments, or open PRs. The orchestrator
+  relays the reviewer's read-only findings as PR comments and sends every comment back to the
+  developer to fix in the working tree, re-running review until a round has zero comments; only
+  then does it mark the PR ready (`gh pr ready`) and stop for operator merge. Branch updates amend
+  the single PR commit and force-with-lease only the PR's own branch, never a shared or base branch.
 
 Delegation tools are backed by the engine through an authenticated local channel. A web chat's Pi
 RPC child receives its own per-chat token in `PI_KIT_DELEGATION_URL`/`PI_KIT_DELEGATION_TOKEN`;
@@ -385,8 +388,19 @@ engine working directory, so absolute paths are recommended). Dream history/rest
 | `.docker/` | Compose file, toolchain and web images, SearXNG settings |
 | `service/` | systemd user unit template |
 | `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions) |
+| `skills/` | Eleven developer skills shipped by the package as `skills/<name>/SKILL.md` |
 | `tests/` | Unit and integration tests |
 | `doc/` | Architecture and operations |
+
+## Developer skills
+
+The package ships exactly eleven developer skills under `skills/<name>/SKILL.md`:
+`architecture`, `build-project`, `ci-cd`, `code-review`, `conventions`, `create-pr`, `docker`,
+`project-layout`, `quality-gates`, `security`, and `testing`. `package.json` exposes them through
+`pi.skills` (`["./skills"]`) and includes `skills/` in the published `files` whitelist. Their
+Agent Skills frontmatter is validated by `make lint-skills`, which is part of `make check`; the
+skills are generic to any host and project. Other workstation-only skills are intentionally not
+shipped.
 
 ## Development
 

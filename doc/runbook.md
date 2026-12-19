@@ -37,6 +37,14 @@
    systemctl --user list-timers pi-kit-dream.timer
    ```
 
+   The package ships the eleven developer skills (`architecture`, `build-project`, `ci-cd`,
+   `code-review`, `conventions`, `create-pr`, `docker`, `project-layout`, `quality-gates`,
+   `security`, `testing`) under `skills/<name>/SKILL.md`; Pi discovers them with the package and
+   makes them available through skill discovery and `/skill:<name>`. If the host also has older
+   workstation copies under `~/.agents/skills/`, Pi keeps the first discovered copy when skill
+   names collide and warns; remove or override those workstation copies to make the packaged
+   skills authoritative.
+
 6. Optional: reinstall the systemd user units without touching Compose:
 
    ```bash
@@ -313,11 +321,15 @@ After the reviewer approves and the operator explicitly confirms delivery, the o
 delivers with its `bash` (`git`/`gh`) following the shared `roles/AGENTS.md` recipe and the
 `create-pr` skill. The operator may request any delivery form; when unspecified the orchestrator
 defaults to a PR (check status and current branch, create a descriptive feature branch such as
-`feat/<short-slug>`, stage and commit the reviewed working-tree changes, push, and open the PR with
-`gh pr create`). The repository must be a git repository with an `origin` remote and `gh`
-authenticated. The orchestrator restores the original branch if PR creation fails, never creates
-an intermediate draft PR or amends, and never force-pushes. If the operator asks for `commit` or
-`push`, delivery stops at that step.
+`feat/<short-slug>`, stage and commit the reviewed working-tree changes, push, and open a draft PR
+with `gh pr create --draft`). The repository must be a git repository with an `origin` remote and
+`gh` authenticated. The orchestrator restores the original branch if PR creation fails. Reviewer
+findings are returned read-only and relayed as PR comments; every comment goes back to the
+developer to fix in the working tree, and review repeats until a round has zero comments. Only
+then does the orchestrator mark the PR ready with `gh pr ready` for operator review and merge.
+Branch updates amend the single PR commit and use `git push --force-with-lease` on the PR's own
+branch only, never a shared or base branch. If the operator asks for `commit` or `push`, delivery
+stops at that step.
 
 Guards are mechanical over Pi tool calls, not an OS sandbox: developer build blocks writes outside
 the target directory or inside `PI_KIT_HOME` and blocks git delivery commands and `gh`; reviewer
