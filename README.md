@@ -89,6 +89,28 @@ Both endpoints are unauthenticated, expose only coarse status (no engine error b
 and return `cache-control: no-store`. An engine outage leaves `/healthz` healthy and marks the web
 container healthy; use `/readyz` to distinguish an engine outage from a web failure.
 
+## Cloudflare Tunnel (optional)
+
+The `cloudflared` service is an opt-in Compose profile (`tunnel`). Set `CLOUDFLARED_TOKEN` in
+`~/.pi-kit/.env` and start with `pi-kit start --tunnel` (or `/pi-kit start --tunnel` in chat).
+
+The container is pinned to `docker.io/cloudflare/cloudflared:2026.12.0` and runs with
+`network_mode: host`: it shares the host network namespace, has no published port, and is not
+attached to the Compose bridge. Point the Cloudflare ingress target at
+`http://127.0.0.1:${PI_KIT_WEB_PORT:-7777}` (default `http://127.0.0.1:7777`; `localhost` is
+equivalent). Do not use `http://pi-kit-web:7777` or container DNS, which do not resolve in the host
+network namespace.
+
+That target is the web port published by Compose on the host
+(`${PI_KIT_WEB_BIND:-127.0.0.1}:${PI_KIT_WEB_PORT:-7777}:7777`), reachable from the host network
+namespace; the engine listens only on the private bridge gateway `10.102.0.1:8787`.
+
+Host networking means the tunnel can reach any service listening on host loopback, not only the web
+UI. Keep the default loopback bind (`PI_KIT_WEB_BIND=127.0.0.1`), scope ingress to the web hostname,
+and leave the tunnel off unless the `tunnel` profile is enabled and `CLOUDFLARED_TOKEN` is set. The
+browser never sees the engine token; the Astro backend injects it server-side behind an HttpOnly
+session cookie.
+
 ## Orchestrator instructions
 
 The package ships one minimal instruction file, `roles/AGENTS.md`. `pi-kit start`, `pi-kit restart`,
