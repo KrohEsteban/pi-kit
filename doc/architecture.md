@@ -101,6 +101,18 @@ fails with `chat_capacity` (HTTP 503). Lifecycle events are logged as JSON
 id and reason only, never secrets. Cancelling a chat also cancels its active delegated child.
 Cancelling an idle chat does not spawn a Pi process.
 
+## Health and readiness
+
+The web BFF separates its own liveness from dependency readiness. `GET /healthz` is shallow: it
+returns `200 {"ok":true}` with `cache-control: no-store` and never calls the engine, so the Docker
+`HEALTHCHECK` and process supervisors only restart the web container when the web process itself
+cannot answer. `GET /readyz` probes the engine's `GET /healthz` through `engineFetch` with a 3 s
+timeout, injecting the engine bearer token server-side, and returns `200
+{"ok":true,"engine":"up"}` or `503 {"ok":false,"engine":"down"}` (also `no-store`). Both
+endpoints stay unauthenticated and expose only coarse status; engine error bodies, request ids, and
+tokens are never forwarded. Monitoring and operators use `/readyz` to distinguish an engine outage
+from a web failure. The engine's own unauthenticated `GET /healthz` remains unchanged.
+
 ## Pi RPC client decision
 
 The engine keeps its own `PiRpcProcess` JSONL client instead of adopting the official `RpcClient`
