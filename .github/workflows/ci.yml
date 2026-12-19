@@ -75,10 +75,58 @@ jobs:
       - name: Smoke the web container
         run: |
           set -euo pipefail
-          docker compose -f .docker/compose.yaml up -d --no-deps web
+          compose() { docker compose -f .docker/compose.yaml "$@"; }
+          cleanup() {
+            docker rm -f pi-kit-engine-stub >/dev/null 2>&1 || true
+            compose down >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          wait_for_healthy() {
+            local status=""
+            for ((attempt = 0; attempt < 60; attempt++)); do
+              status="$(docker inspect --format '{{.State.Health.Status}}' pi-kit-web)"
+              if [ "$status" = "healthy" ]; then return 0; fi
+              sleep 2
+            done
+            echo "web container did not become healthy (last status: $status)" >&2
+            return 1
+          }
+
+          compose up -d --no-deps web
           timeout 90 sh -c 'until curl -fsS http://127.0.0.1:7777/login >/dev/null; do sleep 2; done'
           curl -fsS http://127.0.0.1:7777/login >/dev/null
-          docker compose -f .docker/compose.yaml down
+
+          # Engine down: liveness stays 200, readiness reports down, container stays healthy.
+          health="$(curl -fsS http://127.0.0.1:7777/healthz)"
+          [ "$health" = '{"ok":true}' ]
+          ready_status="$(curl -sS -o /tmp/readyz.json -w '%{http_code}' http://127.0.0.1:7777/readyz)"
+          [ "$ready_status" = '503' ]
+          [ "$(cat /tmp/readyz.json)" = '{"ok":false,"engine":"down"}' ]
+          wait_for_healthy
+
+          # Engine up: temporary stub on the Compose network, then recreate web against it.
+          network="$(docker inspect --format '{{range $name := .NetworkSettings.Networks}}{{$name}}{{end}}' pi-kit-web)"
+          stub_script="require('node:http').createServer((req,res)=>{const ok=req.url==='/healthz';"
+          stub_script+="res.writeHead(ok?200:404,{'content-type':'application/json'});"
+          stub_script+="res.end(JSON.stringify(ok?{ok:true}:{code:'not_found'}));}).listen(8787,'0.0.0.0')"
+          docker run -d --rm --name pi-kit-engine-stub \
+            --network "$network" --network-alias engine-stub \
+            --entrypoint node node:26.15.0-alpine3.24 \
+            -e "$stub_script"
+          PI_KIT_ENGINE_BIND=engine-stub compose up -d --force-recreate --no-deps web
+          timeout 90 sh -c 'until curl -fsS http://127.0.0.1:7777/login >/dev/null; do sleep 2; done'
+          ready_up=""
+          for ((attempt = 0; attempt < 30; attempt++)); do
+            ready_up="$(curl -sS -o /tmp/readyz.json -w '%{http_code}' http://127.0.0.1:7777/readyz || true)"
+            if [ "$ready_up" = '200' ]; then break; fi
+            sleep 2
+          done
+          [ "$ready_up" = '200' ]
+          [ "$(cat /tmp/readyz.json)" = '{"ok":true,"engine":"up"}' ]
+          health="$(curl -fsS http://127.0.0.1:7777/healthz)"
+          [ "$health" = '{"ok":true}' ]
+          wait_for_healthy
       - name: Scan the web image
         run: |
           set -euo pipefail

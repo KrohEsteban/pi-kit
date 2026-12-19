@@ -48,6 +48,8 @@ gitleaks
 hadolint
 healthcheck
 healthz
+liveness
+readyz
 Herramienta
 Idioma
 Imagen

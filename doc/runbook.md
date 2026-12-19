@@ -63,6 +63,21 @@ docker compose -f .docker/compose.yaml run --rm cli make test-integration
 The development environment uses an isolated `PI_KIT_HOME`; never point development checks at a
 live state directory.
 
+## Health checks
+
+```bash
+curl -fsS http://127.0.0.1:7777/healthz
+curl -i http://127.0.0.1:7777/readyz
+docker inspect --format '{{.State.Health.Status}}' pi-kit-web
+```
+
+`/healthz` is web liveness only: it returns `200 {"ok":true}` without calling the engine, and the
+Docker `HEALTHCHECK` asserts the same status and JSON contract. `/readyz` is readiness: it returns
+`200 {"ok":true,"engine":"up"}` when the engine is reachable or `503
+{"ok":false,"engine":"down"}` when it is not. A `healthy` container with a `503` from `/readyz`
+means the engine is down, not the web container; check the engine service and its own `/healthz`
+before restarting the web container. Monitoring should poll `/readyz`, not `/healthz`.
+
 ## Memory
 
 ```bash

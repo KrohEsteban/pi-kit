@@ -32,7 +32,8 @@ COPY --from=build /app/dist/web ./dist/web
 USER node
 EXPOSE 7777
 
+# Liveness only: /healthz must stay independent of the engine; use /readyz for readiness.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:7777/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+  CMD ["node", "-e", "fetch('http://127.0.0.1:7777/healthz').then(async r=>process.exit(r.status===200&&(await r.json()).ok===true?0:1)).catch(()=>process.exit(1))"]
 
 CMD ["node", "dist/web/server/entry.mjs"]

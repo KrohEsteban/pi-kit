@@ -78,6 +78,17 @@ Or through the Pi command:
 /pi-kit service install
 ```
 
+## Health endpoints
+
+| Endpoint | Kind | Response | Consumer |
+| --- | --- | --- | --- |
+| `GET /healthz` | Web liveness | Always `200{"ok":true}` while the web server is running; never calls the engine | Docker `HEALTHCHECK` and process supervisors |
+| `GET /readyz` | Web and engine readiness | `200{"ok":true,"engine":"up"}` or `503{"ok":false,"engine":"down"}` | Monitoring, load balancers, and operators |
+
+Both endpoints are unauthenticated, expose only coarse status (no engine error bodies or tokens),
+and return `cache-control: no-store`. An engine outage leaves `/healthz` healthy and marks the web
+container healthy; use `/readyz` to distinguish an engine outage from a web failure.
+
 ## Orchestrator instructions
 
 The package ships one minimal instruction file, `roles/AGENTS.md`. `pi-kit start`, `pi-kit restart`,

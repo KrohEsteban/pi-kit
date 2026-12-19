@@ -20,6 +20,26 @@ test("browser endpoints never receive the engine token", () => {
   assert.doesNotMatch(auth, /PI_KIT_ENGINE_TOKEN/);
 });
 
+test("liveness is local while readiness probes the engine and Docker checks liveness", () => {
+  const healthz = readFileSync(resolve("web/pages/healthz.ts"), "utf8");
+  assert.doesNotMatch(healthz, /engineFetch|\.\.\/lib\/engine/);
+  assert.match(healthz, /ok: true/);
+  assert.match(healthz, /no-store/);
+
+  const readyz = readFileSync(resolve("web/pages/readyz.ts"), "utf8");
+  assert.match(readyz, /engineFetch/);
+  assert.match(readyz, /"\/healthz"/);
+  assert.match(readyz, /AbortSignal\.timeout\(\d+\)/);
+  assert.match(readyz, /no-store/);
+
+  const dockerfile = readFileSync(resolve(".docker/web/Dockerfile"), "utf8");
+  const healthcheck = dockerfile.split(/\r?\n/).filter((line) => line.includes("HEALTHCHECK"));
+  assert.equal(healthcheck.length, 1);
+  assert.match(dockerfile, /7777\/healthz/);
+  const instructions = dockerfile.split(/\r?\n/).filter((line) => !line.trimStart().startsWith("#")).join("\n");
+  assert.doesNotMatch(instructions, /\/readyz/);
+});
+
 test("chat composer exposes icon controls and file attachments", () => {
   const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
   const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
