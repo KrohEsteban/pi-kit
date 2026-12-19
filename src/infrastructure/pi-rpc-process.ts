@@ -69,6 +69,7 @@ export function chatRpcSpec(
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): ChatRpcSpec {
   const env = piChildEnvironment(baseEnv);
+  env.PI_KIT_CHAT_ID = options.chatId;
   if (options.delegation !== undefined) {
     env.PI_KIT_DELEGATION_URL = options.delegation.url;
     env.PI_KIT_DELEGATION_TOKEN = options.delegation.token;

@@ -11,6 +11,15 @@ import type {
   PiCommand,
   PromptDisposition,
 } from "../domain/chat.js";
+import type {
+  UpdateNoticeDelivery,
+  UpdateOperationRecord,
+  UpdateOperationSnapshot,
+  UpdateRunnerIdentity,
+  UpdateStepName,
+  UpdateStepRecord,
+  UpdateStepStatus,
+} from "../domain/update.js";
 
 export interface ChatBackend {
   createChat(summary: ChatSummary): Promise<void>;
@@ -48,4 +57,61 @@ export interface RunOptions {
 
 export interface ProcessRunner {
   run(command: string, args: string[], timeoutMs?: number, options?: RunOptions): Promise<CommandResult>;
+}
+
+export interface ProcessLiveness {
+  currentBootId(): string | null;
+  selfStarttime(): string | null;
+  isAlive(pid: number, starttime: string | null, bootId: string | null): boolean;
+  readParentPid(pid: number): number | null;
+}
+
+export interface UpdateDispatcher {
+  engineActive(): Promise<boolean>;
+  detachUpdateTransaction(operationId: string): Promise<void>;
+}
+
+export interface UpdateStore {
+  findById(operationId: string): UpdateOperationRecord | null;
+  latestOperation(): UpdateOperationSnapshot | null;
+  listSteps(operationId: string): UpdateStepRecord[];
+  insertScheduled(input: {
+    operationId: string;
+    tunnel: boolean;
+    packageRoot: string;
+    chatId: string | null;
+    sessionId: string | null;
+    createdAt: string;
+  }): void;
+  markRunning(
+    operationId: string,
+    runner: UpdateRunnerIdentity,
+    startedAt: string,
+  ): boolean;
+  setCurrentStep(operationId: string, step: UpdateStepName | null): void;
+  startStep(operationId: string, name: UpdateStepName, startedAt: string): void;
+  finishStep(
+    operationId: string,
+    name: UpdateStepName,
+    input: {
+      status: UpdateStepStatus;
+      finishedAt: string;
+      exitCode: number | null;
+      summary: string;
+    },
+  ): void;
+  skipPendingSteps(operationId: string, finishedAt: string, summary: string): void;
+  skipRunningAndPendingSteps(operationId: string, finishedAt: string, summary: string): void;
+  finishOperation(
+    operationId: string,
+    input: {
+      status: UpdateOperationRecord["status"];
+      errorCode: string | null;
+      errorMessage: string | null;
+      finishedAt: string;
+    },
+  ): void;
+  listInFlight(): UpdateOperationRecord[];
+  listPendingDelivery(limit: number): UpdateOperationRecord[];
+  markNoticeDelivery(operationId: string, delivery: UpdateNoticeDelivery): void;
 }

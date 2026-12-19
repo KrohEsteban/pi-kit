@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { createJobService, createOperations } from "./presentation/operations-factory.js";
+import { createJobService, createOperations, runInternalUpdateTransaction } from "./presentation/operations-factory.js";
 import { parseCommandArgs } from "./presentation/command-args.js";
 import { JOB_USAGE, parseJobArgs } from "./presentation/job-args.js";
 import { startEngine } from "./presentation/engine.js";
@@ -21,7 +21,38 @@ function runJobCommand(argv: string[]): unknown {
   }
 }
 
+async function runInternalUpdateRun(argv: string[]): Promise<void> {
+  const operationId = argv[0];
+  if (
+    argv.length !== 1
+    || operationId === undefined
+    || !/^[0-9a-f-]{36}$/.test(operationId)
+  ) {
+    throw new AppError(
+      "invalid_update_operation_id",
+      "internal update-run requires one update operation id",
+      400,
+    );
+  }
+  const controller = new AbortController();
+  const abort = (): void => controller.abort();
+  process.once("SIGTERM", abort);
+  process.once("SIGINT", abort);
+  try {
+    const result = await runInternalUpdateTransaction(operationId, controller.signal);
+    console.log(JSON.stringify(result));
+    process.exitCode = result.exitCode;
+  } finally {
+    process.off("SIGTERM", abort);
+    process.off("SIGINT", abort);
+  }
+}
+
 async function main(): Promise<void> {
+  if (process.argv[2] === "internal" && process.argv[3] === "update-run") {
+    await runInternalUpdateRun(process.argv.slice(4));
+    return;
+  }
   const { command, subcommand, args, tunnel } = parseCommandArgs(process.argv.slice(2));
   if (command === "serve") {
     await startEngine();

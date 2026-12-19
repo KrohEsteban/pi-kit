@@ -10,6 +10,9 @@ import {
 } from "../domain/config.js";
 import { sharedAgentsStatus } from "../infrastructure/agent-instructions.js";
 import { delegationCredentialStatus } from "../infrastructure/runtime-config.js";
+import { UpdateRepository } from "../infrastructure/update-repository.js";
+import { MAX_DOCTOR_UPDATE_DETAIL_CHARS, boundDiagnostic } from "../domain/update.js";
+import { errorMessage } from "../domain/errors.js";
 
 interface CommandCheck {
   command: string;
@@ -117,7 +120,58 @@ export class DoctorService {
       ok: delegationCredential.ok,
       detail: delegationCredential.detail,
     });
+    checks.push(this.updateOperationCheck());
     return checks;
+  }
+
+  private updateOperationCheck(): DoctorCheck {
+    if (!existsSync(this.paths.databaseFile)) {
+      return {
+        name: "update-operation",
+        required: false,
+        ok: true,
+        detail: "no host update operations recorded",
+      };
+    }
+    let repository: UpdateRepository | null = null;
+    try {
+      repository = new UpdateRepository(this.paths.databaseFile);
+      const latest = repository.latestOperation();
+      if (latest === null) {
+        return {
+          name: "update-operation",
+          required: false,
+          ok: true,
+          detail: "no host update operations recorded",
+        };
+      }
+      const { operation, steps } = latest;
+      const stepsDetail = steps.map((step) => `${step.name}:${step.status}`).join(",");
+      const detail = boundDiagnostic(
+        `status=${operation.status} id=${operation.id} finished=${operation.finishedAt ?? "-"} error=${operation.errorCode ?? "-"} steps=${stepsDetail}`,
+        MAX_DOCTOR_UPDATE_DETAIL_CHARS,
+      );
+      return {
+        name: "update-operation",
+        required: false,
+        ok: operation.status !== "failed"
+          && operation.status !== "interrupted"
+          && operation.status !== "cancelled",
+        detail,
+      };
+    } catch (error) {
+      return {
+        name: "update-operation",
+        required: false,
+        ok: false,
+        detail: boundDiagnostic(
+          `could not read update operations: ${errorMessage(error)}`,
+          MAX_DOCTOR_UPDATE_DETAIL_CHARS,
+        ),
+      };
+    } finally {
+      repository?.close();
+    }
   }
 
   public async report(options: { force?: boolean } = {}): Promise<DoctorReport> {

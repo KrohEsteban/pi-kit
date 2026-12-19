@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { DoctorService } from "../../../dist/application/doctor-service.js";
 import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+import { UpdateRepository } from "../../../dist/infrastructure/update-repository.js";
 
 class FakeRunner {
   calls = [];
@@ -87,4 +88,54 @@ test("doctor report fails overall ok on a required failure and surfaces timeout 
   assert.equal(piCheck.ok, false);
   assert.match(piCheck.detail, /Command timed out: pi/);
   assert.ok(runner.calls.some((call) => call.command === "pi" && call.timeoutMs === 5_000));
+});
+
+
+test("doctor reports the latest optional update operation and ignores missing state", async (t) => {
+  const { paths, doctor } = fixture(t);
+  const initial = (await doctor.check()).find((check) => check.name === "update-operation");
+  assert.deepEqual(initial, {
+    name: "update-operation",
+    required: false,
+    ok: true,
+    detail: "no host update operations recorded",
+  });
+  const repository = new UpdateRepository(paths.databaseFile);
+  t.after(() => repository.close());
+  const scenarios = [
+    ["succeeded", true, null],
+    ["failed", false, "compose_start_failed"],
+    ["interrupted", false, "update_interrupted"],
+    ["cancelled", false, "update_cancelled"],
+  ];
+  for (const [index, [status, ok, errorCode]] of scenarios.entries()) {
+    const operationId = `00000000-0000-4000-8000-00000000000${index}`;
+    const createdAt = new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
+    repository.insertScheduled({
+      operationId,
+      tunnel: false,
+      packageRoot: "/pkg",
+      chatId: "chat-1",
+      sessionId: "chat-1",
+      createdAt,
+    });
+    repository.markRunning(
+      operationId,
+      { pid: 123, starttime: "1", bootId: "boot" },
+      createdAt,
+    );
+    repository.finishOperation(operationId, {
+      status,
+      errorCode,
+      errorMessage: errorCode === null ? null : "failure detail",
+      finishedAt: createdAt,
+    });
+    const check = (await doctor.check()).find((item) => item.name === "update-operation");
+    assert.equal(check.required, false);
+    assert.equal(check.ok, ok, status);
+    assert.match(check.detail, new RegExp(`status=${status} id=${operationId}`));
+    assert.match(check.detail, new RegExp(`error=${errorCode ?? "-"}`));
+    assert.match(check.detail, /steps=refresh-links:pending,compose-up:pending,restart-engine:pending,verify:pending/);
+    assert.ok(check.detail.length <= 400);
+  }
 });

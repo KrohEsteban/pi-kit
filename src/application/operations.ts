@@ -5,6 +5,8 @@ import type { DreamService } from "./dream-service.js";
 import type { MemoryService } from "./memory-service.js";
 import type { BackupService } from "./backup-service.js";
 import type { SecretRotationService } from "./secret-rotation-service.js";
+import type { HostUpdateService } from "./host-update-service.js";
+import type { UpdateOrigin } from "./update-origin.js";
 
 export class Operations {
   public constructor(
@@ -15,6 +17,8 @@ export class Operations {
     private readonly dreamService: DreamService,
     private readonly backupService: BackupService,
     private readonly secretRotationService: SecretRotationService,
+    private readonly hostUpdate: HostUpdateService,
+    private readonly detectOrigin: () => UpdateOrigin,
   ) {}
 
   public async start(tunnel: boolean) {
@@ -32,6 +36,14 @@ export class Operations {
   }
 
   public async restart(tunnel: boolean) {
+    const origin = this.detectOrigin();
+    if (origin.kind === "in-tree") {
+      return this.hostUpdate.schedule({
+        tunnel,
+        chatId: origin.chatId,
+        sessionId: origin.sessionId,
+      });
+    }
     const engine = await this.systemd.restartEngine();
     const compose = await this.compose.start(tunnel);
     return { ...compose, engine };

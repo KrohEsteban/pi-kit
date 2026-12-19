@@ -147,3 +147,34 @@ test("listPage filters titles case-insensitively for ASCII and escapes LIKE meta
   assert.deepEqual(ids("HELLO"), ["hello"]);
   assert.equal(repository.listPage({ limit: 50 }).rows.length, 8);
 });
+
+test("chat notices are ordered, bounded, idempotent per operation and chat, and removed on delete", (t) => {
+  const repository = openRepository(t);
+  seed(repository, [{ id: "chat-a" }, { id: "chat-b" }]);
+  const notice = (id, chatId, createdAt, operationId) => ({
+    id,
+    chatId,
+    createdAt,
+    level: "info",
+    title: "Host update succeeded",
+    body: "body",
+    operationId,
+  });
+  assert.equal(repository.insertNoticeIfAbsent(notice("n-b", "chat-a", "2026-01-02T00:00:00.000Z", "op-1")), true);
+  assert.equal(repository.insertNoticeIfAbsent(notice("n-a", "chat-a", "2026-01-01T00:00:00.000Z", "op-0")), true);
+  assert.equal(
+    repository.insertNoticeIfAbsent(notice("n-duplicate", "chat-a", "2026-01-03T00:00:00.000Z", "op-1")),
+    false,
+    "the same operation cannot deliver twice to one chat",
+  );
+  assert.equal(repository.insertNoticeIfAbsent(notice("n-other-chat", "chat-b", "2026-01-01T00:00:00.000Z", "op-1")), true);
+  assert.deepEqual(
+    repository.listNotices("chat-a", 10).map((row) => row.id),
+    ["n-a", "n-b"],
+  );
+  assert.deepEqual(repository.listNotices("chat-a", 1).map((row) => row.id), ["n-a"]);
+
+  assert.equal(repository.delete("chat-a"), true);
+  assert.deepEqual(repository.listNotices("chat-a", 10), []);
+  assert.deepEqual(repository.listNotices("chat-b", 10).map((row) => row.id), ["n-other-chat"]);
+});

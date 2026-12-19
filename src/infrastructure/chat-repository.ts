@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { ChatListCursor, ChatSummary } from "../domain/chat.js";
+import type { ChatListCursor, ChatNotice, ChatSummary } from "../domain/chat.js";
 import { AppError } from "../domain/errors.js";
 import { openSqliteDatabase } from "./sqlite-database.js";
 
@@ -8,6 +8,28 @@ interface ChatRow {
   title: string;
   created_at: string;
   updated_at: string;
+}
+
+interface ChatNoticeRow {
+  id: string;
+  chat_id: string;
+  created_at: string;
+  level: "info" | "warning" | "error";
+  title: string;
+  body: string;
+  operation_id: string | null;
+}
+
+function mapNoticeRow(row: ChatNoticeRow): ChatNotice {
+  return {
+    id: row.id,
+    chatId: row.chat_id,
+    createdAt: row.created_at,
+    level: row.level,
+    title: row.title,
+    body: row.body,
+    operationId: row.operation_id,
+  };
 }
 
 function mapRow(row: ChatRow): ChatSummary {
@@ -95,7 +117,37 @@ export class ChatRepository {
   }
 
   public delete(id: string): boolean {
-    const result = this.#database.prepare("DELETE FROM chats WHERE id = ?").run(id);
+    this.#database.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.#database.prepare("DELETE FROM chats WHERE id = ?").run(id);
+      this.#database.prepare("DELETE FROM chat_notices WHERE chat_id = ?").run(id);
+      this.#database.exec("COMMIT");
+      return Number(result.changes) > 0;
+    } catch (error) {
+      this.#database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  public listNotices(chatId: string, limit: number): ChatNotice[] {
+    const rows = this.#database.prepare(
+      "SELECT id, chat_id, created_at, level, title, body, operation_id FROM chat_notices WHERE chat_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?",
+    ).all(chatId, limit) as unknown as ChatNoticeRow[];
+    return rows.map(mapNoticeRow);
+  }
+
+  public insertNoticeIfAbsent(notice: ChatNotice): boolean {
+    const result = this.#database.prepare(
+      "INSERT INTO chat_notices (id, chat_id, created_at, level, title, body, operation_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(operation_id, chat_id) DO NOTHING",
+    ).run(
+      notice.id,
+      notice.chatId,
+      notice.createdAt,
+      notice.level,
+      notice.title,
+      notice.body,
+      notice.operationId,
+    );
     return Number(result.changes) > 0;
   }
 

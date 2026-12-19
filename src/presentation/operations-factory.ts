@@ -1,13 +1,18 @@
 import { BackupService } from "../application/backup-service.js";
 import { DoctorService } from "../application/doctor-service.js";
 import { DreamService } from "../application/dream-service.js";
+import { HostUpdateService } from "../application/host-update-service.js";
 import { JobService } from "../application/job-service.js";
 import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
 import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
 import { Operations } from "../application/operations.js";
 import { SecretRotationService } from "../application/secret-rotation-service.js";
+import { detectUpdateOrigin } from "../application/update-origin.js";
+import { UpdateTransaction, type UpdateTransactionResult } from "../application/update-transaction.js";
+import { isTerminalUpdateStatus } from "../domain/update.js";
 import type { NotificationPublisher } from "../domain/notification.js";
+import { AppError } from "../domain/errors.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { JobRepository } from "../infrastructure/job-repository.js";
@@ -15,13 +20,17 @@ import { MemoryStore } from "../infrastructure/memory-store.js";
 import { NotificationRepository } from "../infrastructure/notification-repository.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { RpcPiChildRunner } from "../infrastructure/pi-child-runner.js";
+import { SystemProcessLiveness, readEngineRecord } from "../infrastructure/process-liveness.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
 import {
   readDelegationRuntimeConfig,
   readMemoryContextBudget,
   resolveRuntimePaths,
+  loadEngineSettings,
 } from "../infrastructure/runtime-config.js";
 import { SystemdManager } from "../infrastructure/systemd-manager.js";
+import { UpdateRepository } from "../infrastructure/update-repository.js";
+import { SystemUpdateReadinessProbe } from "../infrastructure/update-probe.js";
 import { existsSync } from "node:fs";
 import { readEnvValues, writeEnvFileAtomic } from "../infrastructure/env-file.js";
 import { WebSessionRepository } from "../infrastructure/web-session-repository.js";
@@ -96,5 +105,103 @@ export function createOperations(): Operations {
       recreateServices: (names) => compose.recreateServices(names),
     },
   });
-  return new Operations(compose, systemd, doctor, memory, dream, backup, secretRotation);
+  const liveness = new SystemProcessLiveness();
+  let updateRepository: UpdateRepository | null = null;
+  let chatRepository: ChatRepository | null = null;
+  const openUpdates = (): UpdateRepository => {
+    updateRepository ??= new UpdateRepository(paths.databaseFile);
+    return updateRepository;
+  };
+  const openChats = (): ChatRepository => {
+    chatRepository ??= new ChatRepository(paths.databaseFile);
+    return chatRepository;
+  };
+  const hostUpdate = new HostUpdateService({
+    packageRoot,
+    openUpdates,
+    openChats,
+    dispatcher: systemd,
+    liveness,
+    broadcast: () => {},
+  });
+  const detectOrigin = () => detectUpdateOrigin({
+    env: process.env,
+    currentPid: process.pid,
+    liveness,
+    readEngineRecord: () => readEngineRecord(paths),
+  });
+  return new Operations(
+    compose,
+    systemd,
+    doctor,
+    memory,
+    dream,
+    backup,
+    secretRotation,
+    hostUpdate,
+    detectOrigin,
+  );
+}
+
+export async function runInternalUpdateTransaction(
+  operationId: string,
+  signal: AbortSignal,
+): Promise<UpdateTransactionResult> {
+  const paths = resolveRuntimePaths();
+  if (!existsSync(paths.databaseFile)) {
+    throw new AppError("update_operation_not_found", "Update operation not found", 404);
+  }
+  const store = new UpdateRepository(paths.databaseFile);
+  try {
+    const operation = store.findById(operationId);
+    if (operation === null) {
+      throw new AppError("update_operation_not_found", "Update operation not found", 404);
+    }
+    if (isTerminalUpdateStatus(operation.status)) {
+      return { exitCode: 0, operationId, status: operation.status };
+    }
+    if (operation.status === "running") {
+      throw new AppError(
+        "update_operation_running",
+        `Update operation ${operationId} is already running`,
+        409,
+      );
+    }
+    const packageRoot = findPackageRoot();
+    const runner = new SystemProcessRunner();
+    const compose = new ComposeManager(packageRoot, paths, runner);
+    const systemd = new SystemdManager(packageRoot, paths, runner, compose);
+    const settings = loadEngineSettings(paths);
+    const probe = new SystemUpdateReadinessProbe(packageRoot, paths, settings, runner);
+    const liveness = new SystemProcessLiveness();
+    const transaction = new UpdateTransaction({
+      store,
+      probe,
+      host: {
+        refreshLinks: () => systemd.refreshLinks(),
+        composeUp: async (tunnel, runSignal) => {
+          await compose.start(tunnel, runSignal);
+        },
+        engineUnitActive: () => systemd.engineActive(),
+        restartEngine: async (runSignal) => {
+          const result = await systemd.restartEngineOnly(runSignal);
+          if (!result.restarted) {
+            throw new AppError(
+              "systemd_restart_failed",
+              "pi-kit-engine.service is not active; start it with pi-kit service install or run pi-kit restart from an external terminal",
+              500,
+            );
+          }
+        },
+      },
+      selfIdentity: () => ({
+        pid: process.pid,
+        starttime: liveness.selfStarttime(),
+        bootId: liveness.currentBootId(),
+      }),
+    });
+    return await transaction.run(operationId, signal);
+  } finally {
+    store.close();
+  }
 }

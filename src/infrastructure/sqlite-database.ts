@@ -87,6 +87,57 @@ const MIGRATIONS: Migration[] = [
         ON login_attempts (key_hash, attempted_at);
     `,
   },
+  {
+    version: 5,
+    sql: `
+      CREATE TABLE IF NOT EXISTS update_operations (
+        id TEXT PRIMARY KEY,
+        status TEXT NOT NULL CHECK (status IN ('scheduled', 'running', 'succeeded', 'failed', 'interrupted', 'cancelled')),
+        tunnel INTEGER NOT NULL CHECK (tunnel IN (0, 1)),
+        package_root TEXT NOT NULL,
+        chat_id TEXT NULL,
+        session_id TEXT NULL,
+        current_step TEXT NULL,
+        runner_pid INTEGER NULL,
+        runner_starttime TEXT NULL,
+        runner_boot_id TEXT NULL,
+        error_code TEXT NULL,
+        error_message TEXT NULL,
+        notice_delivery TEXT NULL CHECK (notice_delivery IS NULL OR notice_delivery IN ('delivered', 'chat_missing')),
+        active_key TEXT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        started_at TEXT NULL,
+        finished_at TEXT NULL
+      );
+      CREATE INDEX IF NOT EXISTS update_operations_created_idx
+        ON update_operations (created_at DESC);
+      CREATE INDEX IF NOT EXISTS update_operations_delivery_idx
+        ON update_operations (notice_delivery, status, finished_at);
+      CREATE TABLE IF NOT EXISTS update_steps (
+        operation_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        position INTEGER NOT NULL CHECK (position >= 0),
+        status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'succeeded', 'failed', 'skipped', 'cancelled')),
+        started_at TEXT NULL,
+        finished_at TEXT NULL,
+        exit_code INTEGER NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (operation_id, name)
+      );
+      CREATE TABLE IF NOT EXISTS chat_notices (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        level TEXT NOT NULL CHECK (level IN ('info', 'warning', 'error')),
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        operation_id TEXT NULL,
+        UNIQUE (operation_id, chat_id)
+      );
+      CREATE INDEX IF NOT EXISTS chat_notices_chat_created_idx
+        ON chat_notices (chat_id, created_at);
+    `,
+  },
 ];
 
 function currentVersion(database: DatabaseSync): number {

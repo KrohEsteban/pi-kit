@@ -3,6 +3,11 @@ import { dirname, join, resolve } from "node:path";
 import type { CommandResult, ProcessRunner } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import {
+  MAX_UPDATE_ERROR_CHARS,
+  UPDATE_DISPATCH_TIMEOUT_MS,
+  boundDiagnostic,
+} from "../domain/update.js";
 import { installSharedAgentsInstructions } from "./agent-instructions.js";
 import { installCliLauncher } from "./cli-launcher.js";
 import type { ComposeManager } from "./compose-manager.js";
@@ -60,6 +65,13 @@ export class SystemdManager {
     return { installed: true, service: "pi-kit-engine.service", timer: "pi-kit-dream.timer" };
   }
 
+  public refreshLinks(): void {
+    ensureRuntimeConfig(this.paths);
+    this.compose.linkCurrentPackage();
+    installCliLauncher(this.paths, process.execPath);
+    installSharedAgentsInstructions(this.packageRoot, this.paths);
+  }
+
   public async engineActive(): Promise<boolean> {
     if (!existsSync(this.paths.serviceFile)) return false;
     try {
@@ -74,19 +86,64 @@ export class SystemdManager {
     }
   }
 
-  public async restartEngine(): Promise<{ restarted: boolean }> {
-    ensureRuntimeConfig(this.paths);
-    this.compose.linkCurrentPackage();
-    installCliLauncher(this.paths, process.execPath);
-    installSharedAgentsInstructions(this.packageRoot, this.paths);
+  public async restartEngine(signal?: AbortSignal): Promise<{ restarted: boolean }> {
+    this.refreshLinks();
+    return this.restartEngineOnly(signal);
+  }
+
+  public async restartEngineOnly(signal?: AbortSignal): Promise<{ restarted: boolean }> {
     if (!(await this.engineActive())) return { restarted: false };
     await this.#systemctl(
       ["--user", "restart", "pi-kit-engine.service"],
       60_000,
       "systemd_restart_failed",
       "systemctl --user restart pi-kit-engine.service",
+      undefined,
+      signal,
     );
     return { restarted: true };
+  }
+
+  public async detachUpdateTransaction(operationId: string): Promise<void> {
+    if (!/^[0-9a-f-]{36}$/.test(operationId)) {
+      throw new AppError("invalid_update_operation_id", "Invalid update operation id", 400);
+    }
+    const unit = `pi-kit-update-${operationId.replaceAll("-", "")}`;
+    const entrypoint = resolve(this.packageRoot, "bin", "pi-kit.mjs");
+    const path = `${dirname(process.execPath)}:${dirname(this.paths.launcherFile)}:/usr/local/bin:/usr/bin:/bin`;
+    const args = [
+      "--user",
+      "--collect",
+      "--quiet",
+      "--service-type=exec",
+      `--unit=${unit}`,
+      `--working-directory=${this.paths.home}`,
+      `--setenv=PI_KIT_HOME=${this.paths.home}`,
+      `--setenv=PATH=${path}`,
+      process.execPath,
+      entrypoint,
+      "internal",
+      "update-run",
+      operationId,
+    ];
+    const hint = "Ensure a systemd user session is available; run pi-kit service install, start pi-kit-engine.service, or run pi-kit restart from an external terminal";
+    const prefix = "Failed to dispatch detached update transaction: ";
+    const suffix = `. ${hint}`;
+    const maxDetail = Math.max(1, MAX_UPDATE_ERROR_CHARS - prefix.length - suffix.length);
+    const failure = (detailValue: string): AppError => new AppError(
+      "update_dispatch_unavailable",
+      `${prefix}${boundDiagnostic(detailValue, maxDetail)}${suffix}`,
+      503,
+    );
+    let result: CommandResult;
+    try {
+      result = await this.runner.run("systemd-run", args, UPDATE_DISPATCH_TIMEOUT_MS);
+    } catch (error) {
+      throw failure(errorMessage(error));
+    }
+    if (result.code !== 0) {
+      throw failure(result.stderr.trim() || result.stdout.trim() || `systemd-run exited with ${result.code}`);
+    }
   }
 
   async #systemctl(
@@ -95,11 +152,17 @@ export class SystemdManager {
     failureCode: string,
     action: string,
     hint?: string,
+    signal?: AbortSignal,
   ): Promise<CommandResult> {
     const suffix = hint === undefined ? "" : `. ${hint}`;
     let result: CommandResult;
     try {
-      result = await this.runner.run("systemctl", args, timeoutMs);
+      result = await this.runner.run(
+        "systemctl",
+        args,
+        timeoutMs,
+        signal === undefined ? undefined : { signal },
+      );
     } catch (error) {
       throw new AppError(failureCode, `${action} failed: ${errorMessage(error)}${suffix}`, 500);
     }
