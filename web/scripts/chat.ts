@@ -190,7 +190,7 @@ function renderMessage(message: ChatMessage): HTMLElement {
   article.dataset.messageId = message.id;
   const avatar = document.createElement("div");
   avatar.className = "avatar";
-  avatar.textContent = message.role === "assistant" ? "π" : message.role === "user" ? "TÚ" : "⚙";
+  avatar.textContent = message.role === "assistant" ? "π" : message.role === "user" ? t("chat.avatar_user") : "⚙";
   const body = document.createElement("div");
   body.className = "message-body";
   const role = document.createElement("p");
@@ -567,7 +567,7 @@ function handleToolEvent(event: Extract<ChatEvent, { type: "tool" }>): void {
       details = document.createElement("details");
       details.className = "tool-output";
       const summary = document.createElement("summary");
-      summary.textContent = "resultado";
+      summary.textContent = t("chat.tool_output");
       const pre = document.createElement("pre");
       details.append(summary, pre);
       card.append(details);

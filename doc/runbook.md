@@ -78,6 +78,16 @@ Docker `HEALTHCHECK` asserts the same status and JSON contract. `/readyz` is rea
 means the engine is down, not the web container; check the engine service and its own `/healthz`
 before restarting the web container. Monitoring should poll `/readyz`, not `/healthz`.
 
+## Web language
+
+Edit `~/.pi-kit/config.json` and set `"locale"` to `"en"` or `"es"` (missing or invalid values fall
+back to `es`; malformed JSON fails loudly in the engine config reader). No restart is required:
+page loads read the authenticated engine `GET /v1/locale` route, which rereads `config.json` on each
+request, so the next page load uses the new default. The UI language selector sets the per-browser
+`pi_kit_locale` cookie, which takes precedence over `config.json`; clear that cookie to return to
+the configured default. Image-only prompts use the configured `config.json` locale for the stored
+fallback text because the engine has no browser cookie context.
+
 ## Memory
 
 ```bash

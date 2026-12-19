@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import test from "node:test";
+import { createJiti } from "jiti";
+
+function placeholders(value) {
+  return [...value.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((match) => match[1]).sort();
+}
+
+test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
+  const jiti = createJiti(import.meta.url);
+  const source = await jiti.import(resolve("src/i18n/catalogs.ts"));
+  const web = await jiti.import(resolve("web/i18n/catalogs.ts"));
+  const { catalogs, translate, isLocale, DEFAULT_LOCALE } = source;
+
+  assert.equal(DEFAULT_LOCALE, "es");
+  assert.deepEqual(Object.keys(catalogs.es).sort(), Object.keys(catalogs.en).sort());
+  assert.ok(Object.keys(catalogs.en).length > 100);
+  for (const [key, value] of Object.entries(catalogs.en)) {
+    assert.equal(typeof value, "string", `${key} EN must be a string`);
+    assert.ok(value.trim().length > 0, `${key} EN must not be empty`);
+    const spanish = catalogs.es[key];
+    assert.equal(typeof spanish, "string", `${key} ES must be a string`);
+    assert.ok(spanish.trim().length > 0, `${key} ES must not be empty`);
+    assert.deepEqual(placeholders(spanish), placeholders(value), `${key} placeholder mismatch`);
+  }
+
+  for (const key of [
+    "chat.avatar_user",
+    "chat.tool_output",
+    "chat.attachment_image_prompt",
+    "chat.attachment_count",
+    "chat.attachment_size",
+    "chat.attachment_total",
+  ]) {
+    assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
+    assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
+  }
+  assert.equal(translate("es", "chat.attachment_image_prompt"), "Imagen adjunta");
+  assert.equal(translate("en", "chat.attachment_image_prompt"), "Attached image");
+  assert.equal(translate("es", "chat.avatar_user"), "TÚ");
+  assert.equal(translate("en", "chat.avatar_user"), "YOU");
+  assert.equal(translate("es", "chat.tool_output"), "Resultado");
+  assert.equal(translate("en", "chat.tool_output"), "Output");
+
+  assert.equal(web.DEFAULT_LOCALE, "es");
+  assert.deepEqual(web.catalogs, catalogs);
+  assert.equal(web.translate("es", "chat.attachment_image_prompt"), "Imagen adjunta");
+  assert.equal(web.isLocale("en"), true);
+  assert.equal(web.isLocale("es"), true);
+  assert.equal(isLocale("fr"), false);
+  assert.equal(isLocale(null), false);
+  assert.equal(isLocale(1), false);
+});
+
+test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
+  const read = (path) => readFileSync(resolve(path), "utf8");
+  const scripts = ["web/scripts/chat.ts", "web/scripts/notifications.ts", "web/scripts/operations.ts"];
+  const forbidden = [
+    "TÚ",
+    "resultado",
+    "Máximo",
+    "supera",
+    "Los adjuntos",
+    "Imagen adjunta",
+    "Attached image",
+    "At most",
+    "exceeds 10 MiB",
+    "Attachments exceed",
+  ];
+  for (const path of scripts) {
+    const source = read(path);
+    for (const phrase of forbidden) {
+      assert.ok(!source.includes(phrase), `${path} must not hardcode ${JSON.stringify(phrase)}`);
+    }
+  }
+
+  const chat = read("web/scripts/chat.ts");
+  assert.match(chat, /t\("chat\.avatar_user"\)/);
+  assert.match(chat, /t\("chat\.tool_output"\)/);
+  assert.match(chat, /formatMessage\("chat\.attachment_count"/);
+  assert.match(chat, /formatMessage\("chat\.attachment_size"/);
+  assert.match(chat, /t\("chat\.attachment_total"\)/);
+
+  const engine = read("src/presentation/engine.ts");
+  assert.ok(!engine.includes("Imagen adjunta"));
+  assert.ok(!engine.includes("Attached image"));
+  assert.match(engine, /translate\(readConfiguredLocale\(paths\), "chat\.attachment_image_prompt"\)/);
+
+  for (const page of [
+    "web/pages/index.astro",
+    "web/pages/login.astro",
+    "web/pages/notifications.astro",
+    "web/pages/operations.astro",
+  ]) {
+    const source = read(page);
+    assert.match(source, /await getLocale\(Astro\.request\)/, `${page} must await getLocale`);
+    assert.doesNotMatch(source, /const locale = getLocale\(/, `${page} must not call getLocale synchronously`);
+  }
+});

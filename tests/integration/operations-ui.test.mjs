@@ -3,6 +3,11 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url);
+const { catalogs } = await jiti.import(resolve("web/i18n/catalogs.ts"));
+
 test("operations page exposes accessible memory, doctor, and backup controls", () => {
   const page = readFileSync(resolve("web/pages/operations.astro"), "utf8");
   assert.match(page, /isAuthenticated/);
@@ -100,11 +105,8 @@ test("operations catalogs keep EN/ES parity, sidebar link, and styles", () => {
   assert.match(index, /href="\/operations"/);
   assert.match(index, /nav\.operations/);
 
-  const catalogs = readFileSync(resolve("web/i18n/catalogs.ts"), "utf8");
-  const [enCatalog, esCatalog] = catalogs.split(/\n  es: \{/);
-  const pattern = /"((?:nav\.operations|operations(?:\.[a-z_]+)+))":/g;
-  const enKeys = [...enCatalog.matchAll(pattern)].map((match) => match[1]);
-  const esKeys = [...esCatalog.matchAll(pattern)].map((match) => match[1]);
+  const enKeys = Object.keys(catalogs.en).filter((key) => key === "nav.operations" || key.startsWith("operations."));
+  const esKeys = Object.keys(catalogs.es).filter((key) => key === "nav.operations" || key.startsWith("operations."));
   assert.ok(enKeys.length >= 40, "operations catalog must be complete");
   assert.deepEqual(new Set(esKeys), new Set(enKeys));
   for (const key of [
