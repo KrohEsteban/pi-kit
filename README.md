@@ -219,7 +219,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | --- | --- |
 | `.env` | Generated tokens and service settings, mode 600 |
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
-| `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
+| `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations) with chat metadata, durable notifications, and scheduled jobs with run history (legacy path) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
@@ -245,6 +245,15 @@ local operator delegation credential stays on disk at `run/delegation.json` (mod
 agents run as the same OS user, `~/.pi-kit/.env` and `run/delegation.json` remain readable from
 disk: this prevents accidental inheritance, not a sandbox. `service/pi-kit-engine.service` is a template; the service
 installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.
+
+Web UI language follows an explicit `pi_kit_locale` cookie (`es` or `en`) first, then `locale` from
+`config.json` (validated as `es`/`en`), then `es`. Invalid `config.json` values fall back to `es`,
+while malformed JSON still fails loudly in the engine config reader; the web falls back to `es` on
+engine or network failure. The web container does not read `config.json` directly: each page
+request resolves the language through the authenticated engine `GET /v1/locale` route, so editing
+`config.json` takes effect on the next page load without restarting the engine or web processes.
+The language selector writes only the per-browser `pi_kit_locale` cookie, which wins over the
+shared `config.json` default until the cookie is cleared.
 
 Memory context is capped by `memory_context_max_chars` in `config.json` (default 8000). The
 orchestrator can read memory with `memory_search` and stage notes under `memory/staging/` with

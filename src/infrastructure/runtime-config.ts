@@ -20,6 +20,7 @@ import {
   type RuntimePaths,
 } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import { DEFAULT_LOCALE, isLocale, type Locale } from "../i18n/catalogs.js";
 import { DEFAULT_MEMORY_CONTEXT_CHARS } from "../application/memory-service.js";
 import { resolveSupervisionConfig } from "../application/pi-child.js";
 import { MemoryStore } from "./memory-store.js";
@@ -202,7 +203,7 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
       paths.configFile,
       `${JSON.stringify({
         version: 1,
-        locale: "es",
+        locale: DEFAULT_LOCALE,
         memory_context_max_chars: DEFAULT_MEMORY_CONTEXT_CHARS,
         chat_idle_timeout_seconds: DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
         max_resident_chats: DEFAULT_MAX_RESIDENT_CHATS,
@@ -250,6 +251,21 @@ export function readSearxngBaseUrl(paths: RuntimePaths, env: NodeJS.ProcessEnv =
   const bind = rawBind === "0.0.0.0" || rawBind === "::" ? "127.0.0.1" : rawBind;
   const port = values.get("PI_KIT_SEARXNG_PORT") || "8888";
   return `http://${bind}:${port}`;
+}
+
+export function readConfiguredLocale(paths: RuntimePaths): Locale {
+  if (!existsSync(paths.configFile)) return DEFAULT_LOCALE;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
+  } catch {
+    throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new AppError("invalid_config", "config.json must contain an object", 500);
+  }
+  const value = (parsed as Record<string, unknown>).locale;
+  return isLocale(value) ? value : DEFAULT_LOCALE;
 }
 
 export function readMemoryContextBudget(paths: RuntimePaths): number {

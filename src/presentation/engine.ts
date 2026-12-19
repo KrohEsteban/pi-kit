@@ -36,6 +36,7 @@ import {
   loadEngineSettings,
   publishDelegationCredential,
   readChatLifecycleConfig,
+  readConfiguredLocale,
   readDelegationRuntimeConfig,
   readJobRunTimeoutMs,
   readMemoryContextBudget,
@@ -43,6 +44,7 @@ import {
   resolveRuntimePaths,
 } from "../infrastructure/runtime-config.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
+import { translate } from "../i18n/catalogs.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { RpcPiChildRunner } from "../infrastructure/pi-child-runner.js";
 import { PiDelegationRuntime } from "../infrastructure/pi-delegation-runtime.js";
@@ -335,6 +337,9 @@ export async function startEngine(): Promise<void> {
       if (!authorized(request.headers.authorization, settings.token)) {
         return json(response, 401, { code: "unauthorized", message: "Unauthorized", request_id: requestId });
       }
+      if (url.pathname === "/v1/locale" && request.method === "GET") {
+        return json(response, 200, { locale: readConfiguredLocale(paths) });
+      }
       if (url.pathname === "/v1/memory/status" && request.method === "GET") {
         return json(response, 200, { ...memory.status(), pendingCount: dreamService.pendingCount() });
       }
@@ -425,7 +430,9 @@ export async function startEngine(): Promise<void> {
           const { images, fileLines } = parseAttachments(input.attachments, paths, chatId);
           const text = typeof input.text === "string" ? input.text.trim() : "";
           const promptText = [text, ...fileLines].filter((part) => part.length > 0).join("\n\n");
-          const finalText = promptText.length > 0 ? promptText : (images.length > 0 ? "Imagen adjunta" : "");
+          const finalText = promptText.length > 0
+            ? promptText
+            : (images.length > 0 ? translate(readConfiguredLocale(paths), "chat.attachment_image_prompt") : "");
           await chats.prompt(chatId, finalText, images.length > 0 ? images : undefined);
           return json(response, 202, { accepted: true });
         }

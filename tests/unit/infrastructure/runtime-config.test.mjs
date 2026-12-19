@@ -8,6 +8,7 @@ import {
   ensureRuntimeConfig,
   loadEngineSettings,
   readChatLifecycleConfig,
+  readConfiguredLocale,
   readDelegationCredential,
   readDelegationRuntimeConfig,
   readJobRunTimeoutMs,
@@ -51,6 +52,7 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(readJobRunTimeoutMs(paths), 600_000);
   assert.deepEqual(readDelegationRuntimeConfig(paths), DEFAULT_DELEGATION_CONFIG);
   const config = JSON.parse(readFileSync(paths.configFile, "utf8"));
+  assert.equal(config.locale, "es");
   assert.equal(config.delegation_progress_interval_seconds, 180);
   assert.equal(config.delegation_stall_timeout_seconds, 300);
   assert.equal(config.delegation_stall_abort_multiplier, 2);
@@ -142,6 +144,36 @@ test("reads and validates the job run timeout in fractional seconds", (t) => {
   assert.equal(readJobRunTimeoutMs(paths), 2_147_483_647);
   writeFileSync(paths.configFile, "{ not json");
   assert.throws(() => readJobRunTimeoutMs(paths), /config\.json is not valid JSON/);
+});
+
+test("reads the configured locale and falls back to es", (t) => {
+  const paths = temporaryHome(t);
+  assert.equal(readConfiguredLocale(paths), "es");
+  ensureRuntimeConfig(paths);
+  assert.equal(readConfiguredLocale(paths), "es");
+
+  writeFileSync(paths.configFile, JSON.stringify({ locale: "en" }));
+  assert.equal(readConfiguredLocale(paths), "en");
+  writeFileSync(paths.configFile, JSON.stringify({ locale: "es" }));
+  assert.equal(readConfiguredLocale(paths), "es");
+  writeFileSync(paths.configFile, JSON.stringify({}));
+  assert.equal(readConfiguredLocale(paths), "es");
+
+  for (const invalid of ["fr", "EN", null, true, 1, "", [], {}]) {
+    writeFileSync(paths.configFile, JSON.stringify({ locale: invalid }));
+    assert.equal(readConfiguredLocale(paths), "es", `locale=${JSON.stringify(invalid)} must fall back to es`);
+  }
+
+  writeFileSync(paths.configFile, "{ not json");
+  assert.throws(
+    () => readConfiguredLocale(paths),
+    (error) => error.code === "invalid_config" && /config\.json is not valid JSON/.test(error.message),
+  );
+  writeFileSync(paths.configFile, "[]");
+  assert.throws(
+    () => readConfiguredLocale(paths),
+    (error) => error.code === "invalid_config" && /config\.json must contain an object/.test(error.message),
+  );
 });
 
 test("reads and validates the delegation progress interval in fractional seconds", (t) => {

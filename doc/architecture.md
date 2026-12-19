@@ -113,6 +113,36 @@ endpoints stay unauthenticated and expose only coarse status; engine error bodie
 tokens are never forwarded. Monitoring and operators use `/readyz` to distinguish an engine outage
 from a web failure. The engine's own unauthenticated `GET /healthz` remains unchanged.
 
+## Localization and locale precedence
+
+Shared ES/EN catalogs live in `src/i18n/catalogs.ts`; `web/i18n/catalogs.ts` re-exports them so the
+engine and web UI use one source of truth. EN is the typed source: `TranslationKey` is derived from
+it and the ES catalog must satisfy `Record<TranslationKey, string>`, so an omitted translation fails
+type checking. Unit tests additionally enforce key, value, and placeholder parity and reject
+hardcoded UI strings. `DEFAULT_LOCALE` is `es`; there are no languages beyond ES and EN.
+
+Web page locale resolution order is:
+
+1. An explicit `pi_kit_locale` cookie with value `es` or `en`.
+2. The engine `GET /v1/locale` response, which reads `PI_KIT_HOME/config.json` (`locale`) on every
+   request and validates it as `es`/`en`.
+3. `es`.
+
+Invalid `config.json` `locale` values (unknown strings, non-strings, missing) fall back to `es`;
+malformed config JSON still fails loudly in the engine config readers, while the web falls back to
+`es` on engine, HTTP, invalid-payload, or network failure. Protected pages perform their existing
+auth redirect before awaiting the locale. The language selector posts to `/api/locale` and writes
+only the per-browser `pi_kit_locale` cookie; `config.json` remains the shared default, and clearing
+the cookie returns the browser to that default.
+
+The web container stays read-only and has no `PI_KIT_HOME` mount or host credentials, so it never
+reads `config.json` directly. The engine exposes authenticated `GET /v1/locale` with
+`cache-control: no-store`, reading the config per call, so edits take effect on the next page load
+without restarting either process. Because the engine has no browser cookie context, the image-only
+prompt fallback uses `chat.attachment_image_prompt` translated with the configured `config.json`
+locale. Stored notification titles/bodies and technical BFF/engine API error messages remain
+English by the existing notification non-goal.
+
 ## Pi RPC client decision
 
 The engine keeps its own `PiRpcProcess` JSONL client instead of adopting the official `RpcClient`

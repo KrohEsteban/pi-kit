@@ -419,6 +419,111 @@ test("Spanish catalog localizes composer and attachment errors", { timeout: 20_0
   input.dispatchEvent("change");
   await flush();
   assert.equal(chat.elements["composer-error"].textContent, "Máximo 10 adjuntos.");
+
+  const clearAttachments = () => {
+    while (chat.elements.attachments.children.length > 0) {
+      const chip = chat.elements.attachments.children[0];
+      chip.children.find((child) => child.tagName === "button").click();
+    }
+  };
+  clearAttachments();
+  const bigFile = { name: "big.bin", type: "application/octet-stream", size: 11 * 1024 * 1024 };
+  input.files = [bigFile];
+  input.dispatchEvent("change");
+  await flush();
+  assert.equal(chat.elements["composer-error"].textContent, "\"big.bin\" supera 10 MiB.");
+
+  const large = (name) => ({ name, type: "application/octet-stream", size: 9 * 1024 * 1024, arrayBuffer: async () => new ArrayBuffer(1) });
+  input.files = [large("a.bin"), large("b.bin"), large("c.bin")];
+  input.dispatchEvent("change");
+  await flush();
+  assert.equal(chat.elements["composer-error"].textContent, "Los adjuntos superan 25 MiB en total.");
+});
+
+test("English chat client localizes avatars and tool output", { timeout: 20_000 }, async (t) => {
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [
+      { id: "u1", role: "user", text: "hi" },
+      { id: "a1", role: "assistant", text: "hello" },
+      { id: "t1", role: "tool", text: "raw" },
+    ],
+  };
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  await flush();
+  const avatars = collectElements(chat.elements.messages, (element) => element.classList.contains("avatar")).map((element) => element.textContent);
+  assert.ok(avatars.includes("YOU"));
+  assert.ok(!avatars.includes("TÚ"));
+  assert.ok(avatars.includes("π"));
+  assert.ok(avatars.includes("⚙"));
+
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "tool-1",
+    name: "bash",
+    status: "done",
+    args: "ls",
+    output: "file.txt",
+  });
+  await flush();
+  const toolOutput = chat.elements.messages.querySelector(".tool-output");
+  assert.ok(toolOutput);
+  assert.equal(toolOutput.querySelector("summary").textContent, "Output");
+  assert.equal(toolOutput.querySelector("pre").textContent, "file.txt");
+});
+
+test("Spanish chat client localizes avatars and tool output", { timeout: 20_000 }, async (t) => {
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [
+      { id: "u1", role: "user", text: "hi" },
+      { id: "a1", role: "assistant", text: "hello" },
+      { id: "t1", role: "tool", text: "raw" },
+    ],
+  };
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "es",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  await flush();
+  const avatars = collectElements(chat.elements.messages, (element) => element.classList.contains("avatar")).map((element) => element.textContent);
+  assert.ok(avatars.includes("TÚ"));
+  assert.ok(!avatars.includes("YOU"));
+  assert.ok(avatars.includes("π"));
+  assert.ok(avatars.includes("⚙"));
+
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "tool-1",
+    name: "bash",
+    status: "done",
+    args: "ls",
+    output: "file.txt",
+  });
+  await flush();
+  const toolOutput = chat.elements.messages.querySelector(".tool-output");
+  assert.ok(toolOutput);
+  assert.equal(toolOutput.querySelector("summary").textContent, "Resultado");
+  assert.equal(toolOutput.querySelector("pre").textContent, "file.txt");
 });
 
 test("attachment validation errors render near the composer, not in messages", { timeout: 20_000 }, async (t) => {
@@ -444,6 +549,12 @@ test("attachment validation errors render near the composer, not in messages", {
   await flush();
   assert.equal(chat.elements["composer-error"].textContent, "\"big.bin\" exceeds 10 MiB.");
   assert.equal(chat.elements.messages.querySelector(".form-error"), null);
+
+  const large = (name) => ({ name, type: "application/octet-stream", size: 9 * 1024 * 1024, arrayBuffer: async () => new ArrayBuffer(1) });
+  input.files = [large("a.bin"), large("b.bin"), large("c.bin")];
+  input.dispatchEvent("change");
+  await flush();
+  assert.equal(chat.elements["composer-error"].textContent, "Attachments exceed 25 MiB total.");
 });
 
 test("reconnect reloads sessions and replaces in-progress chat rendering from the snapshot", { timeout: 20_000 }, async (t) => {

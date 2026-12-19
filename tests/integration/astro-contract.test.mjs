@@ -3,13 +3,18 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url);
+const { catalogs } = await jiti.import(resolve("web/i18n/catalogs.ts"));
+
 test("Astro uses the standalone Node adapter and ES/EN catalogs", () => {
   const config = readFileSync(resolve("astro.config.mjs"), "utf8");
   assert.match(config, /mode: "standalone"/);
   assert.match(config, /output: "server"/);
-  const catalogs = readFileSync(resolve("web/i18n/catalogs.ts"), "utf8");
-  assert.match(catalogs, /en: \{/);
-  assert.match(catalogs, /es: \{/);
+  assert.match(readFileSync(resolve("web/i18n/catalogs.ts"), "utf8"), /export \* from "\.\.\/\.\.\/src\/i18n\/catalogs\.js"/);
+  assert.ok(Object.keys(catalogs.en).length > 0);
+  assert.ok(Object.keys(catalogs.es).length > 0);
 });
 
 test("browser endpoints never receive the engine token", () => {
@@ -120,10 +125,8 @@ test("notification centre page, BFF routes, badge, and catalogs are wired", () =
   assert.match(refHelper, /resolved\.origin === INTERNAL_REF_ORIGIN/);
   assert.match(refHelper, /\\]/);
 
-  const catalogs = readFileSync(resolve("web/i18n/catalogs.ts"), "utf8");
-  const [enCatalog, esCatalog] = catalogs.split(/\n  es: \{/);
-  const enKeys = [...enCatalog.matchAll(/"((?:nav\.notifications|notifications\.[a-z_]+))":/g)].map((match) => match[1]);
-  const esKeys = [...esCatalog.matchAll(/"((?:nav\.notifications|notifications\.[a-z_]+))":/g)].map((match) => match[1]);
+  const enKeys = Object.keys(catalogs.en).filter((key) => key === "nav.notifications" || key.startsWith("notifications."));
+  const esKeys = Object.keys(catalogs.es).filter((key) => key === "nav.notifications" || key.startsWith("notifications."));
   assert.ok(enKeys.length >= 15);
   assert.deepEqual(new Set(esKeys), new Set(enKeys));
   for (const key of ["nav.notifications", "notifications.title", "notifications.filter", "notifications.empty", "notifications.mark_read", "notifications.mark_all_read", "notifications.read", "notifications.unread", "notifications.unread_badge", "notifications.open_reference", "notifications.refresh", "notifications.back", "notifications.load_error"]) {
@@ -142,6 +145,6 @@ test("task pages, endpoints, and navigation are removed", () => {
   assert.equal(existsSync(resolve("web/scripts/tasks.ts")), false);
   const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
   assert.doesNotMatch(page, /href="\/tasks"/);
-  const catalogs = readFileSync(resolve("web/i18n/catalogs.ts"), "utf8");
-  assert.doesNotMatch(catalogs, /"tasks\.|"nav\.tasks"/);
+  const keys = [...Object.keys(catalogs.en), ...Object.keys(catalogs.es)];
+  assert.equal(keys.some((key) => key === "nav.tasks" || key.startsWith("tasks.")), false);
 });

@@ -4,8 +4,8 @@ import { isAuthenticated } from "../lib/auth";
 import { getLocale } from "../lib/locale";
 import { translate } from "../i18n/catalogs";
 
-const locale = getLocale(Astro.request);
 if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
+const locale = await getLocale(Astro.request);
 ---
 <Base locale={locale} title="notifications.title">
   <main class="notifications-shell">
