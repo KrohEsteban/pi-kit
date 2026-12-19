@@ -464,8 +464,9 @@ and `git diff <baseSha>` paths without overlapping probes. Crossing `delegation_
 (`drift_steer`, wrap-up wording, no revert instruction) per invocation; grace is
 `delegation_drift_grace_seconds` (default 120), reset only when changed files return to the soft
 limit, and a rejected steer records `drift_steer_failed` without retry. Crossing
-`delegation_drift_hard_max_changed_files` (default 60, `0` disables) aborts immediately and may
-skip steering; grace expiry or hard max records `drift_abort` and maps to `delegation_drift`.
+`delegation_drift_hard_max_changed_files` (default 60, `0` disables) aborts immediately without
+sending a steer from the abort tick, though an earlier tick below the hard max may already have sent
+the single steer; grace expiry or hard max records `drift_abort` and maps to `delegation_drift`.
 Supervision events are written atomically to `meta.json` (`supervision` array, timestamped
 `kind`/`detail`/`inactiveMs`/`changedFiles`/`limit`, and `failureReason`) as they happen so they
 survive a mid-run engine exit, and successful delegation results expose them only as the optional

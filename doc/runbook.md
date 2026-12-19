@@ -334,7 +334,8 @@ working-tree changes. Crossing the soft limit records `drift_warning` and sends 
 RPC `steer` asking the child to stop expanding scope, wrap up, and report; it never asks for a
 revert. If a later tick drops back to the soft limit or below, the warning/grace episode resets but
 no second steer is sent. Otherwise the child is aborted after the grace period with failure reason
-`drift` (`delegation_drift`); crossing the hard max aborts immediately and may skip steering. A
+`drift` (`delegation_drift`); crossing the hard max aborts immediately without sending a steer
+from that tick, though an earlier tick below the hard max may already have sent the single steer. A
 rejected steer records `drift_steer_failed` once and is never retried.
 
 Supervision events are timestamped in `meta.json` under `supervision` and mirrored to the terminal

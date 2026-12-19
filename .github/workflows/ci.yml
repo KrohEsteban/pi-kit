@@ -106,7 +106,10 @@ jobs:
           wait_for_healthy
 
           # Engine up: temporary stub on the Compose network, then recreate web against it.
-          network="$(docker inspect --format '{{range $name := .NetworkSettings.Networks}}{{$name}}{{end}}' pi-kit-web)"
+          network="$(docker inspect \
+            --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' \
+            pi-kit-web)"
+          [ -n "$network" ]
           stub_script="require('node:http').createServer((req,res)=>{const ok=req.url==='/healthz';"
           stub_script+="res.writeHead(ok?200:404,{'content-type':'application/json'});"
           stub_script+="res.end(JSON.stringify(ok?{ok:true}:{code:'not_found'}));}).listen(8787,'0.0.0.0')"
