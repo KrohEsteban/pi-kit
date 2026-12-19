@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import test from "node:test";
+import { createJiti } from "jiti";
+
+const jiti = createJiti(import.meta.url);
+const sessionRoute = await jiti.import(resolve("web/pages/api/sessions/[id]/index.ts"));
+const sessionsRoute = await jiti.import(resolve("web/pages/api/sessions/index.ts"));
+
+const WEB_TOKEN = "w".repeat(64);
+const ENGINE_TOKEN = "e".repeat(64);
+const AUTH_HEADERS = {
+  cookie: `pi_kit_auth=${WEB_TOKEN}`,
+  "content-type": "application/json",
+};
+
+function withStubEnvironment(t, handler) {
+  const previous = {
+    web: process.env.PI_KIT_WEB_TOKEN,
+    engine: process.env.PI_KIT_ENGINE_TOKEN,
+    url: process.env.PI_KIT_ENGINE_URL,
+    fetch: globalThis.fetch,
+  };
+  process.env.PI_KIT_WEB_TOKEN = WEB_TOKEN;
+  process.env.PI_KIT_ENGINE_TOKEN = ENGINE_TOKEN;
+  process.env.PI_KIT_ENGINE_URL = "http://engine.test:8787";
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return handler(url, init);
+  };
+  t.after(() => {
+    if (previous.web === undefined) delete process.env.PI_KIT_WEB_TOKEN;
+    else process.env.PI_KIT_WEB_TOKEN = previous.web;
+    if (previous.engine === undefined) delete process.env.PI_KIT_ENGINE_TOKEN;
+    else process.env.PI_KIT_ENGINE_TOKEN = previous.engine;
+    if (previous.url === undefined) delete process.env.PI_KIT_ENGINE_URL;
+    else process.env.PI_KIT_ENGINE_URL = previous.url;
+    globalThis.fetch = previous.fetch;
+  });
+  return calls;
+}
+
+test("session BFF routes require the web session cookie", async (t) => {
+  const calls = withStubEnvironment(t, () => Response.json({ ok: true }));
+  const contexts = [
+    ["GET", sessionRoute.GET, { id: "chat-a" }],
+    ["PATCH", sessionRoute.PATCH, { id: "chat-a" }],
+    ["DELETE", sessionRoute.DELETE, { id: "chat-a" }],
+    ["GET", sessionsRoute.GET, undefined],
+    ["POST", sessionsRoute.POST, undefined],
+  ];
+  for (const [method, handler, params] of contexts) {
+    const request = new Request("http://localhost/api/sessions/chat-a", {
+      method: method === "GET" ? "GET" : method,
+      headers: { "content-type": "application/json" },
+      body: method === "GET" ? undefined : "{}",
+    });
+    const response = await handler({ request, params });
+    assert.equal(response.status, 401, `${method} without cookie must be rejected`);
+    assert.equal((await response.json()).code, "unauthorized");
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("session BFF PATCH and DELETE authenticate and proxy to the engine", async (t) => {
+  const calls = withStubEnvironment(t, (url) => {
+    if (String(url).includes("busy")) {
+      return Response.json({ code: "chat_busy", message: "This chat already has an active run" }, { status: 409 });
+    }
+    return Response.json({ session: { id: "chat-a", title: "Renamed", busy: false } }, { status: 200 });
+  });
+
+  const rawPatch = '{ "title" : "  Renamed  " }';
+  const patch = await sessionRoute.PATCH({
+    request: new Request("http://localhost/api/sessions/chat-a", {
+      method: "PATCH",
+      headers: AUTH_HEADERS,
+      body: rawPatch,
+    }),
+    params: { id: "chat-a" },
+  });
+  assert.equal(patch.status, 200);
+  assert.equal(patch.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await patch.json(), { session: { id: "chat-a", title: "Renamed", busy: false } });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "http://engine.test:8787/v1/sessions/chat-a");
+  assert.equal(calls[0].init.method, "PATCH");
+  assert.equal(calls[0].init.body, rawPatch);
+  assert.equal(new Headers(calls[0].init.headers).get("authorization"), `Bearer ${ENGINE_TOKEN}`);
+  assert.equal(new Headers(calls[0].init.headers).get("content-type"), "application/json");
+
+  const remove = await sessionRoute.DELETE({
+    request: new Request("http://localhost/api/sessions/chat-busy", {
+      method: "DELETE",
+      headers: { cookie: `pi_kit_auth=${WEB_TOKEN}` },
+    }),
+    params: { id: "chat-busy" },
+  });
+  assert.equal(remove.status, 409);
+  assert.equal(remove.headers.get("cache-control"), "no-store");
+  assert.equal((await remove.json()).code, "chat_busy");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, "http://engine.test:8787/v1/sessions/chat-busy");
+  assert.equal(calls[1].init.method, "DELETE");
+  assert.equal(calls[1].init.body, undefined);
+});
+
+test("session BFF POST forwards optional JSON bodies to the engine", async (t) => {
+  const calls = withStubEnvironment(t, () => Response.json({ session: { id: "chat-a", title: "Titled" } }, { status: 201 }));
+
+  const empty = await sessionsRoute.POST({
+    request: new Request("http://localhost/api/sessions", {
+      method: "POST",
+      headers: { cookie: `pi_kit_auth=${WEB_TOKEN}` },
+    }),
+  });
+  assert.equal(empty.status, 201);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "http://engine.test:8787/v1/sessions");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.body, "{}");
+
+  const rawBody = '{ "title": "  Titled  " }';
+  const titled = await sessionsRoute.POST({
+    request: new Request("http://localhost/api/sessions", {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: rawBody,
+    }),
+  });
+  assert.equal(titled.status, 201);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].init.body, rawBody);
+});
+
+test("session BFF validates JSON object bodies and preserves the 16 KiB body limit", async (t) => {
+  const calls = withStubEnvironment(t, () => Response.json({ ok: true }));
+  for (const rawBody of ["[]", "not json", "null", '"title"']) {
+    const patch = await sessionRoute.PATCH({
+      request: new Request("http://localhost/api/sessions/chat-a", {
+        method: "PATCH",
+        headers: AUTH_HEADERS,
+        body: rawBody,
+      }),
+      params: { id: "chat-a" },
+    });
+    assert.equal(patch.status, 400, `PATCH body ${rawBody} must be rejected`);
+    assert.equal((await patch.json()).code, "invalid_json");
+
+    const create = await sessionsRoute.POST({
+      request: new Request("http://localhost/api/sessions", {
+        method: "POST",
+        headers: AUTH_HEADERS,
+        body: rawBody,
+      }),
+    });
+    assert.equal(create.status, 400, `POST body ${rawBody} must be rejected`);
+    assert.equal((await create.json()).code, "invalid_json");
+  }
+  assert.equal(calls.length, 0);
+
+  const oversized = JSON.stringify({ title: "x".repeat(16_500) });
+  const tooLargePatch = await sessionRoute.PATCH({
+    request: new Request("http://localhost/api/sessions/chat-a", {
+      method: "PATCH",
+      headers: AUTH_HEADERS,
+      body: oversized,
+    }),
+    params: { id: "chat-a" },
+  });
+  assert.equal(tooLargePatch.status, 413);
+  assert.equal((await tooLargePatch.json()).code, "body_too_large");
+
+  const tooLargeCreate = await sessionsRoute.POST({
+    request: new Request("http://localhost/api/sessions", {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: oversized,
+    }),
+  });
+  assert.equal(tooLargeCreate.status, 413);
+  assert.equal((await tooLargeCreate.json()).code, "body_too_large");
+  assert.equal(calls.length, 0);
+});

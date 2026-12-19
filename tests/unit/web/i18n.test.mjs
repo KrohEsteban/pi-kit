@@ -33,6 +33,18 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
     "chat.attachment_count",
     "chat.attachment_size",
     "chat.attachment_total",
+    "chat.rename",
+    "chat.rename_label",
+    "chat.rename_title",
+    "chat.rename_save",
+    "chat.rename_cancel",
+    "chat.delete",
+    "chat.delete_label",
+    "chat.delete_confirm",
+    "chat.title_invalid",
+    "chat.rename_error",
+    "chat.delete_error",
+    "chat.delete_busy",
   ]) {
     assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
     assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
@@ -82,6 +94,13 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
   assert.match(chat, /formatMessage\("chat\.attachment_count"/);
   assert.match(chat, /formatMessage\("chat\.attachment_size"/);
   assert.match(chat, /t\("chat\.attachment_total"\)/);
+  assert.match(chat, /formatMessage\("chat\.rename_label"/);
+  assert.match(chat, /formatMessage\("chat\.delete_label"/);
+  assert.match(chat, /formatMessage\("chat\.delete_confirm"/);
+  assert.match(chat, /validateChatTitle/);
+  assert.match(chat, /window\.confirm/);
+  assert.match(chat, /session-error/);
+  assert.doesNotMatch(chat, /innerHTML/);
 
   const engine = read("src/presentation/engine.ts");
   assert.ok(!engine.includes("Imagen adjunta"));

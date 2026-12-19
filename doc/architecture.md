@@ -86,6 +86,28 @@ behind an HttpOnly session cookie.
 7. Messages are persisted in Pi's session JSONL; chat metadata lives in SQLite.
 8. Completed user and assistant messages are appended once to `memory/history.jsonl`.
 
+Chat titles and lifecycle use the same BFF auth and engine bearer boundary: `POST /v1/sessions`
+accepts an optional `title`, `PATCH /v1/sessions/:id` renames and returns the updated session with
+its live `busy` flag, and `DELETE /v1/sessions/:id` hard-deletes. The Astro routes
+`POST /api/sessions`, `PATCH /api/sessions/:id`, and `DELETE /api/sessions/:id` require the web
+session cookie, cap title bodies at 16 KiB, validate only the JSON object shape, and proxy raw
+bodies/status/errors. Create, derived prompt titles, and rename all share
+`domain/chat-title.ts`: a title must be a trimmed non-empty string of at most 200 characters with
+no control characters, otherwise the engine returns typed `400 invalid_chat_title`; unknown ids
+return `404 chat_not_found` and rename is allowed while busy. Derived titles from the first prompt
+replace control characters with spaces, truncate to 80 characters, and fall back to `New chat` or
+`Image` for image-only prompts.
+
+Delete is a hard delete with no archive step. `ChatService.deleteChat` checks the repository
+(`chat_not_found`), rejects active runs from the backend's in-memory busy state with
+`409 chat_busy`, then synchronously removes the chat's `uploads/<chat-id>/` directory (complete
+and partial `.tmp` files), matching Pi session JSONL files (`<timestamp>_<id>.jsonl` and
+`<id>.jsonl`), and the SQLite row before awaiting `PiRpcBackend.removeChat`. The backend re-checks
+busy, clears resident process/context/lease/busy/seen state, logs `chat_process_stop` with reason
+`deleted`, and stops the child. Cleanup is contained to those chat artifacts and never touches
+other chats, `memory/history.jsonl`, or Dream memory; scheduled jobs keep their `chat_id` and fail
+on the next run through the existing `chat_not_found` path with an error notification.
+
 Prompt requests may include up to 10 base64 attachments (10 MiB each, 25 MiB total) and share a
 40 MiB request-body cap that covers base64 expansion and JSON framing. The engine validates every
 attachment before writing any file and stores them atomically (temp `.tmp` file plus rename) under

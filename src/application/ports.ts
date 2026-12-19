@@ -13,9 +13,14 @@ export interface ChatBackend {
   prompt(chatId: string, text: string, images?: ImageAttachment[]): Promise<PromptDisposition | void>;
   commands(chatId: string): Promise<PiCommand[]>;
   cancel(chatId: string): Promise<void>;
+  removeChat(chatId: string): Promise<void>;
   isBusy(chatId: string): boolean;
   subscribe(listener: (event: ChatEvent) => void): () => void;
   dispose(): Promise<void>;
+}
+
+export interface ChatArtifacts {
+  remove(chatId: string): void;
 }
 
 export interface CommandResult {

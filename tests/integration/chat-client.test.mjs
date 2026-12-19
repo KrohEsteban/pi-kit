@@ -175,6 +175,7 @@ const ELEMENT_TAGS = {
   "slash-menu": "div",
   "composer-error": "p",
   "connection-error": "p",
+  "session-error": "p",
 };
 
 async function mountChat(t, options = {}) {
@@ -191,6 +192,9 @@ async function mountChat(t, options = {}) {
   elements["connection-error"].hidden = true;
   elements["connection-error"].setAttribute("role", "alert");
   elements["connection-error"].classList.add("form-error");
+  elements["session-error"].hidden = true;
+  elements["session-error"].setAttribute("role", "alert");
+  elements["session-error"].classList.add("form-error");
   elements.attachments.hidden = true;
   elements["slash-menu"].hidden = true;
 
@@ -254,24 +258,50 @@ async function mountChat(t, options = {}) {
     }
   }
 
+  const confirmCalls = [];
+  const historyCalls = [];
+  const locationStub = { href: options.location ?? "http://localhost/" };
+  Object.defineProperty(locationStub, "search", {
+    get() { return new URL(this.href).search; },
+  });
+  const windowStub = {
+    confirm(message) {
+      confirmCalls.push(message);
+      const result = options.confirm ?? true;
+      return typeof result === "function" ? Boolean(result(message)) : Boolean(result);
+    },
+    addEventListener() {},
+    location: locationStub,
+    history: {
+      replaceState(state, title, url) {
+        historyCalls.push({ state, title, url });
+        if (typeof url === "string") locationStub.href = new URL(url, locationStub.href).href;
+      },
+    },
+  };
+
   const previous = {
     document: globalThis.document,
     EventSource: globalThis.EventSource,
     fetch: globalThis.fetch,
+    window: globalThis.window,
   };
   globalThis.document = document;
   globalThis.EventSource = FakeEventSource;
   globalThis.fetch = fetchStub;
+  globalThis.window = windowStub;
   t.after(() => {
     globalThis.document = previous.document;
     globalThis.EventSource = previous.EventSource;
     globalThis.fetch = previous.fetch;
+    if (previous.window === undefined) delete globalThis.window;
+    else globalThis.window = previous.window;
   });
 
   const jiti = createJiti(import.meta.url, { moduleCache: false });
   await jiti.import(resolve("web/scripts/chat.ts"));
   await flush();
-  return { elements, fetchCalls, eventSources };
+  return { elements, fetchCalls, eventSources, confirmCalls, historyCalls, locationStub };
 }
 
 test("stale chat selection responses are ignored", { timeout: 20_000 }, async (t) => {
@@ -307,7 +337,7 @@ test("stale chat selection responses are ignored", { timeout: 20_000 }, async (t
     },
   });
 
-  const buttons = chat.elements["session-list"].children.filter((child) => child.tagName === "button");
+  const buttons = chat.elements["session-list"].querySelectorAll(".session-item");
   assert.equal(buttons.length, 2);
   buttons.find((button) => button.textContent === "Chat A").click();
   await flush();
@@ -348,7 +378,7 @@ test("attachment-only prompts submit and clear the composer", { timeout: 20_000 
     },
   });
 
-  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
   const file = new File(["hello"], "note.txt", { type: "text/plain" });
   chat.elements["file-input"].files = [file];
@@ -458,7 +488,7 @@ test("English chat client localizes avatars and tool output", { timeout: 20_000 
       return undefined;
     },
   });
-  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
   const avatars = collectElements(chat.elements.messages, (element) => element.classList.contains("avatar")).map((element) => element.textContent);
   assert.ok(avatars.includes("YOU"));
@@ -501,7 +531,7 @@ test("Spanish chat client localizes avatars and tool output", { timeout: 20_000 
       return undefined;
     },
   });
-  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
   const avatars = collectElements(chat.elements.messages, (element) => element.classList.contains("avatar")).map((element) => element.textContent);
   assert.ok(avatars.includes("TÚ"));
@@ -573,7 +603,7 @@ test("reconnect reloads sessions and replaces in-progress chat rendering from th
     },
   });
   const [events] = chat.eventSources;
-  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
   assert.equal(chat.elements["chat-title"].textContent, "Chat A");
   assert.ok(chat.elements.messages.textContent.includes("hello"));
@@ -698,7 +728,7 @@ test("assistant Markdown renders headings, lists, quotes, links, code blocks, ta
       return undefined;
     },
   });
-  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
 
   const assistant = chat.elements.messages.querySelector(".message-assistant");
@@ -776,7 +806,7 @@ test("assistant Markdown sanitizes raw HTML, event handlers, and unsafe URLs", {
       return undefined;
     },
   });
-  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
 
   const assistant = chat.elements.messages.querySelector(".message-assistant");
@@ -802,7 +832,7 @@ test("streaming Markdown re-renders throttled updates without duplicates and fin
     sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
   });
   const [events] = chat.eventSources;
-  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
 
   events.emit({ type: "delta", chatId: "chat-a", text: "# Stream Title\n\n- first" });
@@ -860,7 +890,7 @@ test("Markdown handles balanced parentheses in links, literal trailing hashes, a
       return undefined;
     },
   });
-  chat.elements["session-list"].children.find((child) => child.tagName === "button").click();
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
 
   const assistant = chat.elements.messages.querySelector(".message-assistant");
@@ -891,4 +921,246 @@ test("Markdown handles balanced parentheses in links, literal trailing hashes, a
   assert.ok(nested);
   assert.equal(nested.children.length, 1);
   assert.equal(nested.children[0].textContent, "nested");
+});
+
+
+function sessionRows(chat) {
+  return chat.elements["session-list"].querySelectorAll(".session-row");
+}
+
+function sessionRowByTitle(chat, title) {
+  return sessionRows(chat).find((row) => row.querySelector(".session-item")?.textContent === title);
+}
+
+function actionButton(row, action) {
+  return row.querySelector(`.${action}`);
+}
+
+function renameForm(chat) {
+  return chat.elements["session-list"].querySelector(".session-rename-form");
+}
+
+function renameInput(chat) {
+  return chat.elements["session-list"].querySelector(".session-rename-input");
+}
+
+test("sidebar rename and delete controls are native, accessible, and update the chat inline", { timeout: 20_000 }, async (t) => {
+  let sessionsList = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const patchBodies = [];
+  const chat = await mountChat(t, {
+    sessions: sessionsList,
+    locale: "en",
+    fetch: async (path, init) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions: sessionsList });
+      if (path === "/api/sessions/chat-a" && init.method === "PATCH") {
+        const payload = JSON.parse(init.body);
+        patchBodies.push(payload);
+        sessionsList = [{ id: "chat-a", title: payload.title, busy: false }];
+        return jsonResponse({ session: { id: "chat-a", title: payload.title, busy: false } });
+      }
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: sessionsList[0]?.title ?? "Chat A", busy: false },
+          messages: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+
+  const rows = sessionRows(chat);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].dataset.sessionId, "chat-a");
+  const rename = actionButton(rows[0], "session-rename");
+  const remove = actionButton(rows[0], "session-delete");
+  assert.equal(rename.tagName, "button");
+  assert.equal(rename.type, "button");
+  assert.equal(rename.title, "Rename chat");
+  assert.equal(rename.getAttribute("aria-label"), "Rename chat Chat A");
+  assert.equal(remove.tagName, "button");
+  assert.equal(remove.type, "button");
+  assert.equal(remove.title, "Delete chat");
+  assert.equal(remove.getAttribute("aria-label"), "Delete chat Chat A");
+  assert.equal(chat.elements["session-error"].getAttribute("role"), "alert");
+
+  chat.elements["session-list"].querySelector(".session-item").click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+
+  rename.click();
+  const form = renameForm(chat);
+  assert.ok(form);
+  assert.equal(form.tagName, "form");
+  const input = renameInput(chat);
+  assert.equal(input.value, "Chat A");
+  assert.equal(input.maxLength, 200);
+  const save = form.querySelector(".session-rename-save");
+  const cancel = form.querySelector(".session-rename-cancel");
+  assert.equal(save.tagName, "button");
+  assert.equal(save.type, "submit");
+  assert.equal(save.textContent, "Save");
+  assert.equal(cancel.tagName, "button");
+  assert.equal(cancel.type, "button");
+  assert.equal(cancel.textContent, "Cancel");
+
+  input.value = "  Renamed chat  ";
+  input.dispatchEvent("keydown", { key: "Enter" });
+  await flush();
+  assert.deepEqual(patchBodies, [{ title: "Renamed chat" }]);
+  assert.ok(chat.fetchCalls.some((call) => call.path === "/api/sessions/chat-a" && call.method === "PATCH"));
+  assert.equal(chat.elements["chat-title"].textContent, "Renamed chat");
+  assert.equal(renameForm(chat), null);
+  assert.equal(sessionRows(chat)[0].querySelector(".session-item").textContent, "Renamed chat");
+  const patchIndex = chat.fetchCalls.findIndex((call) => call.method === "PATCH");
+  assert.ok(chat.fetchCalls.slice(patchIndex + 1).some((call) => call.path === "/api/sessions"));
+  assert.equal(chat.elements["session-error"].hidden, true);
+
+  actionButton(sessionRows(chat)[0], "session-rename").click();
+  const discardInput = renameInput(chat);
+  discardInput.value = "Discard me";
+  discardInput.dispatchEvent("keydown", { key: "Escape" });
+  assert.equal(renameForm(chat), null);
+  assert.equal(patchBodies.length, 1);
+  assert.equal(sessionRows(chat)[0].querySelector(".session-item").textContent, "Renamed chat");
+
+  actionButton(sessionRows(chat)[0], "session-rename").click();
+  const invalidInput = renameInput(chat);
+  invalidInput.value = "   ";
+  invalidInput.dispatchEvent("keydown", { key: "Enter" });
+  await flush();
+  assert.equal(patchBodies.length, 1);
+  assert.equal(chat.elements["session-error"].hidden, false);
+  assert.equal(chat.elements["session-error"].getAttribute("role"), "alert");
+  assert.equal(
+    chat.elements["session-error"].textContent,
+    "Enter a title between 1 and 200 characters without control characters.",
+  );
+});
+
+test("deleting the current chat confirms with its title, resets selection, and clears the query param", { timeout: 20_000 }, async (t) => {
+  let confirmResult = false;
+  let sessionsList = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const deleteCalls = [];
+  const chat = await mountChat(t, {
+    sessions: sessionsList,
+    locale: "en",
+    location: "http://localhost/?chat=chat-a",
+    confirm: () => confirmResult,
+    fetch: async (path, init) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions: sessionsList });
+      if (path === "/api/sessions/chat-a" && init.method === "DELETE") {
+        deleteCalls.push(init);
+        sessionsList = sessionsList.filter((session) => session.id !== "chat-a");
+        return jsonResponse({ deleted: true, id: "chat-a" });
+      }
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          messages: [{ id: "m1", role: "assistant", text: "from A" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.ok(chat.elements.messages.textContent.includes("from A"));
+
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-delete").click();
+  await flush();
+  assert.equal(chat.confirmCalls.length, 1);
+  assert.match(chat.confirmCalls[0], /Chat A/);
+  assert.equal(
+    chat.confirmCalls[0],
+    "Delete chat \"Chat A\"? This removes its messages, session history, and uploaded files. This cannot be undone.",
+  );
+  assert.equal(deleteCalls.length, 0);
+  assert.equal(sessionRows(chat).length, 2);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+
+  confirmResult = true;
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-delete").click();
+  await flush();
+  assert.equal(chat.confirmCalls.length, 2);
+  assert.equal(deleteCalls.length, 1);
+  assert.equal(deleteCalls[0].method, "DELETE");
+  assert.equal(deleteCalls[0].body, undefined);
+  assert.equal(sessionRows(chat).length, 1);
+  assert.equal(sessionRows(chat)[0].querySelector(".session-item").textContent, "Chat B");
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.ok(chat.elements.messages.querySelector(".empty-state"));
+  assert.ok(!chat.elements.messages.textContent.includes("from A"));
+  assert.equal(chat.elements["cancel-run"].hidden, true);
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+  assert.equal(chat.elements["session-error"].hidden, true);
+  assert.equal(chat.historyCalls.length, 1);
+  assert.equal(chat.historyCalls[0].url, "/");
+  assert.equal(chat.locationStub.href, "http://localhost/");
+});
+
+test("busy delete shows a localized alert and keeps the chat row", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    confirm: true,
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a" && init.method === "DELETE") {
+        return jsonResponse({ code: "chat_busy", message: "This chat already has an active run" }, false, 409);
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions });
+      return undefined;
+    },
+  });
+  actionButton(sessionRows(chat)[0], "session-delete").click();
+  await flush();
+  assert.equal(chat.elements["session-error"].hidden, false);
+  assert.equal(chat.elements["session-error"].getAttribute("role"), "alert");
+  assert.equal(chat.elements["session-error"].textContent, "Stop the active run before deleting this chat.");
+  assert.equal(sessionRows(chat).length, 1);
+  assert.equal(sessionRows(chat)[0].querySelector(".session-item").textContent, "Chat A");
+});
+
+test("Spanish sidebar controls, tooltip labels, and validation errors are localized", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "es",
+    confirm: true,
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a" && init.method === "DELETE") {
+        return jsonResponse({ code: "chat_busy", message: "busy" }, false, 409);
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions });
+      return undefined;
+    },
+  });
+  const row = sessionRows(chat)[0];
+  const rename = actionButton(row, "session-rename");
+  const remove = actionButton(row, "session-delete");
+  assert.equal(rename.title, "Renombrar conversación");
+  assert.equal(rename.getAttribute("aria-label"), "Renombrar conversación Chat A");
+  assert.equal(remove.title, "Eliminar conversación");
+  assert.equal(remove.getAttribute("aria-label"), "Eliminar conversación Chat A");
+
+  rename.click();
+  const input = renameInput(chat);
+  input.value = "   ";
+  input.dispatchEvent("keydown", { key: "Enter" });
+  await flush();
+  assert.equal(
+    chat.elements["session-error"].textContent,
+    "Ingresá un título de 1 a 200 caracteres sin caracteres de control.",
+  );
+  renameForm(chat).querySelector(".session-rename-cancel").click();
+  assert.equal(renameForm(chat), null);
+
+  actionButton(sessionRows(chat)[0], "session-delete").click();
+  await flush();
+  assert.equal(chat.elements["session-error"].textContent, "Detené la ejecución activa antes de eliminar esta conversación.");
+  assert.equal(sessionRows(chat).length, 1);
 });

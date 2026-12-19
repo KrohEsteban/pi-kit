@@ -25,6 +25,7 @@ import {
 } from "../domain/attachments.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
+import { ChatArtifacts } from "../infrastructure/chat-artifacts.js";
 import { JobRepository } from "../infrastructure/job-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { NotificationRepository } from "../infrastructure/notification-repository.js";
@@ -242,7 +243,7 @@ export async function startEngine(): Promise<void> {
       tokenForChat: (chatId) => delegations.issueChatToken(chatId),
     },
   });
-  const chats = new ChatService(repository, backend);
+  const chats = new ChatService(repository, backend, new ChatArtifacts(paths));
   const jobScheduler = new JobScheduler(jobsRepository, new ChatJobActionRunner(chats), notifications, {
     runTimeoutMs: jobTimeoutMs,
   });
@@ -412,7 +413,7 @@ export async function startEngine(): Promise<void> {
       }
       if (url.pathname === "/v1/sessions" && request.method === "POST") {
         const input = await body(request);
-        const session = await chats.createChat(typeof input.title === "string" ? input.title : undefined);
+        const session = await chats.createChat(input.title);
         return json(response, 201, { session });
       }
       const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel|commands))?$/.exec(url.pathname);
@@ -421,6 +422,15 @@ export async function startEngine(): Promise<void> {
         const action = match[2];
         if (action === undefined && request.method === "GET") {
           return json(response, 200, await chats.getChat(chatId));
+        }
+        if (action === undefined && request.method === "PATCH") {
+          const input = await body(request, 16_384);
+          const session = await chats.renameChat(chatId, input.title);
+          return json(response, 200, { session });
+        }
+        if (action === undefined && request.method === "DELETE") {
+          await chats.deleteChat(chatId);
+          return json(response, 200, { deleted: true, id: chatId });
         }
         if (action === "prompt" && request.method === "POST") {
           const input = await body(request, MAX_PROMPT_BODY_BYTES);

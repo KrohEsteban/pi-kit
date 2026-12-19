@@ -63,6 +63,15 @@ Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProv
 `defaultModel`) before chatting. You talk only to the orchestrator in this chat; it delegates
 coding work to the developer and reviewer agents as described below.
 
+Chats in the sidebar can be renamed inline and deleted after a title-bearing confirmation. Titles
+are trimmed, non-empty, at most 200 characters, and must not contain control characters; renaming
+is allowed during an active run and updates `updated_at` so the chat moves to the top of the list.
+Deleting a busy chat returns `409 chat_busy` and leaves the chat intact until its run is cancelled;
+after cancellation, delete hard-removes the SQLite chat row, matching Pi session JSONL files, and
+the whole `uploads/<chat-id>/` directory (including partial `.tmp` files). Other chats,
+`memory/history.jsonl`, and Dream memory are never touched, and scheduled jobs targeting a deleted
+chat remain intact and fail on their next run with `chat_not_found` and an error notification.
+
 To run the engine and the Dream timer as systemd user units:
 
 ```bash

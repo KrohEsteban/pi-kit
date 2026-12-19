@@ -5,6 +5,10 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_TOTAL_ATTACHMENT_BYTES,
 } from "../../src/domain/attachments.js";
+import {
+  MAX_CHAT_TITLE_CHARS,
+  validateChatTitle,
+} from "../../src/domain/chat-title.js";
 
 interface ChatSummary {
   id: string;
@@ -67,6 +71,7 @@ function requiredElement<ElementType extends Element>(selector: string): Element
 
 const locale: Locale = document.documentElement.lang === "en" ? "en" : "es";
 const sessionList = requiredElement<HTMLElement>("#session-list");
+const sessionError = requiredElement<HTMLElement>("#session-error");
 const messages = requiredElement<HTMLElement>("#messages");
 const chatTitle = requiredElement<HTMLElement>("#chat-title");
 const chatStatus = requiredElement<HTMLElement>("#chat-status");
@@ -87,6 +92,8 @@ const notificationBadgeLabel = document.querySelector<HTMLElement>("#notificatio
 const LIVE_RENDER_INTERVAL_MS = 50;
 
 let currentChatId: string | null = null;
+let sessions: ChatSummary[] = [];
+let editingChatId: string | null = null;
 let selectionSequence = 0;
 let liveAssistant: HTMLElement | null = null;
 let liveAssistantText = "";
@@ -116,8 +123,12 @@ function formatMessage(key: TranslationKey, values: Record<string, string | numb
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
-  const body = await response.json() as { message?: string } & T;
-  if (!response.ok) throw new Error(body.message ?? t("chat.error"));
+  const body = await response.json() as { message?: string; code?: string } & T;
+  if (!response.ok) {
+    const error = new Error(body.message ?? t("chat.error")) as Error & { code?: string };
+    if (body.code !== undefined) error.code = body.code;
+    throw error;
+  }
   return body;
 }
 
@@ -260,6 +271,20 @@ function setComposerError(message: string | null): void {
   composerError.textContent = message ?? "";
 }
 
+function showSessionError(message: string | null): void {
+  sessionError.hidden = message === null;
+  sessionError.textContent = message ?? "";
+}
+
+function sessionErrorMessage(error: unknown, action: "rename" | "delete"): string {
+  const code = error instanceof Error ? (error as Error & { code?: string }).code : undefined;
+  if (code === "invalid_chat_title") return t("chat.title_invalid");
+  if (code === "chat_busy") return t("chat.delete_busy");
+  const detail = error instanceof Error ? error.message.trim() : "";
+  if (detail.length > 0 && detail !== t("chat.error")) return detail;
+  return t(action === "rename" ? "chat.rename_error" : "chat.delete_error");
+}
+
 function showConnectionError(): void {
   connectionError.hidden = false;
   connectionError.textContent = t("connection.error");
@@ -276,6 +301,7 @@ function markConnectionLost(): void {
 }
 
 function refreshSessions(): void {
+  if (editingChatId !== null) return;
   void loadSessions().catch(markConnectionLost);
 }
 
@@ -461,21 +487,210 @@ async function addFiles(files: FileList | File[]): Promise<void> {
 
 async function loadSessions(): Promise<void> {
   const data = await api<{ sessions: ChatSummary[] }>("/api/sessions");
-  sessionList.replaceChildren();
-  for (const session of data.sessions) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "session-item";
-    button.dataset.active = String(session.id === currentChatId);
-    button.textContent = session.title;
-    button.addEventListener("click", () => { void selectChat(session.id).catch(markConnectionLost); });
-    sessionList.append(button);
+  sessions = data.sessions;
+  renderSessions();
+}
+
+function findSessionRow(chatId: string): HTMLElement | null {
+  for (const child of Array.from(sessionList.children)) {
+    const element = child as HTMLElement;
+    if (element.dataset.sessionId === chatId) return element;
   }
-  if (data.sessions.length === 0) {
+  return null;
+}
+
+function focusSession(chatId: string): void {
+  findSessionRow(chatId)?.querySelector<HTMLButtonElement>(".session-item")?.focus();
+}
+
+function focusSessionAt(index: number): void {
+  const rows = Array.from(sessionList.children)
+    .map((child) => child as HTMLElement)
+    .filter((element) => element.dataset.sessionId !== undefined);
+  const row = index >= 0 && index < rows.length ? rows[index] : rows[rows.length - 1];
+  const target = row?.querySelector<HTMLButtonElement>(".session-item") ?? newChatButton;
+  target.focus();
+}
+
+function renderSessions(): void {
+  sessionList.replaceChildren();
+  for (const session of sessions) {
+    const row = document.createElement("div");
+    row.className = "session-row";
+    row.dataset.sessionId = session.id;
+    row.dataset.active = String(session.id === currentChatId);
+    if (editingChatId === session.id) {
+      row.append(renderRenameForm(session));
+    } else {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "session-item";
+      button.dataset.active = String(session.id === currentChatId);
+      button.textContent = session.title;
+      button.addEventListener("click", () => { void selectChat(session.id).catch(markConnectionLost); });
+
+      const actions = document.createElement("div");
+      actions.className = "session-actions";
+
+      const rename = document.createElement("button");
+      rename.type = "button";
+      rename.className = "session-action session-rename";
+      rename.title = t("chat.rename");
+      rename.setAttribute("aria-label", formatMessage("chat.rename_label", { title: session.title }));
+      rename.append(iconSvg("M4 20h4L20 8l-4-4L4 16v4ZM14 6l4 4"));
+      rename.addEventListener("click", () => { startRename(session.id); });
+
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "session-action session-delete";
+      remove.title = t("chat.delete");
+      remove.setAttribute("aria-label", formatMessage("chat.delete_label", { title: session.title }));
+      remove.append(iconSvg("M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"));
+      remove.addEventListener("click", () => { void deleteChat(session); });
+
+      actions.append(rename, remove);
+      row.append(button, actions);
+    }
+    sessionList.append(row);
+  }
+  if (sessions.length === 0) {
     const empty = document.createElement("p");
     empty.className = "muted";
     empty.textContent = t("chat.no_sessions");
     sessionList.append(empty);
+  }
+}
+
+function startRename(chatId: string): void {
+  if (!sessions.some((session) => session.id === chatId)) return;
+  editingChatId = chatId;
+  showSessionError(null);
+  renderSessions();
+  const input = sessionList.querySelector<HTMLInputElement>(".session-rename-input");
+  input?.focus();
+  input?.select?.();
+}
+
+function renderRenameForm(session: ChatSummary): HTMLElement {
+  const form = document.createElement("form");
+  form.className = "session-rename-form";
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "session-rename-input";
+  input.maxLength = MAX_CHAT_TITLE_CHARS;
+  input.value = session.title;
+  input.setAttribute("aria-label", t("chat.rename_title"));
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      cancelRename();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+
+  const save = document.createElement("button");
+  save.type = "submit";
+  save.className = "session-rename-save";
+  save.textContent = t("chat.rename_save");
+
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "session-rename-cancel";
+  cancel.textContent = t("chat.rename_cancel");
+  cancel.addEventListener("click", () => { cancelRename(); });
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void submitRename(session.id, input.value);
+  });
+  form.append(input, save, cancel);
+  return form;
+}
+
+function cancelRename(): void {
+  const chatId = editingChatId;
+  editingChatId = null;
+  renderSessions();
+  if (chatId !== null) focusSession(chatId);
+}
+
+async function submitRename(chatId: string, rawTitle: string): Promise<void> {
+  let title: string;
+  try {
+    title = validateChatTitle(rawTitle);
+  } catch {
+    showSessionError(t("chat.title_invalid"));
+    return;
+  }
+  showSessionError(null);
+  try {
+    const data = await api<{ session: ChatSummary }>(`/api/sessions/${encodeURIComponent(chatId)}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title }),
+    });
+    editingChatId = null;
+    if (chatId === currentChatId) chatTitle.textContent = data.session.title;
+    await loadSessions();
+    focusSession(chatId);
+  } catch (error) {
+    showSessionError(sessionErrorMessage(error, "rename"));
+  }
+}
+
+function renderEmptyState(): void {
+  const empty = document.createElement("div");
+  empty.className = "empty-state";
+  const symbol = document.createElement("span");
+  symbol.className = "empty-symbol";
+  symbol.textContent = "π";
+  const text = document.createElement("p");
+  text.textContent = t("chat.empty");
+  empty.append(symbol, text);
+  messages.replaceChildren(empty);
+}
+
+function resetSelectedChat(): void {
+  currentChatId = null;
+  selectionSequence += 1;
+  resetLiveState();
+  thinkingPanel = null;
+  toolCards.clear();
+  commands = [];
+  hideSlashMenu();
+  chatTitle.textContent = t("chat.new");
+  setBusy(false);
+  renderEmptyState();
+  if (typeof window !== "undefined" && window.history !== undefined && typeof window.history.replaceState === "function") {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("chat");
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // Clearing the query parameter is best effort; the in-memory selection is already reset.
+    }
+  }
+}
+
+async function deleteChat(session: ChatSummary): Promise<void> {
+  const confirmed = typeof window !== "undefined"
+    && typeof window.confirm === "function"
+    && window.confirm(formatMessage("chat.delete_confirm", { title: session.title }));
+  if (!confirmed) return;
+  showSessionError(null);
+  const index = sessions.findIndex((item) => item.id === session.id);
+  const wasCurrent = currentChatId === session.id;
+  try {
+    await api<{ deleted: boolean; id: string }>(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
+    if (editingChatId === session.id) editingChatId = null;
+    if (wasCurrent) resetSelectedChat();
+    await loadSessions();
+    focusSessionAt(index);
+  } catch (error) {
+    showSessionError(sessionErrorMessage(error, "delete"));
   }
 }
 
@@ -492,15 +707,7 @@ async function selectChat(chatId: string): Promise<void> {
   chatTitle.textContent = snapshot.summary.title;
   messages.replaceChildren();
   if (snapshot.messages.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    const symbol = document.createElement("span");
-    symbol.className = "empty-symbol";
-    symbol.textContent = "π";
-    const text = document.createElement("p");
-    text.textContent = t("chat.empty");
-    empty.append(symbol, text);
-    messages.append(empty);
+    renderEmptyState();
   } else {
     for (const message of snapshot.messages) appendMessage(message);
   }

@@ -9,15 +9,19 @@ import type {
 } from "../domain/chat.js";
 import { AppError } from "../domain/errors.js";
 import {
+  DEFAULT_CHAT_TITLE,
+  deriveChatTitle,
+  validateChatTitle,
+} from "../domain/chat-title.js";
+import {
   JOB_HANDLED_SUMMARY,
   JOB_NO_TEXT_SUMMARY,
   MAX_JOB_SUMMARY_CHARS,
   truncateText,
 } from "../domain/job.js";
-import type { ChatBackend } from "./ports.js";
+import type { ChatArtifacts, ChatBackend } from "./ports.js";
 import type { ChatRepository } from "../infrastructure/chat-repository.js";
 
-const DEFAULT_TITLE = "New chat";
 const MAX_PROMPT_LENGTH = 32_000;
 
 export interface RunTurnOptions {
@@ -29,14 +33,16 @@ export class ChatService {
   public constructor(
     private readonly repository: ChatRepository,
     private readonly backend: ChatBackend,
+    private readonly artifacts: ChatArtifacts,
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  public async createChat(title = DEFAULT_TITLE): Promise<ChatSummary> {
+  public async createChat(title?: unknown): Promise<ChatSummary> {
+    const validatedTitle = title === undefined ? DEFAULT_CHAT_TITLE : validateChatTitle(title);
     const timestamp = this.now().toISOString();
     const summary: ChatSummary = {
       id: randomUUID(),
-      title: title.trim() || DEFAULT_TITLE,
+      title: validatedTitle,
       createdAt: timestamp,
       updatedAt: timestamp,
       busy: false,
@@ -44,6 +50,24 @@ export class ChatService {
     this.repository.create(summary);
     await this.backend.createChat(summary);
     return summary;
+  }
+
+  public async renameChat(chatId: string, title: unknown): Promise<ChatSummary> {
+    const validatedTitle = validateChatTitle(title);
+    this.repository.require(chatId);
+    const renamed = this.repository.rename(chatId, validatedTitle, this.now().toISOString());
+    if (renamed === null) throw new AppError("chat_not_found", "Chat not found", 404);
+    return { ...renamed, busy: this.backend.isBusy(chatId) };
+  }
+
+  public async deleteChat(chatId: string): Promise<void> {
+    this.repository.require(chatId);
+    if (this.backend.isBusy(chatId)) {
+      throw new AppError("chat_busy", "This chat already has an active run", 409);
+    }
+    this.artifacts.remove(chatId);
+    this.repository.delete(chatId);
+    await this.backend.removeChat(chatId);
   }
 
   public listChats(): ChatSummary[] {
@@ -221,7 +245,9 @@ export class ChatService {
     }
     if (prompt.length > MAX_PROMPT_LENGTH) throw new AppError("prompt_too_long", "Prompt exceeds 32000 characters", 413);
     if (this.backend.isBusy(chatId)) throw new AppError("chat_busy", "This chat already has an active run", 409);
-    const title = summary.title === DEFAULT_TITLE ? (prompt.length > 0 ? prompt.slice(0, 80) : "Image") : undefined;
+    const title = summary.title === DEFAULT_CHAT_TITLE
+      ? deriveChatTitle(prompt, images !== undefined && images.length > 0 ? "Image" : DEFAULT_CHAT_TITLE)
+      : undefined;
     this.repository.touch(chatId, this.now().toISOString(), title);
     const disposition = await this.backend.prompt(chatId, prompt, images);
     return disposition ?? undefined;
