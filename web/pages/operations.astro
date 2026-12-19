@@ -1,0 +1,84 @@
+---
+import Base from "../layouts/base.astro";
+import { isAuthenticated } from "../lib/auth";
+import { getLocale } from "../lib/locale";
+import { translate } from "../i18n/catalogs";
+
+const locale = getLocale(Astro.request);
+if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
+---
+<Base locale={locale} title="operations.title">
+  <main class="operations-shell">
+    <section class="operations-panel">
+      <header class="operations-header">
+        <div class="operations-heading">
+          <a class="nav-link" href="/">{translate(locale, "operations.back")}</a>
+          <h1 class="operations-title">{translate(locale, "operations.title")}</h1>
+        </div>
+      </header>
+      <p id="operations-error" class="form-error" role="alert" hidden></p>
+
+      <section class="operations-section" aria-labelledby="memory-heading">
+        <h2 id="memory-heading">{translate(locale, "operations.memory.title")}</h2>
+        <h3>{translate(locale, "operations.memory.status_title")}</h3>
+        <dl id="memory-status" class="operations-status-grid"></dl>
+        <p id="memory-error" class="form-error" role="alert" hidden></p>
+        <div class="operations-actions">
+          <button id="dream-run" class="primary" type="button">{translate(locale, "operations.memory.dream")}</button>
+        </div>
+        <p id="dream-progress" class="operations-progress" role="status" aria-live="polite" hidden></p>
+        <p id="dream-result" class="operations-result" role="status" aria-live="polite" hidden></p>
+        <p id="dream-error" class="form-error" role="alert" hidden></p>
+      </section>
+
+      <section class="operations-section" aria-labelledby="doctor-heading">
+        <div class="operations-section-header">
+          <h2 id="doctor-heading">{translate(locale, "operations.doctor.title")}</h2>
+          <button id="doctor-refresh" class="quiet" type="button">{translate(locale, "operations.doctor.refresh")}</button>
+        </div>
+        <p id="doctor-overall" class="operations-banner" role="status" aria-live="polite" data-ok="true" hidden></p>
+        <p id="doctor-checked" class="operations-meta"></p>
+        <p id="doctor-status" class="sr-only" role="status" aria-live="polite"></p>
+        <p id="doctor-error" class="form-error" role="alert" hidden></p>
+        <div class="operations-table-wrap">
+          <table class="operations-table">
+            <thead>
+              <tr>
+                <th scope="col">{translate(locale, "operations.doctor.check")}</th>
+                <th scope="col">{translate(locale, "operations.doctor.requirement")}</th>
+                <th scope="col">{translate(locale, "operations.doctor.result")}</th>
+                <th scope="col">{translate(locale, "operations.doctor.detail")}</th>
+              </tr>
+            </thead>
+            <tbody id="doctor-checks"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="operations-section" aria-labelledby="backup-heading">
+        <h2 id="backup-heading">{translate(locale, "operations.backup.title")}</h2>
+        <p id="backup-warning" class="operations-warning">{translate(locale, "operations.backup.warning")}</p>
+        <form id="backup-form" class="operations-form">
+          <div class="operations-field">
+            <label for="backup-destination">{translate(locale, "operations.backup.destination")}</label>
+            <input
+              id="backup-destination"
+              name="destination"
+              type="text"
+              autocomplete="off"
+              aria-describedby="backup-hint backup-warning"
+            />
+            <p id="backup-hint" class="operations-hint">{translate(locale, "operations.backup.destination_hint")}</p>
+          </div>
+          <button id="backup-submit" class="primary" type="submit">{translate(locale, "operations.backup.submit")}</button>
+        </form>
+        <p id="backup-progress" class="operations-progress" role="status" aria-live="polite" hidden></p>
+        <p id="backup-result" class="operations-result" role="status" aria-live="polite" hidden></p>
+        <p id="backup-error" class="form-error" role="alert" hidden></p>
+      </section>
+    </section>
+  </main>
+  <script>
+    import "../scripts/operations";
+  </script>
+</Base>

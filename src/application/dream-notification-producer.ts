@@ -14,6 +14,12 @@ export interface DreamFailureEvent {
   startedAt: string;
 }
 
+export interface DreamCompletionEvent {
+  ran: boolean;
+  processed: number;
+  cursor: number;
+}
+
 const TITLES: Record<DreamFailureCode, string> = {
   dream_failed: "Dream run failed",
   dream_timeout: "Dream run timed out",
@@ -44,6 +50,34 @@ export class DreamFailureProducer implements NotificationProducer<DreamFailureEv
       title,
       body,
       ref: null,
+    });
+  }
+}
+
+export class DreamCompletionProducer implements NotificationProducer<DreamCompletionEvent> {
+  public readonly source = "dream";
+
+  public publish(event: DreamCompletionEvent, publisher: NotificationPublisher): NotificationRecord | null {
+    const title = event.ran ? "Dream completed" : "Dream did not run";
+    const lines = event.ran
+      ? [
+        "Dream consolidated pending memory.",
+        `Ran: true`,
+        `Processed: ${event.processed}`,
+        `Cursor: ${event.cursor}`,
+      ]
+      : [
+        "Dream did not run because there were no pending memory entries or staging proposals.",
+        `Ran: false`,
+        `Processed: ${event.processed}`,
+        `Cursor: ${event.cursor}`,
+      ];
+    return publisher.publish({
+      level: "info",
+      source: this.source,
+      title,
+      body: lines.join("\n").slice(0, MAX_NOTIFICATION_BODY_CHARS),
+      ref: "/operations",
     });
   }
 }

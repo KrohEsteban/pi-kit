@@ -124,3 +124,15 @@ test("validates the constructor budget", (t) => {
   const { paths, store } = fixture(t);
   assert.throws(() => new MemoryService(store, paths, 0), /positive integer/);
 });
+
+test("reports the Dream cursor and rejects invalid cursor state", (t) => {
+  const { paths, store, service } = fixture(t);
+  assert.equal(service.status().dreamCursor, 0);
+  store.writeDreamCursor(paths, 3);
+  assert.equal(service.status().dreamCursor, 3);
+  writeFileSync(join(paths.memoryDirectory, ".dream_cursor"), "not-a-number\n");
+  assert.throws(
+    () => service.status(),
+    (error) => error.code === "invalid_dream_cursor",
+  );
+});

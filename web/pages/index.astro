@@ -27,6 +27,9 @@ if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
         <span id="notification-badge" class="notification-badge" hidden aria-hidden="true"></span>
         <span id="notification-badge-label" class="sr-only" aria-live="polite"></span>
       </a>
+      <a class="nav-link operations-nav" href="/operations">
+        <span>{translate(locale, "nav.operations")}</span>
+      </a>
       <nav id="session-list" class="session-list" aria-label={translate(locale, "app.title")}></nav>
       <footer class="sidebar-footer">
         <form method="post" action="/api/locale" class="locale-inline">

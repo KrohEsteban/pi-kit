@@ -124,6 +124,7 @@ export class MemoryStore {
       wikiFiles: listFiles(join(paths.memoryDirectory, "wiki"), paths.home, (name) => name.endsWith(".md")),
       historyLines,
       stagingFiles: listFiles(join(paths.memoryDirectory, "staging"), paths.home, () => true),
+      dreamCursor: this.readDreamCursor(paths),
     };
   }
 

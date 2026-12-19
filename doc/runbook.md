@@ -69,9 +69,11 @@ live state directory.
 pi-kit memory status
 ```
 
-The command reports file names, sizes, history line count, wiki pages, and staging files without
-printing profile contents or secrets. Seeded files live under `PI_KIT_HOME` and are never
-overwritten. Adjust the context budget in `config.json` with `memory_context_max_chars`.
+The command reports file names, sizes, history line count, wiki pages, staging files, and the
+`.dream_cursor` position (`dreamCursor`) without printing profile contents or secrets. Seeded files
+live under `PI_KIT_HOME` and are never overwritten. Adjust the context budget in `config.json` with
+`memory_context_max_chars`. The same status, plus pending Dream count, is available in the web
+`/operations` page.
 `memory/context.md` refreshes at engine start, after a successful Dream run, and before chat
 prompts when a source file changed, so editing `SOUL.md`, `USER.md`, `AGENTS.md`,
 `memory/MEMORY.md`, or `memory/wiki/index.md` does not require restarting the engine.
@@ -92,6 +94,36 @@ slice is removed, consumed proposals are archived under `memory/archive/staging-
 staging proposals stay unchanged and the slice/partial output/report/meta remain for retry. `memory/staging/` contains only
 pending proposals. Dream also runs from the independent `pi-kit-dream.timer` user unit (every two
 hours); scheduled jobs never modify or replace that timer.
+
+## Operations web page
+
+Sign in to the web UI and open **Operations** in the chat sidebar (`/operations`). Every section
+uses the same engine services and auth as the CLI.
+
+- **Memory and Dream**: review profile file presence/sizes, wiki pages, history lines, staging
+  files, the Dream cursor, and pending count. `Run Dream` asks for confirmation, returns
+  immediately while the Dream child runs, shows live progress, and displays the final
+  `ran`/`processed`/`cursor` result; the page refreshes memory status after completion. A no-op run
+  reports that Dream did not run and still publishes an info notification. Dream history and
+  restore (`/dream-log`, `/dream-restore`) are not available yet (documented follow-up).
+- **Doctor**: shows required and optional checks, pass/fail, technical check name, and actionable
+  detail; overall status fails only on required checks. Results are cached for 10 s and each
+  external command is bounded to 5 s; press `Re-run checks` to bypass the cache (`?refresh=1`).
+- **Backup**: optionally enter a destination; leave it empty for the default
+  `~/pi-kit-backups/pi-kit-<timestamp>.tar.gz`. Prefer an absolute path. Paths inside
+  `PI_KIT_HOME` or empty/oversized destinations fail immediately with `invalid_backup_path`
+  without starting `tar`. Relative paths keep CLI semantics (resolved against the engine working
+  directory). Existing destination files are overwritten and old backups are not deleted
+  automatically. The form warns that archives contain credentials and runtime secrets; results
+  show the absolute path and size.
+
+Dream and backup requests are single-flight per kind (`dream_running` / `backup_running`, HTTP
+409) and the UI disables submit while active; there is no browser cancel control and active
+operations are cancelled only by engine shutdown. Completion and failures stream over the existing
+SSE channel and are recorded as durable notifications (`dream` source for UI-triggered completion
+or no-op, `backup` source for backup outcome, existing `dream` source for terminal Dream failures)
+with a link back to `/operations`; reloading the page recovers the last operation snapshot. The same operations remain available from the CLI through `pi-kit doctor`, `pi-kit memory status`,
+`pi-kit dream`, and `pi-kit backup`.
 
 ## Scheduled jobs
 
@@ -277,8 +309,10 @@ pi-kit backup                      # ~/pi-kit-backups/pi-kit-<timestamp>.tar.gz
 pi-kit backup /safe/path/state.tar.gz
 ```
 
-The destination must be outside `PI_KIT_HOME`; the archive is created with mode 600. Restore into a
-fresh directory and point `PI_KIT_HOME` at it:
+The destination must be outside `PI_KIT_HOME`; the archive is created with mode 600 and overwrites
+an explicit existing destination (there is no automatic retention). Backups contain credentials
+and runtime secrets, so store them securely. Restore into a fresh directory and point
+`PI_KIT_HOME` at it:
 
 ```bash
 tar -xzf /safe/path/state.tar.gz -C /safe/restore

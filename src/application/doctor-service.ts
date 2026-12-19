@@ -1,7 +1,13 @@
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ProcessRunner } from "./ports.js";
-import type { DoctorCheck, RuntimePaths } from "../domain/config.js";
+import {
+  DEFAULT_DOCTOR_CACHE_TTL_MS,
+  DEFAULT_DOCTOR_COMMAND_TIMEOUT_MS,
+  type DoctorCheck,
+  type DoctorReport,
+  type RuntimePaths,
+} from "../domain/config.js";
 import { sharedAgentsStatus } from "../infrastructure/agent-instructions.js";
 import { delegationCredentialStatus } from "../infrastructure/runtime-config.js";
 
@@ -21,33 +27,58 @@ const COMMANDS: Record<string, CommandCheck> = {
   gh: { command: "gh", args: ["--version"], required: false },
 };
 
+export interface DoctorServiceOptions {
+  commandTimeoutMs?: number;
+  cacheTtlMs?: number;
+  now?: () => Date;
+}
+
+interface CachedReport {
+  checks: DoctorCheck[];
+  ok: boolean;
+  checkedAt: string;
+  checkedAtMs: number;
+}
+
 export class DoctorService {
+  readonly #commandTimeoutMs: number;
+  readonly #cacheTtlMs: number;
+  readonly #now: () => Date;
+  #cache: CachedReport | null = null;
+
   public constructor(
     private readonly packageRoot: string,
     private readonly paths: RuntimePaths,
     private readonly runner: ProcessRunner,
-  ) {}
+    options: DoctorServiceOptions = {},
+  ) {
+    this.#commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_DOCTOR_COMMAND_TIMEOUT_MS;
+    this.#cacheTtlMs = options.cacheTtlMs ?? DEFAULT_DOCTOR_CACHE_TTL_MS;
+    this.#now = options.now ?? (() => new Date());
+  }
 
   public async check(): Promise<DoctorCheck[]> {
-    const checks: DoctorCheck[] = [];
-    for (const [name, definition] of Object.entries(COMMANDS)) {
-      try {
-        const result = await this.runner.run(definition.command, definition.args);
-        checks.push({
-          name,
-          required: definition.required,
-          ok: result.code === 0,
-          detail: (result.stdout || result.stderr).split("\n")[0] ?? "unknown",
-        });
-      } catch (error) {
-        checks.push({
-          name,
-          required: definition.required,
-          ok: false,
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
+    const commandChecks = await Promise.all(
+      Object.entries(COMMANDS).map(async ([name, definition]) => {
+        try {
+          const result = await this.runner.run(definition.command, definition.args, this.#commandTimeoutMs);
+          return {
+            name,
+            required: definition.required,
+            ok: result.code === 0,
+            detail: (result.stdout || result.stderr).split("\n")[0] ?? "unknown",
+          } satisfies DoctorCheck;
+        } catch (error) {
+          return {
+            name,
+            required: definition.required,
+            ok: false,
+            detail: error instanceof Error ? error.message : String(error),
+          } satisfies DoctorCheck;
+        }
+      }),
+    );
+    const checks = [...commandChecks];
     checks.push({
       name: "runtime-config",
       required: false,
@@ -87,5 +118,27 @@ export class DoctorService {
       detail: delegationCredential.detail,
     });
     return checks;
+  }
+
+  public async report(options: { force?: boolean } = {}): Promise<DoctorReport> {
+    const now = this.#now();
+    const nowMs = now.getTime();
+    if (
+      options.force !== true
+      && this.#cache !== null
+      && nowMs - this.#cache.checkedAtMs < this.#cacheTtlMs
+    ) {
+      return {
+        checks: this.#cache.checks,
+        ok: this.#cache.ok,
+        checkedAt: this.#cache.checkedAt,
+        cached: true,
+      };
+    }
+    const checks = await this.check();
+    const ok = checks.every((check) => !check.required || check.ok);
+    const checkedAt = now.toISOString();
+    this.#cache = { checks, ok, checkedAt, checkedAtMs: nowMs };
+    return { checks, ok, checkedAt, cached: false };
   }
 }

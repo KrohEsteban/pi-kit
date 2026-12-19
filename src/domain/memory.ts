@@ -10,6 +10,7 @@ export interface MemoryStatus {
   wikiFiles: string[];
   historyLines: number;
   stagingFiles: string[];
+  dreamCursor: number;
 }
 
 export interface MemoryHistoryRecord {
