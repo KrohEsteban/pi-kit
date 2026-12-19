@@ -46,7 +46,7 @@ without printing it to logs:
 grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
 ```
 
-Open <http://127.0.0.1:7777> and sign in with that token. The chat composer supports image and
+Open <http://127.0.0.1:7777> and sign in with that token. The engine validates the token and issues an opaque server-side session: the browser receives only a random session id in an `HttpOnly`, `SameSite=Strict` cookie with a 7-day absolute lifetime, and the session row is stored hashed in SQLite. Sessions survive engine and web restarts until they expire, logout or `pi-kit rotate-secrets` revokes them, and failed logins are throttled to 5 attempts per 15 minutes per client key with `429` and `Retry-After`. The web container never receives `PI_KIT_WEB_TOKEN`; only the engine reads it from `~/.pi-kit/.env`. Cookies get `Secure` behind HTTPS (`x-forwarded-proto: https`) or when `PI_KIT_WEB_SECURE_COOKIES=1`; enable `PI_KIT_WEB_TRUST_PROXY=1` only behind Cloudflare Tunnel so throttling uses `cf-connecting-ip`/`X-Forwarded-For` instead of the Astro peer address. The chat composer supports image and
 file attachments (up to 10 files, 10 MiB each, 25 MiB total), streams assistant text, thinking,
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
@@ -133,7 +133,10 @@ Host networking means the tunnel can reach any service listening on host loopbac
 UI. Keep the default loopback bind (`PI_KIT_WEB_BIND=127.0.0.1`), scope ingress to the web hostname,
 and leave the tunnel off unless the `tunnel` profile is enabled and `CLOUDFLARED_TOKEN` is set. The
 browser never sees the engine token; the Astro backend injects it server-side behind an HttpOnly
-session cookie.
+session cookie. Login throttling uses the Astro peer address by default; behind Cloudflare Tunnel set
+`PI_KIT_WEB_TRUST_PROXY=1` (or `true`/`yes`) to trust `cf-connecting-ip` and the first
+`X-Forwarded-For` entry, and set `PI_KIT_WEB_SECURE_COOKIES=1` only if TLS is terminated before the
+web container and `x-forwarded-proto` does not report `https`.
 
 ## Orchestrator instructions
 
@@ -161,6 +164,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, and the Dream cursor |
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
 | `/pi-kit dream` | Consolidate pending history into `MEMORY.md` and the wiki with a Dream Pi run |
+| `/pi-kit rotate-secrets` | Atomically rotate the engine, web, and SearXNG secrets in `~/.pi-kit/.env`, revoke all web sessions, and restart the engine and web/SearXNG containers |
 | `/pi-kit service install` | Install and enable the systemd user unit |
 | `pi-kit job` (`add`, `list`, `enable`, `disable`, `remove`, `history`) | Manage durable scheduled jobs from the CLI (see Scheduled jobs); the orchestrator uses the `cron` tool |
 
@@ -266,11 +270,11 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 
 | Path | Contents |
 | --- | --- |
-| `.env` | Generated tokens and service settings, mode 600 |
+| `.env` | Generated tokens and service settings, mode 600; `PI_KIT_WEB_TOKEN` is read by the engine only, with optional `PI_KIT_WEB_SECURE_COOKIES` and `PI_KIT_WEB_TRUST_PROXY` flags |
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
 | `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
 | `sessions/` | Pi session JSONL files |
-| `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations) with chat metadata, durable notifications, and scheduled jobs with run history (legacy path) |
+| `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v4) with chat metadata, durable notifications, scheduled jobs with run history, hashed web sessions, and login-throttle attempts |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
 | `memory/MEMORY.md` | Seeded long-term memory index |
 | `memory/wiki/` | Wiki pages and `index.md` |
@@ -286,7 +290,13 @@ Managed orchestrator instructions live outside `PI_KIT_HOME` at `~/.pi/agent/AGE
 `PI_CODING_AGENT_DIR`); the runtime `AGENTS.md` remains the operator-editable operating rules that
 feed the memory context.
 
-Secret values are never committed. Pi child processes (chat, delegated developer/reviewer, and
+Secret values are never committed. `pi-kit rotate-secrets` (or `/pi-kit rotate-secrets`) rotates
+`PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, and `SEARXNG_SECRET` together: it writes `~/.pi-kit/.env`
+atomically with mode 600 while preserving unrelated keys, revokes all web sessions and login
+attempts, restarts the active engine unit (warning when the unit is inactive), and recreates the
+`web` and `searxng` containers with `up -d --force-recreate --no-deps`. Results contain only key
+names and counts, never secret values. If a restart fails, `.env` remains rotated and sessions
+remain revoked; retry with `pi-kit restart`. Pi child processes (chat, delegated developer/reviewer, and
 Dream) are spawned with an environment that strips the engine, web, SearXNG, Cloudflare, and
 delegation tokens while keeping `PI_KIT_HOME`, SearXNG settings, mode flags, `PATH`, `HOME`, and
 model provider credentials. The chat child receives only its own per-chat delegation token; the

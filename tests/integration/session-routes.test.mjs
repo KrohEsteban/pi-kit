@@ -7,31 +7,40 @@ const jiti = createJiti(import.meta.url);
 const sessionRoute = await jiti.import(resolve("web/pages/api/sessions/[id]/index.ts"));
 const sessionsRoute = await jiti.import(resolve("web/pages/api/sessions/index.ts"));
 
-const WEB_TOKEN = "w".repeat(64);
+const SESSION_ID = "session-abc123";
 const ENGINE_TOKEN = "e".repeat(64);
 const AUTH_HEADERS = {
-  cookie: `pi_kit_auth=${WEB_TOKEN}`,
+  cookie: `pi_kit_auth=${SESSION_ID}`,
   "content-type": "application/json",
 };
 
 function withStubEnvironment(t, handler) {
   const previous = {
-    web: process.env.PI_KIT_WEB_TOKEN,
     engine: process.env.PI_KIT_ENGINE_TOKEN,
     url: process.env.PI_KIT_ENGINE_URL,
     fetch: globalThis.fetch,
   };
-  process.env.PI_KIT_WEB_TOKEN = WEB_TOKEN;
   process.env.PI_KIT_ENGINE_TOKEN = ENGINE_TOKEN;
   process.env.PI_KIT_ENGINE_URL = "http://engine.test:8787";
   const calls = [];
   globalThis.fetch = async (url, init = {}) => {
+    const requestUrl = new URL(String(url));
+    if (requestUrl.pathname === "/v1/auth/session" && init.method === "POST") {
+      let payload = {};
+      try {
+        payload = JSON.parse(String(init.body));
+      } catch {
+        payload = {};
+      }
+      if (payload.sessionId === SESSION_ID) {
+        return Response.json({ valid: true, expiresAt: Date.now() + 60_000 }, { status: 200 });
+      }
+      return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
+    }
     calls.push({ url: String(url), init });
     return handler(url, init);
   };
   t.after(() => {
-    if (previous.web === undefined) delete process.env.PI_KIT_WEB_TOKEN;
-    else process.env.PI_KIT_WEB_TOKEN = previous.web;
     if (previous.engine === undefined) delete process.env.PI_KIT_ENGINE_TOKEN;
     else process.env.PI_KIT_ENGINE_TOKEN = previous.engine;
     if (previous.url === undefined) delete process.env.PI_KIT_ENGINE_URL;
@@ -93,7 +102,7 @@ test("session BFF PATCH and DELETE authenticate and proxy to the engine", async 
   const remove = await sessionRoute.DELETE({
     request: new Request("http://localhost/api/sessions/chat-busy", {
       method: "DELETE",
-      headers: { cookie: `pi_kit_auth=${WEB_TOKEN}` },
+      headers: { cookie: `pi_kit_auth=${SESSION_ID}` },
     }),
     params: { id: "chat-busy" },
   });
@@ -114,7 +123,7 @@ test("session BFF GET forwards the exact query string to the engine", async (t) 
   const response = await sessionsRoute.GET({
     request: new Request(
       "http://localhost/api/sessions?limit=2&cursor=abc_-&q=design%20notes",
-      { headers: { cookie: `pi_kit_auth=${WEB_TOKEN}` } },
+      { headers: { cookie: `pi_kit_auth=${SESSION_ID}` } },
     ),
   });
   assert.equal(response.status, 200);
@@ -134,7 +143,7 @@ test("session BFF POST forwards optional JSON bodies to the engine", async (t) =
   const empty = await sessionsRoute.POST({
     request: new Request("http://localhost/api/sessions", {
       method: "POST",
-      headers: { cookie: `pi_kit_auth=${WEB_TOKEN}` },
+      headers: { cookie: `pi_kit_auth=${SESSION_ID}` },
     }),
   });
   assert.equal(empty.status, 201);
@@ -203,5 +212,22 @@ test("session BFF validates JSON object bodies and preserves the 16 KiB body lim
   });
   assert.equal(tooLargeCreate.status, 413);
   assert.equal((await tooLargeCreate.json()).code, "body_too_large");
+  assert.equal(calls.length, 0);
+});
+
+test("session BFF rejects revoked or malformed session cookies before proxying", async (t) => {
+  const calls = withStubEnvironment(t, () => Response.json({ ok: true }));
+  for (const cookie of [
+    "pi_kit_auth=revoked-session",
+    "pi_kit_auth=%ZZ",
+    "pi_kit_auth=",
+    "pi_kit_locale=en",
+  ]) {
+    const response = await sessionsRoute.GET({
+      request: new Request("http://localhost/api/sessions", { headers: { cookie } }),
+    });
+    assert.equal(response.status, 401, cookie);
+    assert.equal((await response.json()).code, "unauthorized");
+  }
   assert.equal(calls.length, 0);
 });

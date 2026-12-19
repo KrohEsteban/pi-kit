@@ -19,7 +19,7 @@ pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    ├── ~/.pi-kit/sessions/     Pi session JSONL
    ├── ~/.pi-kit/run/         local delegation credential + engine URL (mode 600 in mode 700 dir)
    ├── ~/.pi-kit/agent-runs/   unified prompt/output/meta and Dream slice/report artifacts
-   ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history (WAL, legacy path)
+   ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history + hashed web sessions/login attempts (WAL, legacy path)
    └── configured project directories
 
 pi-kit-engine ──► SearXNG (Docker container)
@@ -34,8 +34,9 @@ the home directory into an application container. The web container has no acces
 Pi credentials.
 
 The engine binds only `10.102.0.1` on the Compose bridge network. The browser never receives the
-engine token: Astro acts as a backend for frontend, injects the token server-side, and exposes only
-an HttpOnly session cookie.
+engine token or the web login token: Astro acts as a backend for frontend, injects the engine token
+server-side, exchanges the login token with the engine for an opaque server-side session, and
+exposes only an HttpOnly `SameSite=Strict` session cookie.
 
 ## Cloudflare Tunnel networking
 
@@ -58,7 +59,59 @@ Security notes: because the tunnel shares the host network namespace, it can rea
 port, not only 7777. Keep the default loopback bind (`PI_KIT_WEB_BIND=127.0.0.1`), limit ingress to
 the web hostname, and leave the tunnel off unless the `tunnel` profile is enabled and
 `CLOUDFLARED_TOKEN` is set. The browser never sees the engine token: Astro injects it server-side
-behind an HttpOnly session cookie.
+behind an HttpOnly session cookie. The engine reads `PI_KIT_WEB_TOKEN` from `~/.pi-kit/.env`; the
+web container environment carries only `PI_KIT_ENGINE_TOKEN`, `PI_KIT_ENGINE_URL`, and optional
+`PI_KIT_WEB_SECURE_COOKIES`/`PI_KIT_WEB_TRUST_PROXY` settings.
+
+## Web authentication and secrets
+
+The web container is read-only with no persistent volume, so the engine owns the credential and
+session state. The browser posts its access token to the Astro BFF `POST /api/login`; Astro calls
+the engine's internal `POST /v1/auth/login` route with the server-side engine bearer token and
+receives `{ sessionId, expiresAt, maxAgeSeconds }`. The browser gets only the opaque 256-bit
+base64url session id in the `pi_kit_auth` cookie with `HttpOnly`, `SameSite=Strict`, `Path=/`, and
+`Max-Age` matching the 7-day absolute session lifetime; `Secure` is appended when
+`x-forwarded-proto` starts with `https` or `PI_KIT_WEB_SECURE_COOKIES` is truthy. The raw web token
+is never placed in a cookie, returned to the browser, or injected into the web container; the
+engine reads `PI_KIT_WEB_TOKEN` from `~/.pi-kit/.env` and compares it in constant time over SHA-256
+digests. `PI_KIT_ENGINE_TOKEN` remains the internal Astro-to-engine bearer and `SEARXNG_SECRET`
+remains SearXNG-only.
+
+`web_sessions` stores only `sha256(sessionId)` with epoch-millisecond `created_at`/`expires_at` and
+an expiry index. `WebAuthService` validates opaque ids, treats malformed or unknown ids as
+unauthenticated, deletes expired rows on validation/login/cleanup, and exposes `login`, `validate`,
+`logout`, and `cleanup` over an injected `WebSessionStore` and clock. The engine serves
+`POST /v1/auth/login`, `POST /v1/auth/session`, and `POST /v1/auth/logout` behind the engine bearer
+token with a 4 KiB body cap, typed `400 invalid_auth_request` errors, `cache-control: no-store` on
+every response, and `Retry-After` on throttling. `logout` deletes the session row (idempotently),
+and login-time cleanup plus a 60-second `unref` timer prune expired sessions and old attempts.
+Sessions live in the engine SQLite database, so they survive web and engine restarts until expiry,
+logout, or rotation.
+
+`web/lib/auth.ts` keeps `isAuthenticated` async and fail-closed: it reads the cookie safely, posts
+`{ sessionId }` to `/v1/auth/session` with a 2-second timeout, and returns `true` only for a valid
+payload. Missing cookies, `401`, non-2xx responses, malformed JSON, network errors, and timeouts
+all return `false`, causing protected pages to redirect to `/login` and API routes to return JSON
+`401 unauthorized`. Every protected page and BFF route awaits this check. There is intentionally
+no positive auth cache, so logout and rotation revocation take effect immediately.
+
+Failed logins are throttled at 5 failures per 15-minute window per hashed client key in
+`login_attempts`; attempts are cleared on success and by rotation. The BFF derives the key from
+`Astro.clientAddress` by default; only when `PI_KIT_WEB_TRUST_PROXY` is `1`/`true`/`yes` does it
+prefer `cf-connecting-ip` and then the first `X-Forwarded-For` entry. Blocked logins return `429`
+`login_rate_limited` with `Retry-After`; the login page renders a localized `auth.rate_limited`
+message for both ES and EN. Raw tokens, session ids, and client IPs are never logged.
+
+`SecretRotationService` rotates `PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, and `SEARXNG_SECRET` in
+this order: read `~/.pi-kit/.env` (fail with `runtime_config_missing` when absent), generate fresh
+distinct values while preserving unrelated keys, atomically write the file with mode 600 through an
+exclusive same-directory temp file + fsync + rename, revoke all sessions and login attempts,
+restart an active engine unit (inactive units produce a warning), and recreate `web`/`searxng`
+with `compose up -d --force-recreate --no-deps`. Results contain only key names, counts, restart
+metadata, and an optional warning; secret values are never printed. Restart failures do not roll
+back because `.env` and revocation already committed; the typed error says `.env` was rotated and
+tells the operator to retry `pi-kit restart`. `pi-kit rotate-secrets` and `/pi-kit rotate-secrets`
+share this service.
 
 ## Layers in `src/`
 
@@ -89,8 +142,8 @@ behind an HttpOnly session cookie.
 Chat titles and lifecycle use the same BFF auth and engine bearer boundary: `POST /v1/sessions`
 accepts an optional `title`, `PATCH /v1/sessions/:id` renames and returns the updated session with
 its live `busy` flag, and `DELETE /v1/sessions/:id` hard-deletes. The Astro routes
-`POST /api/sessions`, `PATCH /api/sessions/:id`, and `DELETE /api/sessions/:id` require the web
-session cookie, cap title bodies at 16 KiB, validate only the JSON object shape, and proxy raw
+`POST /api/sessions`, `PATCH /api/sessions/:id`, and `DELETE /api/sessions/:id` require an
+authenticated web session (validated asynchronously against the engine), cap title bodies at 16 KiB, validate only the JSON object shape, and proxy raw
 bodies/status/errors. Create, derived prompt titles, and rename all share
 `domain/chat-title.ts`: a title must be a trimmed non-empty string of at most 200 characters with
 no control characters, otherwise the engine returns typed `400 invalid_chat_title`; unknown ids
@@ -547,8 +600,10 @@ database without them). v1 creates the existing `chats` table
 so legacy version-0 databases migrate without losing rows, v2 creates `notifications`
 (`id`, `created_at`, `level` check `info`/`warning`/`error`, `source`, `title`, `body`, nullable
 `ref`, nullable `read_at`) plus the `(read_at, created_at DESC)` index, and v3 adds `jobs` and
-`job_runs` with their indexes (see Scheduled jobs). Future schema changes can add v4. Reopening
-and multiple process connections are idempotent and WAL-safe.
+`job_runs` with their indexes (see Scheduled jobs), and v4 adds `web_sessions` (`id_hash` primary key,
+`created_at`, `expires_at`, expiry index) and `login_attempts` (`key_hash`, `attempted_at`, composite
+index) for revocable web sessions and persistent login throttling (see Web authentication and
+secrets). Reopening and multiple process connections are idempotent and WAL-safe.
 
 `NotificationRepository` uses explicit column mapping and parameterized SQL for `insert`, `find`,
 newest-first `list` (optional unread and level filters with bounded limit), `countUnread`,
@@ -565,7 +620,7 @@ Authenticated engine routes are `GET /v1/notifications` (`?unread=true|1|false|0
 `?limit=N`), `POST /v1/notifications/:id/read`, and `POST /v1/notifications/read-all`; malformed
 level/limit queries return typed 400 errors and missing tokens return 401. The Astro BFF exposes
 `GET /api/notifications`, `POST /api/notifications/:id/read`, and
-`POST /api/notifications/read-all`, each checking the web session cookie with `isAuthenticated`
+`POST /api/notifications/read-all`, each awaiting the async session check with `isAuthenticated`
 before proxying with the server-side engine token. The authenticated `/notifications` page renders
 with DOM APIs only (no `innerHTML`), native select/buttons, an `aria-live` list/status region,
 localized timestamps/state, level colors, and mark-one/mark-all/refresh controls; safe references
@@ -633,8 +688,8 @@ The engine composes the existing `MemoryService`, `DreamService`, `DoctorService
 
 The Astro BFF exposes `/api/operations`, `/api/operations/:id`, `/api/operations/memory`,
 `/api/operations/dream`, `/api/operations/doctor` (preserving the query string), and
-`/api/operations/backup` (size-limited JSON body forwarding); every route checks the web session
-cookie with `isAuthenticated` and proxies with the server-side engine token. The authenticated
+`/api/operations/backup` (size-limited JSON body forwarding); every route awaits the engine-backed
+session check with `isAuthenticated` and proxies with the server-side engine token. The authenticated
 `/operations` page renders DOM-only accessible native controls and live regions, confirms Dream
 before mutating memory, and loads initial state from the operations list plus the memory/doctor
 endpoints.

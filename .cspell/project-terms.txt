@@ -246,3 +246,11 @@ coincidan
 encontró
 sido
 eliminada
+unref
+Demasiados
+intentos
+fallidos
+Esperá
+rotate-secrets
+Restarter
+transactionally

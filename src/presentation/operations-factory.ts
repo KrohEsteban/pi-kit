@@ -6,6 +6,7 @@ import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
 import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
 import { Operations } from "../application/operations.js";
+import { SecretRotationService } from "../application/secret-rotation-service.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
@@ -21,6 +22,9 @@ import {
   resolveRuntimePaths,
 } from "../infrastructure/runtime-config.js";
 import { SystemdManager } from "../infrastructure/systemd-manager.js";
+import { existsSync } from "node:fs";
+import { readEnvValues, writeEnvFileAtomic } from "../infrastructure/env-file.js";
+import { WebSessionRepository } from "../infrastructure/web-session-repository.js";
 
 export function createMemoryService(): MemoryService {
   const paths = resolveRuntimePaths();
@@ -70,5 +74,27 @@ export function createOperations(): Operations {
     notifications: createLazyNotificationPublisher(),
   });
   const backup = new BackupService(paths, runner);
-  return new Operations(compose, systemd, doctor, memory, dream, backup);
+  const secretRotation = new SecretRotationService({
+    envFile: paths.envFile,
+    store: {
+      readEnv: () => (existsSync(paths.envFile) ? readEnvValues(paths.envFile) : null),
+      writeEnv: (values) => writeEnvFileAtomic(paths.envFile, values),
+    },
+    sessions: {
+      revokeAll: () => {
+        if (!existsSync(paths.databaseFile)) return { sessionsRevoked: 0, attemptsCleared: 0 };
+        const repository = new WebSessionRepository(paths.databaseFile);
+        try {
+          return repository.revokeAll();
+        } finally {
+          repository.close();
+        }
+      },
+    },
+    services: {
+      restartEngine: () => systemd.restartEngine(),
+      recreateServices: (names) => compose.recreateServices(names),
+    },
+  });
+  return new Operations(compose, systemd, doctor, memory, dream, backup, secretRotation);
 }

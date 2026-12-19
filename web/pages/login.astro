@@ -4,9 +4,11 @@ import { isAuthenticated } from "../lib/auth";
 import { getLocale } from "../lib/locale";
 import { translate } from "../i18n/catalogs";
 
-if (isAuthenticated(Astro.request)) return Astro.redirect("/");
+if (await isAuthenticated(Astro.request)) return Astro.redirect("/");
 const locale = await getLocale(Astro.request);
-const invalid = Astro.url.searchParams.get("error") === "1";
+const error = Astro.url.searchParams.get("error");
+const invalid = error === "1";
+const rateLimited = error === "rate";
 ---
 <Base locale={locale} title="auth.login">
   <main class="login-shell">
@@ -25,6 +27,7 @@ const invalid = Astro.url.searchParams.get("error") === "1";
           required
           autofocus
         />
+        {rateLimited && <p class="form-error" role="alert">{translate(locale, "auth.rate_limited")}</p>}
         {invalid && <p class="form-error" role="alert">{translate(locale, "auth.invalid")}</p>}
         <button type="submit" class="primary">{translate(locale, "auth.login")}</button>
       </form>

@@ -47,6 +47,7 @@ export interface EngineSettings {
   bind: string;
   port: number;
   token: string;
+  webToken: string;
   home: string;
 }
 
