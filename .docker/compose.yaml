@@ -14,6 +14,22 @@ services:
     networks:
       - pi_kit_net
 
+  e2e:
+    image: mcr.microsoft.com/playwright:v1.66.0-noble
+    profiles: ["tools"]
+    init: true
+    ipc: host
+    entrypoint: ["/bin/sh", "/workspace/.docker/e2e/entrypoint.sh"]
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace
+    environment:
+      NPM_CONFIG_CACHE: /workspace/.npm-cache
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      CI: ${CI:-}
+    networks:
+      - pi_kit_net
+
   web:
     build:
       context: ..

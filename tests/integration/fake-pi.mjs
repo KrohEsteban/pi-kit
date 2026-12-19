@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 const argv = process.argv.slice(2);
@@ -346,6 +347,11 @@ function requestChatUi(entry, index) {
 }
 
 async function handleChatPrompt(command) {
+  const script = loadChatScript();
+  if (script !== null) {
+    await handleScriptedChatPrompt(command, script);
+    return;
+  }
   const history = loadHistory();
   const user = message("user", command.message);
   const assistant = message("assistant", `Fake response \u2028 ${history.length / 2 + 1}`);
@@ -380,6 +386,117 @@ async function handleChatPrompt(command) {
   write({ type: "agent_settled", aborted: false });
 }
 
+function loadChatScript() {
+  const scriptPath = process.env.FAKE_CHAT_SCRIPT;
+  if (!scriptPath) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(scriptPath, "utf8"));
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+let activeScriptRun = null;
+
+function appendAbortLog(record) {
+  if (process.env.FAKE_PI_ABORT_LOG) {
+    appendFileSync(process.env.FAKE_PI_ABORT_LOG, `${JSON.stringify(record)}\n`);
+  }
+}
+
+function waitForRunEvent(run, ms) {
+  return new Promise((resolvePromise) => {
+    let timer;
+    const wake = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      run.waiters.delete(wake);
+      resolvePromise();
+    };
+    run.waiters.add(wake);
+    timer = setTimeout(wake, ms);
+  });
+}
+
+async function waitForScriptRelease(run, name) {
+  const releaseDir = process.env.FAKE_CHAT_RELEASE_DIR;
+  const releasePath = releaseDir ? join(releaseDir, `${name}.release`) : null;
+  while (!run.aborted) {
+    if (releasePath !== null && existsSync(releasePath)) return;
+    await waitForRunEvent(run, 25);
+  }
+}
+
+function waitForScriptAbort(run) {
+  if (run.aborted) return Promise.resolve();
+  return new Promise((resolvePromise) => {
+    const wake = () => {
+      run.waiters.delete(wake);
+      resolvePromise();
+    };
+    run.waiters.add(wake);
+  });
+}
+
+function appendScriptHistory(entry) {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return;
+  const role = typeof entry.role === "string" && entry.role.length > 0 ? entry.role : "user";
+  const text = typeof entry.text === "string" ? entry.text : "";
+  const history = loadHistory();
+  history.push({ role, content: [{ type: "text", text }], timestamp: Date.now() });
+  saveHistory(history);
+}
+
+function emitScriptStep(run, record) {
+  if (typeof record !== "object" || record === null || Array.isArray(record)) return;
+  write(record);
+  if (record.type === "agent_settled") run.settled = true;
+}
+
+async function handleScriptedChatPrompt(command, script) {
+  if (process.env.FAKE_PROMPT_LOG) {
+    appendFileSync(
+      process.env.FAKE_PROMPT_LOG,
+      `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
+    );
+  }
+  response(command, { disposition: "started" });
+  const run = { aborted: false, settled: false, waiters: new Set() };
+  activeScriptRun = run;
+  try {
+    for (const step of script) {
+      if (run.aborted) break;
+      if (typeof step !== "object" || step === null || Array.isArray(step)) continue;
+      if (Object.hasOwn(step, "emit")) {
+        emitScriptStep(run, step.emit);
+      } else if (Object.hasOwn(step, "appendHistory")) {
+        appendScriptHistory(step.appendHistory);
+      } else if (Object.hasOwn(step, "waitForRelease") && typeof step.waitForRelease === "string") {
+        await waitForScriptRelease(run, step.waitForRelease);
+      } else if (Object.hasOwn(step, "waitForAbort")) {
+        await waitForScriptAbort(run);
+      }
+    }
+  } finally {
+    if (activeScriptRun === run) activeScriptRun = null;
+  }
+}
+
+function abortActiveScriptRun() {
+  const run = activeScriptRun;
+  if (run === null) return false;
+  run.aborted = true;
+  for (const wake of [...run.waiters]) wake();
+  run.waiters.clear();
+  const emittedSettlement = !run.settled;
+  if (emittedSettlement) {
+    run.settled = true;
+    write({ type: "agent_settled", aborted: true });
+  }
+  appendAbortLog({ type: "abort", aborted: true, emittedSettlement });
+  return true;
+}
+
 function handleChatCommand(command) {
   if (command.type === "get_state") {
     response(command, { sessionId: "fake-session", isStreaming: false });
@@ -409,7 +526,9 @@ function handleChatCommand(command) {
     void handleChatPrompt(command);
   } else if (command.type === "abort") {
     response(command);
-    write({ type: "agent_settled", aborted: true });
+    if (!abortActiveScriptRun()) {
+      write({ type: "agent_settled", aborted: true });
+    }
   } else {
     response(command);
   }

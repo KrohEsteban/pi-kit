@@ -37,7 +37,8 @@
     "lint": "npm run typecheck && npm run build:web",
     "typecheck": "tsc --noEmit",
     "test": "npm run build:engine && node --test --experimental-test-coverage --test-coverage-include='dist/application/**/*.js' --test-coverage-include='dist/infrastructure/pi-message-mapper.js' --test-coverage-include='dist/infrastructure/runtime-config.js' --test-coverage-include='dist/infrastructure/chat-repository.js' --test-coverage-include='dist/infrastructure/memory-store.js' --test-coverage-lines=55 --test-coverage-branches=45 --test-coverage-functions=55 'tests/unit/**/*.test.mjs'",
-    "test:integration": "npm run build:engine && node --test 'tests/integration/**/*.test.mjs'"
+    "test:integration": "npm run build:engine && node --test 'tests/integration/**/*.test.mjs'",
+    "test:e2e": "playwright test --config tests/e2e/playwright.config.ts"
   },
   "dependencies": {
     "@astrojs/node": "^11.2.0",
@@ -51,6 +52,7 @@
     "typebox": "*"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.0",
     "@types/node": "^26.6.12",
     "typescript": "^7.0.2"
   },
