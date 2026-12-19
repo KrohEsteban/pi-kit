@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { openSqliteDatabase } from "../../../dist/infrastructure/sqlite-database.js";
+import { openSqliteDatabase, snapshotSqliteDatabase } from "../../../dist/infrastructure/sqlite-database.js";
 
 function tempRoot(t) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-sqlite-test-"));
@@ -182,4 +182,87 @@ test("two connections write sequentially under WAL without losing rows", (t) => 
   assert.equal(second.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 10);
   assert.equal(first.prepare("PRAGMA user_version").get().user_version, 3);
   assert.equal(second.prepare("PRAGMA user_version").get().user_version, 3);
+});
+
+test("snapshotSqliteDatabase captures committed WAL rows as a standalone mode-600 copy", (t) => {
+  const root = tempRoot(t);
+  const source = join(root, "tasks", "pi-kit.sqlite");
+  const live = openSqliteDatabase(source);
+  t.after(() => live.close());
+  live.prepare(
+    "INSERT INTO chats (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+  ).run("chat-1", "Before snapshot", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+  assert.ok(existsSync(`${source}-wal`), "committed rows should still be in the live WAL");
+
+  const destination = join(root, "out'put", "pi-kit.sqlite");
+  snapshotSqliteDatabase(source, destination);
+
+  assert.equal(statSync(destination).mode & 0o777, 0o600);
+  assert.equal(statSync(join(root, "out'put")).mode & 0o777, 0o700);
+  for (const suffix of ["-wal", "-shm", "-journal"]) {
+    assert.equal(existsSync(`${destination}${suffix}`), false, `snapshot must not have a ${suffix} sidecar`);
+  }
+  const snapshot = new DatabaseSync(destination);
+  try {
+    assert.equal(snapshot.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    assert.deepEqual(
+      snapshot.prepare("SELECT id, title FROM chats ORDER BY id").all().map((row) => ({ ...row })),
+      [{ id: "chat-1", title: "Before snapshot" }],
+    );
+  } finally {
+    snapshot.close();
+  }
+
+  live.prepare(
+    "INSERT INTO chats (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+  ).run("chat-2", "After snapshot", "2026-01-02T00:00:00.000Z", "2026-01-02T00:00:00.000Z");
+  const reopened = new DatabaseSync(destination);
+  try {
+    assert.equal(reopened.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 1);
+  } finally {
+    reopened.close();
+  }
+  assert.equal(live.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 2);
+});
+
+test("snapshotSqliteDatabase preserves existing WAL sidecars when it is the only connection", (t) => {
+  const root = tempRoot(t);
+  const source = join(root, "tasks", "pi-kit.sqlite");
+  const live = openSqliteDatabase(source);
+  live.prepare(
+    "INSERT INTO chats (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+  ).run("chat-1", "Only connection", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+  const offlineSource = join(root, "offline.sqlite");
+  for (const suffix of ["", "-wal", "-shm"]) {
+    copyFileSync(`${source}${suffix}`, `${offlineSource}${suffix}`);
+  }
+  live.close();
+
+  const walBefore = readFileSync(`${offlineSource}-wal`);
+  assert.ok(walBefore.length > 0, "committed rows should remain in the offline WAL");
+  const destination = join(root, "offline-snapshot.sqlite");
+  snapshotSqliteDatabase(offlineSource, destination);
+
+  assert.ok(existsSync(`${offlineSource}-wal`), "an offline snapshot must not delete the existing WAL");
+  assert.ok(existsSync(`${offlineSource}-shm`), "an offline snapshot must not delete the existing SHM");
+  assert.deepEqual(readFileSync(`${offlineSource}-wal`), walBefore, "the existing WAL must not be rewritten");
+  const snapshot = new DatabaseSync(destination);
+  try {
+    assert.equal(snapshot.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    assert.deepEqual(
+      snapshot.prepare("SELECT id, title FROM chats ORDER BY id").all().map((row) => ({ ...row })),
+      [{ id: "chat-1", title: "Only connection" }],
+    );
+  } finally {
+    snapshot.close();
+  }
+});
+
+test("snapshotSqliteDatabase fails loudly when the source database is missing", (t) => {
+  const root = tempRoot(t);
+  const source = join(root, "missing", "pi-kit.sqlite");
+  const destination = join(root, "snapshot.sqlite");
+  assert.throws(() => snapshotSqliteDatabase(source, destination), /does not exist/);
+  assert.equal(existsSync(destination), false);
+  assert.equal(existsSync(source), false);
 });
