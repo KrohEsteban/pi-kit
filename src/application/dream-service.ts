@@ -3,9 +3,11 @@ import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import type { NotificationPublisher } from "../domain/notification.js";
 import type { RoleDefinition } from "../domain/role.js";
 import type { MemoryStore } from "../infrastructure/memory-store.js";
 import { loadRoleRegistry, requireRoleDefinition } from "../infrastructure/role-registry.js";
+import { DreamFailureProducer, type DreamFailureCode } from "./dream-notification-producer.js";
 import type { MemoryService } from "./memory-service.js";
 import {
   resolveProgressIntervalMs,
@@ -30,7 +32,10 @@ export interface DreamServiceOptions {
   now?: () => Date;
   progressIntervalMs?: number;
   supervision?: PiChildSupervisionInput;
+  notifications?: NotificationPublisher;
 }
+
+const DREAM_FAILURE_CODES = new Set<DreamFailureCode>(["dream_failed", "dream_timeout", "dream_stalled"]);
 
 interface DreamRunMeta {
   id: string;
@@ -64,6 +69,8 @@ export class DreamService {
   readonly #now: () => Date;
   readonly #progressIntervalMs: number | undefined;
   readonly #supervision: PiChildSupervisionConfig;
+  readonly #notifications: NotificationPublisher | undefined;
+  readonly #failureProducer = new DreamFailureProducer();
 
   public constructor(
     private readonly memory: MemoryService,
@@ -80,6 +87,25 @@ export class DreamService {
       ? undefined
       : resolveProgressIntervalMs(options.progressIntervalMs);
     this.#supervision = resolveSupervisionConfig(options.supervision);
+    this.#notifications = options.notifications;
+  }
+
+  #publishFailure(error: unknown, runId: string, startedAt: string): void {
+    if (this.#notifications === undefined || !(error instanceof AppError)) return;
+    const code = error.code;
+    if (!DREAM_FAILURE_CODES.has(code as DreamFailureCode)) return;
+    try {
+      this.#failureProducer.publish(
+        { runId, code: code as DreamFailureCode, message: error.message, startedAt },
+        this.#notifications,
+      );
+    } catch (notifyError) {
+      console.error(JSON.stringify({
+        level: "error",
+        code: "notification_publish_failed",
+        message: errorMessage(notifyError),
+      }));
+    }
   }
 
   public pendingCount(): number {
@@ -132,10 +158,11 @@ export class DreamService {
       "Never modify SOUL.md, USER.md, AGENTS.md, .env, config.json, sessions, memory/staging, or agent-runs.",
     );
     const prompt = instructions.join(" ");
+    const startedAt = this.#now().toISOString();
     const meta: DreamRunMeta = {
       id: runId,
       status: "running",
-      startedAt: this.#now().toISOString(),
+      startedAt,
       finishedAt: null,
       processed: pending.length,
       proposals: proposals.length,
@@ -192,18 +219,23 @@ export class DreamService {
       } catch {
         // Preserve the original failure when the failed-state meta cannot be written.
       }
+      this.#publishFailure(error, runId, startedAt);
       throw error;
     }
 
+    if (outcome.status === "cancelled" || outcome.failureReason === "cancelled") {
+      const message = outcome.error ?? (outcome.stderr.trim() || "Dream process cancelled");
+      throw new AppError("dream_failed", message, 500);
+    }
     if (outcome.status !== "completed") {
       const message = outcome.error ?? (outcome.stderr.trim() || "Dream process failed");
-      if (outcome.status === "timed_out") {
-        throw new AppError("dream_timeout", message, 500);
-      }
-      if (outcome.failureReason === "stalled") {
-        throw new AppError("dream_stalled", message, 500);
-      }
-      throw new AppError("dream_failed", message, 500);
+      const failure = outcome.status === "timed_out"
+        ? new AppError("dream_timeout", message, 500)
+        : outcome.failureReason === "stalled"
+          ? new AppError("dream_stalled", message, 500)
+          : new AppError("dream_failed", message, 500);
+      this.#publishFailure(failure, runId, startedAt);
+      throw failure;
     }
     return {
       ran: true,

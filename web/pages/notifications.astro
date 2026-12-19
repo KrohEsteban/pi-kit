@@ -1,0 +1,45 @@
+---
+import Base from "../layouts/base.astro";
+import { isAuthenticated } from "../lib/auth";
+import { getLocale } from "../lib/locale";
+import { translate } from "../i18n/catalogs";
+
+const locale = getLocale(Astro.request);
+if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
+---
+<Base locale={locale} title="notifications.title">
+  <main class="notifications-shell">
+    <section class="notifications-panel">
+      <header class="notifications-header">
+        <div class="notifications-heading">
+          <a class="nav-link" href="/">{translate(locale, "notifications.back")}</a>
+          <h1 class="notifications-title">{translate(locale, "notifications.title")}</h1>
+        </div>
+        <div class="notifications-controls">
+          <label for="level-filter">
+            <span>{translate(locale, "notifications.filter")}</span>
+            <select id="level-filter">
+              <option value="">{translate(locale, "notifications.level_all")}</option>
+              <option value="info">{translate(locale, "notifications.level_info")}</option>
+              <option value="warning">{translate(locale, "notifications.level_warning")}</option>
+              <option value="error">{translate(locale, "notifications.level_error")}</option>
+            </select>
+          </label>
+          <button id="mark-all-read" class="quiet" type="button">{translate(locale, "notifications.mark_all_read")}</button>
+          <button id="refresh-notifications" class="quiet" type="button">{translate(locale, "notifications.refresh")}</button>
+        </div>
+      </header>
+      <p id="notifications-status" class="sr-only" role="status" aria-live="polite"></p>
+      <p id="notifications-error" class="form-error" role="alert" hidden></p>
+      <section
+        id="notifications-list"
+        class="notification-list"
+        aria-live="polite"
+        aria-label={translate(locale, "notifications.title")}
+      ></section>
+    </section>
+  </main>
+  <script>
+    import "../scripts/notifications";
+  </script>
+</Base>

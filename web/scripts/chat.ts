@@ -81,6 +81,8 @@ const attachmentsBox = requiredElement<HTMLElement>("#attachments");
 const slashMenu = requiredElement<HTMLElement>("#slash-menu");
 const composerError = requiredElement<HTMLElement>("#composer-error");
 const connectionError = requiredElement<HTMLElement>("#connection-error");
+const notificationBadge = document.querySelector<HTMLElement>("#notification-badge");
+const notificationBadgeLabel = document.querySelector<HTMLElement>("#notification-badge-label");
 
 const LIVE_RENDER_INTERVAL_MS = 50;
 
@@ -117,6 +119,29 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const body = await response.json() as { message?: string } & T;
   if (!response.ok) throw new Error(body.message ?? t("chat.error"));
   return body;
+}
+
+function updateNotificationBadge(count: number): void {
+  const safeCount = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+  if (notificationBadge !== null) {
+    notificationBadge.hidden = safeCount === 0;
+    notificationBadge.textContent = safeCount === 0 ? "" : String(safeCount);
+  }
+  if (notificationBadgeLabel !== null) {
+    notificationBadgeLabel.textContent = safeCount === 0
+      ? ""
+      : formatMessage("notifications.unread_badge", { count: safeCount });
+  }
+}
+
+async function loadNotificationBadge(): Promise<void> {
+  if (notificationBadge === null && notificationBadgeLabel === null) return;
+  try {
+    const data = await api<{ unreadCount: number }>("/api/notifications?limit=1&unread=1");
+    updateNotificationBadge(typeof data.unreadCount === "number" ? data.unreadCount : 0);
+  } catch {
+    // Keep the last known badge value; the notifications page reports load errors.
+  }
 }
 
 function setBusy(busy: boolean): void {
@@ -696,4 +721,27 @@ events.onmessage = (message) => {
   }
 };
 
-refreshSessions();
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("focus", () => { void loadNotificationBadge(); });
+}
+if (typeof document.addEventListener === "function") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void loadNotificationBadge();
+  });
+}
+
+async function initialize(): Promise<void> {
+  await loadSessions();
+  const search = typeof window === "undefined" ? "" : window.location.search;
+  const chatId = new URLSearchParams(search).get("chat");
+  if (chatId !== null && chatId.length > 0) {
+    try {
+      await selectChat(chatId);
+    } catch {
+      if (currentChatId === chatId) currentChatId = null;
+    }
+  }
+}
+
+void initialize().catch(markConnectionLost);
+void loadNotificationBadge();

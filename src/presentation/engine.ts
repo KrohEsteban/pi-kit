@@ -6,7 +6,9 @@ import { basename, join } from "node:path";
 import { ChatService } from "../application/chat-service.js";
 import { DirectoryLocks } from "../application/directory-locks.js";
 import { MemoryService } from "../application/memory-service.js";
+import { NotificationService } from "../application/notification-service.js";
 import type { ChatEvent, ImageAttachment } from "../domain/chat.js";
+import type { NotificationLevel, NotificationQuery } from "../domain/notification.js";
 import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
@@ -16,6 +18,7 @@ import {
 import type { RuntimePaths } from "../domain/config.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
+import { NotificationRepository } from "../infrastructure/notification-repository.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
 import {
@@ -71,6 +74,29 @@ function parseSessionMode(raw: unknown): string | null {
     throw new AppError("invalid_session_mode", "sessionMode must be one of tui, rpc, json, print", 400);
   }
   return raw;
+}
+
+function parseUnreadQuery(raw: string | null): boolean | undefined {
+  if (raw === null) return undefined;
+  if (raw === "true" || raw === "1") return true;
+  if (raw === "false" || raw === "0") return false;
+  throw new AppError("invalid_notification_query", "unread must be true, 1, false, or 0", 400);
+}
+
+function parseLimitQuery(raw: string | null): number | undefined {
+  if (raw === null) return undefined;
+  if (!/^[0-9]+$/.test(raw)) {
+    throw new AppError("invalid_notification_limit", "limit must be an integer between 1 and 200", 400);
+  }
+  return Number(raw);
+}
+
+function decodeNotificationId(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new AppError("invalid_notification_id", "notification id must be valid percent-encoded UTF-8", 400);
+  }
 }
 
 function json(response: ServerResponse, status: number, body: unknown): void {
@@ -171,6 +197,7 @@ export async function startEngine(): Promise<void> {
   const delegationRuntimeConfig = readDelegationRuntimeConfig(paths);
   const packageRoot = findPackageRoot();
   const repository = new ChatRepository(paths.databaseFile);
+  const notifications = new NotificationService(new NotificationRepository(paths.databaseFile));
   const locks = new DirectoryLocks();
   const processRunner = new SystemProcessRunner();
   const childRunner = new RpcPiChildRunner(processRunner);
@@ -284,6 +311,25 @@ export async function startEngine(): Promise<void> {
         });
         return;
       }
+      if (url.pathname === "/v1/notifications" && request.method === "GET") {
+        const unread = parseUnreadQuery(url.searchParams.get("unread"));
+        const levelRaw = url.searchParams.get("level");
+        const limit = parseLimitQuery(url.searchParams.get("limit"));
+        const query: NotificationQuery = {};
+        if (unread !== undefined) query.unread = unread;
+        if (levelRaw !== null) query.level = levelRaw as NotificationLevel;
+        if (limit !== undefined) query.limit = limit;
+        return json(response, 200, notifications.list(query));
+      }
+      if (url.pathname === "/v1/notifications/read-all" && request.method === "POST") {
+        const updated = notifications.markAllRead();
+        return json(response, 200, { updated, unreadCount: 0 });
+      }
+      const notificationRead = /^\/v1\/notifications\/([^/]+)\/read$/.exec(url.pathname);
+      if (notificationRead?.[1] !== undefined && request.method === "POST") {
+        const id = decodeNotificationId(notificationRead[1]);
+        return json(response, 200, { notification: notifications.markRead(id) });
+      }
       if (url.pathname === "/v1/sessions" && request.method === "GET") {
         return json(response, 200, { sessions: chats.listChats() });
       }
@@ -347,7 +393,11 @@ export async function startEngine(): Promise<void> {
     for (const stream of streams) stream.end();
     streams.clear();
     server.close(() => {
-      Promise.allSettled([chats.dispose(), delegations.dispose()]).finally(() => { process.exitCode = 0; });
+      Promise.allSettled([
+        chats.dispose(),
+        delegations.dispose(),
+        Promise.resolve().then(() => { notifications.close(); }),
+      ]).finally(() => { process.exitCode = 0; });
     });
   };
   process.once("SIGTERM", shutdown);

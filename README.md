@@ -51,7 +51,9 @@ file attachments (up to 10 files, 10 MiB each, 25 MiB total), streams assistant 
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
-`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`). Type `/` to
+`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`). The web UI also includes an authenticated
+`/notifications` centre with an unread badge in the chat sidebar, level filters, mark-one/mark-all
+read actions, safe relative or http(s) reference links, and reload/focus refresh. Type `/` to
 open the live command palette: Pi's extension, prompt, and skill commands are discovered from the
 engine, not hardcoded in the web client. Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
@@ -204,7 +206,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
 | `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`) |
 | `sessions/` | Pi session JSONL files |
-| `tasks/pi-kit.sqlite` | Engine SQLite database with chat metadata (legacy path) |
+| `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations) with chat metadata and durable notifications (legacy path) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
 | `memory/MEMORY.md` | Seeded long-term memory index |
 | `memory/wiki/` | Wiki pages and `index.md` |
@@ -230,6 +232,15 @@ installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.
 Memory context is capped by `memory_context_max_chars` in `config.json` (default 8000). The
 orchestrator can read memory with `memory_search` and stage notes under `memory/staging/` with
 `memory_propose`; it cannot overwrite identity files.
+
+Durable notifications live in the same SQLite database (`tasks/pi-kit.sqlite`, WAL with
+`busy_timeout` and additive schema versions). The orchestrator inspects them with
+`notifications_list` (optional `unread`, `level`, and `limit` filters) and records one with `notify`
+(level `info`, `warning`, or `error`, title, body, optional same-origin relative path or http(s)
+reference; source is fixed to `orchestrator`). Engine producers share the same publisher boundary:
+Dream terminal failures (`dream_failed`, `dream_timeout`, `dream_stalled`) record error
+notifications with source `dream` and an `agent-runs/<runId>` body reference. Delegated roles do
+not receive either tool.
 
 `/pi-kit dream` reads pending lines from `memory/history.jsonl` after `memory/.dream_cursor` plus
 pending proposals from `memory/staging/`. When there is work, it runs a separate Pi child through
