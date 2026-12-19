@@ -27,6 +27,11 @@ interface ChatSnapshot {
   messages: ChatMessage[];
 }
 
+interface SessionListResponse {
+  sessions: ChatSummary[];
+  nextCursor?: string | null;
+}
+
 interface PendingAttachment {
   name: string;
   mimeType: string;
@@ -71,6 +76,8 @@ function requiredElement<ElementType extends Element>(selector: string): Element
 
 const locale: Locale = document.documentElement.lang === "en" ? "en" : "es";
 const sessionList = requiredElement<HTMLElement>("#session-list");
+const sessionFilter = requiredElement<HTMLInputElement>("#session-filter");
+const sessionLoadMore = requiredElement<HTMLButtonElement>("#session-load-more");
 const sessionError = requiredElement<HTMLElement>("#session-error");
 const messages = requiredElement<HTMLElement>("#messages");
 const chatTitle = requiredElement<HTMLElement>("#chat-title");
@@ -91,8 +98,15 @@ const notificationBadgeLabel = document.querySelector<HTMLElement>("#notificatio
 
 const LIVE_RENDER_INTERVAL_MS = 50;
 
+const FILTER_DEBOUNCE_MS = 250;
+
 let currentChatId: string | null = null;
 let sessions: ChatSummary[] = [];
+let sessionNextCursor: string | null = null;
+let sessionFilterValue = "";
+let sessionListSequence = 0;
+let sessionLoading = false;
+let filterTimer: ReturnType<typeof setTimeout> | null = null;
 let editingChatId: string | null = null;
 let selectionSequence = 0;
 let liveAssistant: HTMLElement | null = null;
@@ -125,11 +139,43 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
   const body = await response.json() as { message?: string; code?: string } & T;
   if (!response.ok) {
-    const error = new Error(body.message ?? t("chat.error")) as Error & { code?: string };
+    const error = new Error(body.message ?? t("chat.error")) as Error & { code?: string; status?: number };
     if (body.code !== undefined) error.code = body.code;
+    error.status = response.status;
     throw error;
   }
   return body;
+}
+
+function chatIdFromLocation(): string | null {
+  if (typeof window === "undefined") return null;
+  const raw = new URLSearchParams(window.location.search).get("chat");
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function writeChatUrl(chatId: string | null, mode: "push" | "replace"): void {
+  if (typeof window === "undefined" || window.history === undefined) return;
+  if (mode === "push" && typeof window.history.pushState !== "function") return;
+  if (mode === "replace" && typeof window.history.replaceState !== "function") return;
+  try {
+    const url = new URL(window.location.href);
+    const trimmed = chatId === null ? "" : chatId.trim();
+    if (trimmed.length === 0) url.searchParams.delete("chat");
+    else url.searchParams.set("chat", trimmed);
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    if (mode === "push") window.history.pushState(null, "", next);
+    else window.history.replaceState(null, "", next);
+  } catch {
+    // URL updates are best effort; in-memory selection remains authoritative.
+  }
+}
+
+function isChatNotFoundError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const typed = error as Error & { code?: string; status?: number };
+  return typed.code === "chat_not_found" || typed.code === "not_found" || typed.status === 404;
 }
 
 function updateNotificationBadge(count: number): void {
@@ -308,10 +354,9 @@ function refreshSessions(): void {
 async function resyncAfterReconnect(): Promise<void> {
   try {
     if (currentChatId !== null) {
-      await selectChat(currentChatId);
-    } else {
-      await loadSessions();
+      await selectChat(currentChatId, { history: "none" });
     }
+    await loadSessions();
     hideConnectionError();
   } catch {
     markConnectionLost();
@@ -485,10 +530,84 @@ async function addFiles(files: FileList | File[]): Promise<void> {
   renderAttachments();
 }
 
+function sessionsUrl(cursor: string | null): string {
+  const params = new URLSearchParams();
+  if (sessionFilterValue.length > 0) params.set("q", sessionFilterValue);
+  if (cursor !== null) params.set("cursor", cursor);
+  const query = params.toString();
+  return query.length > 0 ? `/api/sessions?${query}` : "/api/sessions";
+}
+
+function updateSessionListState(): void {
+  sessionList.setAttribute("aria-busy", String(sessionLoading));
+  sessionLoadMore.hidden = sessionNextCursor === null;
+  sessionLoadMore.disabled = sessionLoading;
+}
+
 async function loadSessions(): Promise<void> {
-  const data = await api<{ sessions: ChatSummary[] }>("/api/sessions");
-  sessions = data.sessions;
-  renderSessions();
+  const sequence = ++sessionListSequence;
+  sessionLoading = true;
+  updateSessionListState();
+  try {
+    const data = await api<SessionListResponse>(sessionsUrl(null));
+    if (sequence !== sessionListSequence) return;
+    sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    sessionNextCursor = typeof data.nextCursor === "string" && data.nextCursor.length > 0
+      ? data.nextCursor
+      : null;
+    renderSessions();
+  } catch (error) {
+    if (sequence !== sessionListSequence) return;
+    throw error;
+  } finally {
+    if (sequence === sessionListSequence) {
+      sessionLoading = false;
+      updateSessionListState();
+    }
+  }
+}
+
+async function loadMoreSessions(): Promise<void> {
+  if (sessionLoading || sessionNextCursor === null) return;
+  const cursor = sessionNextCursor;
+  const sequence = ++sessionListSequence;
+  sessionLoading = true;
+  updateSessionListState();
+  try {
+    const data = await api<SessionListResponse>(sessionsUrl(cursor));
+    if (sequence !== sessionListSequence) return;
+    const seen = new Set(sessions.map((session) => session.id));
+    for (const session of Array.isArray(data.sessions) ? data.sessions : []) {
+      if (seen.has(session.id)) continue;
+      seen.add(session.id);
+      sessions.push(session);
+    }
+    sessionNextCursor = typeof data.nextCursor === "string" && data.nextCursor.length > 0
+      ? data.nextCursor
+      : null;
+    renderSessions();
+  } catch (error) {
+    if (sequence !== sessionListSequence) return;
+    throw error;
+  } finally {
+    if (sequence === sessionListSequence) {
+      sessionLoading = false;
+      updateSessionListState();
+    }
+  }
+}
+
+function queueFilterChange(rawValue: string): void {
+  if (filterTimer !== null) clearTimeout(filterTimer);
+  filterTimer = setTimeout(() => {
+    filterTimer = null;
+    const nextFilter = rawValue.trim();
+    if (nextFilter === sessionFilterValue) return;
+    if (editingChatId !== null) editingChatId = null;
+    sessionFilterValue = nextFilter;
+    renderSessions();
+    void loadSessions().catch(markConnectionLost);
+  }, FILTER_DEBOUNCE_MS);
 }
 
 function findSessionRow(chatId: string): HTMLElement | null {
@@ -556,9 +675,10 @@ function renderSessions(): void {
   if (sessions.length === 0) {
     const empty = document.createElement("p");
     empty.className = "muted";
-    empty.textContent = t("chat.no_sessions");
+    empty.textContent = sessionFilterValue.length > 0 ? t("chat.no_matches") : t("chat.no_sessions");
     sessionList.append(empty);
   }
+  updateSessionListState();
 }
 
 function startRename(chatId: string): void {
@@ -653,7 +773,8 @@ function renderEmptyState(): void {
   messages.replaceChildren(empty);
 }
 
-function resetSelectedChat(): void {
+function resetSelectedChat(options: { history?: "replace" | "none" } = {}): void {
+  const historyMode = options.history ?? "replace";
   currentChatId = null;
   selectionSequence += 1;
   resetLiveState();
@@ -664,15 +785,8 @@ function resetSelectedChat(): void {
   chatTitle.textContent = t("chat.new");
   setBusy(false);
   renderEmptyState();
-  if (typeof window !== "undefined" && window.history !== undefined && typeof window.history.replaceState === "function") {
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.delete("chat");
-      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-    } catch {
-      // Clearing the query parameter is best effort; the in-memory selection is already reset.
-    }
-  }
+  renderSessions();
+  if (historyMode !== "none") writeChatUrl(null, "replace");
 }
 
 async function deleteChat(session: ChatSummary): Promise<void> {
@@ -694,16 +808,32 @@ async function deleteChat(session: ChatSummary): Promise<void> {
   }
 }
 
-async function selectChat(chatId: string): Promise<void> {
+async function selectChat(
+  chatId: string,
+  options: { history?: "push" | "replace" | "none" } = {},
+): Promise<void> {
+  const historyMode = options.history ?? "push";
   const sequence = ++selectionSequence;
+  let snapshot: ChatSnapshot;
+  try {
+    snapshot = await api<ChatSnapshot>(`/api/sessions/${encodeURIComponent(chatId)}`);
+  } catch (error) {
+    if (sequence !== selectionSequence) return;
+    if (isChatNotFoundError(error)) {
+      resetSelectedChat({ history: "replace" });
+      showSessionError(t("chat.not_found"));
+      return;
+    }
+    throw error;
+  }
+  if (sequence !== selectionSequence) return;
   currentChatId = chatId;
+  showSessionError(null);
   resetLiveState();
   thinkingPanel = null;
   toolCards.clear();
   commands = [];
   hideSlashMenu();
-  const snapshot = await api<ChatSnapshot>(`/api/sessions/${encodeURIComponent(chatId)}`);
-  if (sequence !== selectionSequence) return;
   chatTitle.textContent = snapshot.summary.title;
   messages.replaceChildren();
   if (snapshot.messages.length === 0) {
@@ -712,11 +842,28 @@ async function selectChat(chatId: string): Promise<void> {
     for (const message of snapshot.messages) appendMessage(message);
   }
   setBusy(snapshot.summary.busy);
-  await Promise.all([loadSessions(), loadCommands(chatId, sequence)]);
+  if (historyMode !== "none") writeChatUrl(chatId, historyMode);
+  renderSessions();
+  await loadCommands(chatId, sequence);
+}
+
+async function restoreSelectionFromLocation(): Promise<void> {
+  const chatId = chatIdFromLocation();
+  if (chatId === null) {
+    if (currentChatId !== null) resetSelectedChat({ history: "none" });
+    return;
+  }
+  if (chatId === currentChatId) return;
+  try {
+    await selectChat(chatId, { history: "none" });
+  } catch {
+    markConnectionLost();
+  }
 }
 
 async function createChat(): Promise<void> {
   const data = await api<{ session: ChatSummary }>("/api/sessions", { method: "POST" });
+  await loadSessions();
   await selectChat(data.session.id);
   promptInput.focus();
 }
@@ -872,6 +1019,8 @@ for (const target of [promptForm, messages]) {
 }
 
 newChatButton.addEventListener("click", () => { void createChat().catch(showError); });
+sessionFilter.addEventListener("input", () => { queueFilterChange(sessionFilter.value); });
+sessionLoadMore.addEventListener("click", () => { void loadMoreSessions().catch(markConnectionLost); });
 cancelButton.addEventListener("click", () => {
   if (currentChatId === null) return;
   void api(`/api/sessions/${encodeURIComponent(currentChatId)}/cancel`, { method: "POST" })
@@ -930,6 +1079,7 @@ events.onmessage = (message) => {
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("focus", () => { void loadNotificationBadge(); });
+  window.addEventListener("popstate", () => { void restoreSelectionFromLocation(); });
 }
 if (typeof document.addEventListener === "function") {
   document.addEventListener("visibilitychange", () => {
@@ -939,13 +1089,12 @@ if (typeof document.addEventListener === "function") {
 
 async function initialize(): Promise<void> {
   await loadSessions();
-  const search = typeof window === "undefined" ? "" : window.location.search;
-  const chatId = new URLSearchParams(search).get("chat");
-  if (chatId !== null && chatId.length > 0) {
+  const chatId = chatIdFromLocation();
+  if (chatId !== null) {
     try {
-      await selectChat(chatId);
+      await selectChat(chatId, { history: "none" });
     } catch {
-      if (currentChatId === chatId) currentChatId = null;
+      markConnectionLost();
     }
   }
 }

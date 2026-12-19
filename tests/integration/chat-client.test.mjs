@@ -161,6 +161,8 @@ function delay(ms) {
 
 const ELEMENT_TAGS = {
   "session-list": "nav",
+  "session-filter": "input",
+  "session-load-more": "button",
   messages: "section",
   "chat-title": "h2",
   "chat-status": "p",
@@ -186,6 +188,9 @@ async function mountChat(t, options = {}) {
     elements[id] = element;
   }
   elements["cancel-run"].hidden = true;
+  elements["session-load-more"].hidden = true;
+  elements["session-load-more"].type = "button";
+  elements["session-filter"].type = "search";
   elements["composer-error"].hidden = true;
   elements["composer-error"].setAttribute("role", "alert");
   elements["composer-error"].classList.add("form-error");
@@ -232,7 +237,9 @@ async function mountChat(t, options = {}) {
       const response = await options.fetch(path, init);
       if (response !== undefined) return response;
     }
-    if (path === "/api/sessions") return jsonResponse({ sessions: options.sessions ?? [] });
+    if (path === "/api/sessions" || path.startsWith("/api/sessions?")) {
+      return jsonResponse({ sessions: options.sessions ?? [], nextCursor: options.nextCursor ?? null });
+    }
     if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
     if (path.endsWith("/prompt")) return jsonResponse({ accepted: true });
     if (path.endsWith("/cancel")) return jsonResponse({ cancelled: true });
@@ -264,17 +271,26 @@ async function mountChat(t, options = {}) {
   Object.defineProperty(locationStub, "search", {
     get() { return new URL(this.href).search; },
   });
+  const windowListeners = new Map();
   const windowStub = {
     confirm(message) {
       confirmCalls.push(message);
       const result = options.confirm ?? true;
       return typeof result === "function" ? Boolean(result(message)) : Boolean(result);
     },
-    addEventListener() {},
+    addEventListener(type, listener) {
+      const list = windowListeners.get(type) ?? [];
+      list.push(listener);
+      windowListeners.set(type, list);
+    },
     location: locationStub,
     history: {
+      pushState(state, title, url) {
+        historyCalls.push({ method: "push", state, title, url });
+        if (typeof url === "string") locationStub.href = new URL(url, locationStub.href).href;
+      },
       replaceState(state, title, url) {
-        historyCalls.push({ state, title, url });
+        historyCalls.push({ method: "replace", state, title, url });
         if (typeof url === "string") locationStub.href = new URL(url, locationStub.href).href;
       },
     },
@@ -301,7 +317,19 @@ async function mountChat(t, options = {}) {
   const jiti = createJiti(import.meta.url, { moduleCache: false });
   await jiti.import(resolve("web/scripts/chat.ts"));
   await flush();
-  return { elements, fetchCalls, eventSources, confirmCalls, historyCalls, locationStub };
+  const dispatchWindowEvent = (type, event = {}) => {
+    for (const listener of windowListeners.get(type) ?? []) listener(event);
+  };
+  return {
+    elements,
+    fetchCalls,
+    eventSources,
+    confirmCalls,
+    historyCalls,
+    locationStub,
+    windowStub,
+    dispatchWindowEvent,
+  };
 }
 
 test("stale chat selection responses are ignored", { timeout: 20_000 }, async (t) => {
@@ -1163,4 +1191,444 @@ test("Spanish sidebar controls, tooltip labels, and validation errors are locali
   await flush();
   assert.equal(chat.elements["session-error"].textContent, "Detené la ejecución activa antes de eliminar esta conversación.");
   assert.equal(sessionRows(chat).length, 1);
+});
+
+test("deep-linked chat restores on reload without rewriting history", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions,
+    location: "http://localhost/?chat=chat-a&ref=notification",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          messages: [{ id: "m1", role: "assistant", text: "restored A" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.ok(chat.elements.messages.textContent.includes("restored A"));
+  const rows = sessionRows(chat);
+  assert.equal(rows.find((row) => row.dataset.sessionId === "chat-a").dataset.active, "true");
+  assert.equal(rows.find((row) => row.dataset.sessionId === "chat-b").dataset.active, "false");
+  assert.equal(chat.historyCalls.length, 0);
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions").length, 1);
+  assert.equal(chat.locationStub.href, "http://localhost/?chat=chat-a&ref=notification");
+});
+
+test("unknown deep-linked chat shows a localized alert, resets to landing, and removes chat from the URL once", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    location: "http://localhost/?chat=ghost",
+    fetch: async (path) => {
+      if (path === "/api/sessions/ghost") {
+        return jsonResponse({ code: "chat_not_found", message: "Chat not found" }, false, 404);
+      }
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          messages: [{ id: "m1", role: "assistant", text: "from A" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+
+  const alert = chat.elements["session-error"];
+  assert.equal(alert.hidden, false);
+  assert.equal(alert.getAttribute("role"), "alert");
+  assert.equal(alert.textContent, "Chat not found. It may have been deleted.");
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.ok(chat.elements.messages.querySelector(".empty-state"));
+  assert.equal(chat.historyCalls.length, 1);
+  assert.equal(chat.historyCalls[0].method, "replace");
+  assert.equal(chat.historyCalls[0].url, "/");
+  assert.equal(chat.locationStub.href, "http://localhost/");
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions/ghost").length, 1);
+  await flush();
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions/ghost").length, 1, "must not retry in a loop");
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(alert.hidden, true);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.equal(chat.locationStub.href, "http://localhost/?chat=chat-a");
+  assert.equal(chat.historyCalls.length, 2);
+  assert.equal(chat.historyCalls[1].method, "push");
+  assert.equal(chat.historyCalls[1].url, "/?chat=chat-a");
+});
+
+test("unknown deep-linked chat preserves other query parameters and hash when removing chat", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    location: "http://localhost/?chat=ghost&ref=notification&view=compact#messages",
+    fetch: async (path) => {
+      if (path === "/api/sessions/ghost") {
+        return jsonResponse({ code: "chat_not_found", message: "Chat not found" }, false, 404);
+      }
+      return undefined;
+    },
+  });
+
+  assert.equal(chat.elements["session-error"].textContent, "Chat not found. It may have been deleted.");
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(chat.historyCalls.length, 1);
+  assert.equal(chat.historyCalls[0].method, "replace");
+  assert.equal(chat.historyCalls[0].url, "/?ref=notification&view=compact#messages");
+  assert.equal(chat.locationStub.href, "http://localhost/?ref=notification&view=compact#messages");
+});
+
+test("successful selections push history entries and popstate restores chats, landing, and unknown ids", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const snapshots = {
+    "chat-a": { summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [{ id: "m1", role: "assistant", text: "from A" }] },
+    "chat-b": { summary: { id: "chat-b", title: "Chat B", busy: false }, messages: [{ id: "m2", role: "assistant", text: "from B" }] },
+  };
+  const chat = await mountChat(t, {
+    sessions,
+    location: "http://localhost/",
+    fetch: async (path) => {
+      if (path === "/api/sessions/ghost") {
+        return jsonResponse({ code: "chat_not_found", message: "Chat not found" }, false, 404);
+      }
+      if (path === "/api/sessions/chat-a") return jsonResponse(snapshots["chat-a"]);
+      if (path === "/api/sessions/chat-b") return jsonResponse(snapshots["chat-b"]);
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  assert.equal(chat.historyCalls.length, 2);
+  assert.deepEqual(chat.historyCalls.map((call) => [call.method, call.url]), [
+    ["push", "/?chat=chat-a"],
+    ["push", "/?chat=chat-b"],
+  ]);
+
+  chat.locationStub.href = "http://localhost/?chat=chat-a";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.ok(chat.elements.messages.textContent.includes("from A"));
+  assert.equal(sessionRows(chat).find((row) => row.dataset.sessionId === "chat-a").dataset.active, "true");
+  assert.equal(chat.historyCalls.length, 2, "popstate must not push history");
+
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.ok(chat.elements.messages.querySelector(".empty-state"));
+  assert.ok(sessionRows(chat).every((row) => row.dataset.active === "false"));
+  assert.equal(chat.historyCalls.length, 2, "landing popstate must not rewrite the URL");
+  assert.equal(chat.locationStub.href, "http://localhost/");
+
+  chat.locationStub.href = "http://localhost/?chat=ghost";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["session-error"].textContent, "Chat not found. It may have been deleted.");
+  assert.equal(chat.historyCalls.length, 3);
+  assert.equal(chat.historyCalls[2].method, "replace");
+  assert.equal(chat.historyCalls[2].url, "/");
+  assert.equal(chat.locationStub.href, "http://localhost/");
+});
+
+test("load more appends deduplicated pages and hides the button at the end", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions,
+    nextCursor: "cursor-1",
+    fetch: async (path) => {
+      if (path === "/api/sessions?cursor=cursor-1") {
+        return jsonResponse({
+          sessions: [
+            { id: "chat-b", title: "Chat B", busy: false },
+            { id: "chat-c", title: "Chat C", busy: false },
+          ],
+          nextCursor: null,
+        });
+      }
+      return undefined;
+    },
+  });
+  const loadMore = chat.elements["session-load-more"];
+  assert.equal(loadMore.hidden, false);
+  assert.equal(sessionRows(chat).length, 2);
+
+  loadMore.click();
+  await flush();
+  assert.ok(chat.fetchCalls.some((call) => call.path === "/api/sessions?cursor=cursor-1"));
+  const rows = sessionRows(chat);
+  assert.deepEqual(rows.map((row) => row.dataset.sessionId), ["chat-a", "chat-b", "chat-c"]);
+  assert.equal(loadMore.hidden, true);
+
+  const callsBefore = chat.fetchCalls.length;
+  loadMore.click();
+  await flush();
+  assert.equal(chat.fetchCalls.length, callsBefore);
+});
+
+test("sidebar filter debounces, resets the cursor, and shows localized no-match state", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    nextCursor: "cursor-1",
+    fetch: async (path) => {
+      if (path === "/api/sessions?q=beta") {
+        return jsonResponse({ sessions: [{ id: "chat-b", title: "Beta", busy: false }], nextCursor: null });
+      }
+      if (path === "/api/sessions?q=zzz") {
+        return jsonResponse({ sessions: [], nextCursor: null });
+      }
+      return undefined;
+    },
+  });
+  const filter = chat.elements["session-filter"];
+  filter.value = "beta";
+  filter.dispatchEvent("input");
+  await delay(100);
+  await flush();
+  assert.equal(chat.fetchCalls.some((call) => call.path.includes("?q=beta")), false, "filter must debounce");
+
+  await delay(200);
+  await flush(20);
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions?q=beta").length, 1);
+  const rows = sessionRows(chat);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].dataset.sessionId, "chat-b");
+  assert.equal(chat.elements["session-load-more"].hidden, true);
+
+  filter.value = "zzz";
+  filter.dispatchEvent("input");
+  await delay(300);
+  await flush(20);
+  assert.ok(chat.elements["session-list"].textContent.includes("No matching conversations"));
+  assert.equal(chat.elements["session-load-more"].hidden, true);
+});
+
+test("stale filter responses are ignored by sequence guards", { timeout: 20_000 }, async (t) => {
+  let releaseSlow;
+  const slowGate = new Promise((resolvePromise) => { releaseSlow = resolvePromise; });
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions?q=slow") {
+        await slowGate;
+        return jsonResponse({ sessions: [{ id: "chat-slow", title: "Slow", busy: false }], nextCursor: null });
+      }
+      if (path === "/api/sessions?q=fast") {
+        return jsonResponse({ sessions: [{ id: "chat-fast", title: "Fast", busy: false }], nextCursor: null });
+      }
+      return undefined;
+    },
+  });
+  const filter = chat.elements["session-filter"];
+  filter.value = "slow";
+  filter.dispatchEvent("input");
+  await delay(280);
+  await flush();
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions?q=slow").length, 1);
+
+  filter.value = "fast";
+  filter.dispatchEvent("input");
+  await delay(280);
+  await flush(20);
+  assert.deepEqual(sessionRows(chat).map((row) => row.dataset.sessionId), ["chat-fast"]);
+
+  releaseSlow();
+  await flush(20);
+  assert.deepEqual(sessionRows(chat).map((row) => row.dataset.sessionId), ["chat-fast"]);
+});
+
+test("stale filter failures do not show connection lost for fresh results", { timeout: 20_000 }, async (t) => {
+  let releaseSlow;
+  const slowGate = new Promise((resolvePromise) => { releaseSlow = resolvePromise; });
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions?q=slow") {
+        await slowGate;
+        return jsonResponse({ code: "internal_error", message: "slow failure" }, false, 500);
+      }
+      if (path === "/api/sessions?q=fast") {
+        return jsonResponse({ sessions: [{ id: "chat-fast", title: "Fast", busy: false }], nextCursor: null });
+      }
+      return undefined;
+    },
+  });
+  const filter = chat.elements["session-filter"];
+  filter.value = "slow";
+  filter.dispatchEvent("input");
+  await delay(280);
+  await flush();
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions?q=slow").length, 1);
+
+  filter.value = "fast";
+  filter.dispatchEvent("input");
+  await delay(280);
+  await flush(20);
+  assert.deepEqual(sessionRows(chat).map((row) => row.dataset.sessionId), ["chat-fast"]);
+
+  releaseSlow();
+  await flush(20);
+  assert.deepEqual(sessionRows(chat).map((row) => row.dataset.sessionId), ["chat-fast"]);
+  assert.equal(chat.elements["connection-error"].hidden, true);
+  assert.equal(chat.elements["session-error"].hidden, true);
+});
+
+test("stale load-more failures do not show connection lost for a newer filter result", { timeout: 20_000 }, async (t) => {
+  let releaseSlow;
+  const slowGate = new Promise((resolvePromise) => { releaseSlow = resolvePromise; });
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    nextCursor: "cursor-1",
+    fetch: async (path) => {
+      if (path === "/api/sessions?cursor=cursor-1") {
+        await slowGate;
+        return jsonResponse({ code: "internal_error", message: "old page failure" }, false, 500);
+      }
+      if (path === "/api/sessions?q=fast") {
+        return jsonResponse({ sessions: [{ id: "chat-fast", title: "Fast", busy: false }], nextCursor: null });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-load-more"].click();
+  await flush();
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions?cursor=cursor-1").length, 1);
+
+  const filter = chat.elements["session-filter"];
+  filter.value = "fast";
+  filter.dispatchEvent("input");
+  await delay(280);
+  await flush(20);
+  assert.deepEqual(sessionRows(chat).map((row) => row.dataset.sessionId), ["chat-fast"]);
+
+  releaseSlow();
+  await flush(20);
+  assert.deepEqual(sessionRows(chat).map((row) => row.dataset.sessionId), ["chat-fast"]);
+  assert.equal(chat.elements["connection-error"].hidden, true);
+});
+
+test("selecting a chat preserves loaded sidebar pages without refetching the list", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [
+      { id: "chat-a", title: "Chat A", busy: false },
+      { id: "chat-b", title: "Chat B", busy: false },
+    ],
+    nextCursor: "cursor-2",
+    fetch: async (path) => {
+      if (path === "/api/sessions?cursor=cursor-2") {
+        return jsonResponse({ sessions: [{ id: "chat-c", title: "Chat C", busy: false }], nextCursor: null });
+      }
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          messages: [{ id: "m1", role: "assistant", text: "from A" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-load-more"].click();
+  await flush();
+  assert.equal(sessionRows(chat).length, 3);
+  const listCalls = () => chat.fetchCalls.filter(
+    (call) => call.path === "/api/sessions" || call.path.startsWith("/api/sessions?"),
+  ).length;
+  const listCallsBefore = listCalls();
+
+  sessionRowByTitle(chat, "Chat A").querySelector(".session-item").click();
+  await flush();
+  assert.equal(listCalls(), listCallsBefore);
+  assert.equal(sessionRows(chat).length, 3);
+  assert.deepEqual(sessionRows(chat).map((row) => row.dataset.sessionId), ["chat-a", "chat-b", "chat-c"]);
+  assert.equal(sessionRowByTitle(chat, "Chat A").dataset.active, "true");
+  assert.equal(chat.locationStub.href, "http://localhost/?chat=chat-a");
+});
+
+test("rename and delete refresh the first page while preserving the active filter", { timeout: 20_000 }, async (t) => {
+  let filteredRows = [{ id: "chat-a", title: "Alpha A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions: [
+      { id: "chat-a", title: "Alpha A", busy: false },
+      { id: "chat-b", title: "Beta B", busy: false },
+    ],
+    locale: "en",
+    location: "http://localhost/",
+    confirm: true,
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions?q=alpha") {
+        return jsonResponse({ sessions: filteredRows, nextCursor: null });
+      }
+      if (path === "/api/sessions/chat-a" && init.method === "PATCH") {
+        const payload = JSON.parse(init.body);
+        filteredRows = [{ id: "chat-a", title: payload.title, busy: false }];
+        return jsonResponse({ session: { id: "chat-a", title: payload.title, busy: false } });
+      }
+      if (path === "/api/sessions/chat-a" && init.method === "DELETE") {
+        filteredRows = filteredRows.filter((session) => session.id !== "chat-a");
+        return jsonResponse({ deleted: true, id: "chat-a" });
+      }
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: filteredRows[0]?.title ?? "Alpha A", busy: false },
+          messages: [],
+        });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  const filter = chat.elements["session-filter"];
+  filter.value = "alpha";
+  filter.dispatchEvent("input");
+  await delay(300);
+  await flush(20);
+  assert.deepEqual(sessionRows(chat).map((row) => row.dataset.sessionId), ["chat-a"]);
+
+  sessionRows(chat)[0].querySelector(".session-item").click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Alpha A");
+  assert.equal(chat.locationStub.href, "http://localhost/?chat=chat-a");
+
+  actionButton(sessionRows(chat)[0], "session-rename").click();
+  const input = renameInput(chat);
+  input.value = "Alpha Renamed";
+  input.dispatchEvent("keydown", { key: "Enter" });
+  await flush();
+  const patchIndex = chat.fetchCalls.findIndex((call) => call.method === "PATCH");
+  assert.ok(chat.fetchCalls.slice(patchIndex + 1).some((call) => call.path === "/api/sessions?q=alpha"));
+  assert.equal(chat.elements["chat-title"].textContent, "Alpha Renamed");
+  assert.equal(sessionRows(chat)[0].querySelector(".session-item").textContent, "Alpha Renamed");
+
+  actionButton(sessionRows(chat)[0], "session-delete").click();
+  await flush();
+  const deleteIndex = chat.fetchCalls.findIndex((call) => call.method === "DELETE");
+  assert.ok(chat.fetchCalls.slice(deleteIndex + 1).some((call) => call.path === "/api/sessions?q=alpha"));
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(chat.locationStub.href, "http://localhost/");
+  assert.equal(sessionRows(chat).length, 0);
+  assert.ok(chat.elements["session-list"].textContent.includes("No matching conversations"));
 });

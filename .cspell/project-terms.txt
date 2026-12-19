@@ -238,3 +238,11 @@ deshacer
 Ingresá
 caracteres
 Detené
+popstate
+pids
+mred
+filtrar
+coincidan
+encontró
+sido
+eliminada

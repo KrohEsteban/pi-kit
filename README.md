@@ -72,6 +72,21 @@ the whole `uploads/<chat-id>/` directory (including partial `.tmp` files). Other
 `memory/history.jsonl`, and Dream memory are never touched, and scheduled jobs targeting a deleted
 chat remain intact and fail on their next run with `chat_not_found` and an error notification.
 
+The selected chat is persisted in the URL as `/?chat=<id>`, so reloads, browser back/forward, and
+notification/job links restore the same conversation. Selecting a chat pushes one history entry
+only after its snapshot loads; deleting the selected chat clears `?chat` with `replaceState`, and
+opening an unknown or deleted id shows a localized alert, returns to the new-chat landing, and
+removes `?chat` from the URL with `replaceState` (preserving other query params and the hash)
+without a retry loop. The sidebar loads chats in pages through
+`GET /v1/sessions?limit=<1..100>&cursor=<opaque>&q=<title substring>` (and the authenticated
+`GET /api/sessions` BFF forwarding the query string), returning `{ sessions, nextCursor }` ordered
+by `updated_at DESC, id DESC` with default page size 30 and max 100; invalid `limit`, `cursor`, or
+`q` return typed `400 invalid_chat_limit`, `invalid_chat_cursor`, or `invalid_chat_query`. A native
+title filter (debounced server-side substring match, case-insensitive for ASCII via SQLite `LIKE`)
+and an explicit **Load more chats** button page and append deduplicated rows; selecting a chat
+keeps loaded pages, while rename/delete/reconnect refresh the first page with the active filter.
+The previous silent 200-row list cap is removed.
+
 To run the engine and the Dream timer as systemd user units:
 
 ```bash

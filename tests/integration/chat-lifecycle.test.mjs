@@ -272,6 +272,77 @@ test("creates, validates, renames, and deletes chats with full artifact cleanup"
   assert.equal((await deleteAgain.json()).code, "chat_not_found");
 });
 
+test("lists chats with cursor pagination, title filters, and typed query validation errors", { timeout: 45_000 }, async (t) => {
+  const engine = await startEngine(t);
+  const { baseUrl, headers } = engine;
+  const titles = ["Alpha one", "Beta two", "Alpha three", "Gamma four", "Alpha five", "Delta six"];
+  const created = [];
+  for (const title of titles) {
+    const response = await fetch(`${baseUrl}/v1/sessions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title }),
+    });
+    assert.equal(response.status, 201);
+    created.push((await response.json()).session);
+  }
+
+  const defaultList = await fetch(`${baseUrl}/v1/sessions`, { headers });
+  assert.equal(defaultList.status, 200);
+  const defaultBody = await defaultList.json();
+  assert.equal(defaultBody.sessions.length, 6);
+  assert.equal(defaultBody.nextCursor, null);
+
+  const seen = new Set();
+  let cursor = null;
+  let pages = 0;
+  do {
+    const url = new URL(`${baseUrl}/v1/sessions`);
+    url.searchParams.set("limit", "2");
+    if (cursor !== null) url.searchParams.set("cursor", cursor);
+    const response = await fetch(url, { headers });
+    assert.equal(response.status, 200);
+    const page = await response.json();
+    pages += 1;
+    assert.ok(page.sessions.length <= 2);
+    for (const session of page.sessions) {
+      assert.equal(session.busy, false);
+      assert.equal(seen.has(session.id), false, "cursor pages must not duplicate rows");
+      seen.add(session.id);
+    }
+    cursor = page.nextCursor;
+    assert.ok(pages < 10, "cursor pagination must terminate");
+  } while (cursor !== null);
+  assert.equal(pages, 3);
+  assert.deepEqual([...seen].sort(), created.map((session) => session.id).sort());
+
+  const filtered = await fetch(`${baseUrl}/v1/sessions?q=%20ALPHA%20`, { headers });
+  assert.equal(filtered.status, 200);
+  const filteredBody = await filtered.json();
+  assert.equal(filteredBody.nextCursor, null);
+  const expectedAlpha = created
+    .filter((session) => session.title.toLowerCase().includes("alpha"))
+    .map((session) => session.id)
+    .sort();
+  assert.deepEqual(filteredBody.sessions.map((session) => session.id).sort(), expectedAlpha);
+
+  for (const query of ["limit=0", "limit=101", "limit=abc"]) {
+    const response = await fetch(`${baseUrl}/v1/sessions?${query}`, { headers });
+    assert.equal(response.status, 400, `${query} must be rejected`);
+    assert.equal((await response.json()).code, "invalid_chat_limit");
+  }
+  for (const query of ["cursor=", "cursor=not-valid!", "cursor=e30"]) {
+    const response = await fetch(`${baseUrl}/v1/sessions?${query}`, { headers });
+    assert.equal(response.status, 400, `${query} must be rejected`);
+    assert.equal((await response.json()).code, "invalid_chat_cursor");
+  }
+  for (const query of [`q=${"a".repeat(201)}`, "q=bad%00query"]) {
+    const response = await fetch(`${baseUrl}/v1/sessions?${query}`, { headers });
+    assert.equal(response.status, 400, "invalid q must be rejected");
+    assert.equal((await response.json()).code, "invalid_chat_query");
+  }
+});
+
 test("allows rename while busy but rejects delete with chat_busy until cancelled", { timeout: 45_000 }, async (t) => {
   const engine = await startEngine(t, { hold: true });
   const { baseUrl, headers, home } = engine;
