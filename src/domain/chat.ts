@@ -1,3 +1,7 @@
+export const DEFAULT_CHAT_LIST_LIMIT = 30;
+export const MAX_CHAT_LIST_LIMIT = 100;
+export const MAX_CHAT_FILTER_CHARS = 200;
+
 export type ChatRole = "user" | "assistant" | "tool";
 
 export type PromptDisposition = "started" | "queued" | "handled";
@@ -19,6 +23,22 @@ export interface ChatSummary {
 export interface ChatSnapshot {
   summary: ChatSummary;
   messages: ChatMessage[];
+}
+
+export interface ChatListCursor {
+  updatedAt: string;
+  id: string;
+}
+
+export interface ChatListQuery {
+  limit?: unknown;
+  cursor?: unknown;
+  q?: unknown;
+}
+
+export interface ChatListPage {
+  sessions: ChatSummary[];
+  nextCursor: string | null;
 }
 
 export interface ImageAttachment {

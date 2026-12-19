@@ -398,8 +398,10 @@ NODE
 
 Expect `integrity_check` to report `ok` and the chat rows to match the chats present in the API at
 backup snapshot time. To confirm the restored chat list, start the engine against the fresh
-`PI_KIT_HOME` (or `pi-kit serve`) and compare the chat list (for example `GET /v1/sessions`) with
-the expected chats; rows written to the live engine after the snapshot must not appear.
+`PI_KIT_HOME` (or `pi-kit serve`) and compare the chat list with the expected chats; rows written
+to the live engine after the snapshot must not appear. `GET /v1/sessions` is paginated (default 30,
+max 100, `{ sessions, nextCursor }`), so follow `nextCursor` with `?limit=100&cursor=<cursor>`
+until it is `null` instead of assuming a single response contains every chat.
 
 ## Doctor
 
@@ -455,6 +457,25 @@ Dream memory (`memory/MEMORY.md`/`memory/wiki/`). There is no archive or restore
 Scheduled jobs that still target a deleted chat are intentionally left intact; their next run
 fails with the existing `chat_not_found` error and publishes an error notification, so remove those jobs
 or add replacements if they are no longer wanted.
+
+## Session list, deep links, and sidebar paging
+
+`GET /v1/sessions?limit=<1..100>&cursor=<opaque>&q=<title substring>` returns
+`{ sessions, nextCursor }` ordered by `updated_at DESC, id DESC`; the default page size is 30 and
+the maximum is 100. Follow `nextCursor` until `null` to enumerate every chat (the old silent
+200-row cap is gone). `q` is a trimmed title substring of at most 200 characters without control
+characters, matched case-insensitively for ASCII via SQLite `LIKE` (no accent folding). Invalid
+parameters return typed `400 invalid_chat_limit`, `invalid_chat_cursor`, or `invalid_chat_query`.
+The authenticated BFF `GET /api/sessions` forwards the exact query string.
+
+The web UI keeps the selected chat in `/?chat=<id>`: reloads and browser back/forward restore the
+same chat, selecting a chat pushes one history entry after a successful snapshot, and deleting
+the selected chat clears `?chat` with `replaceState`. An unknown or deleted id shows a localized
+alert, clears the selection, and replaces the URL with `/` without a retry loop. The sidebar has a
+native title filter (debounced 250 ms, server-side `q`) and an explicit **Load more chats** button
+that appends deduplicated pages; selecting a chat preserves already loaded pages, while
+rename/delete/reconnect refresh the first page with the active filter. Rename and delete still work
+under filtering and paging.
 
 ## Services
 
