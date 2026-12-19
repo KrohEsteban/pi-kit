@@ -68,6 +68,22 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(readFileSync(resolve("web/pages/api/sessions/[id]/commands.ts"), "utf8"), /isAuthenticated/);
   assert.match(page, /id="session-error"/);
   assert.match(page, /role="alert"/);
+  assert.match(page, /id="session-filter"/);
+  assert.match(page, /type="search"/);
+  assert.match(page, /chat\.filter_label/);
+  assert.match(page, /chat\.filter_placeholder/);
+  assert.match(page, /id="session-load-more"/);
+  assert.match(page, /chat\.load_more/);
+  assert.match(script, /chatIdFromLocation/);
+  assert.match(script, /writeChatUrl/);
+  assert.match(script, /pushState/);
+  assert.match(script, /replaceState/);
+  assert.match(script, /popstate/);
+  assert.match(script, /nextCursor/);
+  assert.match(script, /session-filter/);
+  assert.match(script, /session-load-more/);
+  assert.match(script, /chat\.no_matches/);
+  assert.match(script, /chat\.not_found/);
   assert.match(script, /session-rename-form/);
   assert.match(script, /session-delete/);
   assert.match(script, /window\.confirm/);
@@ -76,6 +92,8 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.doesNotMatch(script, /innerHTML/);
   const styles = readFileSync(resolve("web/styles/app.css"), "utf8");
   assert.match(styles, /\.session-row/);
+  assert.match(styles, /\.session-filter/);
+  assert.match(styles, /\.session-load-more/);
   assert.match(styles, /\.session-action/);
   assert.match(styles, /\.session-rename-form/);
   assert.match(styles, /\.sidebar-error/);
@@ -92,6 +110,9 @@ test("chat session BFF routes authenticate and proxy create, rename, and delete"
     assert.match(source, /16_384/);
     assert.match(source, /invalid_json/);
   }
+  assert.match(index, /export const GET/);
+  assert.match(index, /new URL\(request\.url\)\.search/);
+  assert.match(index, /\/v1\/sessions\$\{search\}/);
   assert.match(index, /export const POST/);
   assert.match(index, /method: "POST"/);
   assert.match(detail, /export const GET/);
@@ -139,7 +160,7 @@ test("notification centre page, BFF routes, badge, and catalogs are wired", () =
   assert.match(chatScript, /notification-badge/);
   assert.match(chatScript, /focus/);
   assert.match(chatScript, /visibilitychange/);
-  assert.match(chatScript, /selectChat\(chatId\)/);
+  assert.match(chatScript, /selectChat\(chatId/);
 
   const script = readFileSync(resolve("web/scripts/notifications.ts"), "utf8");
   assert.doesNotMatch(script, /innerHTML/);

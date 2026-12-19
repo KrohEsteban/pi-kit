@@ -18,7 +18,8 @@ function invalidJson(): Response {
 
 export const GET: APIRoute = async ({ request }) => {
   if (!isAuthenticated(request)) return unauthorized();
-  return proxy("/v1/sessions");
+  const search = new URL(request.url).search;
+  return proxy(`/v1/sessions${search}`);
 };
 
 export const POST: APIRoute = async ({ request }) => {

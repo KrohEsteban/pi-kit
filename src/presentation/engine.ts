@@ -13,7 +13,7 @@ import { JobScheduler } from "../application/job-scheduler.js";
 import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
 import { OperationService } from "../application/operation-service.js";
-import type { ChatEvent, ImageAttachment } from "../domain/chat.js";
+import type { ChatEvent, ChatListQuery, ImageAttachment } from "../domain/chat.js";
 import type { OperationEvent } from "../domain/operation.js";
 import { JOB_POLL_INTERVAL_MS } from "../domain/job.js";
 import type { NotificationLevel, NotificationQuery } from "../domain/notification.js";
@@ -409,7 +409,14 @@ export async function startEngine(): Promise<void> {
         return json(response, 200, { notification: notifications.markRead(id) });
       }
       if (url.pathname === "/v1/sessions" && request.method === "GET") {
-        return json(response, 200, { sessions: chats.listChats() });
+        const query: ChatListQuery = {};
+        const limit = url.searchParams.get("limit");
+        const cursor = url.searchParams.get("cursor");
+        const q = url.searchParams.get("q");
+        if (limit !== null) query.limit = limit;
+        if (cursor !== null) query.cursor = cursor;
+        if (q !== null) query.q = q;
+        return json(response, 200, chats.listChats(query));
       }
       if (url.pathname === "/v1/sessions" && request.method === "POST") {
         const input = await body(request);

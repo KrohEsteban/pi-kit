@@ -36,7 +36,12 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .brand-logo { display: grid; place-items: center; width: 2.1rem; height: 2.1rem; border-radius: .65rem; background: linear-gradient(135deg, var(--accent), #4f46e5); font-size: 1.25rem; font-weight: 700; flex: 0 0 auto; }
 .brand-name { margin: 0; font-weight: 700; font-size: .95rem; }
 .brand-sub { margin: .1rem 0 0; color: var(--muted); font-size: .7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.session-filter-wrap { padding: .35rem .55rem 0; }
+.session-filter { width: 100%; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel); padding: .45rem .6rem; font-size: .8rem; }
+.session-filter::placeholder { color: var(--muted); }
 .session-list { display: flex; flex: 1; flex-direction: column; gap: .2rem; overflow-y: auto; padding: .35rem .55rem; }
+.session-load-more { margin: 0 .55rem .35rem; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel); color: var(--muted); padding: .45rem .6rem; font-size: .78rem; }
+.session-load-more:hover, .session-load-more:focus-visible { background: var(--panel-hover); color: #fff; }
 .session-row { display: flex; align-items: center; gap: .2rem; min-width: 0; }
 .session-row[data-active="true"] .session-item { background: var(--panel-soft); color: #fff; }
 .session-item { flex: 1; min-width: 0; padding: .65rem .75rem; border: 0; border-radius: .6rem; background: transparent; color: var(--muted); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .86rem; }

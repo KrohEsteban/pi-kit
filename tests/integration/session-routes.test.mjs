@@ -106,6 +106,28 @@ test("session BFF PATCH and DELETE authenticate and proxy to the engine", async 
   assert.equal(calls[1].init.body, undefined);
 });
 
+test("session BFF GET forwards the exact query string to the engine", async (t) => {
+  const calls = withStubEnvironment(t, () => Response.json(
+    { sessions: [], nextCursor: null },
+    { status: 200 },
+  ));
+  const response = await sessionsRoute.GET({
+    request: new Request(
+      "http://localhost/api/sessions?limit=2&cursor=abc_-&q=design%20notes",
+      { headers: { cookie: `pi_kit_auth=${WEB_TOKEN}` } },
+    ),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { sessions: [], nextCursor: null });
+  assert.equal(calls.length, 1);
+  assert.equal(
+    calls[0].url,
+    "http://engine.test:8787/v1/sessions?limit=2&cursor=abc_-&q=design%20notes",
+  );
+  assert.equal(new Headers(calls[0].init.headers).get("authorization"), `Bearer ${ENGINE_TOKEN}`);
+});
+
 test("session BFF POST forwards optional JSON bodies to the engine", async (t) => {
   const calls = withStubEnvironment(t, () => Response.json({ session: { id: "chat-a", title: "Titled" } }, { status: 201 }));
 

@@ -108,6 +108,33 @@ busy, clears resident process/context/lease/busy/seen state, logs `chat_process_
 other chats, `memory/history.jsonl`, or Dream memory; scheduled jobs keep their `chat_id` and fail
 on the next run through the existing `chat_not_found` path with an error notification.
 
+Session listing is paginated and filterable rather than silently capped at 200 rows.
+`GET /v1/sessions` accepts `limit` (integer 1..100, default 30), `cursor` (opaque base64url JSON
+`{updatedAt,id}`), and `q` (trimmed title substring up to 200 characters with no control
+characters), and returns `{ sessions, nextCursor }` ordered by `updated_at DESC, id DESC`. Keyset
+pagination uses `(updated_at < ? OR (updated_at = ? AND id < ?))` and fetches `limit + 1` rows to
+detect `hasMore`; `nextCursor` is `null` on the final page. Title filtering is a parameterized
+`title LIKE ? ESCAPE '\\'` with `%`, `_`, and `\\` escaped in the bound pattern (case-insensitive
+for ASCII per SQLite `LIKE`, no accent folding). Validation happens at the `ChatService` boundary
+with typed `400 invalid_chat_limit`, `invalid_chat_cursor`, and `invalid_chat_query` errors, while
+`ChatRepository.listPage` uses explicit columns. The authenticated `GET /api/sessions` BFF route
+forwards the exact query string to `/v1/sessions`.
+
+Web routing keeps the canonical deep link `/?chat=<id>` (compatible with notification and job
+links), preserving unrelated query parameters and hash when writing. `chatIdFromLocation` reads
+the selected id, `writeChatUrl` uses `pushState`/`replaceState`, and initial restoration or
+`popstate` loads snapshots with `history: "none"` so back/forward restores chats or the new-chat
+landing without adding history entries. User selections push one entry only after the snapshot
+succeeds; delete-current clears `?chat` with `replaceState`. Unknown or deleted ids (`404`,
+`chat_not_found`, or `not_found`) reset to the landing, remove `?chat` with `replaceState` once
+(preserving other query parameters and hash), and show a
+localized `role="alert"` (`chat.not_found`) without retrying. The sidebar keeps paginated state
+(`sessions`, `nextCursor`, filter value, loading/sequence guards) with a debounced native title
+filter and an explicit native **Load more chats** button that appends deduplicated rows by id and
+hides at the end; selecting a chat updates the active row without refetching the list, while
+rename/delete/reconnect refresh the first page with the active filter. All sidebar rendering stays
+DOM-only.
+
 Prompt requests may include up to 10 base64 attachments (10 MiB each, 25 MiB total) and share a
 40 MiB request-body cap that covers base64 expansion and JSON framing. The engine validates every
 attachment before writing any file and stores them atomically (temp `.tmp` file plus rename) under
@@ -545,7 +572,7 @@ localized timestamps/state, level colors, and mark-one/mark-all/refresh controls
 render as links (relative same-origin links, or external http(s) with
 `rel="noopener noreferrer"`), while non-safe references are plain text or omitted and unsafe
 schemes are never linked. `index.astro` shows an unread badge in the sidebar, and the chat script
-refreshes it on load, window focus/visibility changes, and handles `?chat=<id>` deep links. The
+refreshes it on load, window focus/visibility changes, and handles `?chat=<id>` deep links (see the session listing and web routing contract above). The
 notifications page also reloads on filter change, actions, refresh, focus, and visibility changes;
 there is no polling or SSE push for notification writes.
 

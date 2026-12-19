@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
-import type {
-  ChatEvent,
-  ChatSnapshot,
-  ChatSummary,
-  ImageAttachment,
-  PiCommand,
-  PromptDisposition,
+import {
+  DEFAULT_CHAT_LIST_LIMIT,
+  MAX_CHAT_FILTER_CHARS,
+  MAX_CHAT_LIST_LIMIT,
+  type ChatEvent,
+  type ChatListCursor,
+  type ChatListPage,
+  type ChatListQuery,
+  type ChatSnapshot,
+  type ChatSummary,
+  type ImageAttachment,
+  type PiCommand,
+  type PromptDisposition,
 } from "../domain/chat.js";
 import { AppError } from "../domain/errors.js";
 import {
@@ -23,6 +29,86 @@ import type { ChatArtifacts, ChatBackend } from "./ports.js";
 import type { ChatRepository } from "../infrastructure/chat-repository.js";
 
 const MAX_PROMPT_LENGTH = 32_000;
+const MAX_CHAT_CURSOR_CHARS = 512;
+
+function validateChatListLimit(raw: unknown): number {
+  if (raw === undefined) return DEFAULT_CHAT_LIST_LIMIT;
+  let value: number;
+  if (typeof raw === "number") {
+    value = raw;
+  } else if (typeof raw === "string" && /^[0-9]+$/.test(raw)) {
+    value = Number(raw);
+  } else {
+    throw new AppError(
+      "invalid_chat_limit",
+      `limit must be an integer between 1 and ${MAX_CHAT_LIST_LIMIT}`,
+      400,
+    );
+  }
+  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_CHAT_LIST_LIMIT) {
+    throw new AppError(
+      "invalid_chat_limit",
+      `limit must be an integer between 1 and ${MAX_CHAT_LIST_LIMIT}`,
+      400,
+    );
+  }
+  return value;
+}
+
+function validateChatFilter(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined;
+  const invalid = (): AppError => new AppError(
+    "invalid_chat_query",
+    "q must be a string of at most 200 characters without control characters",
+    400,
+  );
+  if (
+    typeof raw !== "string"
+    || /[\u0000-\u001f\u007f-\u009f]/.test(raw)
+  ) {
+    throw invalid();
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  if (trimmed.length > MAX_CHAT_FILTER_CHARS) throw invalid();
+  return trimmed;
+}
+
+function decodeChatCursor(raw: unknown): ChatListCursor | null {
+  if (raw === undefined) return null;
+  const invalid = (): AppError => new AppError("invalid_chat_cursor", "cursor is invalid", 400);
+  if (
+    typeof raw !== "string"
+    || raw.length === 0
+    || raw.length > MAX_CHAT_CURSOR_CHARS
+    || !/^[A-Za-z0-9_-]+$/.test(raw)
+  ) {
+    throw invalid();
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
+  } catch {
+    throw invalid();
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw invalid();
+  const record = parsed as Record<string, unknown>;
+  if (
+    typeof record.updatedAt !== "string"
+    || record.updatedAt.length === 0
+    || record.updatedAt.length > 64
+    || typeof record.id !== "string"
+    || record.id.length === 0
+    || record.id.length > 128
+  ) {
+    throw invalid();
+  }
+  return { updatedAt: record.updatedAt, id: record.id };
+}
+
+function encodeChatCursor(cursor: ChatListCursor): string {
+  return Buffer.from(JSON.stringify({ updatedAt: cursor.updatedAt, id: cursor.id }), "utf8").toString("base64url");
+}
 
 export interface RunTurnOptions {
   signal?: AbortSignal;
@@ -70,11 +156,23 @@ export class ChatService {
     await this.backend.removeChat(chatId);
   }
 
-  public listChats(): ChatSummary[] {
-    return this.repository.list().map((summary) => ({
-      ...summary,
-      busy: this.backend.isBusy(summary.id),
-    }));
+  public listChats(query: ChatListQuery = {}): ChatListPage {
+    const limit = validateChatListLimit(query.limit);
+    const q = validateChatFilter(query.q);
+    const after = decodeChatCursor(query.cursor);
+    const page = this.repository.listPage({
+      limit,
+      ...(q !== undefined ? { q } : {}),
+      ...(after !== null ? { after } : {}),
+    });
+    const last = page.rows.at(-1);
+    return {
+      sessions: page.rows.map((summary) => ({
+        ...summary,
+        busy: this.backend.isBusy(summary.id),
+      })),
+      nextCursor: page.hasMore && last !== undefined ? encodeChatCursor(last) : null,
+    };
   }
 
   public async getChat(chatId: string): Promise<ChatSnapshot> {

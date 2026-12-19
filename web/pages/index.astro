@@ -30,7 +30,20 @@ const locale = await getLocale(Astro.request);
       <a class="nav-link operations-nav" href="/operations">
         <span>{translate(locale, "nav.operations")}</span>
       </a>
+      <div class="session-filter-wrap">
+        <label class="sr-only" for="session-filter">{translate(locale, "chat.filter_label")}</label>
+        <input
+          id="session-filter"
+          class="session-filter"
+          type="search"
+          autocomplete="off"
+          placeholder={translate(locale, "chat.filter_placeholder")}
+        />
+      </div>
       <nav id="session-list" class="session-list" aria-label={translate(locale, "app.title")}></nav>
+      <button id="session-load-more" class="session-load-more" type="button" hidden>
+        {translate(locale, "chat.load_more")}
+      </button>
       <p id="session-error" class="form-error sidebar-error" role="alert" hidden></p>
       <footer class="sidebar-footer">
         <form method="post" action="/api/locale" class="locale-inline">
