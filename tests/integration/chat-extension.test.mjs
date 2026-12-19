@@ -8,6 +8,7 @@ import { PiRpcProcess } from "../../dist/infrastructure/pi-rpc-process.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
 
 const EXTENSION_TOOLS = [
+  "cron",
   "developer",
   "memory_propose",
   "memory_search",

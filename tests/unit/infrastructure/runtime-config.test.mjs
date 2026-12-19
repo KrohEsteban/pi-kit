@@ -10,6 +10,7 @@ import {
   readChatLifecycleConfig,
   readDelegationCredential,
   readDelegationRuntimeConfig,
+  readJobRunTimeoutMs,
   readMemoryContextBudget,
   readReviewReworkRounds,
   readSearxngBaseUrl,
@@ -47,6 +48,7 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(statSync(join(paths.home, "SOUL.md")).mode & 0o777, 0o600);
   assert.equal(readMemoryContextBudget(paths), 8000);
   assert.equal(readReviewReworkRounds(paths), 3);
+  assert.equal(readJobRunTimeoutMs(paths), 600_000);
   assert.deepEqual(readDelegationRuntimeConfig(paths), DEFAULT_DELEGATION_CONFIG);
   const config = JSON.parse(readFileSync(paths.configFile, "utf8"));
   assert.equal(config.delegation_progress_interval_seconds, 180);
@@ -55,6 +57,7 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(config.delegation_max_changed_files, 30);
   assert.equal(config.delegation_drift_grace_seconds, 120);
   assert.equal(config.delegation_drift_hard_max_changed_files, 60);
+  assert.equal(config.job_run_timeout_seconds, 600);
 });
 
 test("preserves existing tokens on repeated initialization", (t) => {
@@ -107,6 +110,39 @@ test("reads and validates chat lifecycle configuration", (t) => {
   assert.throws(() => readReviewReworkRounds(paths), /review_rework_rounds must be a positive integer/);
 });
 
+
+test("reads and validates the job run timeout in fractional seconds", (t) => {
+  const paths = temporaryHome(t);
+  ensureRuntimeConfig(paths);
+  assert.equal(readJobRunTimeoutMs(paths), 600_000);
+  writeFileSync(paths.configFile, JSON.stringify({ locale: "es" }));
+  assert.equal(readJobRunTimeoutMs(paths), 600_000);
+  writeFileSync(paths.configFile, JSON.stringify({ job_run_timeout_seconds: 0.05 }));
+  assert.equal(readJobRunTimeoutMs(paths), 50);
+  writeFileSync(paths.configFile, JSON.stringify({ job_run_timeout_seconds: 12.5 }));
+  assert.equal(readJobRunTimeoutMs(paths), 12_500);
+  for (const invalid of [0, -1, "600", null, true]) {
+    writeFileSync(paths.configFile, JSON.stringify({ job_run_timeout_seconds: invalid }));
+    assert.throws(
+      () => readJobRunTimeoutMs(paths),
+      (error) => error.code === "invalid_job_run_timeout"
+        && /job_run_timeout_seconds must be a positive number/.test(error.message),
+    );
+  }
+  for (const invalid of [1e308, 2_147_483.648, 1e15]) {
+    writeFileSync(paths.configFile, JSON.stringify({ job_run_timeout_seconds: invalid }));
+    assert.throws(
+      () => readJobRunTimeoutMs(paths),
+      (error) => error.code === "invalid_job_run_timeout"
+        && /job_run_timeout_seconds must be a positive number/.test(error.message),
+      String(invalid),
+    );
+  }
+  writeFileSync(paths.configFile, JSON.stringify({ job_run_timeout_seconds: 2_147_483.647 }));
+  assert.equal(readJobRunTimeoutMs(paths), 2_147_483_647);
+  writeFileSync(paths.configFile, "{ not json");
+  assert.throws(() => readJobRunTimeoutMs(paths), /config\.json is not valid JSON/);
+});
 
 test("reads and validates the delegation progress interval in fractional seconds", (t) => {
   const paths = temporaryHome(t);

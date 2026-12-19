@@ -1,9 +1,25 @@
 #!/usr/bin/env node
 
-import { createOperations } from "./presentation/operations-factory.js";
+import { createJobService, createOperations } from "./presentation/operations-factory.js";
 import { parseCommandArgs } from "./presentation/command-args.js";
+import { JOB_USAGE, parseJobArgs } from "./presentation/job-args.js";
 import { startEngine } from "./presentation/engine.js";
 import { AppError } from "./domain/errors.js";
+
+function runJobCommand(argv: string[]): unknown {
+  const invocation = parseJobArgs(argv);
+  const service = createJobService();
+  try {
+    if (invocation.command === "add") return { job: service.add(invocation.options) };
+    if (invocation.command === "list") return { jobs: service.list() };
+    if (invocation.command === "enable") return { job: service.enable(invocation.jobId) };
+    if (invocation.command === "disable") return { job: service.disable(invocation.jobId) };
+    if (invocation.command === "remove") return service.remove(invocation.jobId);
+    return { jobId: invocation.jobId, runs: service.history(invocation.jobId, invocation.limit) };
+  } finally {
+    service.close();
+  }
+}
 
 async function main(): Promise<void> {
   const { command, subcommand, args, tunnel } = parseCommandArgs(process.argv.slice(2));
@@ -30,10 +46,22 @@ async function main(): Promise<void> {
   else if (command === "dream") result = await operations.dream();
   else if (command === "backup") result = await operations.backup(args[0]);
   else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
+  else if (command === "job") {
+    try {
+      result = runJobCommand(args);
+    } catch (error) {
+      if (error instanceof AppError && error.code === "invalid_job_usage") {
+        console.log(JSON.stringify({ code: error.code, message: error.message, usage: JOB_USAGE }, null, 2));
+        process.exitCode = 2;
+        return;
+      }
+      throw error;
+    }
+  }
   else {
     result = {
       code: "invalid_command",
-      usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream|backup|serve|service install> [--tunnel]",
+      usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream|backup|serve|service install|job ...> [--tunnel]",
     };
     process.exitCode = 2;
   }

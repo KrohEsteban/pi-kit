@@ -13,6 +13,7 @@ const ROLES = loadRoleRegistry(process.cwd());
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const CUSTOM_TOOLS = [
+  "cron",
   "developer",
   "memory_propose",
   "memory_search",
@@ -97,6 +98,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "reviewer",
     "notifications_list",
     "notify",
+    "cron",
   ].join(","));
   for (const key of ["PI_KIT_ENGINE_TOKEN", "PI_KIT_WEB_TOKEN", "SEARXNG_SECRET", "CLOUDFLARED_TOKEN"]) {
     assert.ok(!(key in chat.env), `${key} must not reach the chat child`);
@@ -269,6 +271,7 @@ test("documented orchestrator tool list and AGENTS.md instructions match the cha
     "web_fetch",
     "notifications_list",
     "notify",
+    "cron",
   ]) {
     assert.ok(instructions.includes(`\`${tool}\``), `AGENTS.md must mention ${tool}`);
   }

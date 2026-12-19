@@ -17,10 +17,23 @@ import {
   type NotificationLevel,
   type NotificationRecord,
 } from "../domain/notification.js";
+import {
+  JOB_KINDS,
+  MAX_JOB_HISTORY_LIMIT,
+  MAX_JOB_MESSAGE_CHARS,
+  MAX_JOB_NAME_CHARS,
+  type JobRecord,
+  type JobRunRecord,
+} from "../domain/job.js";
 import { guardProfileFromEnv, type GuardProfile } from "../domain/role.js";
 import { readDelegationCredential, readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { parseCommandArgs } from "../presentation/command-args.js";
-import { createMemoryService, createNotificationService, createOperations } from "../presentation/operations-factory.js";
+import {
+  createJobService,
+  createMemoryService,
+  createNotificationService,
+  createOperations,
+} from "../presentation/operations-factory.js";
 
 function usage(): string {
   return [
@@ -254,6 +267,20 @@ function formatNotification(record: NotificationRecord): string {
   ];
   if (record.ref !== null) lines.push(`  ref: ${record.ref}`);
   return lines.join("\n");
+}
+
+function formatJob(job: JobRecord): string {
+  const state = job.enabled ? "enabled" : "disabled";
+  return [
+    `- ${job.id} ${job.name} [${state}] ${job.scheduleKind}=${job.scheduleValue}`,
+    `chat=${job.chatId} next=${job.nextRunAt ?? "-"} last=${job.lastRunAt ?? "-"}`,
+  ].join(" ");
+}
+
+function formatJobRun(run: JobRunRecord): string {
+  const detail = run.error ?? run.summary;
+  const suffix = detail.trim().length > 0 ? ` ${compactText(detail, 200)}` : "";
+  return `- ${run.startedAt} ${run.status} run=${run.id} trigger=${run.trigger} missed=${run.missedCount}${suffix}`;
 }
 
 function formatSupervision(events: SupervisionRecord[] | undefined): string[] {
@@ -599,6 +626,113 @@ export default function registerPiKit(pi: ExtensionAPI): void {
           content: [{ type: "text", text: lines.join("\n") }],
           details: record,
         };
+      } finally {
+        service.close();
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "cron",
+    label: "Cron Jobs",
+    description: "Manage durable scheduled jobs that run an agent turn in a target chat and deliver the result as a notification.",
+    promptSnippet: "Add, list, enable, disable, remove, or inspect durable scheduled jobs",
+    promptGuidelines: [
+      "Use cron with action=add to schedule a durable turn in an existing chatId; the schedule kind can be cron (5 fields, local time), interval (for example 15m), or once (ISO-8601 with Z or offset).",
+      "Use cron action=list, enable, disable, remove, or history to operate jobs; scheduled runs deliver their result as notifications with source job.",
+    ],
+    parameters: Type.Object({
+      action: StringEnum(["add", "list", "enable", "disable", "remove", "history"] as const, {
+        description: "Job operation to perform",
+      }),
+      jobId: Type.Optional(Type.String({ description: "Job id for enable, disable, remove, and history" })),
+      name: Type.Optional(Type.String({
+        description: "Human-readable job name (add)",
+        maxLength: MAX_JOB_NAME_CHARS,
+      })),
+      kind: Type.Optional(StringEnum(JOB_KINDS, { description: "Schedule kind (add): cron, interval, or once" })),
+      schedule: Type.Optional(Type.String({
+        description: "Schedule value (add): 5-field cron, interval like 15m, or ISO-8601 once timestamp",
+      })),
+      message: Type.Optional(Type.String({
+        description: "Prompt sent to the target chat when the job runs (add)",
+        maxLength: MAX_JOB_MESSAGE_CHARS,
+      })),
+      chatId: Type.Optional(Type.String({ description: "Existing target chat id (add)" })),
+      limit: Type.Optional(Type.Integer({
+        description: `Maximum history entries (default 20, max ${MAX_JOB_HISTORY_LIMIT})`,
+        minimum: 1,
+        maximum: MAX_JOB_HISTORY_LIMIT,
+      })),
+    }),
+    async execute(_toolCallId, params) {
+      const service = createJobService();
+      try {
+        if (params.action === "add") {
+          const job = service.add({
+            name: params.name,
+            kind: params.kind,
+            schedule: params.schedule,
+            message: params.message,
+            chatId: params.chatId,
+          });
+          const payload: Record<string, unknown> = { ok: true, job };
+          return {
+            content: [{ type: "text", text: `Added job ${job.id}: ${job.name} (${job.scheduleKind}=${job.scheduleValue}, next=${job.nextRunAt ?? "-"})` }],
+            details: payload,
+          };
+        }
+        if (params.action === "list") {
+          const jobs = service.list();
+          const text = jobs.length === 0 ? "No jobs." : [`Jobs: ${jobs.length}`, ...jobs.map(formatJob)].join("\n");
+          const payload: Record<string, unknown> = { ok: true, jobs };
+          return {
+            content: [{ type: "text", text }],
+            details: payload,
+          };
+        }
+        const jobId = params.jobId;
+        if (jobId === undefined || jobId.trim().length === 0) {
+          throw new AppError("invalid_job_request", `jobId is required for action ${params.action}`, 400);
+        }
+        if (params.action === "enable" || params.action === "disable") {
+          const job = params.action === "enable" ? service.enable(jobId) : service.disable(jobId);
+          const verb = params.action === "enable" ? "Enabled" : "Disabled";
+          const payload: Record<string, unknown> = { ok: true, job };
+          return {
+            content: [{ type: "text", text: `${verb} job ${job.id}: ${job.name} (next=${job.nextRunAt ?? "-"})` }],
+            details: payload,
+          };
+        }
+        if (params.action === "remove") {
+          const removed = service.remove(jobId);
+          const payload: Record<string, unknown> = { ok: true, ...removed };
+          return {
+            content: [{ type: "text", text: `Removed job ${removed.id}` }],
+            details: payload,
+          };
+        }
+        const runs = service.history(jobId, params.limit);
+        const text = runs.length === 0
+          ? `History for job ${jobId}: no runs.`
+          : [`History for job ${jobId} (${runs.length} runs):`, ...runs.map(formatJobRun)].join("\n");
+        const payload: Record<string, unknown> = { ok: true, jobId, runs };
+        return {
+          content: [{ type: "text", text }],
+          details: payload,
+        };
+      } catch (error) {
+        if (error instanceof AppError) {
+          const payload: Record<string, unknown> = {
+            ok: false,
+            error: { code: error.code, message: error.message },
+          };
+          return {
+            content: [{ type: "text", text: `cron error [${error.code}]: ${error.message}` }],
+            details: payload,
+          };
+        }
+        throw error;
       } finally {
         service.close();
       }
