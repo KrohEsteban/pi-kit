@@ -1,0 +1,147 @@
+---
+name: ci-cd
+description: Continuous integration and delivery conventions — pipeline stages, a self-contained CI with an aggregate gate, branch protection, commit/branch/pull-request grammar, releases and changelogs, environment separation and OIDC deployments. Use when setting up or changing a pipeline, branch protection, a release, or a deployment.
+---
+
+# CI/CD
+
+## What I do
+
+Define how code moves from a branch to production: the pipeline shape, the rules
+for commits/branches/pull requests, how releases are cut, and how deployments run
+safely.
+
+## When to use me
+
+- wiring up CI for a project
+- configuring branch protection or required checks
+- creating a branch, commit or pull request
+- cutting a release or setting up a deployment.
+
+## Pipeline shape
+
+- Stages, in order: build the Compose images → run the parallel checks and tests
+  → release → cleanup.
+- The CI builds the `cli` image for the checks and the `app` image for the
+  security scan. The text checks run in `cli` read-only; the integration job
+  starts `db` and runs `test-integration` in `cli`.
+- Install dependencies from the lockfile through the canonical `deps` target
+  before JS lint and tests; cache the package-manager store, never
+  `node_modules`.
+- Required checks are **not path-filtered**: every pull request runs the full
+  set. If a project needs a path filter, the filtered job must have a no-op
+  placeholder so the required context never stays pending.
+- When a pipeline has more than one QA job, a single aggregate gate (named
+  `Quality Assurance`) depends on the others and fails if any failed, was
+  cancelled or was unexpectedly skipped; that gate is the one required status
+  check.
+- Keep the pipeline in the repository's `.github/workflows/ci.yml`. It calls the
+  `make` targets from the `Makefile` and does not depend on a provider
+  repository or a reusable workflow pinned to a moving branch reference.
+- The deploy workflow (`.github/workflows/deploy.yml`) runs after a successful
+  `CI` run on the default branch, builds and pushes the image, and deploys over
+  OIDC/SSM.
+- Scheduled runs (weekly) catch drift the PR path misses (new CVEs, a newer
+  release of a pinned image, broken dependencies).
+
+## Branch protection
+
+Required on the default branch:
+
+- No direct pushes, administrators included: every change lands through a pull
+  request.
+- One commit per pull request.
+- Required status checks: the aggregate `Quality Assurance` gate and the
+  `Guard` workflow, where the hosting plan can enforce them.
+- The user reviews before merge.
+- History stays linear: prefer rebase or squash over a merge commit.
+- Branch name pattern: `<type>/<short-slug>`, checked by the PR guard workflow
+  (required where the plan can enforce checks).
+- Tag protection.
+- Protected paths (CI config, toolchain) restricted from direct pushes.
+- Where the hosting plan cannot enforce these settings (for example GitHub Free
+  on a private repository), follow the hosting provider's documented manual
+  protection policy and record the project-local policy in the repository
+  documentation.
+
+## Commits, branches, pull requests
+
+- Commit subject: `[TYPE] Imperative summary` (for example
+  `[FEAT] Add retry to the payment client`) — TYPE is uppercase, the summary
+  starts with a capital letter, uses imperative mood and has no trailing period.
+  TYPE is one of `FEAT`, `FIX`, `DOCS`, `REFACTOR`, `TEST`, `CHORE`, `CI`,
+  `BUILD`, `PERF`, `SECURITY` or `REVERT`; the scope is optional and lowercase
+  (`[FIX(ci)] ...`); a breaking change uses `!` before `]` and a
+  `BREAKING CHANGE:` footer (`[FEAT(api)!] ...`). Work with atomic local commits
+  and squash to a single commit before opening the pull request: the pull request
+  itself contains exactly one commit.
+- Keep each pull request to one logical change, small enough to review in one
+  sitting. Split unrelated work into separate pull requests.
+- Branch name: `<type>/<short-slug>`, where type is the lowercase form of the
+  commit TYPE (`feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `ci`, `build`,
+  `perf`, `security`, `revert`).
+- Pull request **title equals the head commit subject**.
+- `.github/workflows/pr-guard.yml` enforces the title/subject, the `[TYPE]`
+  grammar, one commit, base equal to the default branch, the branch pattern and
+  that the branch contains the current base tip. Dependabot pull requests are
+  exempt.
+- Pull request description has **Summary** (what changes and why),
+  **Verification** (what was run and its result) and, when something is still
+  pending, **To do** with checkbox items: another pull request that must merge
+  first, a rebase after it, a follow-up. Omit the list when nothing is pending.
+- Target branch: the repository's default branch.
+- The branch must be up to date with its base before merge; rebase, do not merge
+  back the base.
+- Merge only after the checks are green, the user has reviewed and **To do** is
+  empty; then delete the branch. The pull request already arrives as one commit,
+  so the merge method does not change the shape of the history.
+
+## Releases
+
+- Semantic versioning: `vMAJOR.MINOR.PATCH` (plus an optional pre-release suffix
+  like `-rc.N`). Breaking change → major; feature → minor; fix → patch.
+- Publish only when the project has consumers (packages, images or deployment
+  pipelines); otherwise tags mark releases.
+- Releases are cut from the default branch.
+- Tags are annotated and (where signing is available) signed.
+- The changelog is generated with `gh release create --generate-notes` from the
+  merged pull requests.
+- Maintain stable release branches for long-lived majors; create the stable branch
+  at the first minor of a major, and merge fixes back to the mainline.
+- Blocking issues (security/CI) may take a fast-path patch release; document it.
+
+## Deployment
+
+- Deploy only through the pipeline; never mutate infrastructure by hand from a
+  console.
+- Infrastructure is defined as code (templates), with per-environment mappings and
+  no environment-specific code branches.
+- Prefer short-lived credentials via OIDC/federation over long-lived access keys;
+  never commit access keys to the repo or CI.
+- Build the artifact once and promote the same artifact across environments.
+- Steps: build → publish image/artifact to the registry → apply migrations (in a
+  controlled, backward-compatible order) → deploy → post-deploy healthcheck →
+  notify.
+- Define the rollback *before* deploying; verify the healthcheck after.
+- Environment separation: development, staging/uat, production. Production
+  deploys are gated and audited.
+- Secrets come from a secret manager, never from CI variables checked into the
+  repo.
+- Prefer least-privilege roles per stage.
+
+## Repository automation
+
+- Keep pinned dependencies and images fresh deliberately: an update bot
+  (dependabot-like) and/or a scheduled job that reports newer versions, plus a
+  documented bump path. The bot only proposes and the drift job stays
+  informational (never a required check); review and merge by hand. With neither,
+  a `make` target that reports newer upstream tags run on a stated cadence is the
+  minimum — never leave a pin silently stale.
+- Stale-bot or issue-housekeeping only where it adds value; keep it unobtrusive.
+
+## Rules
+
+- A red pipeline is never merged; fix forward.
+- Never bypass branch protection; the rules exist for everyone.
+- One source of truth for checks (`Makefile` + shared workflows); CI exposes the
+  same gates developers run locally.

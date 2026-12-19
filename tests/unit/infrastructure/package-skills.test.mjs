@@ -1,0 +1,247 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import {
+  parseFrontmatter,
+  validateSkillContent,
+  validateSkillDirectory,
+  validateSkillsDirectory,
+} from "../../../scripts/validate-skills.mjs";
+
+const SKILLS_ROOT = resolve("skills");
+const EXPECTED_SKILLS = [
+  "architecture",
+  "build-project",
+  "ci-cd",
+  "code-review",
+  "conventions",
+  "create-pr",
+  "docker",
+  "project-layout",
+  "quality-gates",
+  "security",
+  "testing",
+];
+
+function readSkill(name) {
+  return readFileSync(join(SKILLS_ROOT, name, "SKILL.md"), "utf8");
+}
+
+function withTempDir(t, prefix = "pi-kit-skills-test-") {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function expectContentError(content, directoryName, pattern) {
+  const errors = validateSkillContent(content, { directoryName, filePath: `${directoryName}/SKILL.md` });
+  assert.ok(errors.length > 0, `expected an error for:\n${content}`);
+  assert.match(errors.join("\n"), pattern);
+}
+
+test("ships exactly the eleven developer skills and no other entries", () => {
+  const entries = readdirSync(SKILLS_ROOT, { withFileTypes: true });
+  assert.deepEqual(entries.map((entry) => entry.name).sort(), EXPECTED_SKILLS);
+  for (const entry of entries) {
+    assert.equal(entry.isDirectory(), true, `${entry.name} must be a directory`);
+    assert.equal(existsSync(join(SKILLS_ROOT, entry.name, "SKILL.md")), true, `${entry.name} must contain SKILL.md`);
+  }
+});
+
+test("every shipped skill has valid Agent Skills frontmatter matching its directory", () => {
+  const result = validateSkillsDirectory(SKILLS_ROOT);
+  assert.equal(result.ok, true, result.errors.join("\n"));
+  assert.deepEqual(result.skills, EXPECTED_SKILLS);
+  for (const name of EXPECTED_SKILLS) {
+    const parsed = parseFrontmatter(readSkill(name));
+    assert.deepEqual(parsed.errors, [], `${name} frontmatter must parse`);
+    assert.equal(parsed.fields.get("name").value, name);
+    const description = parsed.fields.get("description").value;
+    assert.ok(description.length >= 1 && description.length <= 1024, `${name} description length`);
+  }
+});
+
+test("validator accepts valid frontmatter and allowed optional fields", () => {
+  const content = [
+    "---",
+    "name: valid-skill",
+    "description: Valid skill description with: a colon.",
+    "license: MIT",
+    "compatibility: node >=24",
+    "metadata: {}",
+    "allowed-tools: read grep",
+    "disable-model-invocation: true",
+    "---",
+    "",
+    "# Valid Skill",
+    "",
+    "See ~/.agents/skills for the shared catalogue and ~/.pi/agent for Pi state.",
+    "",
+  ].join("\n");
+  assert.deepEqual(
+    validateSkillContent(content, { directoryName: "valid-skill", filePath: "valid-skill/SKILL.md" }),
+    [],
+  );
+});
+
+test("validator accepts an indented metadata map", () => {
+  const content = [
+    "---",
+    "name: nested-meta",
+    "description: Valid skill with a nested metadata map.",
+    "metadata:",
+    "  author: example",
+    "  version: 1.0.0",
+    "  tags:",
+    "    - example",
+    "---",
+    "",
+    "# Nested Metadata",
+    "",
+  ].join("\n");
+  assert.deepEqual(
+    validateSkillContent(content, { directoryName: "nested-meta", filePath: "nested-meta/SKILL.md" }),
+    [],
+  );
+});
+
+test("validator rejects malformed, incomplete, invalid, and oversized frontmatter", () => {
+  expectContentError("# No frontmatter\n", "alpha", /alpha\/SKILL\.md:1: missing frontmatter opening/);
+  expectContentError("---\nname: alpha\ndescription: Missing close\n", "alpha", /missing frontmatter closing/);
+  expectContentError("---\nname: alpha\n---\n", "alpha", /missing required frontmatter field 'description'/);
+  expectContentError("---\ndescription: Missing name\n---\n", "alpha", /missing required frontmatter field 'name'/);
+  expectContentError("---\nname: alpha\ndescription: Wrong directory\n---\n", "beta", /must match parent directory 'beta'/);
+  expectContentError("---\nname: Alpha\ndescription: Invalid name\n---\n", "Alpha", /name must use lowercase/);
+  expectContentError("---\nname: alpha--beta\ndescription: Consecutive hyphen\n---\n", "alpha--beta", /name must use lowercase/);
+  expectContentError("---\nname: -alpha\ndescription: Leading hyphen\n---\n", "-alpha", /name must use lowercase/);
+  expectContentError(
+    `---\nname: ${"a".repeat(65)}\ndescription: Too long name\n---\n`,
+    "a".repeat(65),
+    /name must be at most 64 characters/,
+  );
+  expectContentError("---\nname: alpha\ndescription:\n---\n", "alpha", /description must not be empty/);
+  expectContentError(
+    `---\nname: alpha\ndescription: ${"x".repeat(1025)}\n---\n`,
+    "alpha",
+    /description must be at most 1024 characters \(got 1025\)/,
+  );
+  expectContentError("---\nname: alpha\ndescription: Unknown key\nowner: someone\n---\n", "alpha", /unknown frontmatter field 'owner'/);
+  expectContentError("---\nname alpha\ndescription: Malformed line\n---\n", "alpha", /malformed frontmatter line/);
+  expectContentError("---\nname: alpha\nname: beta\ndescription: Duplicate\n---\n", "alpha", /duplicate frontmatter key 'name'/);
+});
+
+test("validator rejects host-specific portability markers but allows generic user-level paths", () => {
+  for (const marker of ["/home/alice/project", "/Users/alice/project", "/root/state", "KrohEsteban"]) {
+    expectContentError(
+      `---\nname: alpha\ndescription: Host specific skill.\n---\n\nSee ${marker} for details.\n`,
+      "alpha",
+      /host-specific marker/,
+    );
+  }
+  const generic = [
+    "---",
+    "name: alpha",
+    "description: Uses the generic shared skill catalogue.",
+    "---",
+    "",
+    "Install once per host under `~/.agents/skills/`; Pi state lives under `~/.pi/`.",
+    "",
+  ].join("\n");
+  assert.deepEqual(validateSkillContent(generic, { directoryName: "alpha", filePath: "alpha/SKILL.md" }), []);
+});
+
+test("directory validation fails loudly on missing roots, missing SKILL.md, and non-zero CLI exit", (t) => {
+  const base = withTempDir(t);
+  const missing = join(base, "does-not-exist");
+  const missingResult = validateSkillsDirectory(missing);
+  assert.equal(missingResult.ok, false);
+  assert.match(missingResult.errors.join("\n"), /skills directory is missing/);
+
+  const root = withTempDir(t);
+  const emptySkill = join(root, "empty-skill");
+  mkdirSync(emptySkill);
+  assert.match(validateSkillDirectory(emptySkill).join("\n"), /missing SKILL\.md/);
+  const directoryResult = validateSkillsDirectory(root);
+  assert.equal(directoryResult.ok, false);
+  assert.match(directoryResult.errors.join("\n"), /missing SKILL\.md/);
+
+  const badDir = join(root, "bad-skill");
+  mkdirSync(badDir);
+  writeFileSync(
+    join(badDir, "SKILL.md"),
+    "---\nname: wrong-name\ndescription: Wrong name\n---\n",
+  );
+  const cli = spawnSync(process.execPath, [resolve("scripts/validate-skills.mjs"), root], { encoding: "utf8" });
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /SKILL\.md:\d+: name 'wrong-name' must match parent directory 'bad-skill'/);
+});
+
+test("validator CLI succeeds on the repository skills directory", () => {
+  const cli = spawnSync(process.execPath, [resolve("scripts/validate-skills.mjs"), "skills"], { encoding: "utf8" });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /Validated 11 skill\(s\) in skills/);
+});
+
+test("package manifest ships and exposes the skills directory", () => {
+  const manifest = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
+  assert.ok(manifest.files.includes("skills/"));
+  assert.deepEqual(manifest.pi.skills, ["./skills"]);
+});
+
+test("AC-2: shipped skills are generic and carry no host or workspace-specific instructions", () => {
+  const layout = readSkill("project-layout");
+  assert.match(layout, /global\s+to the workstation/i);
+  assert.match(layout, /installed once per host/i);
+  assert.match(layout, /~\/\.agents\/skills\//);
+  assert.doesNotMatch(layout, /this workspace/i);
+  assert.doesNotMatch(layout, /make install/i);
+
+  for (const name of EXPECTED_SKILLS) {
+    const content = readSkill(name);
+    assert.doesNotMatch(content, /\/home\/|\/Users\/|\/root\/|KrohEsteban/i, `${name} contains a host-specific marker`);
+    assert.doesNotMatch(content, /pi-kit/i, `${name} contains the repository name`);
+    assert.doesNotMatch(content, /make install/i, `${name} contains workspace-specific install instructions`);
+  }
+  assert.doesNotMatch(readSkill("testing"), /55%|PostgreSQL/);
+  assert.doesNotMatch(readSkill("quality-gates"), /overrides it with the Go tests|Go coverage floor|`static`, `integration`, `security` and `race`/);
+  assert.doesNotMatch(readSkill("ci-cd"), /This repository has no consumer pipelines|\bmaster\b/);
+});
+
+test("AC-3: create-pr documents the draft PR, comment-loop, and zero-comment ready flow", () => {
+  const content = readSkill("create-pr");
+  assert.match(content, /explicit operator confirmation/i);
+  assert.match(content, /the orchestrator is the only agent that acts as git and `gh` hands/i);
+  assert.match(content, /`developer` and `reviewer` never\s+commit, push, post comments, or call `gh`/i);
+  assert.match(content, /gh pr create --draft/);
+  assert.match(content, /zero comments/i);
+  assert.match(content, /gh pr ready <number>/);
+  assert.match(content, /git commit --amend/);
+  assert.match(content, /git push --force-with-lease=/);
+  assert.match(content, /never force-push a shared\s+branch/i);
+  assert.doesNotMatch(content, /Do not post a review comment and do not\s+mark the draft ready/i);
+});
+
+test("AC-3: code-review is read-only and matches the reviewer verdict and section format", () => {
+  const content = readSkill("code-review");
+  assert.match(content, /strictly read-only/i);
+  assert.match(content, /never call `gh`/i);
+  assert.match(content, /zero comments/i);
+  assert.doesNotMatch(content, /gh pr (?:view|diff|checks|comment|ready|merge|create)/i);
+  assert.doesNotMatch(content, /git fetch/);
+  assert.match(content, /VERDICT: APPROVE/);
+  assert.match(content, /VERDICT: REQUEST CHANGES/);
+  assert.match(content, /VERDICT: COMMENT/);
+  assert.match(content, /None\./);
+  assert.match(content, /file:line/);
+
+  const sections = ["## Blocking findings", "## Non-blocking findings", "## Out-of-scope findings"];
+  let previous = -1;
+  for (const section of sections) {
+    const index = content.indexOf(section);
+    assert.ok(index > previous, `${section} must appear in order`);
+    previous = index;
+  }
+});

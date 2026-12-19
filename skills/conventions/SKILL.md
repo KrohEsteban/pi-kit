@@ -1,0 +1,119 @@
+---
+name: conventions
+description: Universal coding conventions applied to every project and language — language choice for code vs user-facing text, naming, formatting, safety patterns, code quality, dependency policy and the golden rule of imitating existing code. Use before writing or reviewing code in any project.
+---
+
+# Conventions
+
+## What I do
+
+State the code-level rules that hold across all languages and stacks. Load this
+skill first on any construction or review task; stack-specific syntax is
+secondary to these invariants.
+
+## When to use me
+
+- before writing code in a project
+- reviewing a change against house standards
+- settling a style or naming question.
+
+## Golden rule
+
+**Imitate the existing code.** Before adding anything, read two or three files in
+the same layer and folder and follow their patterns, naming and structure. The
+current codebase is the source of truth; external style guides come second. If
+the existing code contradicts a rule here, raise it — do not silently mix styles.
+
+## Language
+
+- Code, comments, commit messages and technical documentation are written in
+  English.
+- User-facing text is never hardcoded: it goes through the i18n mechanism, with
+  keys namespaced by feature. Client-facing content may be localized; that is a
+  translation concern, not a code concern.
+- Commit messages and pull request titles follow the project's
+  `[TYPE] Imperative summary` grammar (see `ci-cd` and `create-pr`).
+
+## Naming
+
+| Element | Convention |
+| --- | --- |
+| variables, functions, methods | `camelCase` |
+| types, classes, components | `PascalCase` |
+| constants | project convention; Go uses `CamelCase` (`RoleAdmin`) |
+| configuration keys, database columns | `snake_case` |
+| files and directories | lowercase with dashes/underscores |
+
+- **No unexpanded acronyms**: write `Api`, `Http`, `Db`, `Id`, `Url` — never
+  `API`, `HTTP`, `DB`, `ID`, `URL` inside identifiers.
+- No Hungarian notation and no type prefixes.
+- Models are singular (`Order`, not `Orders`); collections are plural
+  (`orders`).
+- Methods start with a verb (`findActive`, `save`); classes are nouns.
+- Keep the same concept named the same way in every layer.
+
+## Formatting
+
+- Let the formatter own whitespace: run it, do not hand-format.
+- Line endings LF; exactly one trailing newline at end of file; no trailing
+  whitespace; no tabs except in `Makefile` and Go files (`gofmt`).
+- Respect the project's max line length.
+- Sort non-semantic collections naturally (case-insensitive) so diffs are stable.
+
+## Safety patterns
+
+- **Safe comparisons / Yoda conditions**: put the constant on the left where the
+  language benefits (`if (null == value)`, `"constant".equals(value)`).
+- Explicit member access (`this.` / `self.`) to avoid shadowing.
+- Narrowest visibility by default; expose only what is needed.
+- Immutable where practical; avoid shared mutable state.
+- No magic numbers or strings — name them.
+
+## Code quality
+
+- **Never suppress** linters, static analyzers or tests (`@SuppressWarnings`,
+  `// eslint-disable`, `# noqa`, `//nolint`, skipping a test). Fix the root cause.
+  A suppression requires explicit approval and an expiry.
+- Fail loud: no silent catches, no ignored return values, no fake defaults that
+  hide failure.
+- Lowest cyclomatic complexity: guard clauses, early returns, small functions.
+- Strict typing everywhere; no `any`, no duck typing, no unchecked coercions.
+- No dead code, no commented-out code, no unused imports/variables.
+- Comments explain *why*, not *what*; keep punctuation consistent; no banner
+  comments.
+- Use `@todo` with a `@see` reference for intentional gaps, and resolve them.
+
+## Dependencies
+
+- Prefer the standard library and what the project already uses.
+- **Never add a dependency without explicit confirmation.** Propose it, explain
+  why, and wait.
+- When a dependency is added, take the newest stable release at that time, include
+  it in the lockfile, and scan it (see `security`). Container images are pinned to
+  their most specific stable numeric version and bumped deliberately (see
+  `docker`); language dependencies keep the lockfile.
+
+## Internationalization
+
+- Projects ship **ES+EN** with a language switcher: that pair is the house
+  default, and a new project sets it up from the start.
+- No user-visible string literal in code; every one goes through i18n.
+- Keys are `snake_case`, namespaced by feature, shared between frontend and
+  backend when they describe the same concept.
+- Avoid duplicate or orphan keys; keep catalogs tidy.
+
+## Documentation in code
+
+- Public functions/classes carry a short doc comment in the project's style
+  (docstring, JSDoc, Javadoc), describing contract and edge cases.
+- Do not restate the obvious; document the non-obvious.
+
+## Rules
+
+- When a convention here conflicts with a project's local rule, the project's
+  local rule wins — then flag the divergence.
+- Consistency across the codebase is worth more than any single stylistic
+  preference.
+- If you cannot tell how something should be done, look at how it is already done.
+- Go identifiers use the standard initialism casing (`ID`, `URL`, `HTTP`, `API`),
+  an explicit exception to any "no unexpanded acronyms" rule.

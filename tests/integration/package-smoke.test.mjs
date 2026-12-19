@@ -5,12 +5,12 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 
-test("package manifest exposes the extension, prompt, shared AGENTS.md, and CLI", () => {
+test("package manifest exposes the extension, prompt, skills, shared AGENTS.md, and CLI", () => {
   const manifest = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
   assert.ok(manifest.keywords.includes("pi-package"));
   assert.deepEqual(manifest.pi.extensions, ["./extensions/index.ts"]);
-  assert.equal(manifest.pi.skills, undefined);
-  assert.ok(!manifest.files.includes("skills/"));
+  assert.deepEqual(manifest.pi.skills, ["./skills"]);
+  assert.ok(manifest.files.includes("skills/"));
   assert.ok(existsSync(resolve("roles/AGENTS.md")));
   assert.equal(existsSync(resolve("roles/orchestrator.md")), false);
   assert.equal(manifest.bin["pi-kit"], "./bin/pi-kit.mjs");

@@ -83,7 +83,7 @@ build: deps ## Build the engine and the Astro application.
 	@npm run build
 .PHONY: build
 
-CHECK_TARGETS ?= lint-file-hygiene lint-markdown lint-yaml lint-json lint-actions lint-shell lint-dockerfile lint-licenses lint-js lint-secrets lint-tracked-env spellcheck test
+CHECK_TARGETS ?= lint-file-hygiene lint-markdown lint-yaml lint-json lint-actions lint-shell lint-dockerfile lint-licenses lint-js lint-secrets lint-skills lint-tracked-env spellcheck test
 
 check: ## Run the container-local checks.
 	@[ -f /.dockerenv ] || { \
@@ -284,6 +284,10 @@ lint-licenses: ## Check the project license and manifest declaration.
 lint-js: deps ## Type-check TypeScript and build Astro.
 	@npm run lint
 .PHONY: lint-js
+
+lint-skills: ## Validate shipped skill frontmatter.
+	@node scripts/validate-skills.mjs skills
+.PHONY: lint-skills
 
 spellcheck: ## Check spelling.
 	@cspell --config $(CSPELL_CONFIG) --no-progress --no-summary $(SPELL_PATHS)

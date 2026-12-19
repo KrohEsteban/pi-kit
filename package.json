@@ -17,6 +17,7 @@
     "extensions/",
     "prompts/",
     "roles/",
+    "skills/",
     "src/",
     "web/"
   ],
@@ -56,6 +57,7 @@
   "pi": {
     "changelogPath": "./CHANGELOG.md",
     "extensions": ["./extensions/index.ts"],
-    "prompts": ["./prompts/*.md"]
+    "prompts": ["./prompts/*.md"],
+    "skills": ["./skills"]
   }
 }
