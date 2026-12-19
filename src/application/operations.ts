@@ -4,6 +4,7 @@ import type { DoctorService } from "./doctor-service.js";
 import type { DreamService } from "./dream-service.js";
 import type { MemoryService } from "./memory-service.js";
 import type { BackupService } from "./backup-service.js";
+import type { SecretRotationService } from "./secret-rotation-service.js";
 
 export class Operations {
   public constructor(
@@ -13,6 +14,7 @@ export class Operations {
     private readonly memoryService: MemoryService,
     private readonly dreamService: DreamService,
     private readonly backupService: BackupService,
+    private readonly secretRotationService: SecretRotationService,
   ) {}
 
   public async start(tunnel: boolean) {
@@ -53,5 +55,9 @@ export class Operations {
 
   public backup(destination?: string) {
     return this.backupService.create(destination);
+  }
+
+  public rotateSecrets() {
+    return this.secretRotationService.rotate();
   }
 }

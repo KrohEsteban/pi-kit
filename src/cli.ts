@@ -45,6 +45,7 @@ async function main(): Promise<void> {
   else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
   else if (command === "dream") result = await operations.dream();
   else if (command === "backup") result = await operations.backup(args[0]);
+  else if (command === "rotate-secrets") result = await operations.rotateSecrets();
   else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
   else if (command === "job") {
     try {
@@ -61,7 +62,7 @@ async function main(): Promise<void> {
   else {
     result = {
       code: "invalid_command",
-      usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream|backup|serve|service install|job ...> [--tunnel]",
+      usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream|backup|rotate-secrets|serve|service install|job ...> [--tunnel]",
     };
     process.exitCode = 2;
   }

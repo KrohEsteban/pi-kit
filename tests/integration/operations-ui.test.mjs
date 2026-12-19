@@ -10,7 +10,7 @@ const { catalogs } = await jiti.import(resolve("web/i18n/catalogs.ts"));
 
 test("operations page exposes accessible memory, doctor, and backup controls", () => {
   const page = readFileSync(resolve("web/pages/operations.astro"), "utf8");
-  assert.match(page, /isAuthenticated/);
+  assert.match(page, /await isAuthenticated/);
   assert.match(page, /Astro\.redirect\("\/login"\)/);
   assert.match(page, /import "\.\.\/scripts\/operations"/);
   for (const id of [
@@ -84,7 +84,7 @@ test("operations BFF routes authenticate and proxy to the engine", () => {
   ]);
   for (const [route, pathPattern] of routes) {
     const source = readFileSync(resolve(route), "utf8");
-    assert.match(source, /isAuthenticated\(request\)/, `${route} must check authentication`);
+    assert.match(source, /await isAuthenticated\(request\)/, `${route} must check authentication`);
     assert.match(source, /proxy\(/, `${route} must proxy to the engine`);
     assert.match(source, new RegExp(pathPattern), `${route} must target ${pathPattern}`);
   }

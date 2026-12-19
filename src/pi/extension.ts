@@ -38,7 +38,7 @@ import {
 function usage(): string {
   return [
     "Usage: /pi-kit <command> [--tunnel]",
-    "Commands: start, stop, restart, status, doctor, memory status, dream, backup, service install",
+    "Commands: start, stop, restart, status, doctor, memory status, dream, backup, rotate-secrets, service install",
   ].join("\n");
 }
 
@@ -403,6 +403,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
         else if (command === "dream") result = await operations.dream();
         else if (command === "backup") result = await operations.backup(restArgs[0]);
+        else if (command === "rotate-secrets") result = await operations.rotateSecrets();
         else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
         else result = { code: "invalid_command", message: usage() };
         ctx.ui.notify(JSON.stringify(result, null, 2), "info");

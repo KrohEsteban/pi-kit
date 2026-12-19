@@ -3,6 +3,7 @@ export class AppError extends Error {
     public readonly code: string,
     message: string,
     public readonly httpStatus = 400,
+    public readonly retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = "AppError";

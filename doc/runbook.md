@@ -510,7 +510,12 @@ loopback, keep the target consistent with the host listener.
 
 The service runs `tunnel --no-autoupdate run` with `TUNNEL_TOKEN`, so the public hostname's Service
 URL is configured in the Cloudflare dashboard (Cloudflare account and Access setup are out of
-scope).
+scope). Because the tunnel proxies through host loopback, set `PI_KIT_WEB_TRUST_PROXY=1` in
+`~/.pi-kit/.env` so login throttling keys on `cf-connecting-ip`/`X-Forwarded-For` instead of the
+loopback peer address, and recreate the web container with `pi-kit rotate-secrets` or
+`docker compose ... up -d --force-recreate --no-deps web`. Cloudflare forwards `https` in
+`X-Forwarded-Proto`, so session cookies become `Secure` automatically; set
+`PI_KIT_WEB_SECURE_COOKIES=1` only if a proxy terminates TLS without that header.
 
 Verify the route:
 
@@ -584,8 +589,45 @@ image publishes no numeric release tag.
 
 ## Secrets and rotation
 
-Secrets live only in `~/.pi-kit/.env`, which is created with mode 600 and never committed. To rotate
-a token, edit the file and restart the engine or the web container. The local delegation credential
-(`~/.pi-kit/run/delegation.json`, mode 600 in a mode 700 directory) is rotated automatically when
-the engine starts; manual rotation is just an engine restart. Do not print tokens in logs or paste
-them into a repository.
+Secrets live only in `~/.pi-kit/.env`, which is created with mode 600 and never committed. Rotate
+the engine token, web login token, and SearXNG secret together:
+
+```bash
+pi-kit rotate-secrets
+```
+
+or inside Pi with `/pi-kit rotate-secrets`. The command atomically rewrites `~/.pi-kit/.env` with
+mode 600, preserves unrelated keys (`CLOUDFLARED_TOKEN`, ports, custom settings), generates new
+64-character hex values for `PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, and `SEARXNG_SECRET`,
+revokes every web session and login-throttle attempt, restarts the active `pi-kit-engine.service`
+unit, and recreates the `web` and `searxng` containers with
+`docker compose ... up -d --force-recreate --no-deps web searxng`. Output contains only key names,
+counts, restart status, and an optional warning; secret values are never printed. If the engine
+systemd unit is inactive (for example a manually started `pi-kit serve`), the command still
+rotates secrets, revokes sessions, and recreates the containers, and returns a warning to restart
+the engine manually or run `pi-kit restart`.
+
+There is no automatic rollback after a restart failure: `.env` is already rotated and sessions are
+revoked before restarts begin, so retry `pi-kit restart` rather than mixing old and new secrets
+across services. When rotation succeeds, verify with `pi-kit status`, `pi-kit doctor`, and a fresh
+web login using the new `PI_KIT_WEB_TOKEN` (`grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env`). If a web
+token is exposed or stolen, rotate immediately: existing sessions become invalid on the next
+request because session validation is server-side and fails closed.
+
+## Sessions and login throttling
+
+Login exchanges `PI_KIT_WEB_TOKEN` for an opaque 256-bit session id in an `HttpOnly`,
+`SameSite=Strict`, `Path=/` cookie with `Max-Age` matching the 7-day absolute session lifetime.
+Only `sha256(sessionId)` is stored in `web_sessions`; expired rows are rejected and removed. Logout
+revokes the server row immediately, and `pi-kit rotate-secrets` revokes all sessions. Sessions
+persist across engine and web restarts until expiry or revocation. Cookie `Secure` is added when
+`x-forwarded-proto` starts with `https` or `PI_KIT_WEB_SECURE_COOKIES` is `1`/`true`/`yes`.
+
+Failed logins are limited to 5 attempts per 15 minutes per hashed client key, persisted in
+`login_attempts`; blocked attempts return `429` with `Retry-After` and the login page shows a
+localized rate-limit message. By default the key is the Astro peer address (`clientAddress`).
+Behind Cloudflare Tunnel, set `PI_KIT_WEB_TRUST_PROXY=1` in `~/.pi-kit/.env` (and recreate the web
+container) to prefer `cf-connecting-ip`, then the first `X-Forwarded-For` entry; leave it off when
+clients connect directly so spoofed headers cannot evade throttling. The local delegation
+credential (`~/.pi-kit/run/delegation.json`, mode 600 in a mode 700 directory) is rotated
+automatically when the engine restarts. Do not print tokens in logs or paste them into a repository.

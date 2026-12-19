@@ -26,12 +26,12 @@ function isJsonObject(text: string): boolean {
 }
 
 export const GET: APIRoute = async ({ request, params }) => {
-  if (!isAuthenticated(request)) return unauthorized();
+  if (!(await isAuthenticated(request))) return unauthorized();
   return proxy(`/v1/sessions/${encodeURIComponent(params.id ?? "")}`);
 };
 
 export const PATCH: APIRoute = async ({ request, params }) => {
-  if (!isAuthenticated(request)) return unauthorized();
+  if (!(await isAuthenticated(request))) return unauthorized();
   const body = await readBody(request, MAX_TITLE_BODY_BYTES);
   if (!body.ok) return body.response;
   const text = body.text.trim();
@@ -44,6 +44,6 @@ export const PATCH: APIRoute = async ({ request, params }) => {
 };
 
 export const DELETE: APIRoute = async ({ request, params }) => {
-  if (!isAuthenticated(request)) return unauthorized();
+  if (!(await isAuthenticated(request))) return unauthorized();
   return proxy(`/v1/sessions/${encodeURIComponent(params.id ?? "")}`, { method: "DELETE" });
 };

@@ -23,6 +23,7 @@ import { AppError } from "../domain/errors.js";
 import { DEFAULT_LOCALE, isLocale, type Locale } from "../i18n/catalogs.js";
 import { DEFAULT_MEMORY_CONTEXT_CHARS } from "../application/memory-service.js";
 import { resolveSupervisionConfig } from "../application/pi-child.js";
+import { parseEnvValues, writeEnvFileAtomic } from "./env-file.js";
 import { MemoryStore } from "./memory-store.js";
 
 const DEFAULT_ENGINE_PORT = 8787;
@@ -36,12 +37,7 @@ function writeAtomic(path: string, content: string, mode: number): void {
 }
 
 function parseEnv(content: string): Map<string, string> {
-  const values = new Map<string, string>();
-  for (const line of content.split("\n")) {
-    const match = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
-    if (match?.[1] !== undefined) values.set(match[1], match[2] ?? "");
-  }
-  return values;
+  return parseEnvValues(content);
 }
 
 function token(): string {
@@ -219,7 +215,8 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
       0o600,
     );
   }
-  const values = existsSync(paths.envFile) ? parseEnv(readFileSync(paths.envFile, "utf8")) : new Map<string, string>();
+  const envFileExists = existsSync(paths.envFile);
+  const values = envFileExists ? parseEnv(readFileSync(paths.envFile, "utf8")) : new Map<string, string>();
   const defaults: Record<string, string> = {
     PI_KIT_WEB_BIND: "127.0.0.1",
     PI_KIT_WEB_PORT: "7777",
@@ -227,6 +224,8 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
     PI_KIT_ENGINE_PORT: String(DEFAULT_ENGINE_PORT),
     PI_KIT_ENGINE_TOKEN: token(),
     PI_KIT_WEB_TOKEN: token(),
+    PI_KIT_WEB_SECURE_COOKIES: "",
+    PI_KIT_WEB_TRUST_PROXY: "",
     PI_KIT_SEARXNG_BIND: "127.0.0.1",
     PI_KIT_SEARXNG_PORT: "8888",
     PI_KIT_SUBNET: "10.102.0.0/24",
@@ -234,13 +233,13 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
     CLOUDFLARED_TOKEN: "",
   };
   for (const [key, fallback] of Object.entries(defaults)) {
-    if (!values.has(key)) values.set(key, fallback);
+    if (values.has(key)) continue;
+    // Existing env files missing PI_KIT_WEB_TOKEN must fail loudly in loadEngineSettings
+    // instead of being silently healed with a new credential.
+    if (key === "PI_KIT_WEB_TOKEN" && envFileExists) continue;
+    values.set(key, fallback);
   }
-  const content = [...values.entries()]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, value]) => `${key}=${value}`)
-    .join("\n");
-  writeAtomic(paths.envFile, `${content}\n`, 0o600);
+  writeEnvFileAtomic(paths.envFile, values);
 }
 
 export function readSearxngBaseUrl(paths: RuntimePaths, env: NodeJS.ProcessEnv = process.env): string {
@@ -509,10 +508,15 @@ export function loadEngineSettings(paths: RuntimePaths, env: NodeJS.ProcessEnv =
   if (engineToken.length < 32) {
     throw new AppError("invalid_engine_token", "PI_KIT_ENGINE_TOKEN is missing or too short", 500);
   }
+  const webToken = value("PI_KIT_WEB_TOKEN");
+  if (webToken.trim().length === 0) {
+    throw new AppError("invalid_web_token", "PI_KIT_WEB_TOKEN is missing or empty", 500);
+  }
   return {
     bind: value("PI_KIT_ENGINE_BIND") || "10.102.0.1",
     port,
     token: engineToken,
+    webToken,
     home: paths.home,
   };
 }

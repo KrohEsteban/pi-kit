@@ -20,9 +20,25 @@ test("Astro uses the standalone Node adapter and ES/EN catalogs", () => {
 test("browser endpoints never receive the engine token", () => {
   const engine = readFileSync(resolve("web/lib/engine.ts"), "utf8");
   const auth = readFileSync(resolve("web/lib/auth.ts"), "utf8");
+  const login = readFileSync(resolve("web/pages/api/login.ts"), "utf8");
+  const logout = readFileSync(resolve("web/pages/api/logout.ts"), "utf8");
+  const compose = readFileSync(resolve(".docker/compose.yaml"), "utf8");
   assert.match(engine, /PI_KIT_ENGINE_TOKEN/);
   assert.match(auth, /HttpOnly; SameSite=Strict/);
-  assert.doesNotMatch(auth, /PI_KIT_ENGINE_TOKEN/);
+  assert.match(auth, /Secure/);
+  assert.match(auth, /\/v1\/auth\/session/);
+  assert.match(auth, /loginClientKey/);
+  assert.doesNotMatch(auth, /PI_KIT_ENGINE_TOKEN|PI_KIT_WEB_TOKEN|validToken/);
+  assert.match(login, /\/v1\/auth\/login/);
+  assert.match(login, /sessionId/);
+  assert.doesNotMatch(login, /PI_KIT_WEB_TOKEN|validToken/);
+  assert.match(logout, /\/v1\/auth\/logout/);
+  assert.match(logout, /cookieOptions\(request, 0\)/);
+  assert.match(compose, /PI_KIT_ENGINE_TOKEN/);
+  assert.match(compose, /SEARXNG_SECRET/);
+  assert.doesNotMatch(compose, /PI_KIT_WEB_TOKEN/);
+  assert.match(compose, /PI_KIT_WEB_SECURE_COOKIES/);
+  assert.match(compose, /PI_KIT_WEB_TRUST_PROXY/);
 });
 
 test("liveness is local while readiness probes the engine and Docker checks liveness", () => {
@@ -192,6 +208,37 @@ test("notification centre page, BFF routes, badge, and catalogs are wired", () =
   assert.match(css, /notification-card/);
   assert.match(css, /notification-badge/);
   assert.match(css, /focus-visible/);
+});
+
+test("protection checks await engine-backed session validation and login errors are localized", () => {
+  for (const route of [
+    "web/pages/index.astro",
+    "web/pages/login.astro",
+    "web/pages/notifications.astro",
+    "web/pages/operations.astro",
+    "web/pages/api/events.ts",
+    "web/pages/api/notifications/index.ts",
+    "web/pages/api/notifications/read-all.ts",
+    "web/pages/api/notifications/[id]/read.ts",
+    "web/pages/api/operations/index.ts",
+    "web/pages/api/operations/[id].ts",
+    "web/pages/api/operations/backup.ts",
+    "web/pages/api/operations/doctor.ts",
+    "web/pages/api/operations/dream.ts",
+    "web/pages/api/operations/memory.ts",
+    "web/pages/api/sessions/index.ts",
+    "web/pages/api/sessions/[id]/index.ts",
+    "web/pages/api/sessions/[id]/cancel.ts",
+    "web/pages/api/sessions/[id]/commands.ts",
+    "web/pages/api/sessions/[id]/prompt.ts",
+  ]) {
+    const source = readFileSync(resolve(route), "utf8");
+    assert.match(source, /await isAuthenticated\(/, `${route} must await session validation`);
+  }
+  const login = readFileSync(resolve("web/pages/login.astro"), "utf8");
+  assert.match(login, /auth\.rate_limited/);
+  assert.match(catalogs.en["auth.rate_limited"], /Too many failed attempts/);
+  assert.match(catalogs.es["auth.rate_limited"], /Demasiados intentos/);
 });
 
 test("task pages, endpoints, and navigation are removed", () => {

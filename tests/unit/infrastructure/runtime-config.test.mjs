@@ -88,7 +88,35 @@ test("loads engine settings without exposing tokens in paths", (t) => {
   assert.equal(settings.port, 8787);
   assert.equal(settings.bind, "10.102.0.1");
   assert.equal(settings.token.length, 64);
+  assert.equal(settings.webToken.length, 64);
   assert.equal(settings.home, paths.home);
+});
+
+test("engine settings fail loudly when the web token is empty or missing", (t) => {
+  const paths = temporaryHome(t);
+  ensureRuntimeConfig(paths);
+  const original = readFileSync(paths.envFile, "utf8");
+  writeFileSync(paths.envFile, original.replace(/^PI_KIT_WEB_TOKEN=.*$/m, "PI_KIT_WEB_TOKEN="));
+  assert.throws(
+    () => loadEngineSettings(paths),
+    (error) => error.code === "invalid_web_token" && /PI_KIT_WEB_TOKEN/.test(error.message),
+  );
+  writeFileSync(paths.envFile, original.replace(/^PI_KIT_WEB_TOKEN=.*\n/m, ""));
+  assert.throws(
+    () => loadEngineSettings(paths),
+    (error) => error.code === "invalid_web_token" && /PI_KIT_WEB_TOKEN/.test(error.message),
+  );
+  writeFileSync(paths.envFile, original);
+  assert.throws(
+    () => loadEngineSettings(paths, { PI_KIT_WEB_TOKEN: "" }),
+    (error) => error.code === "invalid_web_token",
+  );
+  assert.throws(
+    () => loadEngineSettings(paths, { PI_KIT_WEB_TOKEN: "   " }),
+    (error) => error.code === "invalid_web_token",
+  );
+  const shortToken = loadEngineSettings(paths, { PI_KIT_WEB_TOKEN: "fixture-web-token" });
+  assert.equal(shortToken.webToken, "fixture-web-token");
 });
 
 test("reads and validates chat lifecycle configuration", (t) => {

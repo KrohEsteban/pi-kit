@@ -3,6 +3,6 @@ import { isAuthenticated } from "../../../lib/auth";
 import { proxy } from "../../../lib/engine";
 
 export const POST: APIRoute = async ({ request }) => {
-  if (!isAuthenticated(request)) return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
+  if (!(await isAuthenticated(request))) return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
   return proxy("/v1/notifications/read-all", { method: "POST" });
 };

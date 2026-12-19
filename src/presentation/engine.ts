@@ -13,6 +13,7 @@ import { JobScheduler } from "../application/job-scheduler.js";
 import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
 import { OperationService } from "../application/operation-service.js";
+import { WebAuthService } from "../application/web-auth-service.js";
 import type { ChatEvent, ChatListQuery, ImageAttachment } from "../domain/chat.js";
 import type { OperationEvent } from "../domain/operation.js";
 import { JOB_POLL_INTERVAL_MS } from "../domain/job.js";
@@ -29,6 +30,7 @@ import { ChatArtifacts } from "../infrastructure/chat-artifacts.js";
 import { JobRepository } from "../infrastructure/job-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { NotificationRepository } from "../infrastructure/notification-repository.js";
+import { WebSessionRepository } from "../infrastructure/web-session-repository.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
 import {
@@ -112,9 +114,25 @@ function decodeNotificationId(raw: string): string {
   }
 }
 
-function json(response: ServerResponse, status: number, body: unknown): void {
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+function json(
+  response: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+): void {
+  response.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    ...extraHeaders,
+  });
   response.end(JSON.stringify(body));
+}
+
+function parseAuthString(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new AppError("invalid_auth_request", `${field} must be a non-empty string`, 400);
+  }
+  return value;
 }
 
 const MAX_ATTACHMENT_MIB = MAX_ATTACHMENT_BYTES / (1024 * 1024);
@@ -216,6 +234,9 @@ export async function startEngine(): Promise<void> {
   const repository = new ChatRepository(paths.databaseFile);
   const notifications = new NotificationService(new NotificationRepository(paths.databaseFile));
   const jobsRepository = new JobRepository(paths.databaseFile);
+  const webSessions = new WebSessionRepository(paths.databaseFile);
+  const webAuth = new WebAuthService({ store: webSessions, expectedToken: settings.webToken });
+  webAuth.startCleanup();
   const locks = new DirectoryLocks();
   const processRunner = new SystemProcessRunner();
   const childRunner = new RpcPiChildRunner(processRunner);
@@ -265,6 +286,7 @@ export async function startEngine(): Promise<void> {
     await Promise.allSettled([
       Promise.resolve().then(() => { notifications.close(); }),
       Promise.resolve().then(() => { jobsRepository.close(); }),
+      Promise.resolve().then(() => { webAuth.dispose(); webSessions.close(); }),
     ]);
   };
   chats.subscribe((event) => {
@@ -337,6 +359,26 @@ export async function startEngine(): Promise<void> {
       }
       if (!authorized(request.headers.authorization, settings.token)) {
         return json(response, 401, { code: "unauthorized", message: "Unauthorized", request_id: requestId });
+      }
+      if (url.pathname === "/v1/auth/login" && request.method === "POST") {
+        const input = await body(request, 4096);
+        const token = parseAuthString(input.token, "token");
+        const clientKey = parseAuthString(input.clientKey, "clientKey");
+        return json(response, 200, webAuth.login(token, clientKey));
+      }
+      if (url.pathname === "/v1/auth/session" && request.method === "POST") {
+        const input = await body(request, 4096);
+        const sessionId = parseAuthString(input.sessionId, "sessionId");
+        const validation = webAuth.validate(sessionId);
+        if (validation === null) {
+          return json(response, 401, { code: "unauthorized", message: "Unauthorized", request_id: requestId });
+        }
+        return json(response, 200, validation);
+      }
+      if (url.pathname === "/v1/auth/logout" && request.method === "POST") {
+        const input = await body(request, 4096);
+        const sessionId = parseAuthString(input.sessionId, "sessionId");
+        return json(response, 200, { revoked: webAuth.logout(sessionId) });
       }
       if (url.pathname === "/v1/locale" && request.method === "GET") {
         return json(response, 200, { locale: readConfiguredLocale(paths) });
@@ -467,7 +509,10 @@ export async function startEngine(): Promise<void> {
       const appError = error instanceof AppError ? error : new AppError("internal_error", errorMessage(error), 500);
       console.error(JSON.stringify({ level: "error", request_id: requestId, code: appError.code, message: appError.message }));
       if (!response.headersSent) {
-        return json(response, appError.httpStatus, { code: appError.code, message: appError.message, request_id: requestId });
+        const extraHeaders = appError.retryAfterSeconds === undefined
+          ? {}
+          : { "retry-after": String(appError.retryAfterSeconds) };
+        return json(response, appError.httpStatus, { code: appError.code, message: appError.message, request_id: requestId }, extraHeaders);
       }
       response.end();
     }

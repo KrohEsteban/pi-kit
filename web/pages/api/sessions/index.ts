@@ -17,13 +17,13 @@ function invalidJson(): Response {
 }
 
 export const GET: APIRoute = async ({ request }) => {
-  if (!isAuthenticated(request)) return unauthorized();
+  if (!(await isAuthenticated(request))) return unauthorized();
   const search = new URL(request.url).search;
   return proxy(`/v1/sessions${search}`);
 };
 
 export const POST: APIRoute = async ({ request }) => {
-  if (!isAuthenticated(request)) return unauthorized();
+  if (!(await isAuthenticated(request))) return unauthorized();
   const body = await readBody(request, MAX_TITLE_BODY_BYTES);
   if (!body.ok) return body.response;
   const text = body.text.trim();

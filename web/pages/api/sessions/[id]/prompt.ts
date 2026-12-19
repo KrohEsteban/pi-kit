@@ -5,7 +5,7 @@ import { proxy } from "../../../../lib/engine";
 import { MAX_PROMPT_BODY_BYTES } from "../../../../../src/domain/attachments";
 
 export const POST: APIRoute = async ({ request, params }) => {
-  if (!isAuthenticated(request)) return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
+  if (!(await isAuthenticated(request))) return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
   const body = await readBody(request, MAX_PROMPT_BODY_BYTES);
   if (!body.ok) return body.response;
   let parsed: unknown;

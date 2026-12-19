@@ -40,6 +40,22 @@ export class ComposeManager {
     return { installed: true, output: result.stdout.trim() };
   }
 
+  public async recreateServices(names: string[]): Promise<{ recreated: string[] }> {
+    if (names.length === 0) throw new AppError("compose_recreate_failed", "No Compose services specified", 500);
+    for (const name of names) {
+      if (!/^[a-z][a-z0-9_-]*$/.test(name)) {
+        throw new AppError("compose_recreate_failed", `Invalid Compose service name: ${name}`, 500);
+      }
+    }
+    const args = this.composeArgs([]);
+    args.push("up", "-d", "--force-recreate", "--no-deps", ...names);
+    const result = await this.runner.run("docker", args, 20 * 60_000);
+    if (result.code !== 0) {
+      throw new AppError("compose_recreate_failed", result.stderr.trim() || result.stdout.trim() || "Docker Compose failed", 500);
+    }
+    return { recreated: [...names] };
+  }
+
   public linkCurrentPackage(): void {
     if (existsSync(this.paths.currentLink)) {
       const stat = lstatSync(this.paths.currentLink);
