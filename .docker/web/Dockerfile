@@ -12,6 +12,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --legacy-peer-deps
 COPY astro.config.mjs tsconfig.json ./
 COPY src/domain ./src/domain
+COPY src/i18n ./src/i18n
 COPY web ./web
 RUN npm run build:web
 

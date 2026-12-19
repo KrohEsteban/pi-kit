@@ -424,6 +424,8 @@ test("drift grace abort kills the child, preserves partial output, and records d
   assert.equal(meta.supervision.at(-1).limit, 30);
 });
 
+// The fixture publishes all drift files atomically, so reaching the hard max cannot
+// observe a partial soft-limit band and is tested without timing assumptions.
 test("drift hard max aborts immediately without steering", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);
   initGitProject(context.project);
@@ -679,7 +681,10 @@ test("disabled drift does not trigger drift events in a git repository", { timeo
   assert.equal(completed.supervision, undefined);
   assert.equal(progress.some((event) => String(event.kind).startsWith("drift_")), false);
   assert.match(completed.output, /wrapped up after scope steer|implemented delegated feature/);
-  assert.equal(readdirSync(context.project).filter((name) => name.startsWith("drift-file-")).length, 31);
+  assert.equal(
+    readdirSync(join(context.project, "drift-files")).filter((name) => name.startsWith("drift-file-")).length,
+    31,
+  );
 });
 
 test("rework build gets drift supervision and events merge into the final reviewer result", { timeout: 30_000 }, async (t) => {

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 const argv = process.argv.slice(2);
@@ -164,11 +164,20 @@ function createDriftFiles() {
   const total = Number(process.env.FAKE_DRIFT_FILES ?? "0");
   if (!Number.isFinite(total) || total <= 0) return;
   const commits = Math.min(total, Number(process.env.FAKE_DRIFT_COMMITS ?? "0") || 0);
+  const driftDirectory = join(process.cwd(), "drift-files");
+  const stagingDirectory = mkdtempSync(join(dirname(process.cwd()), ".drift-stage-"));
   const committed = [];
-  for (let index = 0; index < total; index += 1) {
-    const name = `drift-file-${index + 1}.txt`;
-    writeFileSync(name, `drift ${index + 1}\n`);
-    if (index < commits) committed.push(name);
+  try {
+    for (let index = 0; index < total; index += 1) {
+      const name = `drift-file-${index + 1}.txt`;
+      writeFileSync(join(stagingDirectory, name), `drift ${index + 1}\n`);
+      if (index < commits) committed.push(join("drift-files", name));
+    }
+    rmSync(driftDirectory, { recursive: true, force: true });
+    renameSync(stagingDirectory, driftDirectory);
+  } catch (error) {
+    rmSync(stagingDirectory, { recursive: true, force: true });
+    throw error;
   }
   if (committed.length > 0) {
     try {
