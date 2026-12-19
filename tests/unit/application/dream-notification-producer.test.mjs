@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DreamFailureProducer } from "../../../dist/application/dream-notification-producer.js";
+import { DreamCompletionProducer, DreamFailureProducer } from "../../../dist/application/dream-notification-producer.js";
 
 function fakePublisher() {
   const published = [];
@@ -71,4 +71,28 @@ test("ignores unknown failure events without publishing", () => {
   }, publisher);
   assert.equal(record, null);
   assert.deepEqual(publisher.published, []);
+});
+
+test("maps Dream completion and no-op results to info notifications", () => {
+  const producer = new DreamCompletionProducer();
+  assert.equal(producer.source, "dream");
+  const completedPublisher = fakePublisher();
+  const completed = producer.publish({ ran: true, processed: 2, cursor: 2 }, completedPublisher);
+  assert.equal(completed.level, "info");
+  assert.equal(completed.source, "dream");
+  assert.equal(completed.title, "Dream completed");
+  assert.equal(completed.ref, "/operations");
+  assert.match(completed.body, /Ran: true/);
+  assert.match(completed.body, /Processed: 2/);
+  assert.match(completed.body, /Cursor: 2/);
+
+  const noopPublisher = fakePublisher();
+  const noop = producer.publish({ ran: false, processed: 0, cursor: 2 }, noopPublisher);
+  assert.equal(noop.level, "info");
+  assert.equal(noop.source, "dream");
+  assert.equal(noop.title, "Dream did not run");
+  assert.equal(noop.ref, "/operations");
+  assert.match(noop.body, /Ran: false/);
+  assert.match(noop.body, /Processed: 0/);
+  assert.match(noop.body, /Cursor: 2/);
 });

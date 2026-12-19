@@ -3,13 +3,18 @@ import { timingSafeEqual } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { BackupService } from "../application/backup-service.js";
 import { ChatJobActionRunner } from "../application/chat-job-action-runner.js";
 import { ChatService } from "../application/chat-service.js";
 import { DirectoryLocks } from "../application/directory-locks.js";
+import { DoctorService } from "../application/doctor-service.js";
+import { DreamService } from "../application/dream-service.js";
 import { JobScheduler } from "../application/job-scheduler.js";
 import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
+import { OperationService } from "../application/operation-service.js";
 import type { ChatEvent, ImageAttachment } from "../domain/chat.js";
+import type { OperationEvent } from "../domain/operation.js";
 import { JOB_POLL_INTERVAL_MS } from "../domain/job.js";
 import type { NotificationLevel, NotificationQuery } from "../domain/notification.js";
 import {
@@ -196,7 +201,8 @@ async function body(request: IncomingMessage, limit = 1_000_000): Promise<Record
 export async function startEngine(): Promise<void> {
   const paths = resolveRuntimePaths();
   const settings = loadEngineSettings(paths);
-  const memory = new MemoryService(new MemoryStore(), paths, readMemoryContextBudget(paths));
+  const memoryStore = new MemoryStore();
+  const memory = new MemoryService(memoryStore, paths, readMemoryContextBudget(paths));
   memory.refreshContext();
   const chatLifecycle = readChatLifecycleConfig(paths);
   const delegationRuntimeConfig = readDelegationRuntimeConfig(paths);
@@ -208,6 +214,13 @@ export async function startEngine(): Promise<void> {
   const locks = new DirectoryLocks();
   const processRunner = new SystemProcessRunner();
   const childRunner = new RpcPiChildRunner(processRunner);
+  const doctorService = new DoctorService(packageRoot, paths, processRunner);
+  const backupService = new BackupService(paths, processRunner);
+  const dreamService = new DreamService(memory, memoryStore, paths, childRunner, packageRoot, {
+    progressIntervalMs: delegationRuntimeConfig.progressIntervalMs,
+    supervision: supervisionInputFromDelegationConfig(delegationRuntimeConfig),
+    notifications,
+  });
   const delegations = new PiDelegationRuntime(packageRoot, paths, processRunner, {
     locks,
     maxReworkRounds: readReviewReworkRounds(paths),
@@ -230,9 +243,24 @@ export async function startEngine(): Promise<void> {
     runTimeoutMs: jobTimeoutMs,
   });
   const streams = new Set<ServerResponse>();
-  const broadcast = (event: ChatEvent): void => {
+  const broadcast = (event: ChatEvent | OperationEvent): void => {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
     for (const stream of streams) stream.write(payload);
+  };
+  const operations = new OperationService(dreamService, backupService, {
+    notifications,
+    onEvent: (event) => broadcast(event),
+  });
+  const disposeRuntime = async (): Promise<void> => {
+    await Promise.allSettled([
+      operations.dispose(),
+      chats.dispose(),
+      delegations.dispose(),
+    ]);
+    await Promise.allSettled([
+      Promise.resolve().then(() => { notifications.close(); }),
+      Promise.resolve().then(() => { jobsRepository.close(); }),
+    ]);
   };
   chats.subscribe((event) => {
     if (event.type === "message" && (event.message.role === "user" || event.message.role === "assistant")) {
@@ -304,6 +332,38 @@ export async function startEngine(): Promise<void> {
       }
       if (!authorized(request.headers.authorization, settings.token)) {
         return json(response, 401, { code: "unauthorized", message: "Unauthorized", request_id: requestId });
+      }
+      if (url.pathname === "/v1/memory/status" && request.method === "GET") {
+        return json(response, 200, { ...memory.status(), pendingCount: dreamService.pendingCount() });
+      }
+      if (url.pathname === "/v1/memory/dream" && request.method === "POST") {
+        return json(response, 202, { accepted: true, operation: operations.startDream() });
+      }
+      if (url.pathname === "/v1/doctor" && request.method === "GET") {
+        const refresh = url.searchParams.get("refresh");
+        const force = refresh === "1" || refresh === "true";
+        return json(response, 200, await doctorService.report({ force }));
+      }
+      if (url.pathname === "/v1/backup" && request.method === "POST") {
+        const input = await body(request);
+        const rawDestination = input.destination;
+        if (rawDestination !== undefined && typeof rawDestination !== "string") {
+          throw new AppError("invalid_backup_path", "destination must be a string", 400);
+        }
+        return json(response, 202, { accepted: true, operation: operations.startBackup(rawDestination) });
+      }
+      if (url.pathname === "/v1/operations" && request.method === "GET") {
+        return json(response, 200, { operations: operations.list() });
+      }
+      const operationMatch = /^\/v1\/operations\/([^/]+)$/.exec(url.pathname);
+      if (operationMatch?.[1] !== undefined && request.method === "GET") {
+        let id: string;
+        try {
+          id = decodeURIComponent(operationMatch[1]);
+        } catch {
+          throw new AppError("invalid_operation_id", "operation id must be valid percent-encoded UTF-8", 400);
+        }
+        return json(response, 200, { operation: operations.get(id) });
       }
       if (url.pathname === "/v1/events" && request.method === "GET") {
         response.writeHead(200, {
@@ -396,12 +456,7 @@ export async function startEngine(): Promise<void> {
   } catch (error) {
     await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
     jobScheduler.stop().catch(() => undefined);
-    await Promise.allSettled([
-      chats.dispose(),
-      delegations.dispose(),
-      Promise.resolve().then(() => { notifications.close(); }),
-      Promise.resolve().then(() => { jobsRepository.close(); }),
-    ]);
+    await disposeRuntime();
     throw error;
   }
   try {
@@ -410,12 +465,7 @@ export async function startEngine(): Promise<void> {
   } catch (error) {
     await jobScheduler.stop();
     await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
-    await Promise.allSettled([
-      chats.dispose(),
-      delegations.dispose(),
-      Promise.resolve().then(() => { notifications.close(); }),
-      Promise.resolve().then(() => { jobsRepository.close(); }),
-    ]);
+    await disposeRuntime();
     throw error;
   }
   const jobPoll = setInterval(() => {
@@ -440,12 +490,7 @@ export async function startEngine(): Promise<void> {
         console.error(JSON.stringify({ level: "error", event: "job_shutdown_failed", message: errorMessage(error) }));
       }
       await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
-      await Promise.allSettled([
-        chats.dispose(),
-        delegations.dispose(),
-        Promise.resolve().then(() => { notifications.close(); }),
-        Promise.resolve().then(() => { jobsRepository.close(); }),
-      ]);
+      await disposeRuntime();
       process.exitCode = 0;
     })();
   };

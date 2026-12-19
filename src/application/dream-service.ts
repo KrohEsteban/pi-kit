@@ -117,7 +117,10 @@ export class DreamService {
     return records.length - cursor + this.store.listStagingProposals(this.paths).length;
   }
 
-  public async run(onProgress?: (progress: PiChildProgress) => void): Promise<DreamResult> {
+  public async run(
+    onProgress?: (progress: PiChildProgress) => void,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<DreamResult> {
     const records = this.store.historyRecords(this.paths);
     const cursor = this.store.readDreamCursor(this.paths);
     if (cursor > records.length) {
@@ -189,6 +192,7 @@ export class DreamService {
       timeoutMs: this.#timeoutMs,
       ...(this.#progressIntervalMs === undefined ? {} : { progressIntervalMs: this.#progressIntervalMs }),
       ...(onProgress === undefined ? {} : { onProgress }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
       now: this.#now,
       postRun: () => {
         this.memory.refreshContext();

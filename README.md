@@ -53,7 +53,10 @@ inline code, fenced code blocks with language labels and scrollable preformatted
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
 `ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`). The web UI also includes an authenticated
 `/notifications` centre with an unread badge in the chat sidebar, level filters, mark-one/mark-all
-read actions, safe relative or http(s) reference links, and reload/focus refresh. Type `/` to
+read actions, safe relative or http(s) reference links, and reload/focus refresh. An authenticated
+`/operations` page exposes memory status plus the Dream trigger, doctor checks, and backup
+creation; Dream and backup run asynchronously with progress over the existing SSE stream and
+durable completion notifications. Type `/` to
 open the live command palette: Pi's extension, prompt, and skill commands are discovered from the
 engine, not hardcoded in the web client. Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
@@ -98,7 +101,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit restart [--tunnel]` | Restart an installed and active engine unit, then recreate Compose services from the current package |
 | `/pi-kit status` | Show the Compose services |
 | `/pi-kit doctor` | Check prerequisites, Docker daemon, and runtime state; CLI exits non-zero when a required check fails |
-| `/pi-kit memory status` | Report memory files, wiki pages, history lines, and staging files |
+| `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, and the Dream cursor |
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
 | `/pi-kit dream` | Consolidate pending history into `MEMORY.md` and the wiki with a Dream Pi run |
 | `/pi-kit service install` | Install and enable the systemd user unit |
@@ -242,10 +245,12 @@ Durable notifications live in the same SQLite database (`tasks/pi-kit.sqlite`, W
 (level `info`, `warning`, or `error`, title, body, optional same-origin relative path or http(s)
 reference; source is fixed to `orchestrator`). Engine producers share the same publisher boundary:
 Dream terminal failures (`dream_failed`, `dream_timeout`, `dream_stalled`) record error
-notifications with source `dream` and an `agent-runs/<runId>` body reference; executed and
-interrupted scheduled jobs record one notification per run with source `job`, level `info` for
-success or `error` for failure, and `ref: /?chat=<chatId>`. Delegated roles do not receive
-`notifications_list`, `notify`, or `cron`.
+notifications with source `dream` and an `agent-runs/<runId>` body reference; UI-triggered Dream
+runs and no-ops publish one `dream` info notification (`Dream completed` / `Dream did not run`)
+with `ref: /operations`; backups publish one `backup` notification with path/size or failure and
+the secrets warning, also with `ref: /operations`; executed and interrupted scheduled jobs record
+one notification per run with source `job`, level `info` for success or `error` for failure, and
+`ref: /?chat=<chatId>`. Delegated roles do not receive `notifications_list`, `notify`, or `cron`.
 
 ## Scheduled jobs
 
@@ -304,7 +309,29 @@ range, counts, error). A mechanical guard blocks writes outside `memory/MEMORY.m
 proposals are archived under `memory/archive/staging-<timestamp>/`, the derived slice is removed
 after success, and a failed run keeps the slice and partial `output.md`/`report.md` for retry.
 `memory/staging/` contains only pending memory proposals; `memory status` lists those staging
-files.
+files and the `.dream_cursor` position.
+
+## Operations web page
+
+The authenticated `/operations` page (linked from the chat sidebar) exposes the operator services
+from the browser:
+
+- **Memory and Dream**: shows profile file presence/sizes, wiki pages, history lines, staging files,
+  the Dream cursor, and pending count; `Run Dream` asks for confirmation and streams progress and
+  the final `ran`/`processed`/`cursor` result (or no-op result) while refreshing memory status.
+- **Doctor**: shows required/optional checks with pass/fail, technical name and actionable detail,
+  plus an overall banner based on required checks; `Re-run checks` requests `?refresh=1`.
+- **Backup**: accepts an optional destination with secrets/retention and absolute-path hints;
+  labels `invalid_backup_path` errors and otherwise shows the saved absolute path and size.
+
+Dream and backup requests return `202` with an operation snapshot instead of holding the HTTP
+request open. Progress and completion arrive as `operation` events on `/api/events` (the existing
+SSE stream) and as durable notifications, and `GET /api/operations` recovers the running or last
+state after a reload. Single-flight rules reject concurrent triggers with `409`
+(`dream_running` / `backup_running`); active operations cancel only on engine shutdown. Backup
+destinations keep CLI semantics (existing files are overwritten; relative paths resolve against the
+engine working directory, so absolute paths are recommended). Dream history/restore
+(`/dream-log`, `/dream-restore`) is a follow-up outside this scope.
 
 ## Repository layout
 

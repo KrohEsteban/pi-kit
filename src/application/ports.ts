@@ -30,6 +30,7 @@ export interface RunOptions {
   /** When false, the child receives only `env` instead of merging it over `process.env`. */
   inheritEnv?: boolean;
   stdin?: string;
+  signal?: AbortSignal;
 }
 
 export interface ProcessRunner {

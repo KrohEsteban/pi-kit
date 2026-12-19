@@ -8,6 +8,8 @@ export const DEFAULT_DELEGATION_MAX_CHANGED_FILES = 30;
 export const DEFAULT_DELEGATION_DRIFT_GRACE_SECONDS = 120;
 export const DEFAULT_DELEGATION_DRIFT_HARD_MAX_CHANGED_FILES = 60;
 export const DEFAULT_JOB_RUN_TIMEOUT_SECONDS = 600;
+export const DEFAULT_DOCTOR_COMMAND_TIMEOUT_MS = 5_000;
+export const DEFAULT_DOCTOR_CACHE_TTL_MS = 10_000;
 export const MAX_PROGRESS_INTERVAL_MS = 2_147_483_647;
 
 export interface ChatLifecycleConfig {
@@ -53,4 +55,11 @@ export interface DoctorCheck {
   ok: boolean;
   required: boolean;
   detail: string;
+}
+
+export interface DoctorReport {
+  checks: DoctorCheck[];
+  ok: boolean;
+  checkedAt: string;
+  cached: boolean;
 }

@@ -120,6 +120,9 @@ function roleOutput(commandMessage) {
     return "VERDICT: APPROVE\n\nBlocking findings: none.\n";
   }
   if (roleName === "dream") {
+    if (process.env.FAKE_DREAM_WRITE_PATH) {
+      writeFileSync(process.env.FAKE_DREAM_WRITE_PATH, process.env.FAKE_DREAM_WRITE_CONTENT ?? "");
+    }
     return process.env.FAKE_DREAM_OUTPUT ?? "fake dream ok";
   }
   return `fake ${commandMessage}`;

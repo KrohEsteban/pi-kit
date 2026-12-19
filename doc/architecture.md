@@ -42,7 +42,7 @@ an HttpOnly session cookie.
 | Layer | Responsibility |
 | --- | --- |
 | `domain/` | Chat, notification, job/cron schedule, and configuration contracts, application errors |
-| `application/` | Chat, memory, notification, Dream, job service/scheduler, and lifecycle use cases; guards; ports for external boundaries |
+| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, job service/scheduler, and lifecycle use cases; guards; ports for external boundaries |
 | `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime, shared SQLite database helper with chat/notification/job repositories, Docker Compose, systemd, process runner, config |
 | `presentation/` | HTTP engine and CLI composition roots (including `job` argument parsing) |
 | `pi/` | Pi extension registering the `/pi-kit` command, memory/web/notification/cron/delegation tools, and role guards |
@@ -348,10 +348,11 @@ runner writes atomic mode-600 `prompt.md`, `output.md`, `report.md` (the child's
 and `meta.json` (status, cursor before/after, processed and proposal counts, exit code, error,
 artifact paths, `failureReason`, and timestamped `supervision` events). The role reports what it
 added, updated, and discarded as its final text instead of writing a report file, and Dream accepts
-an optional progress callback for future web operations without registering a Dream tool. Stall
-supervision applies to Dream with no git drift workspace; a stall fails with `dream_stalled`, a
-run timeout fails with `dream_timeout`, and cancellation remains `dream_failed`. `DreamResult`,
-cursor advance, staging archive, and partial artifact retention are unchanged.
+an optional progress callback plus an optional `AbortSignal` used by the web Operations surface
+without registering a Dream tool. Stall supervision applies to Dream with no git drift workspace;
+a stall fails with `dream_stalled`, a run timeout fails with `dream_timeout`, and cancellation
+remains `dream_failed`. `DreamResult`, cursor advance, staging archive, and partial artifact
+retention are unchanged.
 
 The extension registers a `tool_call` guard in Dream mode that blocks `write` and `edit` unless
 the target is `memory/MEMORY.md` or inside `memory/wiki/`; `memory/staging/` is not writable by
@@ -469,10 +470,15 @@ timed out`/`Dream run stalled`, and a body containing the failure message plus
 `agent-runs/<runId>` (truncated to the 4000-character limit) with `ref: null`. `DreamService` accepts
 an optional `NotificationPublisher` wired by the operations factory as a lazy publisher that opens
 the store only when a Dream failure occurs, so `pi-kit status`/`memory status` create no SQLite
-state. Terminal typed failures publish exactly once before throwing the original error; success, no-op runs,
-progress, and supervisor stall warnings (`stall_warning`) emit no durable notification. If
-publishing itself fails, a structured `notification_publish_failed` error is logged and the
-original typed Dream error is preserved unchanged.
+state. Terminal typed failures publish exactly once before throwing the original error; Dream
+progress and supervisor stall warnings (`stall_warning`) emit no durable notification. For
+UI-triggered operations, `OperationService` publishes completion outcomes through
+`DreamCompletionProducer`: source `dream`, level `info`, title `Dream completed` or
+`Dream did not run` (no-op), body with `Ran`/`Processed`/`Cursor`, and `ref: /operations`.
+`BackupNotificationProducer` publishes one source `backup` notification per completed or failed
+backup with level `info`/`error`, title `Backup completed`/`Backup failed`, path/size or error plus
+the secrets warning, and `ref: /operations`. If publishing itself fails, a structured
+`notification_publish_failed` error is logged and the original operation outcome is preserved.
 
 Explicit non-goals for this notification contract: no supervisor progress or warning notifications,
 no external delivery channels, no notification groups/threads/edit/delete, no per-user accounts, no
@@ -480,15 +486,52 @@ notification SSE/polling, and no browser-side localization of stored notificatio
 notifications (#54) use this same contract without changing notification routes, UI, or storage
 semantics.
 
-## Operations
+## Operations web surface
+
+The engine composes the existing `MemoryService`, `DreamService`, `DoctorService`, and
+`BackupService` behind authenticated routes (engine bearer token; no business logic in Astro):
+
+- `GET /v1/memory/status` returns `MemoryService.status()` fields including `dreamCursor` from
+  `memory/.dream_cursor`, plus `pendingCount` from `DreamService.pendingCount()`.
+- `POST /v1/memory/dream` returns `202 { accepted: true, operation }`; concurrent starts fail with
+  `409 dream_running`.
+- `GET /v1/doctor` returns `DoctorReport { checks, ok, checkedAt, cached }`; `?refresh=1` (or
+  `true`) bypasses the cache. Commands run in parallel with a 5 s per-command timeout, reports are
+  cached for 10 s, and `ok` is true only when every required check passes. CLI `doctor` still
+  returns `DoctorCheck[]` and exits non-zero on required failure.
+- `POST /v1/backup` validates `{ destination? }` synchronously through the shared
+  `BackupService.destinationPath()` used by the CLI, rejecting empty/oversized/malformed paths and
+  destinations inside `PI_KIT_HOME` with `400 invalid_backup_path` before creating any operation;
+  concurrent starts fail with `409 backup_running`.
+- `GET /v1/operations` lists recent in-memory snapshots newest-first (bounded to 50);
+  `GET /v1/operations/:id` returns one snapshot or `404 operation_not_found`.
+
+The Astro BFF exposes `/api/operations`, `/api/operations/:id`, `/api/operations/memory`,
+`/api/operations/dream`, `/api/operations/doctor` (preserving the query string), and
+`/api/operations/backup` (size-limited JSON body forwarding); every route checks the web session
+cookie with `isAuthenticated` and proxies with the server-side engine token. The authenticated
+`/operations` page renders DOM-only accessible native controls and live regions, confirms Dream
+before mutating memory, and loads initial state from the operations list plus the memory/doctor
+endpoints.
+
+`OperationService` coordinates asynchronous Dream and backup runs without duplicating service
+logic. It captures in-memory snapshots (`id`, `kind`, `status`, `startedAt`, `finishedAt`,
+`progress`, `result`, `error`), enforces single-flight per kind, emits `{ type: "operation",
+operation }` events over the existing `/v1/events` SSE stream on start/progress/completion/failure,
+publishes completion/failure notifications through the shared producers, and aborts active work in
+`dispose()` during engine shutdown before SQLite closes. There is no HTTP cancel endpoint; the UI
+disables submit while an operation is active, and Dream failures remain owned by
+`DreamFailureProducer` so exactly one error notification is published. `SystemProcessRunner`
+honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL escalation.
 
 - `doctor` checks required commands (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
-  optional `gh`, runtime config, the engine entrypoint, the CLI launcher, and the shared
-  orchestrator instructions (`orchestrator-instructions`); the CLI exits non-zero when a required
-  check fails.
+  optional `gh`, runtime config, the engine entrypoint, the CLI launcher, the shared
+  orchestrator instructions (`orchestrator-instructions`), and the local delegation credential.
 - `BackupService` (`pi-kit backup [path]`) runs `tar -czf` over `PI_KIT_HOME`; destinations inside
-  the state directory are rejected and backups are created mode 600.
+  the state directory are rejected, backups are created mode 600, explicit destinations keep CLI
+  overwrite semantics, and relative paths resolve against the engine working directory.
 - `.github/workflows/release.yml` creates a GitHub release for `v*.*.*` tags.
+- Dream change history/restore (`/dream-log`, `/dream-restore`) remains a documented follow-up.
 
 ## Isolation
 
@@ -508,6 +551,7 @@ semantics.
 ## Deliberate omissions
 
 Background delegated runs that resume after the chat turn ends, parallel worktrees, browser
-automation/JavaScript rendering, auto-merge, and deeper GitHub issue sync are not implemented. The old task subsystem
+automation/JavaScript rendering, auto-merge, deeper GitHub issue sync, and Dream change
+history/restore (`/dream-log`, `/dream-restore`) are not implemented. The old task subsystem
 (`/tasks`, task tools, `projects.json` allowlist, four-phase pipeline, local worker) has been
 removed.

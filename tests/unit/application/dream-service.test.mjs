@@ -640,3 +640,12 @@ test("allows only memory targets during Dream writes", () => {
     assert.equal(isDreamWriteAllowed(blocked, home), false, `expected blocked: ${blocked}`);
   }
 });
+
+test("forwards an abort signal to the shared child runner", async (t) => {
+  const { runner, memory, dream } = fixture(t);
+  memory.appendHistory("chat-1", "user", "first");
+  const controller = new AbortController();
+  await dream.run(undefined, { signal: controller.signal });
+  assert.equal(runner.calls.length, 1);
+  assert.equal(runner.calls[0].signal, controller.signal);
+});
