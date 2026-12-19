@@ -438,7 +438,9 @@ chat is reaped, and if every resident chat is busy a new chat prompt fails with 
 | `pi-kit-tunnel` | Docker Compose profile `tunnel` | `unless-stopped` |
 
 The engine unit creates the private `pi-kit_pi_kit_net` bridge if it does not exist, then binds
-`10.102.0.1:8787`. The web container reaches it on that address.
+`10.102.0.1:8787`. The web container reaches it on that address. `pi-kit-tunnel` is not attached to
+`pi_kit_net`; it uses host networking and reaches the web UI through the host-published loopback
+port.
 
 ## Cloudflare Tunnel
 
@@ -448,8 +450,36 @@ Set `CLOUDFLARED_TOKEN` in `~/.pi-kit/.env`, then start with the tunnel profile:
 pi-kit start --tunnel
 ```
 
-The tunnel service carries no published port in Compose; its outbound connection reaches the web
-container on the bridge.
+The tunnel container runs with `network_mode: host`, so it shares the host network namespace and
+reaches the web UI at the host-published loopback port. Configure the Cloudflare ingress target as
+`http://127.0.0.1:${PI_KIT_WEB_PORT:-7777}` (default `http://127.0.0.1:7777`; `localhost` is
+equivalent). Do not target `http://pi-kit-web:7777` or use container DNS: name resolution for
+`pi-kit-web` only exists on the `pi_kit_net` bridge, and the tunnel is not attached to it. If
+`PI_KIT_WEB_PORT` changes, update the Cloudflare service URL; if `PI_KIT_WEB_BIND` is changed from
+loopback, keep the target consistent with the host listener.
+
+The service runs `tunnel --no-autoupdate run` with `TUNNEL_TOKEN`, so the public hostname's Service
+URL is configured in the Cloudflare dashboard (Cloudflare account and Access setup are out of
+scope).
+
+Verify the route:
+
+```bash
+curl -fsS http://127.0.0.1:7777/healthz
+curl -sI https://<hostname>
+docker logs pi-kit-tunnel
+```
+
+Local `/healthz` returns the healthy JSON, `curl -sI` reaches the public hostname (a Cloudflare
+Access redirect/`302` is expected when Access is enabled), and tunnel logs show connection or
+ingress errors when the service URL is wrong.
+
+Security notes: host networking shares the host network namespace, so the tunnel can reach any host
+loopback port, not only the web UI. Keep ingress limited to the web UI, keep
+`PI_KIT_WEB_BIND=127.0.0.1` (the default), and note that the engine listens only on the private
+bridge gateway `10.102.0.1:8787`. The tunnel is off unless profile `tunnel` is enabled and
+`CLOUDFLARED_TOKEN` is set, and the browser never receives the engine token (Astro injects it
+server-side behind an HttpOnly session cookie).
 
 ## Upgrades
 

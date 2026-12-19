@@ -23,7 +23,7 @@ pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    └── configured project directories
 
 pi-kit-engine ──► SearXNG (Docker container)
-cloudflared  ──► pi-kit-web (optional Docker profile `tunnel`)
+cloudflared  ──► http://127.0.0.1:${PI_KIT_WEB_PORT:-7777} (optional Docker profile `tunnel`, network_mode: host, to the host-published pi-kit-web loopback port)
 ```
 
 ## Why the engine stays on the host
@@ -36,6 +36,29 @@ Pi credentials.
 The engine binds only `10.102.0.1` on the Compose bridge network. The browser never receives the
 engine token: Astro acts as a backend for frontend, injects the token server-side, and exposes only
 an HttpOnly session cookie.
+
+## Cloudflare Tunnel networking
+
+The optional `cloudflared` service is defined in Compose with `profiles: ["tunnel"]`,
+`network_mode: host`, `TUNNEL_TOKEN: ${CLOUDFLARED_TOKEN:-}`, image
+`docker.io/cloudflare/cloudflared:2026.12.0`, and no published port. Host networking puts it in the
+host network namespace: it has no separate container IP, port mappings are ignored, and it shares
+host loopback reachability.
+
+The Cloudflare ingress target must therefore be the host-published web port,
+`http://127.0.0.1:${PI_KIT_WEB_PORT:-7777}` (default `http://127.0.0.1:7777`; `localhost` is
+equivalent). Compose publishes that port on the host as
+`${PI_KIT_WEB_BIND:-127.0.0.1}:${PI_KIT_WEB_PORT:-7777}:7777`, so the tunnel reaches the web UI from
+the host network namespace the same way a local browser does. This matches Cloudflare's localhost
+service URL model and avoids any bridge or DNS dependency: `pi-kit-web` name resolution exists only
+for containers attached to the user-defined `pi_kit_net` bridge, and `cloudflared` is not one of
+them. Engine traffic stays `10.102.0.1:8787` on the private bridge and is not an ingress target.
+
+Security notes: because the tunnel shares the host network namespace, it can reach any host loopback
+port, not only 7777. Keep the default loopback bind (`PI_KIT_WEB_BIND=127.0.0.1`), limit ingress to
+the web hostname, and leave the tunnel off unless the `tunnel` profile is enabled and
+`CLOUDFLARED_TOKEN` is set. The browser never sees the engine token: Astro injects it server-side
+behind an HttpOnly session cookie.
 
 ## Layers in `src/`
 
@@ -596,7 +619,9 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
 - The engine is the only process with access to Pi credentials and the projects.
 - The web container runs read-only, without Linux capabilities, as the `node` user.
 - SearXNG publishes only loopback by default.
-- Cloudflare Tunnel is an opt-in Compose profile and is disabled unless configured.
+- Cloudflare Tunnel is an opt-in Compose profile, disabled unless the `tunnel` profile is enabled and
+  `CLOUDFLARED_TOKEN` is set, and uses host networking, which shares the host network namespace and
+  its loopback reachability.
 
 ## Deliberate omissions
 
