@@ -25,6 +25,11 @@ import {
   MAX_TOTAL_ATTACHMENT_BYTES,
 } from "../domain/attachments.js";
 import type { RuntimePaths } from "../domain/config.js";
+import {
+  MAX_EXTENSION_UI_REQUEST_ID_CHARS,
+  MAX_EXTENSION_UI_RESPONSE_BODY_BYTES,
+  parseExtensionUiReply,
+} from "../domain/extension-ui.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { ChatArtifacts } from "../infrastructure/chat-artifacts.js";
 import { JobRepository } from "../infrastructure/job-repository.js";
@@ -269,9 +274,21 @@ export async function startEngine(): Promise<void> {
     runTimeoutMs: jobTimeoutMs,
   });
   const streams = new Set<ServerResponse>();
+  const uiStreams = new Map<string, Set<ServerResponse>>();
   const broadcast = (event: ChatEvent | OperationEvent): void => {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
     for (const stream of streams) stream.write(payload);
+  };
+  const closeUiStreams = (chatId: string): void => {
+    const subscribers = uiStreams.get(chatId);
+    if (subscribers === undefined) return;
+    uiStreams.delete(chatId);
+    for (const stream of subscribers) {
+      if (!stream.writableEnded) stream.end();
+    }
+  };
+  const closeAllUiStreams = (): void => {
+    for (const chatId of [...uiStreams.keys()]) closeUiStreams(chatId);
   };
   const operations = new OperationService(dreamService, backupService, {
     notifications,
@@ -296,6 +313,11 @@ export async function startEngine(): Promise<void> {
       } catch (error) {
         console.error(JSON.stringify({ level: "error", code: "history_append_failed", message: errorMessage(error) }));
       }
+    }
+    if (event.type === "ui_request" || event.type === "ui_resolved") {
+      const payload = `data: ${JSON.stringify(event)}\n\n`;
+      for (const stream of uiStreams.get(event.chatId) ?? []) stream.write(payload);
+      return;
     }
     broadcast(event);
   });
@@ -465,7 +487,7 @@ export async function startEngine(): Promise<void> {
         const session = await chats.createChat(input.title);
         return json(response, 201, { session });
       }
-      const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel|commands))?$/.exec(url.pathname);
+      const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel|commands|ui-events|ui-response))?$/.exec(url.pathname);
       if (match?.[1] !== undefined) {
         const chatId = match[1];
         const action = match[2];
@@ -479,6 +501,7 @@ export async function startEngine(): Promise<void> {
         }
         if (action === undefined && request.method === "DELETE") {
           await chats.deleteChat(chatId);
+          closeUiStreams(chatId);
           return json(response, 200, { deleted: true, id: chatId });
         }
         if (action === "prompt" && request.method === "POST") {
@@ -502,6 +525,74 @@ export async function startEngine(): Promise<void> {
           delegations.cancelChat(chatId);
           await chats.cancel(chatId);
           return json(response, 200, { cancelled: true });
+        }
+        if (action === "ui-events" && request.method === "GET") {
+          const pending = chats.pendingExtensionUi(chatId);
+          response.writeHead(200, {
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+            connection: "keep-alive",
+            "x-accel-buffering": "no",
+          });
+          response.write(`data: ${JSON.stringify({ type: "ready" })}\n\n`);
+          let subscribers = uiStreams.get(chatId);
+          if (subscribers === undefined) {
+            subscribers = new Set();
+            uiStreams.set(chatId, subscribers);
+          }
+          subscribers.add(response);
+          for (const pendingRequest of pending) {
+            response.write(`data: ${JSON.stringify({ type: "ui_request", chatId, request: pendingRequest })}\n\n`);
+          }
+          const heartbeat = setInterval(() => { response.write(": ping\n\n"); }, 15_000);
+          request.on("close", () => {
+            clearInterval(heartbeat);
+            const current = uiStreams.get(chatId);
+            if (current === undefined) return;
+            current.delete(response);
+            if (current.size === 0) {
+              uiStreams.delete(chatId);
+              try {
+                chats.extensionUiClientDisconnected(chatId);
+              } catch (error) {
+                // Deleting a chat can remove its session while the last UI
+                // stream is still closing; ignore that delete/close race.
+                if (!(error instanceof AppError && error.code === "chat_not_found")) {
+                  console.error(JSON.stringify({
+                    level: "error",
+                    code: "chat_ui_disconnect_failed",
+                    message: errorMessage(error),
+                  }));
+                }
+              }
+            }
+          });
+          return;
+        }
+        if (action === "ui-response" && request.method === "POST") {
+          const input = await body(request, MAX_EXTENSION_UI_RESPONSE_BODY_BYTES);
+          const requestId = input.requestId;
+          if (
+            typeof requestId !== "string"
+            || requestId.trim().length === 0
+            || requestId.length > MAX_EXTENSION_UI_REQUEST_ID_CHARS
+          ) {
+            throw new AppError(
+              "invalid_extension_ui_response",
+              `requestId must be a non-empty string of at most ${MAX_EXTENSION_UI_REQUEST_ID_CHARS} characters`,
+              400,
+            );
+          }
+          const reply = parseExtensionUiReply(input);
+          if (reply === null) {
+            throw new AppError(
+              "invalid_extension_ui_response",
+              "Response must be cancelled:true, value:string, or confirmed:boolean",
+              400,
+            );
+          }
+          await chats.respondExtensionUi(chatId, requestId, reply);
+          return json(response, 200, { responded: true });
         }
       }
       return json(response, 404, { code: "not_found", message: "Not found", request_id: requestId });
@@ -554,6 +645,7 @@ export async function startEngine(): Promise<void> {
     clearInterval(jobPoll);
     for (const stream of streams) stream.end();
     streams.clear();
+    closeAllUiStreams();
     void (async () => {
       try {
         await jobScheduler.stop();

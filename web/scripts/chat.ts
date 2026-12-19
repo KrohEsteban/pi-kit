@@ -9,6 +9,11 @@ import {
   MAX_CHAT_TITLE_CHARS,
   validateChatTitle,
 } from "../../src/domain/chat-title.js";
+import {
+  MAX_EXTENSION_UI_VALUE_CHARS,
+  type ExtensionUiReply,
+  type ExtensionUiRequest,
+} from "../../src/domain/extension-ui.js";
 
 interface ChatSummary {
   id: string;
@@ -68,6 +73,11 @@ type ChatEvent =
   | { type: "notice"; chatId: string; message: string; level: NoticeLevel }
   | { type: "error"; chatId: string; message: string };
 
+type ExtensionUiStreamEvent =
+  | { type: "ready" }
+  | { type: "ui_request"; chatId: string; request: ExtensionUiRequest }
+  | { type: "ui_resolved"; chatId: string; requestId: string };
+
 function requiredElement<ElementType extends Element>(selector: string): ElementType {
   const element = document.querySelector<ElementType>(selector);
   if (element === null) throw new Error(`Missing element: ${selector}`);
@@ -93,6 +103,7 @@ const attachmentsBox = requiredElement<HTMLElement>("#attachments");
 const slashMenu = requiredElement<HTMLElement>("#slash-menu");
 const composerError = requiredElement<HTMLElement>("#composer-error");
 const connectionError = requiredElement<HTMLElement>("#connection-error");
+const extensionUiDialog = requiredElement<HTMLDialogElement>("#extension-ui-dialog");
 const notificationBadge = document.querySelector<HTMLElement>("#notification-badge");
 const notificationBadgeLabel = document.querySelector<HTMLElement>("#notification-badge-label");
 
@@ -122,6 +133,15 @@ let slashIndex = 0;
 let creatingForCommands: Promise<void> | null = null;
 let streamConnected = false;
 let streamNeedsResync = false;
+let extensionUiStream: EventSource | null = null;
+let extensionUiStreamChatId: string | null = null;
+let extensionUiActive: ExtensionUiRequest | null = null;
+let extensionUiBusy = false;
+let extensionUiReturnFocus: HTMLElement | null = null;
+let extensionUiAlert: HTMLElement | null = null;
+let extensionUiControls: Array<{ disabled: boolean }> = [];
+const extensionUiQueue: ExtensionUiRequest[] = [];
+const extensionUiSeen = new Set<string>();
 
 function t(key: TranslationKey): string {
   return catalogs[locale][key];
@@ -373,6 +393,325 @@ function showNotice(text: string, level: NoticeLevel): void {
   messages.append(element);
   scrollToBottom();
 }
+
+function openExtensionDialog(): void {
+  if (typeof extensionUiDialog.showModal === "function") {
+    try {
+      if (!extensionUiDialog.open) extensionUiDialog.showModal();
+      return;
+    } catch {
+      // Fall back to a non-modal dialog when showModal is unavailable.
+    }
+  }
+  extensionUiDialog.open = true;
+  extensionUiDialog.setAttribute("open", "");
+}
+
+function closeExtensionDialog(): void {
+  if (typeof extensionUiDialog.close === "function") {
+    try {
+      if (extensionUiDialog.open) extensionUiDialog.close();
+      extensionUiDialog.removeAttribute("open");
+      return;
+    } catch {
+      // Fall through to the open attribute fallback.
+    }
+  }
+  extensionUiDialog.open = false;
+  extensionUiDialog.removeAttribute("open");
+}
+
+function restoreExtensionFocus(): void {
+  const target = extensionUiReturnFocus;
+  extensionUiReturnFocus = null;
+  if (target === null || typeof target.focus !== "function" || target.isConnected === false) return;
+  try {
+    target.focus();
+  } catch {
+    // Focus restoration is best effort.
+  }
+}
+
+function clearExtensionDialog(): void {
+  extensionUiAlert = null;
+  extensionUiControls = [];
+  extensionUiDialog.replaceChildren();
+  closeExtensionDialog();
+  restoreExtensionFocus();
+}
+
+function clearExtensionUiState(): void {
+  extensionUiQueue.length = 0;
+  extensionUiSeen.clear();
+  extensionUiActive = null;
+  extensionUiBusy = false;
+  clearExtensionDialog();
+}
+
+function closeExtensionUiStream(): void {
+  const source = extensionUiStream;
+  extensionUiStream = null;
+  extensionUiStreamChatId = null;
+  if (source !== null && typeof source.close === "function") source.close();
+  clearExtensionUiState();
+}
+
+function setExtensionControlsDisabled(disabled: boolean): void {
+  for (const control of extensionUiControls) control.disabled = disabled;
+}
+
+function showNextExtensionUiRequest(): void {
+  if (extensionUiActive !== null || extensionUiBusy) return;
+  if (currentChatId === null || extensionUiStreamChatId !== currentChatId) return;
+  const next = extensionUiQueue.shift();
+  if (next !== undefined) showExtensionUiRequest(next, currentChatId);
+}
+
+function resolveExtensionUiRequest(requestId: string): void {
+  extensionUiSeen.add(requestId);
+  if (extensionUiActive?.id === requestId) {
+    extensionUiActive = null;
+    extensionUiBusy = false;
+    clearExtensionDialog();
+    showNextExtensionUiRequest();
+    return;
+  }
+  const index = extensionUiQueue.findIndex((item) => item.id === requestId);
+  if (index >= 0) extensionUiQueue.splice(index, 1);
+}
+
+function cancelActiveExtensionUi(): void {
+  const active = extensionUiActive;
+  const chatId = currentChatId;
+  if (active === null || chatId === null || extensionUiBusy) return;
+  void submitExtensionUiResponse(active.id, chatId, { cancelled: true });
+}
+
+async function submitExtensionUiResponse(
+  requestId: string,
+  chatId: string,
+  reply: ExtensionUiReply,
+): Promise<void> {
+  if (extensionUiBusy) return;
+  extensionUiBusy = true;
+  setExtensionControlsDisabled(true);
+  if (extensionUiAlert !== null) {
+    extensionUiAlert.hidden = true;
+    extensionUiAlert.textContent = "";
+  }
+  try {
+    await api(`/api/sessions/${encodeURIComponent(chatId)}/ui-response`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ requestId, ...reply }),
+    });
+    if (currentChatId !== chatId || extensionUiActive?.id !== requestId) return;
+    extensionUiActive = null;
+    extensionUiBusy = false;
+    clearExtensionDialog();
+    showNextExtensionUiRequest();
+  } catch {
+    if (currentChatId !== chatId || extensionUiActive?.id !== requestId) return;
+    extensionUiBusy = false;
+    setExtensionControlsDisabled(false);
+    if (extensionUiAlert !== null) {
+      extensionUiAlert.hidden = false;
+      extensionUiAlert.textContent = t("chat.extension_ui_error");
+    }
+  }
+}
+
+function createExtensionLabel(text: string, controlId: string): HTMLLabelElement {
+  const label = document.createElement("label");
+  label.className = "extension-ui-label";
+  label.setAttribute("for", controlId);
+  label.textContent = text;
+  return label;
+}
+
+function createExtensionButton(
+  text: string,
+  className: string,
+  type: "button" | "submit",
+): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = type;
+  button.className = className;
+  button.textContent = text;
+  return button;
+}
+
+function showExtensionUiRequest(request: ExtensionUiRequest, chatId: string): void {
+  extensionUiActive = request;
+  extensionUiBusy = false;
+  const activeElement = typeof document.activeElement === "object"
+    ? document.activeElement as HTMLElement | null
+    : null;
+  extensionUiReturnFocus = activeElement ?? null;
+  extensionUiDialog.replaceChildren();
+  extensionUiControls = [];
+
+  const form = document.createElement("form");
+  form.className = "extension-ui-form";
+  const title = document.createElement("h2");
+  title.id = "extension-ui-title";
+  title.className = "extension-ui-title";
+  title.textContent = request.title.trim().length > 0 ? request.title : t("chat.extension_ui_title");
+  form.append(title);
+
+  let primaryControl: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null = null;
+  if (request.method === "confirm") {
+    const message = document.createElement("p");
+    message.className = "extension-ui-message";
+    message.textContent = request.message;
+    form.append(message);
+  } else if (request.method === "select") {
+    const label = createExtensionLabel(t("chat.extension_ui_select_label"), "extension-ui-control");
+    const select = document.createElement("select");
+    select.id = "extension-ui-control";
+    select.className = "extension-ui-control";
+    for (const optionValue of request.options) {
+      const option = document.createElement("option");
+      option.value = optionValue;
+      option.textContent = optionValue;
+      select.append(option);
+    }
+    select.value = request.options[0] ?? "";
+    primaryControl = select;
+    extensionUiControls.push(select);
+    form.append(label, select);
+  } else if (request.method === "input") {
+    const label = createExtensionLabel(t("chat.extension_ui_input_label"), "extension-ui-control");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.id = "extension-ui-control";
+    input.className = "extension-ui-control";
+    input.maxLength = MAX_EXTENSION_UI_VALUE_CHARS;
+    if (request.placeholder !== undefined) input.setAttribute("placeholder", request.placeholder);
+    primaryControl = input;
+    extensionUiControls.push(input);
+    form.append(label, input);
+  } else {
+    const label = createExtensionLabel(t("chat.extension_ui_editor_label"), "extension-ui-control");
+    const textarea = document.createElement("textarea");
+    textarea.id = "extension-ui-control";
+    textarea.className = "extension-ui-control extension-ui-editor";
+    textarea.rows = 6;
+    textarea.maxLength = MAX_EXTENSION_UI_VALUE_CHARS;
+    textarea.value = request.prefill ?? "";
+    primaryControl = textarea;
+    extensionUiControls.push(textarea);
+    form.append(label, textarea);
+  }
+
+  const alert = document.createElement("p");
+  alert.className = "form-error extension-ui-error";
+  alert.setAttribute("role", "alert");
+  alert.hidden = true;
+  extensionUiAlert = alert;
+  form.append(alert);
+
+  const actions = document.createElement("div");
+  actions.className = "extension-ui-actions";
+  if (request.method === "confirm") {
+    const confirm = createExtensionButton(t("chat.extension_ui_confirm"), "primary extension-ui-confirm", "button");
+    const decline = createExtensionButton(t("chat.extension_ui_decline"), "quiet extension-ui-decline", "button");
+    const cancel = createExtensionButton(t("chat.extension_ui_cancel"), "quiet extension-ui-cancel", "button");
+    confirm.addEventListener("click", () => { void submitExtensionUiResponse(request.id, chatId, { confirmed: true }); });
+    decline.addEventListener("click", () => { void submitExtensionUiResponse(request.id, chatId, { confirmed: false }); });
+    cancel.addEventListener("click", () => { void submitExtensionUiResponse(request.id, chatId, { cancelled: true }); });
+    extensionUiControls.push(confirm, decline, cancel);
+    actions.append(confirm, decline, cancel);
+    form.append(actions);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void submitExtensionUiResponse(request.id, chatId, { confirmed: true });
+    });
+  } else {
+    const submit = createExtensionButton(t("chat.extension_ui_submit"), "primary extension-ui-submit", "button");
+    const cancel = createExtensionButton(t("chat.extension_ui_cancel"), "quiet extension-ui-cancel", "button");
+    submit.addEventListener("click", () => { form.requestSubmit(); });
+    cancel.addEventListener("click", () => { void submitExtensionUiResponse(request.id, chatId, { cancelled: true }); });
+    extensionUiControls.push(submit, cancel);
+    actions.append(submit, cancel);
+    form.append(actions);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (extensionUiBusy) return;
+      void submitExtensionUiResponse(request.id, chatId, { value: primaryControl?.value ?? "" });
+    });
+    if (primaryControl !== null) {
+      primaryControl.addEventListener("keydown", (event) => {
+        const keyEvent = event as KeyboardEvent;
+        if (keyEvent.key === "Escape") {
+          keyEvent.preventDefault();
+          cancelActiveExtensionUi();
+          return;
+        }
+        if (keyEvent.key === "Enter" && request.method !== "editor" && !keyEvent.shiftKey) {
+          keyEvent.preventDefault();
+          form.requestSubmit();
+          return;
+        }
+        if (keyEvent.key === "Enter" && request.method === "editor" && (keyEvent.ctrlKey || keyEvent.metaKey)) {
+          keyEvent.preventDefault();
+          form.requestSubmit();
+        }
+      });
+    }
+  }
+
+  extensionUiDialog.append(form);
+  openExtensionDialog();
+  const focusTarget = primaryControl
+    ?? extensionUiDialog.querySelector<HTMLElement>(".extension-ui-confirm")
+    ?? extensionUiDialog.querySelector<HTMLElement>(".extension-ui-submit");
+  focusTarget?.focus();
+}
+
+function enqueueExtensionUiRequest(request: ExtensionUiRequest, chatId: string): void {
+  if (extensionUiSeen.has(request.id)) return;
+  extensionUiSeen.add(request.id);
+  if (chatId !== currentChatId || extensionUiStreamChatId !== chatId) return;
+  if (extensionUiActive === null) showExtensionUiRequest(request, chatId);
+  else extensionUiQueue.push(request);
+}
+
+function openExtensionUiStream(chatId: string): void {
+  if (extensionUiStreamChatId === chatId) return;
+  closeExtensionUiStream();
+  extensionUiStreamChatId = chatId;
+  const source = new EventSource(`/api/sessions/${encodeURIComponent(chatId)}/ui-events`);
+  extensionUiStream = source;
+  source.onmessage = (message) => {
+    if (extensionUiStream !== source || extensionUiStreamChatId !== chatId || currentChatId !== chatId) return;
+    let event: ExtensionUiStreamEvent;
+    try {
+      event = JSON.parse(message.data as string) as ExtensionUiStreamEvent;
+    } catch {
+      return;
+    }
+    if (event.type === "ui_request" && event.chatId === chatId) {
+      enqueueExtensionUiRequest(event.request, chatId);
+    } else if (event.type === "ui_resolved" && event.chatId === chatId) {
+      resolveExtensionUiRequest(event.requestId);
+    }
+  };
+  source.onerror = () => {
+    if (extensionUiStream !== source || extensionUiStreamChatId !== chatId) return;
+    closeExtensionUiStream();
+  };
+}
+
+extensionUiDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  cancelActiveExtensionUi();
+});
+extensionUiDialog.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  cancelActiveExtensionUi();
+});
 
 function hideSlashMenu(): void {
   slashMenu.hidden = true;
@@ -776,6 +1115,7 @@ function renderEmptyState(): void {
 function resetSelectedChat(options: { history?: "replace" | "none" } = {}): void {
   const historyMode = options.history ?? "replace";
   currentChatId = null;
+  closeExtensionUiStream();
   selectionSequence += 1;
   resetLiveState();
   thinkingPanel = null;
@@ -844,6 +1184,7 @@ async function selectChat(
   setBusy(snapshot.summary.busy);
   if (historyMode !== "none") writeChatUrl(chatId, historyMode);
   renderSessions();
+  openExtensionUiStream(chatId);
   await loadCommands(chatId, sequence);
 }
 

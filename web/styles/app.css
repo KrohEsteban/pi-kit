@@ -188,6 +188,19 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .muted { padding: .75rem; color: var(--muted); font-size: .85rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
+/* ── Extension UI dialog ─────────────────────────────────── */
+.extension-ui-dialog { width: min(520px, calc(100vw - 2rem)); padding: 0; border: 1px solid var(--border); border-radius: .9rem; background: var(--panel); color: #fff; box-shadow: 0 24px 80px rgba(0, 0, 0, .45); }
+.extension-ui-dialog::backdrop { background: rgba(0, 0, 0, .62); }
+.extension-ui-form { display: grid; gap: .8rem; padding: 1.1rem; }
+.extension-ui-title { margin: 0; font-size: 1.05rem; }
+.extension-ui-message { margin: 0; color: #d8d8e2; font-size: .9rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.extension-ui-label { display: grid; gap: .35rem; color: var(--muted); font-size: .8rem; }
+.extension-ui-control { width: 100%; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel-soft); padding: .6rem .65rem; color: #fff; }
+.extension-ui-editor { min-height: 8rem; resize: vertical; line-height: 1.45; }
+.extension-ui-error { margin: 0; }
+.extension-ui-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: .2rem; }
+.extension-ui-actions button { min-width: 5.5rem; }
+
 /* ── Notifications ───────────────────────────────────────── */
 .notifications-shell { min-height: 100vh; padding: 1.5rem; background: var(--bg); }
 .notifications-panel { display: grid; gap: 1rem; width: min(860px, 100%); margin: 0 auto; }
@@ -274,4 +287,6 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
   .operations-shell { padding: 1rem; }
   .operations-status-grid { grid-template-columns: 1fr; gap: .2rem; }
   .operations-status-grid dd { margin-bottom: .5rem; }
+  .extension-ui-actions { flex-direction: column-reverse; }
+  .extension-ui-actions button { width: 100%; }
 }

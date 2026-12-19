@@ -4,8 +4,21 @@ import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
 import type { ChatEvent, ChatMessage, ImageAttachment, PiCommand, PromptDisposition } from "../domain/chat.js";
 import type { RuntimePaths } from "../domain/config.js";
+import {
+  effectiveExtensionUiTimeoutMs,
+  extensionUiRequestId,
+  extensionUiWireResponse,
+  isExtensionUiDialogMethod,
+  normalizeExtensionUiRequest,
+  validateExtensionUiResponse,
+  type ExtensionUiCancelReason,
+  type ExtensionUiReply,
+  type ExtensionUiRequest,
+} from "../domain/extension-ui.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
 import { AppError } from "../domain/errors.js";
+import { DEFAULT_LOCALE, translate, type Locale, type TranslationKey } from "../i18n/catalogs.js";
+import { readConfiguredLocale } from "./runtime-config.js";
 import { mapAgentMessage, type AgentMessage } from "./pi-message-mapper.js";
 import { TERMINATE_GRACE_MS } from "./subprocess.js";
 
@@ -27,6 +40,11 @@ interface RpcResponse {
   partialResult?: { content?: Array<{ type?: string; text?: string }> };
   isError?: boolean;
   durationMs?: number;
+  title?: unknown;
+  options?: unknown;
+  placeholder?: unknown;
+  prefill?: unknown;
+  timeout?: unknown;
 }
 
 export const ORCHESTRATOR_TOOLS =
@@ -74,8 +92,14 @@ interface PendingRequest {
   timer: NodeJS.Timeout;
 }
 
+interface PendingExtensionUi {
+  request: ExtensionUiRequest;
+  timer: NodeJS.Timeout;
+}
+
 export class PiRpcProcess {
   readonly #pending = new Map<string, PendingRequest>();
+  readonly #pendingUi = new Map<string, PendingExtensionUi>();
   readonly #decoder = new StringDecoder("utf8");
   #child: ChildProcessWithoutNullStreams | null = null;
   #buffer = "";
@@ -160,12 +184,56 @@ export class PiRpcProcess {
   }
 
   public async cancel(): Promise<void> {
+    this.cancelPendingExtensionUi("cancelled");
     if (!this.#started || this.#child === null) return;
     await this.request({ type: "abort" });
   }
 
+  public respondExtensionUi(requestId: string, response: ExtensionUiReply): void {
+    const pending = this.#pendingUi.get(requestId);
+    if (pending === undefined) {
+      throw new AppError("extension_ui_request_not_found", "Interactive extension request not found", 404);
+    }
+    const reply = validateExtensionUiResponse(pending.request, response);
+    if (reply === null) {
+      throw new AppError(
+        "invalid_extension_ui_response",
+        "Response does not match the interactive extension request",
+        400,
+      );
+    }
+    this.#removePendingUi(requestId);
+    if (!this.#write(extensionUiWireResponse(requestId, pending.request, reply))) {
+      this.#emitUiResolved(requestId, "process_stopped");
+      throw new AppError("pi_not_running", "Pi is not running", 503);
+    }
+    this.#emitUiResolved(requestId, "cancelled" in reply ? "cancelled" : "answered");
+  }
+
+  public pendingExtensionUi(): ExtensionUiRequest[] {
+    return [...this.#pendingUi.values()].map(({ request }) => (
+      request.method === "select"
+        ? { ...request, options: [...request.options] }
+        : { ...request }
+    ));
+  }
+
+  public cancelPendingExtensionUi(reason: ExtensionUiCancelReason = "cancelled"): void {
+    if (this.#pendingUi.size === 0) return;
+    for (const requestId of [...this.#pendingUi.keys()]) {
+      this.#removePendingUi(requestId);
+      if (!this.#write({ type: "extension_ui_response", id: requestId, cancelled: true })) {
+        this.#emitUiResolved(requestId, "process_stopped");
+        break;
+      }
+      this.#emitUiResolved(requestId, reason);
+    }
+    if (reason === "disconnected") this.#emitWarning("chat.extension_ui_disconnected");
+  }
+
   public async stop(): Promise<void> {
     const child = this.#child;
+    this.cancelPendingExtensionUi("process_stopped");
     if (child === null) return;
     this.#stopping = true;
     for (const pending of this.#pending.values()) {
@@ -244,14 +312,8 @@ export class PiRpcProcess {
         });
         return;
       }
-      if (["select", "confirm", "input", "editor"].includes(record.method ?? "")) {
-        this.#write({ type: "extension_ui_response", id: record.id, cancelled: true });
-        this.emit({
-          type: "notice",
-          chatId: this.chatId,
-          message: "Interactive command prompts are not supported in the web chat yet.",
-          level: "warning",
-        });
+      if (isExtensionUiDialogMethod(record.method)) {
+        this.#enqueueExtensionUi(record);
       }
       return;
     }
@@ -332,6 +394,56 @@ export class PiRpcProcess {
     }
   }
 
+  #enqueueExtensionUi(record: RpcResponse): void {
+    const request = normalizeExtensionUiRequest(record);
+    if (request === null) {
+      const requestId = extensionUiRequestId(record);
+      if (requestId !== null) {
+        this.#write({ type: "extension_ui_response", id: requestId, cancelled: true });
+      }
+      this.#emitWarning("chat.extension_ui_invalid");
+      return;
+    }
+    if (this.#pendingUi.has(request.id)) {
+      this.#removePendingUi(request.id);
+      this.#write({ type: "extension_ui_response", id: request.id, cancelled: true });
+      this.#emitUiResolved(request.id, "cancelled");
+      this.#emitWarning("chat.extension_ui_invalid");
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (!this.#pendingUi.has(request.id)) return;
+      this.#removePendingUi(request.id);
+      this.#write({ type: "extension_ui_response", id: request.id, cancelled: true });
+      this.#emitUiResolved(request.id, "timeout");
+      this.#emitWarning("chat.extension_ui_timeout");
+    }, effectiveExtensionUiTimeoutMs(request.timeout));
+    timer.unref?.();
+    this.#pendingUi.set(request.id, { request, timer });
+    this.emit({ type: "ui_request", chatId: this.chatId, request });
+  }
+
+  #removePendingUi(requestId: string): void {
+    const pending = this.#pendingUi.get(requestId);
+    if (pending === undefined) return;
+    clearTimeout(pending.timer);
+    this.#pendingUi.delete(requestId);
+  }
+
+  #emitUiResolved(requestId: string, reason: "answered" | ExtensionUiCancelReason | "timeout"): void {
+    this.emit({ type: "ui_resolved", chatId: this.chatId, requestId, reason });
+  }
+
+  #emitWarning(key: TranslationKey): void {
+    let locale: Locale = DEFAULT_LOCALE;
+    try {
+      locale = readConfiguredLocale(this.paths);
+    } catch {
+      locale = DEFAULT_LOCALE;
+    }
+    this.emit({ type: "notice", chatId: this.chatId, message: translate(locale, key), level: "warning" });
+  }
+
   #requestId(): string {
     return `${this.chatId}-${randomUUID()}`;
   }
@@ -348,7 +460,7 @@ export class PiRpcProcess {
     });
   }
 
-  #write(record: Record<string, unknown>): void {
+  #write(record: Record<string, unknown>): boolean {
     const child = this.#child;
     if (child === null || child.stdin.destroyed) {
       for (const pending of this.#pending.values()) {
@@ -356,9 +468,14 @@ export class PiRpcProcess {
         pending.reject(new AppError("pi_not_running", "Pi is not running", 503));
       }
       this.#pending.clear();
-      return;
+      for (const requestId of [...this.#pendingUi.keys()]) {
+        this.#removePendingUi(requestId);
+        this.#emitUiResolved(requestId, "process_stopped");
+      }
+      return false;
     }
     child.stdin.write(`${JSON.stringify(record)}\n`);
+    return true;
   }
 
   #fail(error: Error): void {
@@ -367,6 +484,10 @@ export class PiRpcProcess {
       pending.reject(error);
     }
     this.#pending.clear();
+    for (const requestId of [...this.#pendingUi.keys()]) {
+      this.#removePendingUi(requestId);
+      this.#emitUiResolved(requestId, "process_stopped");
+    }
     this.emit({ type: "status", chatId: this.chatId, busy: false });
     this.emit({ type: "error", chatId: this.chatId, message: error.message });
     this.#child = null;

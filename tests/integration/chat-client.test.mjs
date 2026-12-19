@@ -66,6 +66,10 @@ class FakeElement {
     this.scrollTop = 0;
     this.scrollHeight = 0;
     this.text = "";
+    this.open = false;
+    this.maxLength = undefined;
+    this.rows = undefined;
+    this.focusCount = 0;
   }
 
   get textContent() {
@@ -102,6 +106,10 @@ class FakeElement {
     if (name === "id") this.id = String(value);
   }
 
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
+
   getAttribute(name) {
     return this.attributes[name] ?? null;
   }
@@ -121,7 +129,20 @@ class FakeElement {
     this.dispatchEvent("click");
   }
 
-  focus() {}
+  focus() {
+    this.focusCount += 1;
+    if (this._document !== undefined) this._document.activeElement = this;
+  }
+
+  showModal() {
+    this.open = true;
+    this.setAttribute("open", "");
+  }
+
+  close() {
+    this.open = false;
+    this.removeAttribute("open");
+  }
 
   requestSubmit() {
     this.dispatchEvent("submit");
@@ -178,6 +199,7 @@ const ELEMENT_TAGS = {
   "composer-error": "p",
   "connection-error": "p",
   "session-error": "p",
+  "extension-ui-dialog": "dialog",
 };
 
 async function mountChat(t, options = {}) {
@@ -202,15 +224,19 @@ async function mountChat(t, options = {}) {
   elements["session-error"].classList.add("form-error");
   elements.attachments.hidden = true;
   elements["slash-menu"].hidden = true;
+  elements["extension-ui-dialog"].setAttribute("aria-labelledby", "extension-ui-title");
 
   const document = {
     documentElement: { lang: options.locale === "es" ? "es" : "en" },
+    activeElement: null,
     querySelector(selector) {
       if (!selector.startsWith("#")) throw new Error(`Unsupported document selector: ${selector}`);
       return elements[selector.slice(1)] ?? null;
     },
     createElement(tag) {
-      return new FakeElement(tag);
+      const element = new FakeElement(tag);
+      element._document = document;
+      return element;
     },
     createElementNS(_namespace, tag) {
       return new FakeElement(tag);
@@ -230,6 +256,7 @@ async function mountChat(t, options = {}) {
     },
   };
 
+  for (const element of Object.values(elements)) element._document = document;
   const fetchCalls = [];
   const fetchStub = async (path, init = {}) => {
     fetchCalls.push({ path, method: init.method ?? "GET", body: init.body });
@@ -253,6 +280,7 @@ async function mountChat(t, options = {}) {
       this.url = url;
       this.onmessage = null;
       this.onerror = null;
+      this.closed = false;
       eventSources.push(this);
     }
 
@@ -262,6 +290,10 @@ async function mountChat(t, options = {}) {
 
     fail() {
       if (this.onerror !== null) this.onerror({});
+    }
+
+    close() {
+      this.closed = true;
     }
   }
 
@@ -321,6 +353,7 @@ async function mountChat(t, options = {}) {
     for (const listener of windowListeners.get(type) ?? []) listener(event);
   };
   return {
+    document,
     elements,
     fetchCalls,
     eventSources,
@@ -1566,6 +1599,411 @@ test("selecting a chat preserves loaded sidebar pages without refetching the lis
   assert.deepEqual(sessionRows(chat).map((row) => row.dataset.sessionId), ["chat-a", "chat-b", "chat-c"]);
   assert.equal(sessionRowByTitle(chat, "Chat A").dataset.active, "true");
   assert.equal(chat.locationStub.href, "http://localhost/?chat=chat-a");
+});
+
+test("renders and submits all four extension dialogs in English with queueing and keyboard support", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const responseBodies = [];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/ui-response") {
+        responseBodies.push(JSON.parse(init.body));
+        return jsonResponse({ responded: true });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const uiSource = chat.eventSources.find((source) => source.url === "/api/sessions/chat-a/ui-events");
+  assert.ok(uiSource, "chat selection opens the per-chat UI stream");
+  const dialog = chat.elements["extension-ui-dialog"];
+  chat.document.activeElement = chat.elements["prompt-input"];
+
+  uiSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "s1", method: "select", title: "Choose", options: ["Allow", "Block"] },
+  });
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.getAttribute("aria-labelledby"), "extension-ui-title");
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "Choose");
+  assert.equal(dialog.querySelector(".extension-ui-label")?.textContent, "Choose an option");
+  const select = dialog.querySelector("select");
+  assert.ok(select);
+  assert.equal(select.children.length, 2);
+  assert.equal(select.children[0].textContent, "Allow");
+  assert.equal(select.value, "Allow");
+  assert.ok(select.focusCount > 0, "first control receives focus");
+  assert.equal(dialog.querySelector(".extension-ui-submit")?.textContent, "Submit");
+  assert.equal(dialog.querySelector(".extension-ui-cancel")?.textContent, "Cancel");
+
+  select.value = "Block";
+  select.dispatchEvent("keydown", { key: "Enter" });
+  await flush();
+  assert.deepEqual(responseBodies[0], { requestId: "s1", value: "Block" });
+  assert.equal(dialog.open, false);
+  assert.equal(chat.document.activeElement, chat.elements["prompt-input"], "focus restores after dialog closes");
+
+  uiSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "c1", method: "confirm", title: "Confirm", message: "Proceed?" },
+  });
+  uiSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "i1", method: "input", title: "Name", placeholder: "Enter name" },
+  });
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "Confirm");
+  assert.equal(dialog.querySelector(".extension-ui-message")?.textContent, "Proceed?");
+  assert.equal(dialog.querySelector(".extension-ui-confirm")?.textContent, "Confirm");
+  assert.equal(dialog.querySelector(".extension-ui-decline")?.textContent, "Decline");
+  assert.equal(dialog.querySelector(".extension-ui-cancel")?.textContent, "Cancel");
+  dialog.querySelector(".extension-ui-decline").click();
+  await flush();
+  assert.deepEqual(responseBodies[1], { requestId: "c1", confirmed: false });
+
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "Name", "queued dialog is shown next");
+  assert.equal(dialog.querySelector(".extension-ui-label")?.textContent, "Response");
+  const input = dialog.querySelector("input");
+  assert.ok(input);
+  assert.equal(input.getAttribute("placeholder"), "Enter name");
+  input.value = "Ada";
+  input.dispatchEvent("keydown", { key: "Escape" });
+  await flush();
+  assert.deepEqual(responseBodies[2], { requestId: "i1", cancelled: true });
+  assert.equal(dialog.open, false);
+
+  uiSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "e1", method: "editor", title: "Notes", prefill: "start" },
+  });
+  assert.equal(dialog.querySelector(".extension-ui-label")?.textContent, "Text");
+  const textarea = dialog.querySelector("textarea");
+  assert.ok(textarea);
+  assert.equal(textarea.value, "start");
+  textarea.value = "updated";
+  textarea.dispatchEvent("keydown", { key: "Enter", ctrlKey: true });
+  await flush();
+  assert.deepEqual(responseBodies[3], { requestId: "e1", value: "updated" });
+
+  uiSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "c2", method: "confirm", title: "Confirm", message: "Proceed?" },
+  });
+  dialog.querySelector(".extension-ui-confirm").click();
+  await flush();
+  assert.deepEqual(responseBodies[4], { requestId: "c2", confirmed: true });
+  assert.equal(responseBodies.length, 5);
+});
+
+test("localizes Spanish extension dialogs, keeps errors accessible, supports fallback open, and renders warning notices", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const responseBodies = [];
+  let responseCount = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "es",
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/ui-response") {
+        responseBodies.push(JSON.parse(init.body));
+        responseCount += 1;
+        if (responseCount === 1) {
+          return jsonResponse({ code: "invalid_extension_ui_response", message: "bad" }, false, 400);
+        }
+        return jsonResponse({ responded: true });
+      }
+      return undefined;
+    },
+  });
+  const dialog = chat.elements["extension-ui-dialog"];
+  dialog.showModal = undefined;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const uiSource = chat.eventSources.find((source) => source.url === "/api/sessions/chat-a/ui-events");
+  uiSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "es1", method: "input", title: "", placeholder: "Escribí" },
+  });
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.getAttribute("open"), "", "fallback uses the open attribute");
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "Acción requerida");
+  assert.equal(dialog.querySelector(".extension-ui-label")?.textContent, "Respuesta");
+  assert.equal(dialog.querySelector(".extension-ui-submit")?.textContent, "Enviar");
+  assert.equal(dialog.querySelector(".extension-ui-cancel")?.textContent, "Cancelar");
+  const input = dialog.querySelector("input");
+  input.value = "hola";
+  dialog.querySelector(".extension-ui-submit").click();
+  await flush();
+  assert.deepEqual(responseBodies[0], { requestId: "es1", value: "hola" });
+  assert.equal(dialog.open, true, "failed response keeps the dialog open");
+  const error = dialog.querySelector(".extension-ui-error");
+  assert.ok(error);
+  assert.equal(error.hidden, false);
+  assert.equal(error.getAttribute("role"), "alert");
+  assert.equal(error.textContent, "No se pudo enviar la respuesta. Intentá de nuevo.");
+  assert.equal(dialog.querySelector(".extension-ui-submit").disabled, false);
+  assert.equal(dialog.querySelector(".extension-ui-cancel").disabled, false);
+
+  dialog.querySelector(".extension-ui-cancel").click();
+  await flush();
+  assert.deepEqual(responseBodies[1], { requestId: "es1", cancelled: true });
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.getAttribute("open"), null);
+
+  const [events] = chat.eventSources;
+  const warning = "Una solicitud interactiva de la extensión agotó el tiempo de espera y se canceló.";
+  events.emit({ type: "notice", chatId: "chat-a", message: warning, level: "warning" });
+  const notice = chat.elements.messages.querySelector(".notice-warning");
+  assert.ok(notice);
+  assert.equal(notice.textContent, warning);
+});
+
+test("closes extension UI streams and dialogs on chat switch and delete, ignoring other chats and duplicates", { timeout: 20_000 }, async (t) => {
+  let sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    confirm: true,
+    fetch: async (path, init) => {
+      if (path === "/api/sessions" || path.startsWith("/api/sessions?")) {
+        return jsonResponse({ sessions, nextCursor: null });
+      }
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-b" && init.method === "DELETE") {
+        sessions = sessions.filter((session) => session.id !== "chat-b");
+        return jsonResponse({ deleted: true, id: "chat-b" });
+      }
+      if (path === "/api/sessions/chat-b") {
+        return jsonResponse({ summary: { id: "chat-b", title: "Chat B", busy: false }, messages: [] });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  const dialog = chat.elements["extension-ui-dialog"];
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const sourceA = chat.eventSources.find((source) => source.url === "/api/sessions/chat-a/ui-events");
+  assert.ok(sourceA);
+  sourceA.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "a1", method: "input", title: "A prompt" },
+  });
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "A prompt");
+  sourceA.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "a1", method: "input", title: "Duplicate" },
+  });
+  sourceA.emit({
+    type: "ui_request",
+    chatId: "chat-b",
+    request: { id: "b-other", method: "input", title: "Wrong chat" },
+  });
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "A prompt");
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  assert.equal(sourceA.closed, true, "switching chats closes the previous UI EventSource");
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.children.length, 0);
+  const sourceB = chat.eventSources.find((source) => source.url === "/api/sessions/chat-b/ui-events");
+  assert.ok(sourceB);
+  assert.equal(sourceB.closed, false);
+  sourceA.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "a2", method: "input", title: "Stale" },
+  });
+  assert.equal(dialog.open, false);
+  sourceB.emit({
+    type: "ui_request",
+    chatId: "chat-b",
+    request: { id: "b1", method: "input", title: "B prompt" },
+  });
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "B prompt");
+
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-delete").click();
+  await flush();
+  assert.equal(sourceB.closed, true, "deleting the current chat closes its UI EventSource");
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.children.length, 0);
+});
+
+test("re-selecting the active chat and resyncing keep the UI stream and pending dialog open", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const uiSources = () => chat.eventSources.filter((source) => source.url === "/api/sessions/chat-a/ui-events");
+  assert.equal(uiSources().length, 1);
+  const uiSource = uiSources()[0];
+  uiSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "stay", method: "input", title: "Stay open" },
+  });
+  const dialog = chat.elements["extension-ui-dialog"];
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "Stay open");
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(uiSource.closed, false, "re-selecting the active chat must not close the UI stream");
+  assert.equal(uiSources().length, 1, "re-selecting the active chat must not reopen the UI stream");
+  assert.equal(dialog.open, true, "pending dialog survives re-selection");
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "Stay open");
+
+  const [events] = chat.eventSources;
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(uiSource.closed, false, "global reconnect resync must not close the UI stream");
+  assert.equal(uiSources().length, 1, "global reconnect resync must not reopen the UI stream");
+  assert.equal(dialog.open, true, "pending dialog survives reconnect resync");
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "Stay open");
+});
+
+test("drops active and queued dialogs on UI stream error and reopens the stream after resync", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const responseBodies = [];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/ui-response") {
+        responseBodies.push(JSON.parse(init.body));
+        return jsonResponse({ responded: true });
+      }
+      return undefined;
+    },
+  });
+  const dialog = chat.elements["extension-ui-dialog"];
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const uiSources = () => chat.eventSources.filter((source) => source.url === "/api/sessions/chat-a/ui-events");
+  assert.equal(uiSources().length, 1);
+  const firstSource = uiSources()[0];
+  firstSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "active", method: "input", title: "Active" },
+  });
+  firstSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "queued", method: "input", title: "Queued" },
+  });
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "Active");
+
+  firstSource.fail();
+  assert.equal(firstSource.closed, true, "failed UI stream is closed");
+  assert.equal(dialog.open, false, "active dialog is dropped");
+  assert.equal(dialog.children.length, 0);
+
+  const [events] = chat.eventSources;
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(uiSources().length, 2, "global reconnect resync recreates the UI stream");
+  const reopened = uiSources()[1];
+  assert.equal(reopened.closed, false);
+  reopened.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "fresh", method: "input", title: "Recovered" },
+  });
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.querySelector(".extension-ui-title")?.textContent, "Recovered");
+  dialog.querySelector("input").value = "ok";
+  dialog.querySelector(".extension-ui-submit").click();
+  await flush();
+  assert.deepEqual(responseBodies, [{ requestId: "fresh", value: "ok" }]);
+  assert.equal(dialog.open, false, "queued dialog from before the error does not reappear");
+});
+
+test("disables extension dialog actions while a response is in flight and accepts only one submission", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let release;
+  const gate = new Promise((resolvePromise) => { release = resolvePromise; });
+  let responseCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/ui-response") {
+        responseCalls += 1;
+        await gate;
+        return jsonResponse({ responded: true });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const uiSource = chat.eventSources.find((source) => source.url === "/api/sessions/chat-a/ui-events");
+  uiSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "inflight", method: "input", title: "Wait" },
+  });
+  const dialog = chat.elements["extension-ui-dialog"];
+  const input = dialog.querySelector("input");
+  input.value = "value";
+  const submit = dialog.querySelector(".extension-ui-submit");
+  const cancel = dialog.querySelector(".extension-ui-cancel");
+  submit.click();
+  assert.equal(submit.disabled, true);
+  assert.equal(cancel.disabled, true);
+  assert.equal(input.disabled, true);
+  submit.click();
+  cancel.click();
+  assert.equal(responseCalls, 1, "in-flight dialog ignores duplicate actions");
+  release();
+  await flush();
+  assert.equal(dialog.open, false);
+  assert.equal(responseCalls, 1);
 });
 
 test("rename and delete refresh the first page while preserving the active filter", { timeout: 20_000 }, async (t) => {

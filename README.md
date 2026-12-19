@@ -53,7 +53,13 @@ inline code, fenced code blocks with language labels and scrollable preformatted
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
 `ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`). The web UI also includes an authenticated
 `/notifications` centre with an unread badge in the chat sidebar, level filters, mark-one/mark-all
-read actions, safe relative or http(s) reference links, and reload/focus refresh. An authenticated
+read actions, safe relative or http(s) reference links, and reload/focus refresh. Interactive extension prompts (`select`, `confirm`, `input`, `editor`) open an accessible native
+dialog for the active chat with ES/EN labels, keyboard submit/cancel/Esc, focus restore, and a
+per-chat queue; confirm dialogs distinguish Confirm, Decline, and Cancel. Prompts are delivered only
+to the emitting chat over an authenticated per-chat stream, time out and are cancelled after 60
+seconds (incoming Pi timeouts are capped at 60 seconds), and are cancelled immediately with a
+localized warning if the browser disconnects; extension notifications remain inline `notice`
+events. An authenticated
 `/operations` page exposes memory status plus the Dream trigger, doctor checks, and backup
 creation; Dream and backup run asynchronously with progress over the existing SSE stream and
 durable completion notifications. Type `/` to

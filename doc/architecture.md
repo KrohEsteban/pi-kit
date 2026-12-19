@@ -206,8 +206,20 @@ The composer's `/` palette calls `GET /v1/sessions/:id/commands`, which proxies 
 `get_commands` RPC response. Extension, prompt, and skill commands therefore appear without a
 hand-maintained list; selecting one inserts `/name` followed by a space and sending it uses the
 normal prompt route, so Pi expands skills and prompt templates itself. Extension notifications are
-streamed as `notice` SSE events and rendered inline; interactive extension dialogs are declined with
-a warning instead of blocking the session.
+streamed as `notice` SSE events and rendered inline. Interactive extension dialogs (`select`,
+`confirm`, `input`, `editor`) are delivered to the browser over an authenticated per-chat SSE stream
+(`GET /api/sessions/:id/ui-events` → engine `GET /v1/sessions/:id/ui-events`) and answered with
+`POST /api/sessions/:id/ui-response` (engine `POST /v1/sessions/:id/ui-response`). The engine keeps a
+per-chat pending map keyed by Pi request id, emits `ui_request`/`ui_resolved` only on that chat's
+stream (never on `/v1/events`), replays still-pending requests on connect, and validates response
+shapes against the pending method (`{value:string}` for select/input/editor, `{confirmed:boolean}`
+for confirm, or `{cancelled:true}` for all). The web client renders one native `<dialog>` at a time
+with a per-chat queue, keyboard submit/cancel/Esc, focus restore, in-flight disabling, and DOM-only
+ES/EN controls; confirm offers Confirm, Decline, and Cancel. Pending prompts default to and are
+capped at 60 s, emitting a localized warning notice on timeout, and when the last UI subscriber
+disconnects the engine cancels pending dialogs and shows a localized disconnect warning.
+Stop/cancel/delete/shutdown clear timers and write best-effort cancellations; malformed dialog
+payloads warn and are ignored, while `notify` remains unchanged.
 
 Every `prompt` RPC response carries `data.disposition`. `started` and `queued` keep the chat busy
 until `agent_settled`, while `handled` means an extension command or input handler consumed the
@@ -274,8 +286,10 @@ The engine keeps its own `PiRpcProcess` JSONL client instead of adopting the off
 from `@earendil-works/pi-coding-agent`:
 
 - `RpcClient` has no public API to answer `extension_ui_request` dialogs (`select`, `confirm`,
-  `input`, `editor`), while `PiRpcProcess` immediately replies with an `extension_ui_response` that
-  cancels the request and emits a warning notice, so extension dialogs cannot block a web chat.
+  `input`, `editor`), so `PiRpcProcess` implements the dialog sub-protocol itself: a per-request
+  pending map, a 60-second capped timeout, exact `extension_ui_response` payloads, and
+  timeout/disconnect/stop/exit cleanup with localized warning notices. `notify` remains a
+  fire-and-forget `notice` event.
 - `RpcClient.start()` spawns `node <cliPath>` with a default of `dist/cli.js`; the engine spawns
   `pi` from `PATH` through `piChildEnvironment` and resolves the memory context and extension files
   from the installed package.
