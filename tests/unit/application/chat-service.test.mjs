@@ -7,11 +7,17 @@ import { ChatService } from "../../../dist/application/chat-service.js";
 import { AppError } from "../../../dist/domain/errors.js";
 import { ChatRepository } from "../../../dist/infrastructure/chat-repository.js";
 
+class FakeArtifacts {
+  removed = [];
+  remove(chatId) { this.removed.push(chatId); }
+}
+
 class FakeBackend {
   events = [];
   busy = new Set();
   messages = new Map();
   listeners = new Set();
+  removedChats = [];
   async createChat(summary) { this.messages.set(summary.id, []); }
   async getMessages(chatId) { return this.messages.get(chatId) ?? []; }
   async prompt(chatId, text) {
@@ -21,6 +27,14 @@ class FakeBackend {
     this.busy.delete(chatId);
   }
   async cancel(chatId) { this.busy.delete(chatId); }
+  async removeChat(chatId) {
+    if (this.busy.has(chatId)) {
+      const { AppError } = await import("../../../dist/domain/errors.js");
+      throw new AppError("chat_busy", "This chat already has an active run", 409);
+    }
+    this.removedChats.push(chatId);
+    this.messages.delete(chatId);
+  }
   async commands(chatId) { return [{ name: `command-${chatId.slice(0, 4)}`, description: "A command", source: "extension" }]; }
   isBusy(chatId) { return this.busy.has(chatId); }
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
@@ -32,6 +46,7 @@ class TurnBackend {
   listeners = new Set();
   cancelCalls = [];
   promptCalls = [];
+  removedChats = [];
   constructor(behavior) { this.behavior = behavior; }
   async createChat() {}
   async getMessages() { return []; }
@@ -43,6 +58,7 @@ class TurnBackend {
     for (const listener of [...this.listeners]) listener(event);
   }
   async cancel(chatId) { this.cancelCalls.push(chatId); this.busy.delete(chatId); }
+  async removeChat(chatId) { this.removedChats.push(chatId); this.busy.delete(chatId); }
   async commands() { return []; }
   isBusy(chatId) { return this.busy.has(chatId); }
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
@@ -54,12 +70,13 @@ function turnFixture(t, behavior) {
   const path = join(directory, "state.sqlite");
   const backend = new TurnBackend(behavior);
   const repository = new ChatRepository(path);
-  const service = new ChatService(repository, backend, () => new Date("2026-12-14T12:00:00.000Z"));
+  const artifacts = new FakeArtifacts();
+  const service = new ChatService(repository, backend, artifacts, () => new Date("2026-12-14T12:00:00.000Z"));
   t.after(() => {
     repository.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { service, backend };
+  return { service, backend, artifacts };
 }
 
 function fixture(t) {
@@ -67,12 +84,13 @@ function fixture(t) {
   const path = join(directory, "state.sqlite");
   const backend = new FakeBackend();
   const repository = new ChatRepository(path);
-  const service = new ChatService(repository, backend, () => new Date("2026-12-14T12:00:00.000Z"));
+  const artifacts = new FakeArtifacts();
+  const service = new ChatService(repository, backend, artifacts, () => new Date("2026-12-14T12:00:00.000Z"));
   t.after(() => {
     repository.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { service, backend, path };
+  return { service, backend, artifacts, repository, path };
 }
 
 test("creates, lists, and reads a chat", async (t) => {
@@ -238,13 +256,100 @@ test("repository retains chats across service instances", async (t) => {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const backend = new FakeBackend();
   const firstRepository = new ChatRepository(path);
-  const first = new ChatService(firstRepository, backend);
+  const first = new ChatService(firstRepository, backend, new FakeArtifacts());
   const created = await first.createChat("Persistent");
   await first.prompt(created.id, "hello");
   firstRepository.close();
   const secondRepository = new ChatRepository(path);
-  const second = new ChatService(secondRepository, backend);
+  const second = new ChatService(secondRepository, backend, new FakeArtifacts());
   t.after(() => secondRepository.close());
   assert.equal((await second.getChat(created.id)).summary.title, "Persistent");
   assert.equal(second.listChats().length, 1);
+});
+
+test("validates, trims, and renames chat titles while preserving busy state", async (t) => {
+  const { service, backend } = fixture(t);
+  const created = await service.createChat("  Project notes  ");
+  assert.equal(created.title, "Project notes");
+  assert.equal((await service.createChat()).title, "New chat");
+
+  const longTitle = "a".repeat(200);
+  const maxTitle = await service.createChat(longTitle);
+  assert.equal(maxTitle.title, longTitle);
+
+  for (const invalid of ["", "   ", "bad\ntitle", "a".repeat(201), null, 42]) {
+    await assert.rejects(
+      () => service.createChat(invalid),
+      (error) => error.code === "invalid_chat_title" && error.httpStatus === 400,
+    );
+  }
+
+  const renamed = await service.renameChat(created.id, "  Renamed  ");
+  assert.equal(renamed.title, "Renamed");
+  assert.equal(renamed.busy, false);
+  assert.ok(new Date(renamed.updatedAt).getTime() >= new Date(created.updatedAt).getTime());
+
+  backend.busy.add(created.id);
+  const busyRenamed = await service.renameChat(created.id, "While busy");
+  assert.equal(busyRenamed.title, "While busy");
+  assert.equal(busyRenamed.busy, true);
+
+  await assert.rejects(
+    () => service.renameChat(created.id, "bad\u0000title"),
+    (error) => error.code === "invalid_chat_title" && error.httpStatus === 400,
+  );
+  await assert.rejects(
+    () => service.renameChat(crypto.randomUUID(), "Valid"),
+    (error) => error.code === "chat_not_found" && error.httpStatus === 404,
+  );
+});
+
+test("deletes chats, artifacts, and backend state but rejects busy chats until cancelled", async (t) => {
+  const { service, backend, artifacts, repository } = fixture(t);
+  const created = await service.createChat("Delete me");
+  const other = await service.createChat("Keep me");
+
+  backend.busy.add(created.id);
+  await assert.rejects(
+    () => service.deleteChat(created.id),
+    (error) => error.code === "chat_busy" && error.httpStatus === 409,
+  );
+  assert.ok(repository.find(created.id) !== null);
+  assert.deepEqual(artifacts.removed, []);
+  assert.deepEqual(backend.removedChats, []);
+
+  await service.cancel(created.id);
+  await service.deleteChat(created.id);
+  assert.equal(repository.find(created.id), null);
+  assert.deepEqual(artifacts.removed, [created.id]);
+  assert.deepEqual(backend.removedChats, [created.id]);
+  await assert.rejects(
+    () => service.getChat(created.id),
+    (error) => error.code === "chat_not_found" && error.httpStatus === 404,
+  );
+  assert.ok(repository.find(other.id) !== null);
+
+  await assert.rejects(
+    () => service.deleteChat(crypto.randomUUID()),
+    (error) => error.code === "chat_not_found" && error.httpStatus === 404,
+  );
+});
+
+test("derives sanitized titles from prompts and falls back for image-only prompts", async (t) => {
+  const { service } = fixture(t);
+  const newline = await service.createChat();
+  await service.prompt(newline.id, "Line one\nLine two\u0000tail");
+  assert.equal((await service.getChat(newline.id)).summary.title, "Line one Line two tail");
+
+  const long = await service.createChat();
+  await service.prompt(long.id, "x".repeat(120));
+  assert.equal((await service.getChat(long.id)).summary.title, "x".repeat(80));
+
+  const image = await service.createChat();
+  await service.prompt(image.id, "", [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }]);
+  assert.equal((await service.getChat(image.id)).summary.title, "Image");
+
+  const controlOnly = await service.createChat();
+  await service.prompt(controlOnly.id, "\u0000\u0001", [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }]);
+  assert.equal((await service.getChat(controlOnly.id)).summary.title, "Image");
 });

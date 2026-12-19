@@ -440,6 +440,22 @@ chat is reaped, and if every resident chat is busy a new chat prompt fails with 
 (HTTP 503). Lifecycle JSON logs (`chat_process_start`, `chat_process_reap`,
 `chat_process_respawn`, `chat_process_stop`) carry only chat id and reason.
 
+## Chat rename and delete
+
+The chat sidebar exposes inline rename and confirmed delete for every conversation. Titles are
+trimmed, non-empty, at most 200 characters, and reject control characters (`400
+invalid_chat_title`). Rename works even while a turn is running and updates the chat's
+`updated_at`, moving it to the top of the list.
+
+Delete refuses a chat with an active run using `409 chat_busy`; cancel the run first (Stop, or
+`POST /v1/sessions/<id>/cancel`), then delete. A successful delete removes the SQLite chat row,
+the chat's Pi session JSONL files under `sessions/`, and the entire `PI_KIT_HOME/uploads/<chat-id>/`
+directory including partial `.tmp` files. It never removes other chats, `memory/history.jsonl`, or
+Dream memory (`memory/MEMORY.md`/`memory/wiki/`). There is no archive or restore for a deleted chat.
+Scheduled jobs that still target a deleted chat are intentionally left intact; their next run
+fails with the existing `chat_not_found` error and publishes an error notification, so remove those jobs
+or add replacements if they are no longer wanted.
+
 ## Services
 
 | Service | Managed by | Restart policy |

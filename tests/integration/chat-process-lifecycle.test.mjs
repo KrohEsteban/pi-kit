@@ -485,3 +485,34 @@ test("serializes cap eviction for two parallel new chats without duplicates or o
   await backend.dispose();
   for (const pid of recorded) await waitFor(() => !isAlive(pid), "all children exit");
 });
+
+test("removeChat rejects while busy and stops the resident child with deleted reason after cancel", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t);
+  const { backend, logs } = backendFor(context, { idleTimeoutMs: 5_000 });
+  await backend.prompt("chat-delete", "hold me");
+  await waitFor(() => readLines(context.pidLog).length === 1, "child start");
+  const pid = Number(readLines(context.pidLog)[0]);
+  assert.equal(backend.isBusy("chat-delete"), true);
+
+  await assert.rejects(
+    () => backend.removeChat("chat-delete"),
+    (error) => error.code === "chat_busy" && error.httpStatus === 409,
+  );
+  assert.equal(isAlive(pid), true);
+  assert.ok(!logs.some((entry) => entry.event === "chat_process_stop" && entry.reason === "deleted"));
+
+  await backend.cancel("chat-delete");
+  assert.equal(backend.isBusy("chat-delete"), false);
+  await backend.removeChat("chat-delete");
+  await waitFor(() => !isAlive(pid), "deleted child exit");
+  assert.ok(logs.some((entry) =>
+    entry.event === "chat_process_stop" && entry.chat_id === "chat-delete" && entry.reason === "deleted"));
+
+  await backend.getMessages("chat-delete");
+  assert.equal(
+    logs.filter((entry) => entry.event === "chat_process_start" && entry.chat_id === "chat-delete").length,
+    2,
+  );
+  assert.ok(!logs.some((entry) => entry.event === "chat_process_respawn" && entry.chat_id === "chat-delete"));
+  await backend.dispose();
+});

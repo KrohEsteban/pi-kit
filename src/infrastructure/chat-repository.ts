@@ -59,6 +59,19 @@ export class ChatRepository {
     ).run(timestamp, title ?? null, id);
   }
 
+  public rename(id: string, title: string, timestamp: string): ChatSummary | null {
+    const result = this.#database.prepare(
+      "UPDATE chats SET title = ?, updated_at = ? WHERE id = ?",
+    ).run(title, timestamp, id);
+    if (Number(result.changes) === 0) return null;
+    return this.find(id);
+  }
+
+  public delete(id: string): boolean {
+    const result = this.#database.prepare("DELETE FROM chats WHERE id = ?").run(id);
+    return Number(result.changes) > 0;
+  }
+
   public close(): void {
     this.#database.close();
   }

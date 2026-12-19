@@ -66,6 +66,40 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(script, /\/commands/);
   assert.match(script, /slash-item/);
   assert.match(readFileSync(resolve("web/pages/api/sessions/[id]/commands.ts"), "utf8"), /isAuthenticated/);
+  assert.match(page, /id="session-error"/);
+  assert.match(page, /role="alert"/);
+  assert.match(script, /session-rename-form/);
+  assert.match(script, /session-delete/);
+  assert.match(script, /window\.confirm/);
+  assert.match(script, /validateChatTitle/);
+  assert.match(script, /session-error/);
+  assert.doesNotMatch(script, /innerHTML/);
+  const styles = readFileSync(resolve("web/styles/app.css"), "utf8");
+  assert.match(styles, /\.session-row/);
+  assert.match(styles, /\.session-action/);
+  assert.match(styles, /\.session-rename-form/);
+  assert.match(styles, /\.sidebar-error/);
+  assert.match(styles, /focus-visible/);
+});
+
+test("chat session BFF routes authenticate and proxy create, rename, and delete", () => {
+  const index = readFileSync(resolve("web/pages/api/sessions/index.ts"), "utf8");
+  const detail = readFileSync(resolve("web/pages/api/sessions/[id]/index.ts"), "utf8");
+  for (const source of [index, detail]) {
+    assert.match(source, /isAuthenticated\(request\)/);
+    assert.match(source, /proxy\(/);
+    assert.match(source, /readBody\(request,/);
+    assert.match(source, /16_384/);
+    assert.match(source, /invalid_json/);
+  }
+  assert.match(index, /export const POST/);
+  assert.match(index, /method: "POST"/);
+  assert.match(detail, /export const GET/);
+  assert.match(detail, /export const PATCH/);
+  assert.match(detail, /export const DELETE/);
+  assert.match(detail, /method: "PATCH"/);
+  assert.match(detail, /method: "DELETE"/);
+  assert.match(detail, /\/v1\/sessions\/\$\{encodeURIComponent/);
 });
 
 test("notification centre page, BFF routes, badge, and catalogs are wired", () => {

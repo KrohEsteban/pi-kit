@@ -31,6 +31,7 @@ const locale = await getLocale(Astro.request);
         <span>{translate(locale, "nav.operations")}</span>
       </a>
       <nav id="session-list" class="session-list" aria-label={translate(locale, "app.title")}></nav>
+      <p id="session-error" class="form-error sidebar-error" role="alert" hidden></p>
       <footer class="sidebar-footer">
         <form method="post" action="/api/locale" class="locale-inline">
           <label class="sr-only" for="locale-switch">{translate(locale, "language.label")}</label>

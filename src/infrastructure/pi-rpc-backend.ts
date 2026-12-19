@@ -26,7 +26,7 @@ export interface PiRpcBackendOptions {
   delegation?: { url: string; tokenForChat: (chatId: string) => string };
 }
 
-type ProcessStopReason = "idle" | "capacity" | "context";
+type ProcessStopReason = "idle" | "capacity" | "context" | "deleted";
 
 export class PiRpcBackend implements ChatBackend {
   readonly #processes = new Map<string, PiRpcProcess>();
@@ -94,6 +94,27 @@ export class PiRpcBackend implements ChatBackend {
     if (process !== undefined) await process.cancel();
     this.#busy.delete(chatId);
     this.emit({ type: "status", chatId, busy: false });
+  }
+
+  public async removeChat(chatId: string): Promise<void> {
+    if (this.#busy.has(chatId)) {
+      throw new AppError("chat_busy", "This chat already has an active run", 409);
+    }
+    const process = this.#processes.get(chatId);
+    this.#processes.delete(chatId);
+    this.#contextDigests.delete(chatId);
+    this.#lastUsed.delete(chatId);
+    this.#leases.delete(chatId);
+    this.#seenChats.delete(chatId);
+    this.#clearIdleTimer(chatId);
+    this.#busy.delete(chatId);
+    if (process !== undefined) {
+      const stopping = process.stop().catch(() => undefined);
+      this.#pendingStops.add(stopping);
+      void stopping.finally(() => { this.#pendingStops.delete(stopping); });
+      await stopping;
+    }
+    this.#logger({ event: "chat_process_stop", chat_id: chatId, reason: "deleted" });
   }
 
   public isBusy(chatId: string): boolean {
