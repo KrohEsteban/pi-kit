@@ -36,6 +36,39 @@ const MIGRATIONS: Migration[] = [
         ON notifications (read_at, created_at DESC);
     `,
   },
+  {
+    version: 3,
+    sql: `
+      CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        schedule_kind TEXT NOT NULL CHECK (schedule_kind IN ('cron', 'interval', 'once')),
+        schedule_value TEXT NOT NULL,
+        message TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_run_at TEXT NULL,
+        next_run_at TEXT NULL
+      );
+      CREATE INDEX IF NOT EXISTS jobs_due_idx ON jobs (enabled, next_run_at);
+      CREATE TABLE IF NOT EXISTS job_runs (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        trigger TEXT NOT NULL CHECK (trigger IN ('scheduled', 'catch_up')),
+        scheduled_for TEXT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NULL,
+        status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'skipped')),
+        missed_count INTEGER NOT NULL DEFAULT 0 CHECK (missed_count >= 0),
+        summary TEXT NOT NULL DEFAULT '',
+        error TEXT NULL
+      );
+      CREATE INDEX IF NOT EXISTS job_runs_job_started_idx
+        ON job_runs (job_id, started_at DESC);
+    `,
+  },
 ];
 
 function currentVersion(database: DatabaseSync): number {

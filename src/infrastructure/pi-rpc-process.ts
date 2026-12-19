@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
-import type { ChatEvent, ChatMessage, ImageAttachment, PiCommand } from "../domain/chat.js";
+import type { ChatEvent, ChatMessage, ImageAttachment, PiCommand, PromptDisposition } from "../domain/chat.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
 import { AppError } from "../domain/errors.js";
@@ -30,14 +30,12 @@ interface RpcResponse {
 }
 
 export const ORCHESTRATOR_TOOLS =
-  "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,web_fetch,developer,reviewer,notifications_list,notify";
+  "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,web_fetch,developer,reviewer,notifications_list,notify,cron";
 
 export interface ChatRpcSpec {
   args: string[];
   env: Record<string, string>;
 }
-
-export type PromptDisposition = "started" | "queued" | "handled";
 
 // Explicit extension load keeps chat tools working on hosts without global package registration,
 // while global prompts, skills, and extensions stay enabled; Pi dedupes the package when it is also

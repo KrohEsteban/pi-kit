@@ -1,12 +1,15 @@
 import { BackupService } from "../application/backup-service.js";
 import { DoctorService } from "../application/doctor-service.js";
 import { DreamService } from "../application/dream-service.js";
+import { JobService } from "../application/job-service.js";
 import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
 import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
 import { Operations } from "../application/operations.js";
 import type { NotificationPublisher } from "../domain/notification.js";
+import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
+import { JobRepository } from "../infrastructure/job-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { NotificationRepository } from "../infrastructure/notification-repository.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
@@ -27,6 +30,14 @@ export function createMemoryService(): MemoryService {
 export function createNotificationService(): NotificationService {
   const paths = resolveRuntimePaths();
   return new NotificationService(new NotificationRepository(paths.databaseFile));
+}
+
+export function createJobService(): JobService {
+  const paths = resolveRuntimePaths();
+  return new JobService(
+    new JobRepository(paths.databaseFile),
+    new ChatRepository(paths.databaseFile),
+  );
 }
 
 export function createLazyNotificationPublisher(): NotificationPublisher {

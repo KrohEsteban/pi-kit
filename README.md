@@ -51,7 +51,7 @@ file attachments (up to 10 files, 10 MiB each, 25 MiB total), streams assistant 
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
-`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`). The web UI also includes an authenticated
+`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`). The web UI also includes an authenticated
 `/notifications` centre with an unread badge in the chat sidebar, level filters, mark-one/mark-all
 read actions, safe relative or http(s) reference links, and reload/focus refresh. Type `/` to
 open the live command palette: Pi's extension, prompt, and skill commands are discovered from the
@@ -102,6 +102,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
 | `/pi-kit dream` | Consolidate pending history into `MEMORY.md` and the wiki with a Dream Pi run |
 | `/pi-kit service install` | Install and enable the systemd user unit |
+| `pi-kit job` (`add`, `list`, `enable`, `disable`, `remove`, `history`) | Manage durable scheduled jobs from the CLI (see Scheduled jobs); the orchestrator uses the `cron` tool |
 
 The same commands exist in the `pi-kit` CLI.
 
@@ -204,9 +205,9 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | --- | --- |
 | `.env` | Generated tokens and service settings, mode 600 |
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
-| `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`) |
+| `config.json` | Local preferences (`locale`, `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
 | `sessions/` | Pi session JSONL files |
-| `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations) with chat metadata and durable notifications (legacy path) |
+| `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations) with chat metadata, durable notifications, and scheduled jobs with run history (legacy path) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
 | `memory/MEMORY.md` | Seeded long-term memory index |
 | `memory/wiki/` | Wiki pages and `index.md` |
@@ -215,6 +216,8 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/context.md` | Generated bounded context injected into chat and Dream processes (`--append-system-prompt`) |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
 | `agent-runs/<id>/` | Unified run artifacts: `prompt.md`/`output.md`/`meta.json`; Dream also writes `report.md` and temporarily `slice.jsonl` |
+
+`pi-kit-dream.timer` is independent of scheduled jobs and is not modified by them.
 
 Managed orchestrator instructions live outside `PI_KIT_HOME` at `~/.pi/agent/AGENTS.md` (or under
 `PI_CODING_AGENT_DIR`); the runtime `AGENTS.md` remains the operator-editable operating rules that
@@ -239,8 +242,57 @@ Durable notifications live in the same SQLite database (`tasks/pi-kit.sqlite`, W
 (level `info`, `warning`, or `error`, title, body, optional same-origin relative path or http(s)
 reference; source is fixed to `orchestrator`). Engine producers share the same publisher boundary:
 Dream terminal failures (`dream_failed`, `dream_timeout`, `dream_stalled`) record error
-notifications with source `dream` and an `agent-runs/<runId>` body reference. Delegated roles do
-not receive either tool.
+notifications with source `dream` and an `agent-runs/<runId>` body reference; executed and
+interrupted scheduled jobs record one notification per run with source `job`, level `info` for
+success or `error` for failure, and `ref: /?chat=<chatId>`. Delegated roles do not receive
+`notifications_list`, `notify`, or `cron`.
+
+## Scheduled jobs
+
+Durable scheduled jobs are owned by the engine and persisted in `tasks/pi-kit.sqlite` (`jobs` and
+`job_runs`, schema v3). Each job runs an agent turn in an existing target chat as the
+orchestrator, through the normal chat prompt path, and delivers the result as a `job` notification.
+The orchestrator manages them with the `cron` tool (`action` `add`, `list`, `enable`, `disable`,
+`remove`, `history`) and operators can use the CLI:
+
+```bash
+pi-kit job add --name "Morning report" --kind cron --schedule "0 7 * * *" \
+  --message "Summarize overnight changes" --chat <chatId> [--disabled]
+pi-kit job add --name "Ping" --kind interval --schedule 15m --message "Check status" --chat <chatId>
+pi-kit job add --name "Reminder" --kind once --schedule 2026-12-31T09:00:00Z --message "Wrap up" --chat <chatId>
+pi-kit job list
+pi-kit job enable <jobId>
+pi-kit job disable <jobId>
+pi-kit job remove <jobId>
+pi-kit job history <jobId> [--limit N]
+```
+
+Schedules are 5-field cron expressions (`minute hour day-of-month month day-of-week`, evaluated in
+the host's local timezone, with standard Vixie day-of-month/day-of-week OR semantics and no names,
+seconds, or `@` shorthands), interval durations (`60s`, `15m`, `2h`, `365d`; minimum 60 s, maximum
+365 d), or one-shot ISO-8601 timestamps with `Z` or an explicit offset that must be in the future
+when added or enabled. Jobs target an existing chat id; unknown chats fail with `chat_not_found`.
+
+On every 15-second engine poll (including startup), a due job is claimed once. Missed occurrences
+use the **run once and skip the rest** policy: the run history records `trigger` `catch_up` and
+`missed_count`, and the summary includes `Catch-up policy: run_once; skipped N missed
+occurrence(s)` (or `ran late` when no extra occurrence elapsed). A one-shot missed while the
+engine was stopped runs once late and then disables itself. Occurrences that elapse while the same
+job is still running are never run concurrently: one `skipped` history row records the collapsed
+occurrences with no notification. A busy target chat fails the run with `chat_busy` and publishes
+an error notification. Interrupted `running` rows from a previous process are reconciled on
+startup as failed (`Interrupted: engine stopped before run completed`) with one error notification
+each. Skipped rows and collapsed missed occurrences do not produce notifications; only executed or
+interrupted runs do.
+
+Limits are 100 jobs total, 200 retained runs per job, 4 concurrent job runs, a 15-second poll
+interval, and `job_run_timeout_seconds` in `config.json` (default 600, fractional accepted); a
+timed-out run aborts the target turn, records `Job run timed out after <N>s`, and notifies. The
+engine's `pi-kit-dream.timer` remains untouched and independent: Dream keeps its own timer and
+jobs never modify or replace it. Scheduled turns run with the normal orchestrator toolset,
+including `cron`, so a scheduled turn can add or edit jobs; #54 documents this recursion as a
+known limitation without a mechanical recursion guard. Stored notification titles and bodies stay
+English; the `/notifications` page already localizes its own labels and controls.
 
 `/pi-kit dream` reads pending lines from `memory/history.jsonl` after `memory/.dream_cursor` plus
 pending proposals from `memory/staging/`. When there is work, it runs a separate Pi child through

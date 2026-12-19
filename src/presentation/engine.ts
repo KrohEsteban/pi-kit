@@ -3,11 +3,14 @@ import { timingSafeEqual } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { ChatJobActionRunner } from "../application/chat-job-action-runner.js";
 import { ChatService } from "../application/chat-service.js";
 import { DirectoryLocks } from "../application/directory-locks.js";
+import { JobScheduler } from "../application/job-scheduler.js";
 import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
 import type { ChatEvent, ImageAttachment } from "../domain/chat.js";
+import { JOB_POLL_INTERVAL_MS } from "../domain/job.js";
 import type { NotificationLevel, NotificationQuery } from "../domain/notification.js";
 import {
   MAX_ATTACHMENTS,
@@ -17,6 +20,7 @@ import {
 } from "../domain/attachments.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
+import { JobRepository } from "../infrastructure/job-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { NotificationRepository } from "../infrastructure/notification-repository.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
@@ -28,6 +32,7 @@ import {
   publishDelegationCredential,
   readChatLifecycleConfig,
   readDelegationRuntimeConfig,
+  readJobRunTimeoutMs,
   readMemoryContextBudget,
   readReviewReworkRounds,
   resolveRuntimePaths,
@@ -195,9 +200,11 @@ export async function startEngine(): Promise<void> {
   memory.refreshContext();
   const chatLifecycle = readChatLifecycleConfig(paths);
   const delegationRuntimeConfig = readDelegationRuntimeConfig(paths);
+  const jobTimeoutMs = readJobRunTimeoutMs(paths);
   const packageRoot = findPackageRoot();
   const repository = new ChatRepository(paths.databaseFile);
   const notifications = new NotificationService(new NotificationRepository(paths.databaseFile));
+  const jobsRepository = new JobRepository(paths.databaseFile);
   const locks = new DirectoryLocks();
   const processRunner = new SystemProcessRunner();
   const childRunner = new RpcPiChildRunner(processRunner);
@@ -219,6 +226,9 @@ export async function startEngine(): Promise<void> {
     },
   });
   const chats = new ChatService(repository, backend);
+  const jobScheduler = new JobScheduler(jobsRepository, new ChatJobActionRunner(chats), notifications, {
+    runTimeoutMs: jobTimeoutMs,
+  });
   const streams = new Set<ServerResponse>();
   const broadcast = (event: ChatEvent): void => {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
@@ -385,20 +395,59 @@ export async function startEngine(): Promise<void> {
     publishDelegationCredential(paths, delegationUrl, operatorToken);
   } catch (error) {
     await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+    jobScheduler.stop().catch(() => undefined);
+    await Promise.allSettled([
+      chats.dispose(),
+      delegations.dispose(),
+      Promise.resolve().then(() => { notifications.close(); }),
+      Promise.resolve().then(() => { jobsRepository.close(); }),
+    ]);
     throw error;
   }
+  try {
+    await jobScheduler.recoverInterrupted();
+    await jobScheduler.tick();
+  } catch (error) {
+    await jobScheduler.stop();
+    await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+    await Promise.allSettled([
+      chats.dispose(),
+      delegations.dispose(),
+      Promise.resolve().then(() => { notifications.close(); }),
+      Promise.resolve().then(() => { jobsRepository.close(); }),
+    ]);
+    throw error;
+  }
+  const jobPoll = setInterval(() => {
+    void jobScheduler.tick().catch((error: unknown) => {
+      console.error(JSON.stringify({ level: "error", event: "job_tick_failed", message: errorMessage(error) }));
+    });
+  }, JOB_POLL_INTERVAL_MS);
+  jobPoll.unref?.();
   console.log(JSON.stringify({ level: "info", message: "pi-kit engine listening", bind: settings.bind, port: settings.port }));
 
+  let shuttingDown = false;
   const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearInterval(jobPoll);
     for (const stream of streams) stream.end();
     streams.clear();
-    server.close(() => {
-      Promise.allSettled([
+    void (async () => {
+      try {
+        await jobScheduler.stop();
+      } catch (error) {
+        console.error(JSON.stringify({ level: "error", event: "job_shutdown_failed", message: errorMessage(error) }));
+      }
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+      await Promise.allSettled([
         chats.dispose(),
         delegations.dispose(),
         Promise.resolve().then(() => { notifications.close(); }),
-      ]).finally(() => { process.exitCode = 0; });
-    });
+        Promise.resolve().then(() => { jobsRepository.close(); }),
+      ]);
+      process.exitCode = 0;
+    })();
   };
   process.once("SIGTERM", shutdown);
   process.once("SIGINT", shutdown);

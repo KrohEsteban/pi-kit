@@ -90,7 +90,55 @@ protected identity files and `memory/staging/` are blocked by a tool guard. On s
 slice is removed, consumed proposals are archived under `memory/archive/staging-<timestamp>/`, and
 `prompt.md`, `output.md`, `report.md` plus `meta.json` stay for audit; on failure the cursor and
 staging proposals stay unchanged and the slice/partial output/report/meta remain for retry. `memory/staging/` contains only
-pending proposals. Scheduling Dream with a timer is a follow-up.
+pending proposals. Dream also runs from the independent `pi-kit-dream.timer` user unit (every two
+hours); scheduled jobs never modify or replace that timer.
+
+## Scheduled jobs
+
+Scheduled jobs are durable rows in `tasks/pi-kit.sqlite` executed by the engine in an existing
+target chat. The orchestrator uses the `cron` tool; operators can use the CLI:
+
+```bash
+pi-kit job add --name "Morning report" --kind cron --schedule "0 7 * * *" \
+  --message "Summarize overnight changes" --chat <chatId> [--disabled]
+pi-kit job add --name "Ping" --kind interval --schedule 15m --message "Check status" --chat <chatId>
+pi-kit job add --name "Reminder" --kind once --schedule 2026-12-31T09:00:00Z --message "Wrap up" --chat <chatId>
+pi-kit job list
+pi-kit job enable <jobId>
+pi-kit job disable <jobId>
+pi-kit job remove <jobId>
+pi-kit job history <jobId> [--limit N]
+```
+
+Inside Pi use `cron` with `action` `add`, `list`, `enable`, `disable`, `remove`, or `history`
+(`add` needs `name`, `kind`, `schedule`, `message`, and an existing `chatId`; `enable`/`disable`/
+`remove`/`history` need `jobId`). Validation failures return `cron error [code]: message` tool
+results instead of crashing. Invalid CLI usage prints JSON with `usage` and exits 2; typed domain
+errors print JSON to stderr and exit 1.
+
+Schedules are 5-field cron expressions in the host's local timezone (Vixie day-of-month or
+day-of-week semantics; no names, seconds, or `@` shorthands), interval durations (`60s`, `15m`,
+`2h`, `365d`; minimum 60 s, maximum 365 d), or one-shot ISO-8601 timestamps with `Z` or an explicit
+offset that must be in the future when added or enabled. Limits: 100 jobs total, 200 retained runs
+per job, 4 concurrent job runs, 15-second poll interval, and `job_run_timeout_seconds` in
+`config.json` (default 600; fractional accepted; invalid values fail loudly).
+
+Missed occurrences use the `run_once` policy: on startup or the next poll a due job runs once,
+`job history`/`cron history` show `trigger=catch_up` and `missed_count`, and the run summary
+contains `Catch-up policy: run_once; skipped N missed occurrence(s)` (or `ran late`). One-shots
+missed while the engine was stopped run once late and then disable permanently; re-enabling
+requires a future timestamp. If the engine is still running a job when its next occurrence elapses,
+the overlap occurrence is skipped (one `skipped` history row with no notification) and the next
+occurrence is scheduled past the current time. If the target chat is busy with an operator turn,
+the run fails with `chat_busy` and publishes an error notification; it is not deferred. Runs left
+`running` by a crash or shutdown are reconciled as failed (`Interrupted: engine stopped before run
+completed`) on the next engine start with one error notification each. Only executed or recovered
+runs notify (`source: job`, `/?chat=<chatId>`); skipped rows do not.
+
+Scheduled turns run with the normal orchestrator tools, including `cron`, so a scheduled turn can
+add or edit jobs; recursion is documented as a known limitation with no mechanical guard in #54.
+`pi-kit-dream.timer` is independent and remains untouched; jobs run from the engine's own poller
+and never drive or modify Dream's systemd timer.
 
 ## Orchestrator delegation
 

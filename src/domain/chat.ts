@@ -1,5 +1,7 @@
 export type ChatRole = "user" | "assistant" | "tool";
 
+export type PromptDisposition = "started" | "queued" | "handled";
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;

@@ -85,6 +85,7 @@ Salir
 salió
 searxng
 SETGID
+smhd
 SETUID
 supera
 superan
@@ -97,6 +98,7 @@ typebox
 TypeScript
 Título
 válido
+Vixie
 yamllint
 Abrir
 actualizar

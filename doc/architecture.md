@@ -19,7 +19,7 @@ pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    ├── ~/.pi-kit/sessions/     Pi session JSONL
    ├── ~/.pi-kit/run/         local delegation credential + engine URL (mode 600 in mode 700 dir)
    ├── ~/.pi-kit/agent-runs/   unified prompt/output/meta and Dream slice/report artifacts
-   ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata + durable notifications (WAL, legacy path)
+   ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history (WAL, legacy path)
    └── configured project directories
 
 pi-kit-engine ──► SearXNG (Docker container)
@@ -41,11 +41,11 @@ an HttpOnly session cookie.
 
 | Layer | Responsibility |
 | --- | --- |
-| `domain/` | Chat, notification, and configuration contracts, application errors |
-| `application/` | Chat, memory, notification, Dream, and lifecycle use cases; guards; ports for external boundaries |
-| `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime, shared SQLite database helper with chat/notification repositories, Docker Compose, systemd, process runner, config |
-| `presentation/` | HTTP engine and CLI composition roots |
-| `pi/` | Pi extension registering the `/pi-kit` command, memory/web/notification/delegation tools, and role guards |
+| `domain/` | Chat, notification, job/cron schedule, and configuration contracts, application errors |
+| `application/` | Chat, memory, notification, Dream, job service/scheduler, and lifecycle use cases; guards; ports for external boundaries |
+| `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime, shared SQLite database helper with chat/notification/job repositories, Docker Compose, systemd, process runner, config |
+| `presentation/` | HTTP engine and CLI composition roots (including `job` argument parsing) |
+| `pi/` | Pi extension registering the `/pi-kit` command, memory/web/notification/cron/delegation tools, and role guards |
 
 ## Conversation flow
 
@@ -363,6 +363,54 @@ pending history and staging proposals untouched and keeps `slice.jsonl`, any par
 service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dream.timer`
 (`OnCalendar=*-*-* 00/2:00:00`, `Persistent=true`).
 
+## Scheduled jobs
+
+Durable jobs share the same SQLite database and `openSqliteDatabase` migration runner. Migration
+v3 adds `jobs` (`id`, `name`, `schedule_kind` check `cron`/`interval`/`once`, `schedule_value`,
+`message`, `chat_id`, `enabled`, `created_at`, `updated_at`, nullable `last_run_at`/`next_run_at`)
+with `(enabled, next_run_at)` index, and `job_runs` (`id`, `job_id`, `trigger` check
+`scheduled`/`catch_up`, nullable `scheduled_for`, `started_at`, nullable `finished_at`, `status`
+check `running`/`succeeded`/`failed`/`skipped`, `missed_count`, `summary`, nullable `error`) with
+`(job_id, started_at DESC)` index. Existing v1/v2 databases migrate additively to v3 without row
+loss, and reopening is idempotent and WAL-safe.
+
+`src/domain/cron.ts` is a self-contained 5-field cron parser/evaluator (Vixie day-of-month or
+day-of-week semantics, local host timezone, bounded five-year search, missed-occurrence count with
+cap) with no new dependency. `src/domain/job.ts` defines job/run records, constants, interval and
+one-shot parsing/canonicalization (intervals stored as canonical integer seconds), next-occurrence
+calculation, and the `run_once` catch-up policy line. `JobRepository` uses explicit column mapping
+and parameterized SQL with transactional claims (`BEGIN IMMEDIATE` re-check of enabled state,
+due time, and no running run), run finish, overlap-skip bookkeeping, interrupted-run recovery, and
+per-job pruning to 200 runs. `JobService` validates names, messages, schedules, existing target
+chats, history limits, caps at 100 jobs, recomputes `next_run_at` on enable, and rejects removing a
+job with an active run (`job_running`).
+
+`JobScheduler` lives in the engine process, reads SQLite on every tick (no cached job list), and
+exposes `recoverInterrupted`, `tick`, `settle`, and `stop` with injected clock, timeout, concurrency
+limit, and structured logger. The engine runs `recoverInterrupted()` and one `tick()` on startup,
+then polls every 15 seconds; shutdown clears the interval, stops/aborts active runs, then closes
+repositories. The claim advances `next_run_at` before dispatch (at-most-once scheduling across
+crashes) and disables one-shots. Missed occurrences collapse into one catch-up run with visible
+`trigger`/`missed_count` and a `Catch-up policy: run_once; ...` summary; a missed one-shot runs
+once late then disables. Overlap while the same job is running never starts a concurrent run and
+records one `skipped` row with no notification; busy target chats fail with `chat_busy` and an
+error notification; interrupted `running` rows become failed with one error notification each.
+Runs time out via `job_run_timeout_seconds` (default 600) and abort through an `AbortSignal`.
+
+`ChatJobActionRunner` adapts the `JobActionRunner` port to `ChatService.runTurn`, which reuses the
+normal chat prompt path (subscription before prompt, last assistant text as summary, immediate
+handling for command dispositions, backend cancel on abort/timeout), so the turn appears in the
+target chat, streams over SSE, appends to `memory/history.jsonl`, and uses the orchestrator
+`cron` tool. Recursion is documented as a known limitation rather than mechanically blocked in
+issue #54. `JobRunNotificationProducer` maps each executed/interrupted run to one notification with
+source `job`, level `info`/`error`, English title `Job succeeded/failed: <name>`, run/job/chat
+metadata plus summary or error and catch-up line, and safe `ref: /?chat=<chatId>`. Publish
+failures log `notification_publish_failed` without altering the run record. The CLI exposes
+`pi-kit job add|list|enable|disable|remove|history`; the extension registers one orchestrator-only
+`cron` tool whose validation errors return structured tool results, while `roles/roles.json` keeps
+delegated roles without `cron`. `pi-kit-dream.timer` is untouched and coexists with the engine's
+job poller.
+
 ## Notifications
 
 The notification centre shares the existing `PI_KIT_HOME/tasks/pi-kit.sqlite` database. All SQLite
@@ -372,9 +420,9 @@ mode 700, opens the database, sets `PRAGMA busy_timeout = 5000`, `PRAGMA journal
 `PRAGMA user_version` inside `BEGIN IMMEDIATE` transactions. v1 creates the existing `chats` table
 so legacy version-0 databases migrate without losing rows, v2 creates `notifications`
 (`id`, `created_at`, `level` check `info`/`warning`/`error`, `source`, `title`, `body`, nullable
-`ref`, nullable `read_at`) plus the `(read_at, created_at DESC)` index, and a future #100
-`chat_notices` change can add v3 with separate rows linked through `ref` instead of duplicating
-notifications. Reopening and multiple process connections are idempotent and WAL-safe.
+`ref`, nullable `read_at`) plus the `(read_at, created_at DESC)` index, and v3 adds `jobs` and
+`job_runs` with their indexes (see Scheduled jobs). Future schema changes can add v4. Reopening
+and multiple process connections are idempotent and WAL-safe.
 
 `NotificationRepository` uses explicit column mapping and parameterized SQL for `insert`, `find`,
 newest-first `list` (optional unread and level filters with bounded limit), `countUnread`,
@@ -411,9 +459,11 @@ source). Delegated developer/reviewer/Dream tool allowlists remain unchanged. `n
 holds one `NotificationService` over the same WAL database.
 
 Engine producers implement the generic `NotificationProducer<Event>` interface
-(`readonly source` plus `publish(event, publisher): NotificationRecord | null`) so future producers
-(including #51 long-running operations and #54 job runs) share one publish boundary without
-coupling to HTTP routes or the web UI. `DreamFailureProducer` maps `dream_failed`, `dream_timeout`,
+(`readonly source` plus `publish(event, publisher): NotificationRecord | null`) so producers
+(including #51 long-running operations, #53 Dream failures, and #54 job runs) share one publish
+boundary without coupling to HTTP routes or the web UI. `JobRunNotificationProducer` records
+source `job` notifications for executed and recovered job runs with `/?chat=<chatId>` references
+(see Scheduled jobs). `DreamFailureProducer` maps `dream_failed`, `dream_timeout`,
 and `dream_stalled` to error notifications with source `dream`, titles `Dream run failed`/`Dream run
 timed out`/`Dream run stalled`, and a body containing the failure message plus
 `agent-runs/<runId>` (truncated to the 4000-character limit) with `ref: null`. `DreamService` accepts
@@ -424,10 +474,11 @@ progress, and supervisor stall warnings (`stall_warning`) emit no durable notifi
 publishing itself fails, a structured `notification_publish_failed` error is logged and the
 original typed Dream error is preserved unchanged.
 
-Explicit non-goals for this change: no supervisor progress or warning notifications, no external
-delivery channels, no notification groups/threads/edit/delete, no per-user accounts, no job-run
-notifications yet (#54), no notification SSE/polling, and no browser-side localization of stored
-notification bodies.
+Explicit non-goals for this notification contract: no supervisor progress or warning notifications,
+no external delivery channels, no notification groups/threads/edit/delete, no per-user accounts, no
+notification SSE/polling, and no browser-side localization of stored notification bodies. Job-run
+notifications (#54) use this same contract without changing notification routes, UI, or storage
+semantics.
 
 ## Operations
 

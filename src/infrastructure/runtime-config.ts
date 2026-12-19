@@ -10,6 +10,7 @@ import {
   DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS,
   DEFAULT_DELEGATION_STALL_ABORT_MULTIPLIER,
   DEFAULT_DELEGATION_STALL_TIMEOUT_SECONDS,
+  DEFAULT_JOB_RUN_TIMEOUT_SECONDS,
   DEFAULT_MAX_RESIDENT_CHATS,
   DEFAULT_REVIEW_REWORK_ROUNDS,
   MAX_PROGRESS_INTERVAL_MS,
@@ -212,6 +213,7 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
         delegation_max_changed_files: DEFAULT_DELEGATION_MAX_CHANGED_FILES,
         delegation_drift_grace_seconds: DEFAULT_DELEGATION_DRIFT_GRACE_SECONDS,
         delegation_drift_hard_max_changed_files: DEFAULT_DELEGATION_DRIFT_HARD_MAX_CHANGED_FILES,
+        job_run_timeout_seconds: DEFAULT_JOB_RUN_TIMEOUT_SECONDS,
       }, null, 2)}\n`,
       0o600,
     );
@@ -299,6 +301,37 @@ export function readChatLifecycleConfig(paths: RuntimePaths): ChatLifecycleConfi
     idleTimeoutMs: Math.round(timeoutSeconds * 1000),
     maxResidentChats,
   };
+}
+
+export function readJobRunTimeoutMs(paths: RuntimePaths): number {
+  if (!existsSync(paths.configFile)) return DEFAULT_JOB_RUN_TIMEOUT_SECONDS * 1000;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
+  } catch {
+    throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new AppError("invalid_config", "config.json must contain an object", 500);
+  }
+  const value = (parsed as Record<string, unknown>).job_run_timeout_seconds;
+  if (value === undefined) return DEFAULT_JOB_RUN_TIMEOUT_SECONDS * 1000;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw new AppError(
+      "invalid_job_run_timeout",
+      "job_run_timeout_seconds must be a positive number",
+      500,
+    );
+  }
+  const ms = Math.round(value * 1000);
+  if (!Number.isFinite(ms) || ms < 1 || ms > MAX_PROGRESS_INTERVAL_MS) {
+    throw new AppError(
+      "invalid_job_run_timeout",
+      "job_run_timeout_seconds must be a positive number no greater than 2147483.647 (Node timer limit)",
+      500,
+    );
+  }
+  return ms;
 }
 
 export function readReviewReworkRounds(paths: RuntimePaths): number {

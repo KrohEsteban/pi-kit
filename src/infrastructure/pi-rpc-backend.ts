@@ -8,7 +8,14 @@ import {
   type RuntimePaths,
 } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
-import type { ChatEvent, ChatMessage, ChatSummary, ImageAttachment, PiCommand } from "../domain/chat.js";
+import type {
+  ChatEvent,
+  ChatMessage,
+  ChatSummary,
+  ImageAttachment,
+  PiCommand,
+  PromptDisposition,
+} from "../domain/chat.js";
 import { PiRpcProcess } from "./pi-rpc-process.js";
 
 export interface PiRpcBackendOptions {
@@ -59,7 +66,7 @@ export class PiRpcBackend implements ChatBackend {
     return this.#withLease(chatId, undefined, (process) => process.messages());
   }
 
-  public async prompt(chatId: string, text: string, images?: ImageAttachment[]): Promise<void> {
+  public async prompt(chatId: string, text: string, images?: ImageAttachment[]): Promise<PromptDisposition> {
     this.#busy.add(chatId);
     this.#clearIdleTimer(chatId);
     this.emit({ type: "status", chatId, busy: true });
@@ -70,6 +77,7 @@ export class PiRpcBackend implements ChatBackend {
         this.#busy.delete(chatId);
         this.emit({ type: "status", chatId, busy: false });
       }
+      return disposition;
     } catch (error) {
       this.#busy.delete(chatId);
       this.emit({ type: "status", chatId, busy: false });
