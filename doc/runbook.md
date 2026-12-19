@@ -71,6 +71,41 @@ docker compose -f .docker/compose.yaml run --rm cli make test-integration
 The development environment uses an isolated `PI_KIT_HOME`; never point development checks at a
 live state directory.
 
+### Browser E2E
+
+The browser suite runs in the Playwright toolchain container because its version-matched glibc
+Chromium build requires the official image (`mcr.microsoft.com/playwright:v1.66.0-noble`, Node
+26.15.0); it is a test-only toolchain like `cli` and is not part of the shipped web image. The
+`e2e` service entrypoint installs `make` on demand when invoked as `make ...`, so the same
+Makefile targets work locally and in CI:
+
+```bash
+make setup
+docker compose -f .docker/compose.yaml pull e2e
+docker compose -f .docker/compose.yaml run --rm e2e make test-e2e
+```
+
+`make test-e2e` builds the engine and Astro web bundle (`make build`) before running Playwright.
+Run one spec after a build with:
+
+```bash
+docker compose -f .docker/compose.yaml run --rm e2e \
+  npx playwright test --config tests/e2e/playwright.config.ts tests/e2e/specs/chat-streaming.spec.ts
+```
+
+Each test starts its own real engine and built web server on free loopback ports with a fresh
+temporary `PI_KIT_HOME` and `HOME`, a local fake `pi` RPC fixture, and generated chat/UI scripts.
+No host Pi credentials, model provider credentials, or external network access are used. The
+browser fixture blocks and fails any request outside the test web origin, listens before navigation
+for uncaught `pageerror` events, and fails on browser console `error` messages; tests use DOM
+assertions, network/file release gates, and a local SSE-cutting proxy instead of fixed sleeps.
+
+Playwright writes its HTML report to `tests/e2e/playwright-report/` and failure traces,
+screenshots, and stack browser logs to `tests/e2e/test-results/` (both ignored by Git and uploaded
+by CI). The CI `Browser E2E` job runs the same container command with one retry and
+`failOnFlakyTests: true`, and the aggregate `Quality Assurance` gate requires `e2e` to succeed
+alongside `static`, `integration`, and `security`.
+
 ## Health checks
 
 ```bash

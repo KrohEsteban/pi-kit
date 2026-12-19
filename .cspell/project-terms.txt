@@ -278,3 +278,5 @@ envió
 válida
 Texto
 labelledby
+blockedbyclient
+resynced

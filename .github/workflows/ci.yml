@@ -133,9 +133,35 @@ jobs:
           docker save pi-kit-web:latest -o web.tar
           docker compose -f .docker/compose.yaml run --rm cli make lint-image SCAN_TARS=/workspace/web.tar
 
+  e2e:
+    name: Browser E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the Compose environment
+        run: make setup
+      - name: Pull the Playwright toolchain
+        run: docker compose -f .docker/compose.yaml pull e2e
+      - name: Run browser E2E tests
+        run: docker compose -f .docker/compose.yaml run --rm e2e make test-e2e
+      - name: Upload Playwright artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: playwright-artifacts
+          path: |
+            tests/e2e/playwright-report/
+            tests/e2e/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
   gate:
     name: Quality Assurance
-    needs: [static, integration, security]
+    needs: [static, integration, security, e2e]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -146,12 +172,14 @@ jobs:
           STATIC_RESULT: ${{ needs.static.result }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
           SECURITY_RESULT: ${{ needs.security.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
         run: |
           set -euo pipefail
           for entry in \
             "static:${STATIC_RESULT}" \
             "integration:${INTEGRATION_RESULT}" \
-            "security:${SECURITY_RESULT}"; do
+            "security:${SECURITY_RESULT}" \
+            "e2e:${E2E_RESULT}"; do
             name="${entry%%:*}"
             result="${entry#*:}"
             if [ "${result}" != 'success' ]; then

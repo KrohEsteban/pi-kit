@@ -429,7 +429,7 @@ engine working directory, so absolute paths are recommended). Dream history/rest
 | `service/` | systemd user unit template |
 | `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions) |
 | `skills/` | Eleven developer skills shipped by the package as `skills/<name>/SKILL.md` |
-| `tests/` | Unit and integration tests |
+| `tests/` | Unit, integration, and browser E2E tests |
 | `doc/` | Architecture and operations |
 
 ## Developer skills
@@ -444,13 +444,23 @@ shipped.
 
 ## Development
 
-All checks run inside the toolchain container:
+All checks run inside the toolchain containers. The `cli` container runs the static/unit checks
+and integration suite; the Playwright toolchain container runs the browser E2E suite against the
+built engine and web app with isolated temporary homes and a fake `pi` RPC fixture:
 
 ```bash
 make setup
 docker compose -f .docker/compose.yaml run --rm cli make check
 docker compose -f .docker/compose.yaml run --rm cli make test-integration
+docker compose -f .docker/compose.yaml pull e2e
+docker compose -f .docker/compose.yaml run --rm e2e make test-e2e
 ```
+
+`test:e2e` (`make test-e2e`) builds the engine and web app, runs the Chromium specs in
+`tests/e2e/specs/` against free loopback ports with no external network or credentials, and writes
+reports/artifacts to `tests/e2e/playwright-report/` and `tests/e2e/test-results/`. See the
+[runbook](doc/runbook.md#browser-e2e) for isolation, guards, single-spec commands, and CI gate
+details.
 
 ## Docs
 

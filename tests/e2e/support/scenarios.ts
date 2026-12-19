@@ -1,0 +1,183 @@
+export interface EmitStep {
+  emit: Record<string, unknown>;
+}
+
+export interface AppendHistoryStep {
+  appendHistory: {
+    role: string;
+    text: string;
+  };
+}
+
+export interface WaitForReleaseStep {
+  waitForRelease: string;
+}
+
+export interface WaitForAbortStep {
+  waitForAbort: true;
+}
+
+export type ChatScriptStep =
+  | EmitStep
+  | AppendHistoryStep
+  | WaitForReleaseStep
+  | WaitForAbortStep;
+
+export interface UiScriptEntry {
+  id: string;
+  method: "select" | "confirm" | "input" | "editor";
+  title: string;
+  options?: string[];
+  message?: string;
+  placeholder?: string;
+  prefill?: string;
+  timeout?: number;
+}
+
+export interface HistorySeed {
+  role: string;
+  text: string;
+}
+
+function emit(record: Record<string, unknown>): EmitStep {
+  return { emit: record };
+}
+
+export function userMessage(text: string): EmitStep {
+  return emit({
+    type: "message_end",
+    message: { role: "user", content: [{ type: "text", text }] },
+  });
+}
+
+export function streamingToolScript(promptText: string): ChatScriptStep[] {
+  return [
+    emit({ type: "agent_start" }),
+    userMessage(promptText),
+    emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", delta: "Analyzing the request" },
+    }),
+    emit({
+      type: "tool_execution_start",
+      toolCallId: "tool-1",
+      toolName: "read",
+      args: { path: "README.md" },
+    }),
+    emit({
+      type: "tool_execution_update",
+      toolCallId: "tool-1",
+      toolName: "read",
+      args: { path: "README.md" },
+      partialResult: {
+        content: [{ type: "text", text: "reading progress" }],
+        details: {},
+      },
+    }),
+    { waitForRelease: "tool-end" },
+    emit({
+      type: "tool_execution_end",
+      toolCallId: "tool-1",
+      toolName: "read",
+      result: { content: [{ type: "text", text: "tool result: README" }] },
+      isError: false,
+      durationMs: 1200,
+    }),
+    emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", delta: "Hello from " },
+    }),
+    { waitForRelease: "text-final" },
+    emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", delta: "streamed Pi" },
+    }),
+    emit({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Hello from streamed Pi" }],
+      },
+    }),
+    emit({ type: "agent_settled", aborted: false }),
+  ];
+}
+
+export function cancelRunScript(promptText: string): ChatScriptStep[] {
+  return [
+    emit({ type: "agent_start" }),
+    userMessage(promptText),
+    emit({
+      type: "tool_execution_start",
+      toolCallId: "cancel-tool",
+      toolName: "bash",
+      args: { command: "sleep 30" },
+    }),
+    emit({
+      type: "tool_execution_update",
+      toolCallId: "cancel-tool",
+      toolName: "bash",
+      args: { command: "sleep 30" },
+      partialResult: {
+        content: [{ type: "text", text: "running long task" }],
+        details: {},
+      },
+    }),
+    { waitForAbort: true },
+    emit({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "must not appear after cancel" }],
+      },
+    }),
+  ];
+}
+
+export function delegatedProgressScript(promptText: string): ChatScriptStep[] {
+  const args = {
+    role: "developer",
+    mode: "plan",
+    directory: "/workspace/project",
+    task: "Plan the delegated change.",
+  };
+  return [
+    emit({ type: "agent_start" }),
+    userMessage(promptText),
+    emit({
+      type: "tool_execution_start",
+      toolCallId: "delegated-1",
+      toolName: "developer",
+      args,
+    }),
+    emit({
+      type: "tool_execution_update",
+      toolCallId: "delegated-1",
+      toolName: "developer",
+      args,
+      partialResult: {
+        content: [{ type: "text", text: "developer (plan) started" }],
+        details: { progress: { kind: "start" } },
+      },
+    }),
+    { waitForAbort: true },
+  ];
+}
+
+export function resyncScript(promptText: string): ChatScriptStep[] {
+  return [
+    emit({ type: "agent_start" }),
+    userMessage(promptText),
+    emit({
+      type: "tool_execution_start",
+      toolCallId: "resync-tool",
+      toolName: "read",
+      args: { path: "README.md" },
+    }),
+    emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", delta: "partial before reconnect" },
+    }),
+    { waitForAbort: true },
+  ];
+}

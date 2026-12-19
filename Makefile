@@ -79,6 +79,10 @@ test-integration: deps ## Run the integration tests.
 	@npm run test:integration
 .PHONY: test-integration
 
+test-e2e: build ## Run browser E2E tests in the Playwright container.
+	@npm run test:e2e
+.PHONY: test-e2e
+
 build: deps ## Build the engine and the Astro application.
 	@npm run build
 .PHONY: build
