@@ -45,6 +45,11 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
     "chat.rename_error",
     "chat.delete_error",
     "chat.delete_busy",
+    "chat.no_matches",
+    "chat.filter_label",
+    "chat.filter_placeholder",
+    "chat.load_more",
+    "chat.not_found",
   ]) {
     assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
     assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);

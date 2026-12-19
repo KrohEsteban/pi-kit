@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { ChatSummary } from "../domain/chat.js";
+import type { ChatListCursor, ChatSummary } from "../domain/chat.js";
 import { AppError } from "../domain/errors.js";
 import { openSqliteDatabase } from "./sqlite-database.js";
 
@@ -20,6 +20,21 @@ function mapRow(row: ChatRow): ChatSummary {
   };
 }
 
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (match) => `\\${match}`);
+}
+
+export interface ChatListPageOptions {
+  limit: number;
+  q?: string;
+  after?: ChatListCursor;
+}
+
+export interface ChatListPageResult {
+  rows: ChatSummary[];
+  hasMore: boolean;
+}
+
 export class ChatRepository {
   readonly #database: DatabaseSync;
 
@@ -33,11 +48,23 @@ export class ChatRepository {
     ).run(summary.id, summary.title, summary.createdAt, summary.updatedAt);
   }
 
-  public list(): ChatSummary[] {
+  public listPage(options: ChatListPageOptions): ChatListPageResult {
+    const conditions: string[] = [];
+    const parameters: (string | number)[] = [];
+    if (options.q !== undefined) {
+      conditions.push("title LIKE ? ESCAPE '\\'");
+      parameters.push(`%${escapeLike(options.q)}%`);
+    }
+    if (options.after !== undefined) {
+      conditions.push("(updated_at < ? OR (updated_at = ? AND id < ?))");
+      parameters.push(options.after.updatedAt, options.after.updatedAt, options.after.id);
+    }
+    const where = conditions.length > 0 ? ` WHERE ${conditions.join(" AND ")}` : "";
     const rows = this.#database.prepare(
-      "SELECT id, title, created_at, updated_at FROM chats ORDER BY updated_at DESC LIMIT 200",
-    ).all() as unknown as ChatRow[];
-    return rows.map(mapRow);
+      `SELECT id, title, created_at, updated_at FROM chats${where} ORDER BY updated_at DESC, id DESC LIMIT ?`,
+    ).all(...parameters, options.limit + 1) as unknown as ChatRow[];
+    const hasMore = rows.length > options.limit;
+    return { rows: rows.slice(0, options.limit).map(mapRow), hasMore };
   }
 
   public find(id: string): ChatSummary | null {

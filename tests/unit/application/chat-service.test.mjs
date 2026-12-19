@@ -99,7 +99,7 @@ test("creates, lists, and reads a chat", async (t) => {
   const snapshot = await service.getChat(created.id);
   assert.equal(snapshot.summary.title, "New chat");
   assert.deepEqual(snapshot.messages, []);
-  assert.equal(service.listChats()[0].id, created.id);
+  assert.equal(service.listChats().sessions[0].id, created.id);
 });
 
 test("prompts persist messages and derive the title", async (t) => {
@@ -264,7 +264,98 @@ test("repository retains chats across service instances", async (t) => {
   const second = new ChatService(secondRepository, backend, new FakeArtifacts());
   t.after(() => secondRepository.close());
   assert.equal((await second.getChat(created.id)).summary.title, "Persistent");
-  assert.equal(second.listChats().length, 1);
+  assert.equal(second.listChats().sessions.length, 1);
+});
+
+test("lists chats with cursor pagination, title filtering, and typed validation errors", async (t) => {
+  const { service, repository, backend } = fixture(t);
+  const base = Date.parse("2026-12-14T12:00:00.000Z");
+  for (let index = 0; index < 35; index += 1) {
+    const timestamp = new Date(base + index * 1000).toISOString();
+    const padded = String(index).padStart(2, "0");
+    repository.create({
+      id: `chat-${padded}`,
+      title: `Chat ${padded}`,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      busy: false,
+    });
+  }
+  const defaultPage = service.listChats();
+  assert.equal(defaultPage.sessions.length, 30);
+  assert.equal(typeof defaultPage.nextCursor, "string");
+  assert.equal(defaultPage.sessions[0].id, "chat-34");
+  backend.busy.add("chat-34");
+  assert.equal(service.listChats({ limit: 1 }).sessions[0].busy, true);
+  backend.busy.delete("chat-34");
+
+  const all = service.listChats({ limit: 100 });
+  assert.equal(all.sessions.length, 35);
+  assert.equal(all.nextCursor, null);
+
+  const first = service.listChats({ limit: "10" });
+  assert.equal(first.sessions.length, 10);
+  assert.equal(typeof first.nextCursor, "string");
+  const second = service.listChats({ limit: "10", cursor: first.nextCursor });
+  assert.equal(second.sessions.length, 10);
+  assert.equal(second.sessions[0].id, "chat-24");
+  const firstIds = new Set(first.sessions.map((session) => session.id));
+  assert.equal(second.sessions.some((session) => firstIds.has(session.id)), false);
+
+  const filtered = service.listChats({ q: "  CHAT 2 " });
+  assert.ok(filtered.sessions.length > 0);
+  assert.ok(filtered.sessions.every((session) => session.title.toLowerCase().includes("chat 2")));
+
+  const specialUpdatedAt = new Date(base + 100_000).toISOString();
+  const special = [
+    ["special-percent", "100% done"],
+    ["special-underscore", "a_b"],
+    ["special-backslash", "back\\slash"],
+    ["special-plain-percent", "100 done"],
+    ["special-plain-underscore", "axb"],
+    ["special-plain-backslash", "backslash"],
+  ];
+  for (const [id, title] of special) {
+    repository.create({
+      id,
+      title,
+      createdAt: specialUpdatedAt,
+      updatedAt: specialUpdatedAt,
+      busy: false,
+    });
+  }
+  assert.deepEqual(service.listChats({ q: "100%" }).sessions.map((session) => session.id), ["special-percent"]);
+  assert.deepEqual(service.listChats({ q: "a_b" }).sessions.map((session) => session.id), ["special-underscore"]);
+  assert.deepEqual(service.listChats({ q: "\\" }).sessions.map((session) => session.id), ["special-backslash"]);
+
+  for (const limit of [0, -1, 101, 1.5, "0", "101", "abc", "", null]) {
+    assert.throws(
+      () => service.listChats({ limit }),
+      (error) => error.code === "invalid_chat_limit" && error.httpStatus === 400,
+      `limit ${JSON.stringify(limit)} must be rejected`,
+    );
+  }
+  const badCursors = [
+    "",
+    "not a cursor",
+    "e30",
+    Buffer.from(JSON.stringify({ updatedAt: "2026-12-14T12:00:00.000Z" })).toString("base64url"),
+    "a".repeat(600),
+  ];
+  for (const cursor of badCursors) {
+    assert.throws(
+      () => service.listChats({ cursor }),
+      (error) => error.code === "invalid_chat_cursor" && error.httpStatus === 400,
+      `cursor ${JSON.stringify(cursor)} must be rejected`,
+    );
+  }
+  for (const q of ["a".repeat(201), "bad\nquery", 42, null]) {
+    assert.throws(
+      () => service.listChats({ q }),
+      (error) => error.code === "invalid_chat_query" && error.httpStatus === 400,
+      `q ${JSON.stringify(q)} must be rejected`,
+    );
+  }
 });
 
 test("validates, trims, and renames chat titles while preserving busy state", async (t) => {
