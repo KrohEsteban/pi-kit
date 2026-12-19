@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { BackupService } from "../application/backup-service.js";
 import { ChatJobActionRunner } from "../application/chat-job-action-runner.js";
@@ -169,7 +169,9 @@ function parseAttachments(raw: unknown, paths: RuntimePaths, chatId: string): { 
   for (const attachment of validated) {
     const safeName = basename(attachment.name).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120) || "file";
     const target = join(directory, `${Date.now()}-${attachment.index}-${safeName}`);
-    writeFileSync(target, attachment.buffer, { mode: 0o600 });
+    const temporary = `${target}.${process.pid}.tmp`;
+    writeFileSync(temporary, attachment.buffer, { mode: 0o600 });
+    renameSync(temporary, target);
     if (attachment.mimeType.startsWith("image/")) {
       images.push({ type: "image", data: attachment.data, mimeType: attachment.mimeType });
     } else {

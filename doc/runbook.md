@@ -114,7 +114,8 @@ uses the same engine services and auth as the CLI.
   `PI_KIT_HOME` or empty/oversized destinations fail immediately with `invalid_backup_path`
   without starting `tar`. Relative paths keep CLI semantics (resolved against the engine working
   directory). Existing destination files are overwritten and old backups are not deleted
-  automatically. The form warns that archives contain credentials and runtime secrets; results
+  automatically. SQLite is snapshotted consistently into a private staging tree before tar runs;
+  the form warns that archives contain credentials and runtime secrets (including `run/`); results
   show the absolute path and size.
 
 Dream and backup requests are single-flight per kind (`dream_running` / `backup_running`, HTTP
@@ -310,14 +311,58 @@ pi-kit backup /safe/path/state.tar.gz
 ```
 
 The destination must be outside `PI_KIT_HOME`; the archive is created with mode 600 and overwrites
-an explicit existing destination (there is no automatic retention). Backups contain credentials
-and runtime secrets, so store them securely. Restore into a fresh directory and point
-`PI_KIT_HOME` at it:
+an explicit existing destination (there is no automatic retention). Relative destinations resolve
+against the engine or CLI working directory. Backups contain credentials and runtime secrets,
+including `.env` and the `run/` directory (local delegation credential, rotated on engine start),
+so store archives securely; `run/` stays in the archive as before.
+
+### How the backup is built
+
+Backup runs online while the engine is active:
+
+1. SQLite is snapshotted with `VACUUM INTO` into a private mode-700 staging directory under the
+   temporary directory, outside `PI_KIT_HOME`. The snapshot is a consistent point-in-time copy
+   including committed WAL rows and is mode 600. The source is opened read-only, so SQLite does
+   not checkpoint or delete existing `-wal`/`-shm` sidecars even when the backup is the only
+   connection (offline CLI backup); when the database has no sidecars, SQLite may create empty
+   ones while reading, leaving the main database file and WAL data unchanged.
+2. The rest of `PI_KIT_HOME` is copied into the staged tree with a filter that excludes the live
+   `tasks/pi-kit.sqlite`, its `-wal`/`-shm`/`-journal` sidecars, and files or directories ending in
+   `.tmp` (including atomic-write temporaries). The SQLite snapshot is installed in the staged tree
+   at `tasks/pi-kit.sqlite`.
+3. Portable `tar -czf <target> -C <staging> <basename(PI_KIT_HOME)>` archives the staged tree. The
+   staging directory is always removed afterwards. Staging uses temporary disk and I/O roughly
+   equal to the non-database state so tar reads stable independent copies rather than live files.
+
+Guarantees and limits: SQLite data is a consistent snapshot at backup time, including committed
+WAL content; no production `PRAGMA integrity_check` is run during backup. Non-database files are
+staged as best-effort copies while the engine runs: rename-based writes (including attachments)
+are atomic, append-only session/history files may be captured as a prefix, and `.tmp` files are
+excluded. Stop the engine only if a completely quiescent copy of every non-database file is
+required. The archive keeps the top-level `<basename(PI_KIT_HOME)>` directory.
+
+Restore into a fresh directory, never over a running live `PI_KIT_HOME`, then verify before
+starting the engine:
 
 ```bash
+mkdir -m 700 /safe/restore
 tar -xzf /safe/path/state.tar.gz -C /safe/restore
+ls /safe/restore/<basename>/tasks   # only pi-kit.sqlite; no -wal, -shm, -journal, or *.tmp
+find /safe/restore/<basename> -name '*.tmp' -print
+DB_PATH=/safe/restore/<basename>/tasks/pi-kit.sqlite node --input-type=module <<'NODE'
+import { DatabaseSync } from "node:sqlite";
+const database = new DatabaseSync(process.env.DB_PATH, { readOnly: true });
+console.log(database.prepare("PRAGMA integrity_check").get());
+console.log(database.prepare("SELECT id, title FROM chats ORDER BY created_at").all());
+database.close();
+NODE
 # PI_KIT_HOME=/safe/restore/<basename> pi-kit doctor
 ```
+
+Expect `integrity_check` to report `ok` and the chat rows to match the chats present in the API at
+backup snapshot time. To confirm the restored chat list, start the engine against the fresh
+`PI_KIT_HOME` (or `pi-kit serve`) and compare the chat list (for example `GET /v1/sessions`) with
+the expected chats; rows written to the live engine after the snapshot must not appear.
 
 ## Doctor
 

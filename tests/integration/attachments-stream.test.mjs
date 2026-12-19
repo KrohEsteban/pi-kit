@@ -118,6 +118,7 @@ test("accepts image and file attachments and streams thinking, tool, and text ev
   assert.ok(existsSync(uploads));
   const files = readdirSync(uploads).sort();
   assert.equal(files.length, 2);
+  assert.equal(files.some((name) => name.endsWith(".tmp")), false);
   const textFile = files.find((name) => name.endsWith("notes.txt"));
   assert.ok(textFile);
   assert.equal(readFileSync(join(uploads, textFile), "utf8"), "hola archivo\n");

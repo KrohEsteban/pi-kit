@@ -65,9 +65,9 @@ an HttpOnly session cookie.
 
 Prompt requests may include up to 10 base64 attachments (10 MiB each, 25 MiB total) and share a
 40 MiB request-body cap that covers base64 expansion and JSON framing. The engine validates every
-attachment before writing any file and stores them under `PI_KIT_HOME/uploads/<chat-id>/` mode 600,
-sends image attachments to Pi as `images`, and appends absolute paths for other files to the prompt
-text. The chat UI renders sanitized assistant Markdown using a DOM-constructing whitelist renderer
+attachment before writing any file and stores them atomically (temp `.tmp` file plus rename) under
+`PI_KIT_HOME/uploads/<chat-id>/` mode 600, sends image attachments to Pi as `images`, and appends
+absolute paths for other files to the prompt text. The chat UI renders sanitized assistant Markdown using a DOM-constructing whitelist renderer
 (no model text assigned to `innerHTML`): headings, lists, blockquotes, safe http/https/mailto links
 with `rel="noopener noreferrer"`, inline code, fenced code blocks with language labels and
 scrollable preformatted layout, and tables. Raw HTML stays inert text, user messages remain plain
@@ -418,7 +418,11 @@ The notification centre shares the existing `PI_KIT_HOME/tasks/pi-kit.sqlite` da
 access goes through `src/infrastructure/sqlite-database.ts`: it creates the parent directory with
 mode 700, opens the database, sets `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, and
 `PRAGMA synchronous = NORMAL`, then applies hard-coded additive migrations tracked by
-`PRAGMA user_version` inside `BEGIN IMMEDIATE` transactions. v1 creates the existing `chats` table
+`PRAGMA user_version` inside `BEGIN IMMEDIATE` transactions. The same helper exports
+`snapshotSqliteDatabase(source, destination)`, which opens the source read-only and uses `VACUUM INTO`
+for a consistent standalone online snapshot. The main database file is never modified and SQLite
+does not checkpoint or delete existing WAL sidecars (it may create empty sidecars when reading a
+database without them). v1 creates the existing `chats` table
 so legacy version-0 databases migrate without losing rows, v2 creates `notifications`
 (`id`, `created_at`, `level` check `info`/`warning`/`error`, `source`, `title`, `body`, nullable
 `ref`, nullable `read_at`) plus the `(read_at, created_at DESC)` index, and v3 adds `jobs` and
@@ -527,9 +531,13 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
 - `doctor` checks required commands (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
   optional `gh`, runtime config, the engine entrypoint, the CLI launcher, the shared
   orchestrator instructions (`orchestrator-instructions`), and the local delegation credential.
-- `BackupService` (`pi-kit backup [path]`) runs `tar -czf` over `PI_KIT_HOME`; destinations inside
-  the state directory are rejected, backups are created mode 600, explicit destinations keep CLI
-  overwrite semantics, and relative paths resolve against the engine working directory.
+- `BackupService` (`pi-kit backup [path]`) snapshots SQLite online with `VACUUM INTO` into a private
+  mode-700 staging directory outside `PI_KIT_HOME`, copies the rest of the state into a filtered
+  staging tree excluding the live database, its `-wal`/`-shm`/`-journal` sidecars, and `*.tmp`
+  files, then runs portable `tar -czf <target> -C <staging> <basename(PI_KIT_HOME)>` and always
+  removes staging. Destinations inside the state directory are rejected, archives are created mode
+  600, explicit destinations keep CLI overwrite semantics, relative paths resolve against the
+  engine working directory, and the archive top-level directory plus `run/` contents are unchanged.
 - `.github/workflows/release.yml` creates a GitHub release for `v*.*.*` tags.
 - Dream change history/restore (`/dream-log`, `/dream-restore`) remains a documented follow-up.
 

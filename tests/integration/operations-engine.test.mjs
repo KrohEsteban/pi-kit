@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { MemoryService } from "../../dist/application/memory-service.js";
 import { MemoryStore } from "../../dist/infrastructure/memory-store.js";
@@ -473,4 +476,84 @@ test("engine backup validates destinations, runs asynchronously, and notifies wi
   const afterInvalid = await (await fetch(`${context.baseUrl}/v1/operations`, { headers })).json();
   assert.equal(afterInvalid.operations.length, 1, "rejected backup requests create no operations");
   assert.equal(existsSync(join(context.home, "backup.tar.gz")), false);
+});
+
+test("engine backup restores a consistent SQLite snapshot while chats are written during tar", { timeout: 45_000 }, async (t) => {
+  const realTar = ["/bin/tar", "/usr/bin/tar"].find((candidate) => existsSync(candidate));
+  assert.ok(realTar, "tar must be available for backup integration tests");
+  const context = createContext(t);
+  writeExecutable(join(context.directory, "tar"), `#!/bin/sh\nsleep 2\nexec ${JSON.stringify(realTar)} "$@"\n`);
+  seedMemory(context, true);
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}` };
+  const jsonHeaders = { ...headers, "content-type": "application/json" };
+  const createChat = async (title) => {
+    const response = await fetch(`${context.baseUrl}/v1/sessions`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ title }),
+    });
+    assert.equal(response.status, 201);
+    return (await response.json()).session;
+  };
+
+  const beforeChats = [await createChat("Before one"), await createChat("Before two")];
+  writeFileSync(join(context.home, "memory", "transient.tmp"), "temp\n");
+  const destination = join(context.directory, "backups", "consistent.tar.gz");
+  const response = await fetch(`${context.baseUrl}/v1/backup`, {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ destination }),
+  });
+  assert.equal(response.status, 202);
+  const accepted = await response.json();
+
+  const duringChat = await createChat("During backup");
+  const liveSessions = await (await fetch(`${context.baseUrl}/v1/sessions`, { headers })).json();
+  assert.ok(liveSessions.sessions.some((session) => session.id === duringChat.id));
+  await waitFor(async () => {
+    const body = await (await fetch(`${context.baseUrl}/v1/operations/${accepted.operation.id}`, { headers })).json();
+    return body.operation.status === "completed" ? body.operation : null;
+  }, "backup completion");
+  assert.equal(statSync(destination).mode & 0o777, 0o600);
+  await stopEngine(context.children[0]);
+
+  const restoreDirectory = join(context.directory, "restore");
+  mkdirSync(restoreDirectory, { mode: 0o700 });
+  execFileSync("tar", ["-xzf", destination, "-C", restoreDirectory], { stdio: "pipe" });
+  const restoredHome = join(restoreDirectory, basename(context.home));
+  const restoredTasks = join(restoredHome, "tasks");
+  assert.deepEqual(readdirSync(restoredTasks), ["pi-kit.sqlite"]);
+  const restoredDatabasePath = join(restoredTasks, "pi-kit.sqlite");
+  assert.equal(statSync(restoredDatabasePath).mode & 0o777, 0o600);
+  const tempFiles = readdirSync(restoredHome, { recursive: true })
+    .map((entry) => String(entry))
+    .filter((entry) => entry.endsWith(".tmp"));
+  assert.deepEqual(tempFiles, []);
+
+  const restoredDatabase = new DatabaseSync(restoredDatabasePath);
+  let restoredRows;
+  try {
+    assert.equal(restoredDatabase.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+    restoredRows = restoredDatabase.prepare("SELECT id, title FROM chats ORDER BY id").all()
+      .map((row) => ({ ...row }));
+  } finally {
+    restoredDatabase.close();
+  }
+  const expectedRows = beforeChats
+    .map((chat) => ({ id: chat.id, title: chat.title }))
+    .sort((left, right) => left.id.localeCompare(right.id));
+  assert.deepEqual(restoredRows, expectedRows);
+  assert.equal(restoredRows.some((row) => row.id === duringChat.id), false);
+
+  const restoredContext = { ...context, home: restoredHome };
+  await startEngine(restoredContext);
+  const restoredSessions = await (await fetch(`${context.baseUrl}/v1/sessions`, { headers })).json();
+  assert.deepEqual(
+    restoredSessions.sessions
+      .map((session) => ({ id: session.id, title: session.title }))
+      .sort((left, right) => left.id.localeCompare(right.id)),
+    expectedRows,
+  );
+  assert.equal(restoredSessions.sessions.some((session) => session.id === duringChat.id), false);
 });
