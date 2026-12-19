@@ -28,6 +28,7 @@ import {
 } from "../domain/job.js";
 import type { ChatArtifacts, ChatBackend } from "./ports.js";
 import type { ChatRepository } from "../infrastructure/chat-repository.js";
+import { MAX_CHAT_NOTICES_PER_SNAPSHOT } from "../domain/update.js";
 
 const MAX_PROMPT_LENGTH = 32_000;
 const MAX_CHAT_CURSOR_CHARS = 512;
@@ -181,6 +182,7 @@ export class ChatService {
     return {
       summary: { ...stored, busy: this.backend.isBusy(chatId) },
       messages: await this.backend.getMessages(chatId),
+      notices: this.repository.listNotices(chatId, MAX_CHAT_NOTICES_PER_SNAPSHOT),
     };
   }
 

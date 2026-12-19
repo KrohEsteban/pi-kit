@@ -30,6 +30,15 @@ interface ChatMessage {
 interface ChatSnapshot {
   summary: ChatSummary;
   messages: ChatMessage[];
+  notices: ChatNotice[];
+}
+
+interface ChatNotice {
+  id: string;
+  level: NoticeLevel;
+  title: string;
+  body: string;
+  operationId: string | null;
 }
 
 interface SessionListResponse {
@@ -70,7 +79,7 @@ type ChatEvent =
     durationMs?: number;
   }
   | { type: "message"; chatId: string; message: ChatMessage }
-  | { type: "notice"; chatId: string; message: string; level: NoticeLevel }
+  | { type: "notice"; chatId: string; message: string; level: NoticeLevel; noticeId?: string }
   | { type: "error"; chatId: string; message: string };
 
 type ExtensionUiStreamEvent =
@@ -142,6 +151,7 @@ let extensionUiAlert: HTMLElement | null = null;
 let extensionUiControls: Array<{ disabled: boolean }> = [];
 const extensionUiQueue: ExtensionUiRequest[] = [];
 const extensionUiSeen = new Set<string>();
+let renderedNoticeIds = new Set<string>();
 
 function t(key: TranslationKey): string {
   return catalogs[locale][key];
@@ -383,12 +393,17 @@ async function resyncAfterReconnect(): Promise<void> {
   }
 }
 
-function showNotice(text: string, level: NoticeLevel): void {
+function showNotice(text: string, level: NoticeLevel, noticeId?: string): void {
+  if (noticeId !== undefined) {
+    if (renderedNoticeIds.has(noticeId)) return;
+    renderedNoticeIds.add(noticeId);
+  }
   if (text.trim().length === 0) return;
   if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
   const element = document.createElement("p");
   element.className = `notice notice-${level}`;
   element.setAttribute("role", level === "error" ? "alert" : "status");
+  if (noticeId !== undefined) element.dataset.noticeId = noticeId;
   element.textContent = text;
   messages.append(element);
   scrollToBottom();
@@ -1170,6 +1185,7 @@ async function selectChat(
   currentChatId = chatId;
   showSessionError(null);
   resetLiveState();
+  renderedNoticeIds = new Set<string>();
   thinkingPanel = null;
   toolCards.clear();
   commands = [];
@@ -1180,6 +1196,9 @@ async function selectChat(
     renderEmptyState();
   } else {
     for (const message of snapshot.messages) appendMessage(message);
+  }
+  for (const notice of snapshot.notices ?? []) {
+    showNotice(`${notice.title}\n${notice.body}`, notice.level, notice.id);
   }
   setBusy(snapshot.summary.busy);
   if (historyMode !== "none") writeChatUrl(chatId, historyMode);
@@ -1411,7 +1430,7 @@ events.onmessage = (message) => {
   } else if (event.type === "message") {
     appendMessage(event.message);
   } else if (event.type === "notice") {
-    showNotice(event.message, event.level);
+    showNotice(event.message, event.level, event.noticeId);
   } else if (event.type === "error") {
     setBusy(false);
     showError(new Error(event.message));

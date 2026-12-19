@@ -512,3 +512,40 @@ test("derives sanitized titles from prompts and falls back for image-only prompt
   await service.prompt(controlOnly.id, "\u0000\u0001", [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }]);
   assert.equal((await service.getChat(controlOnly.id)).summary.title, "Image");
 });
+
+test("getChat includes bounded durable notices for the chat", async (t) => {
+  const { service, repository } = fixture(t);
+  const created = await service.createChat("Noticed");
+  repository.insertNoticeIfAbsent({
+    id: "notice-1",
+    chatId: created.id,
+    createdAt: "2026-12-14T12:00:00.000Z",
+    level: "warning",
+    title: "Host update cancelled",
+    body: "restart-engine: skipped",
+    operationId: "op-1",
+  });
+  const snapshot = await service.getChat(created.id);
+  assert.deepEqual(snapshot.notices, [{
+    id: "notice-1",
+    chatId: created.id,
+    createdAt: "2026-12-14T12:00:00.000Z",
+    level: "warning",
+    title: "Host update cancelled",
+    body: "restart-engine: skipped",
+    operationId: "op-1",
+  }]);
+  for (let index = 0; index < 60; index += 1) {
+    repository.insertNoticeIfAbsent({
+      id: `notice-extra-${index}`,
+      chatId: created.id,
+      createdAt: `2026-12-14T12:00:${String(index).padStart(2, "0")}.000Z`,
+      level: "info",
+      title: "Extra",
+      body: "body",
+      operationId: `op-extra-${index}`,
+    });
+  }
+  assert.equal((await service.getChat(created.id)).notices.length, 50);
+  await assert.rejects(service.getChat(crypto.randomUUID()), /not found/);
+});

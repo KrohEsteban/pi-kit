@@ -614,10 +614,12 @@ database without them). v1 creates the existing `chats` table
 so legacy version-0 databases migrate without losing rows, v2 creates `notifications`
 (`id`, `created_at`, `level` check `info`/`warning`/`error`, `source`, `title`, `body`, nullable
 `ref`, nullable `read_at`) plus the `(read_at, created_at DESC)` index, and v3 adds `jobs` and
-`job_runs` with their indexes (see Scheduled jobs), and v4 adds `web_sessions` (`id_hash` primary key,
+`job_runs` with their indexes (see Scheduled jobs), v4 adds `web_sessions` (`id_hash` primary key,
 `created_at`, `expires_at`, expiry index) and `login_attempts` (`key_hash`, `attempted_at`, composite
 index) for revocable web sessions and persistent login throttling (see Web authentication and
-secrets). Reopening and multiple process connections are idempotent and WAL-safe.
+secrets), and v5 adds the host update transaction tables `update_operations`, `update_steps`, and
+`chat_notices` (see In-chat host update transactions). Reopening and multiple process connections
+are idempotent and WAL-safe.
 
 `NotificationRepository` uses explicit column mapping and parameterized SQL for `insert`, `find`,
 newest-first `list` (optional unread and level filters with bounded limit), `countUnread`,
@@ -720,7 +722,8 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
 
 - `doctor` checks required commands (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
   optional `gh`, runtime config, the engine entrypoint, the CLI launcher, the shared
-  orchestrator instructions (`orchestrator-instructions`), and the local delegation credential.
+  orchestrator instructions (`orchestrator-instructions`), the local delegation credential, and
+  the latest host update transaction (`update-operation`).
 - `BackupService` (`pi-kit backup [path]`) snapshots SQLite online with `VACUUM INTO` into a private
   mode-700 staging directory outside `PI_KIT_HOME`, copies the rest of the state into a filtered
   staging tree excluding the live database, its `-wal`/`-shm`/`-journal` sidecars, and `*.tmp`
@@ -731,6 +734,67 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
 - `.github/workflows/release.yml` creates a GitHub release for `v*.*.*` tags.
 - Dream change history/restore (`/dream-log`, `/dream-restore`) remains a documented follow-up.
 
+## In-chat host update transactions
+
+An in-chat `/pi-kit restart` or a CLI `pi-kit restart` started inside an engine-managed process
+tree must survive the engine unit restart that kills the chat's cgroup. Origin detection in
+`src/application/update-origin.ts` classifies the caller as `in-tree` when `PI_KIT_ENGINE_PID` is
+present or when `/proc` ancestry reaches the pid, starttime, and boot id recorded in
+`PI_KIT_HOME/run/engine.json` (the engine writes the record only after its listener binds,
+removes the record on graceful shutdown and failed start, and ancestry detection ignores stale
+records whose recorded pid is no longer alive with the same starttime and boot id; the chat RPC
+child receives `PI_KIT_CHAT_ID`); an external terminal remains on the existing synchronous
+`restart` path and output. In-tree requests require the active `pi-kit-engine.service` user unit before any
+mutation; inactive or missing units fail with typed `update_dispatch_unavailable` and an actionable
+hint (`pi-kit service install`, start the unit, or run `pi-kit restart` from an external terminal).
+
+SQLite migration v5 adds `update_operations` (`status` `scheduled|running|succeeded|failed|
+interrupted|cancelled`, `tunnel`, `package_root`, nullable `chat_id`/`session_id`, `current_step`,
+runner pid/starttime/boot id, `error_code`/`error_message`, `notice_delivery`
+`delivered|chat_missing`, a nullable `active_key` with a UNIQUE constraint used as the durable
+single-flight lock, timestamps), `update_steps` (ordered rows for `refresh-links`, `compose-up`,
+`restart-engine`, `verify` with status, timestamps, exit code, and a bounded sanitized summary),
+and `chat_notices` (chat-scoped durable outcomes with `UNIQUE(operation_id, chat_id)`). Summaries
+and errors pass through `boundDiagnostic`/`boundNoticeBody` (whitespace/control collapsing, URL
+userinfo and token/secret/password assignment redaction, and length bounds).
+
+`HostUpdateService.schedule` records the scheduled operation and its four pending steps only after
+preflight, then dispatches `systemd-run --user --collect --quiet --service-type=exec
+--unit=pi-kit-update-<id> --working-directory=<home> --setenv=PI_KIT_HOME=<home>
+--setenv=PATH=<node-bin>:<local-bin>:/usr/local/bin:/usr/bin:/bin node bin/pi-kit.mjs internal
+update-run <operationId>` with a 30 s timeout, passing no engine secrets. Concurrent schedules fail
+with typed `409 update_in_progress`; a dispatch failure finalizes the operation as failed with
+`update_dispatch_unavailable`, clears `active_key`, and makes no host change. External terminals
+never create update state.
+
+The hidden `internal update-run` command runs a separate transient unit with the same OS user but
+no engine tokens. Only `scheduled` operations start (`running`/terminal rows are idempotent or
+rejected); each step records start/end/exit/summary and updates `current_step` in order:
+`refresh-links` (runtime config, `current` link, launcher, shared instructions), `compose-up`
+(Docker Compose `up -d --build`, preserving tunnel profile), `restart-engine` (requires an active
+unit and runs `systemctl --user restart pi-kit-engine.service`), then `verify` (bounded polling of
+the active engine unit, engine `/healthz`, and web `/healthz` when Compose reports the web service
+running, probing Compose web-service status once and then only at a coarser interval; timeout
+fails with `update_verify_failed`). A compose failure skips restart and verify and fails with
+`compose_start_failed`; a restart failure, including an engine unit that becomes inactive after
+preflight, fails with `systemd_restart_failed` and never reports success. SIGTERM/SIGINT marks the active step cancelled, skips pending steps, finalizes
+`cancelled`/`update_cancelled`, and exits 143.
+
+At engine startup and on each 2 s unref'd tick, `HostUpdateService.reconcileInFlight` marks a
+`running` operation whose runner pid/starttime/boot id is no longer alive as `interrupted` (and
+stale `scheduled` rows past the 30 s grace as interrupted), skipping unfinished steps and clearing
+`active_key`. `deliverOutcomes` selects terminal operations with no `notice_delivery`: for an
+existing chat it inserts the notice idempotently, emits a `notice` SSE event carrying `noticeId`
+and marks `delivered`; for a deleted chat it records `chat_missing` without a notice. The chat
+snapshot returns up to 50 notices and the chat UI renders snapshot notices and SSE notices while
+deduplicating by `noticeId`; outcomes are not mirrored into the notification centre or injected
+into Pi session transcripts. Deleting a chat removes its `chat_notices` rows in the same
+transaction while the update operation record remains. `pi-kit doctor` exposes the latest
+operation as an optional `update-operation` check (`ok` false for failed, interrupted, or
+cancelled) and operators inspect rows directly with SQLite; there is no added CLI verb or
+Operations UI, and cancellation is the documented `systemctl --user stop
+pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
+
 ## Isolation
 
 - Every Pi child process (chat RPC, delegated developer/reviewer, and Dream) is spawned through
@@ -739,8 +803,10 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   `PI_KIT_HOME`, SearXNG settings, mode flags, `PATH`, `HOME`, model provider credentials, and the
   remaining operator environment. The chat child then receives only its own per-chat delegation
   token; the local operator credential (`run/delegation.json`, mode 600) stays readable on disk for
-  same-user terminal sessions. Agents still run as the same OS user and can read `~/.pi-kit/.env`
-  and `run/delegation.json` from disk, so this prevents accidental inheritance and is not a sandbox.
+  same-user terminal sessions. The detached update transaction transient unit receives only
+  `PI_KIT_HOME` and `PATH`, not engine tokens. Agents still run as the same OS user and can read
+  `~/.pi-kit/.env` and `run/delegation.json` from disk, so this prevents accidental inheritance and
+  is not a sandbox.
 - The engine is the only process with access to Pi credentials and the projects.
 - The web container runs read-only, without Linux capabilities, as the `node` user.
 - SearXNG publishes only loopback by default.

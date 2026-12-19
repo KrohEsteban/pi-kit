@@ -280,3 +280,4 @@ Texto
 labelledby
 blockedbyclient
 resynced
+userinfo

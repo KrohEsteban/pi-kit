@@ -25,6 +25,17 @@ export interface ChatSummary {
 export interface ChatSnapshot {
   summary: ChatSummary;
   messages: ChatMessage[];
+  notices: ChatNotice[];
+}
+
+export interface ChatNotice {
+  id: string;
+  chatId: string;
+  createdAt: string;
+  level: "info" | "warning" | "error";
+  title: string;
+  body: string;
+  operationId: string | null;
 }
 
 export interface ChatListCursor {
@@ -71,7 +82,7 @@ export type ChatEvent =
     output?: string;
     durationMs?: number;
   }
-  | { type: "notice"; chatId: string; message: string; level: "info" | "warning" | "error" }
+  | { type: "notice"; chatId: string; message: string; level: "info" | "warning" | "error"; noticeId?: string }
   | { type: "message"; chatId: string; message: ChatMessage }
   | { type: "ui_request"; chatId: string; request: ExtensionUiRequest }
   | { type: "ui_resolved"; chatId: string; requestId: string; reason: ExtensionUiResolvedReason }

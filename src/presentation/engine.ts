@@ -9,6 +9,7 @@ import { ChatService } from "../application/chat-service.js";
 import { DirectoryLocks } from "../application/directory-locks.js";
 import { DoctorService } from "../application/doctor-service.js";
 import { DreamService } from "../application/dream-service.js";
+import { HostUpdateService } from "../application/host-update-service.js";
 import { JobScheduler } from "../application/job-scheduler.js";
 import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
@@ -17,6 +18,7 @@ import { WebAuthService } from "../application/web-auth-service.js";
 import type { ChatEvent, ChatListQuery, ImageAttachment } from "../domain/chat.js";
 import type { OperationEvent } from "../domain/operation.js";
 import { JOB_POLL_INTERVAL_MS } from "../domain/job.js";
+import { UPDATE_DELIVERY_POLL_INTERVAL_MS } from "../domain/update.js";
 import type { NotificationLevel, NotificationQuery } from "../domain/notification.js";
 import {
   MAX_ATTACHMENTS,
@@ -32,6 +34,7 @@ import {
 } from "../domain/extension-ui.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { ChatArtifacts } from "../infrastructure/chat-artifacts.js";
+import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { JobRepository } from "../infrastructure/job-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { NotificationRepository } from "../infrastructure/notification-repository.js";
@@ -52,6 +55,9 @@ import {
   resolveRuntimePaths,
 } from "../infrastructure/runtime-config.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
+import { SystemProcessLiveness, removeEngineRecord, writeEngineRecord } from "../infrastructure/process-liveness.js";
+import { SystemdManager } from "../infrastructure/systemd-manager.js";
+import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { translate } from "../i18n/catalogs.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { RpcPiChildRunner } from "../infrastructure/pi-child-runner.js";
@@ -228,6 +234,17 @@ async function body(request: IncomingMessage, limit = 1_000_000): Promise<Record
 
 export async function startEngine(): Promise<void> {
   const paths = resolveRuntimePaths();
+  const processLiveness = new SystemProcessLiveness();
+  process.env.PI_KIT_ENGINE_PID = String(process.pid);
+  try {
+    await runEngine(paths, processLiveness);
+  } catch (error) {
+    removeEngineRecord(paths, process.pid);
+    throw error;
+  }
+}
+
+async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLiveness): Promise<void> {
   const settings = loadEngineSettings(paths);
   const memoryStore = new MemoryStore();
   const memory = new MemoryService(memoryStore, paths, readMemoryContextBudget(paths));
@@ -244,6 +261,9 @@ export async function startEngine(): Promise<void> {
   webAuth.startCleanup();
   const locks = new DirectoryLocks();
   const processRunner = new SystemProcessRunner();
+  const composeManager = new ComposeManager(packageRoot, paths, processRunner);
+  const systemdManager = new SystemdManager(packageRoot, paths, processRunner, composeManager);
+  const updateRepository = new UpdateRepository(paths.databaseFile);
   const childRunner = new RpcPiChildRunner(processRunner);
   const doctorService = new DoctorService(packageRoot, paths, processRunner);
   const backupService = new BackupService(paths, processRunner);
@@ -279,6 +299,15 @@ export async function startEngine(): Promise<void> {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
     for (const stream of streams) stream.write(payload);
   };
+  const hostUpdate = new HostUpdateService({
+    packageRoot,
+    openUpdates: () => updateRepository,
+    openChats: () => repository,
+    dispatcher: systemdManager,
+    liveness: processLiveness,
+    broadcast,
+    log: (record) => { console.error(JSON.stringify(record)); },
+  });
   const closeUiStreams = (chatId: string): void => {
     const subscribers = uiStreams.get(chatId);
     if (subscribers === undefined) return;
@@ -304,6 +333,8 @@ export async function startEngine(): Promise<void> {
       Promise.resolve().then(() => { notifications.close(); }),
       Promise.resolve().then(() => { jobsRepository.close(); }),
       Promise.resolve().then(() => { webAuth.dispose(); webSessions.close(); }),
+      Promise.resolve().then(() => { updateRepository.close(); }),
+      Promise.resolve().then(() => { removeEngineRecord(paths, process.pid); }),
     ]);
   };
   chats.subscribe((event) => {
@@ -614,6 +645,18 @@ export async function startEngine(): Promise<void> {
     server.listen(settings.port, settings.bind, () => resolvePromise());
   });
   try {
+    // Write the marker only after the listener binds, so a second engine that fails on a busy
+    // port cannot overwrite or remove the record of the engine that is still running.
+    const bootId = processLiveness.currentBootId();
+    if (bootId !== null) {
+      writeEngineRecord(paths, {
+        version: 1,
+        pid: process.pid,
+        bootId,
+        starttime: processLiveness.selfStarttime(),
+        startedAt: new Date().toISOString(),
+      });
+    }
     publishDelegationCredential(paths, delegationUrl, operatorToken);
   } catch (error) {
     await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
@@ -622,6 +665,8 @@ export async function startEngine(): Promise<void> {
     throw error;
   }
   try {
+    await hostUpdate.reconcileInFlight();
+    await hostUpdate.deliverOutcomes();
     await jobScheduler.recoverInterrupted();
     await jobScheduler.tick();
   } catch (error) {
@@ -630,19 +675,35 @@ export async function startEngine(): Promise<void> {
     await disposeRuntime();
     throw error;
   }
+  let shuttingDown = false;
+  let updateTick: Promise<void> | null = null;
   const jobPoll = setInterval(() => {
     void jobScheduler.tick().catch((error: unknown) => {
       console.error(JSON.stringify({ level: "error", event: "job_tick_failed", message: errorMessage(error) }));
     });
   }, JOB_POLL_INTERVAL_MS);
   jobPoll.unref?.();
+  const updatePoll = setInterval(() => {
+    if (shuttingDown) return;
+    updateTick = (async () => {
+      await hostUpdate.reconcileInFlight();
+      await hostUpdate.deliverOutcomes();
+    })().catch((error: unknown) => {
+      if (shuttingDown) return;
+      console.error(JSON.stringify({ level: "error", event: "update_tick_failed", message: errorMessage(error) }));
+    }).finally(() => {
+      updateTick = null;
+    });
+  }, UPDATE_DELIVERY_POLL_INTERVAL_MS);
+  updatePoll.unref?.();
   console.log(JSON.stringify({ level: "info", message: "pi-kit engine listening", bind: settings.bind, port: settings.port }));
 
-  let shuttingDown = false;
   const shutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(jobPoll);
+    clearInterval(updatePoll);
+    const pendingUpdateTick = updateTick;
     for (const stream of streams) stream.end();
     streams.clear();
     closeAllUiStreams();
@@ -652,6 +713,7 @@ export async function startEngine(): Promise<void> {
       } catch (error) {
         console.error(JSON.stringify({ level: "error", event: "job_shutdown_failed", message: errorMessage(error) }));
       }
+      if (pendingUpdateTick !== null) await pendingUpdateTick;
       await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
       await disposeRuntime();
       process.exitCode = 0;

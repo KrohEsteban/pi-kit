@@ -442,10 +442,12 @@ until it is `null` instead of assuming a single response contains every chat.
 
 `pi-kit doctor` checks required tools (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
 optional `gh`, runtime configuration, the engine entrypoint, the CLI launcher, the shared
-orchestrator instructions (`orchestrator-instructions`), and the local delegation credential
-(`delegation-credential`). It exits non-zero when a required check
-fails; extension `/pi-kit doctor` prints the same JSON checks. Model credentials are not checked by
-doctor; use `pi auth check --provider <provider>` or `pi auth check --model <model>`.
+orchestrator instructions (`orchestrator-instructions`), the local delegation credential
+(`delegation-credential`), and the latest host update transaction (`update-operation`, optional;
+detail summarizes `status`, `id`, `finished`, `error`, and per-step statuses, and `ok` is false for
+failed, interrupted, or cancelled). It exits non-zero when a required check fails; extension
+`/pi-kit doctor` prints the same JSON checks. Model credentials are not checked by doctor; use
+`pi auth check --provider <provider>` or `pi auth check --model <model>`.
 
 ## Orchestrator instructions
 
@@ -577,15 +579,62 @@ server-side behind an HttpOnly session cookie).
 pi update --extensions
 ```
 
-Then restart the services:
+Then restart the services. From an external terminal, `pi-kit restart` keeps the synchronous
+order: it refreshes `~/.pi-kit/current` and the launcher, restarts `pi-kit-engine.service` when its
+unit is installed and active, and starts the Compose services from the current package (including
+rebuilding the web image).
 
-```bash
-pi-kit restart
-```
+From inside a chat (`/pi-kit restart`, or a CLI `pi-kit restart` run inside an engine-managed chat
+process), the restart is a detached update transaction so killing the chat's engine cgroup cannot
+cut it off. The call returns promptly with `{"operationId":"...","scheduled":true,"tunnel":false}`
+and the outcome arrives later in the chat UI (snapshot notices and the SSE `notice` event, shown
+once per notice id) rather than in the Pi session transcript. Requirements and semantics:
 
-`restart` refuses to restart before refreshing `~/.pi-kit/current` and the launcher, then restarts
-`pi-kit-engine.service` when its unit is installed and active, and recreates the Compose services
-from the current package (including rebuilding the web image).
+- The `pi-kit-engine.service` user unit must be active before dispatch. Otherwise the request is
+  refused before recording anything with typed `update_dispatch_unavailable`; run `pi-kit service
+  install` and start the unit, or run `pi-kit restart` from an external terminal.
+- Only one update can be active at a time: another in-chat request returns `409
+  update_in_progress`. If `systemd-run` itself is unavailable, the request fails with
+  `update_dispatch_unavailable` and an actionable hint, leaves the active lock released, and makes
+  no host change.
+- The transaction runs in the transient unit `pi-kit-update-<operation id without dashes>.service`
+  (dispatched via `systemd-run --user --collect --service-type=exec`), in this order:
+  `refresh-links` (runtime config, `current` link, launcher, shared instructions), `compose-up`
+  (`docker compose up -d --build` plus the tunnel profile when requested), `restart-engine`
+  (`systemctl --user restart pi-kit-engine.service`), and `verify` (bounded polling of the active
+  engine unit, engine `/healthz`, and web `/healthz` when Compose reports the web service running).
+- A Compose failure skips restart and verify and fails the operation with `compose_start_failed`,
+  so a failed update never restarts the engine into a half-updated host. A restart failure fails
+  the operation with an actionable error instead of reporting success. Dispatch preflight requires
+  an active `pi-kit-engine.service` unit, and that requirement is checked again at `restart-engine`:
+  if the unit becomes inactive mid-flight (for example an operator stops it while `compose-up`
+  runs), the step fails with `systemd_restart_failed` and the operation is marked failed rather
+  than skipping the restart and claiming success. A verification timeout fails with
+  `update_verify_failed`. There is no automatic rollback of links, images, or config after a
+  failure; inspect the steps and fix the reported cause before retrying.
+- The operation and its four steps are durable rows in `~/.pi-kit/tasks/pi-kit.sqlite`
+  (`update_operations` and `update_steps`, schema v5). Inspect them with `sqlite3` or via the
+  optional `update-operation` check in `pi-kit doctor` (which reports the latest status, id,
+  finish time, error code, and step statuses, and marks failed/interrupted/cancelled as not ok):
+
+  ```bash
+  sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+    "SELECT id,status,error_code,finished_at FROM update_operations ORDER BY created_at DESC LIMIT 5;"
+  sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+    "SELECT name,status,exit_code,summary FROM update_steps WHERE operation_id='<id>' ORDER BY position;"
+  ```
+
+- For a deliberate cancel, stop the transient unit:
+  `systemctl --user stop pi-kit-update-<operation id without dashes>.service`. SIGTERM marks the
+  active step cancelled, skips the remaining steps, records `cancelled` with `update_cancelled`,
+  and delivers a warning notice (never a success notice). Sending SIGINT to the transaction
+  process behaves the same way.
+- If the engine restarts while a transaction is still in flight, it leaves the live runner alone
+  and marks dead runners (`running` with a missing/recycled pid, or `scheduled` older than 30 s) as
+  `interrupted`; remaining steps become skipped. Terminal outcomes are delivered when the engine
+  is running: existing chats get one durable notice (repeated delivery ticks do not duplicate it),
+  and a deleted chat records `notice_delivery=chat_missing` without recreating chat data. Outcomes
+  stay in `chat_notices` and are not mirrored into the notification centre.
 
 `~/.pi-kit/current` is a symbolic link to the installed package used by the `pi-kit` launcher
 and the systemd units, so CLI commands and services follow the installed version without copying

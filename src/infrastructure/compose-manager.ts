@@ -14,14 +14,19 @@ export class ComposeManager {
     private readonly runner: ProcessRunner,
   ) {}
 
-  public async start(tunnel = false): Promise<{ started: boolean; tunnel: boolean }> {
+  public async start(tunnel = false, signal?: AbortSignal): Promise<{ started: boolean; tunnel: boolean }> {
     ensureRuntimeConfig(this.paths);
     this.linkCurrentPackage();
     installCliLauncher(this.paths, process.execPath);
     installSharedAgentsInstructions(this.packageRoot, this.paths);
     const args = this.composeArgs(tunnel ? ["--profile", "tunnel"] : []);
     args.push("up", "-d", "--build");
-    const result = await this.runner.run("docker", args, 20 * 60_000);
+    const result = await this.runner.run(
+      "docker",
+      args,
+      20 * 60_000,
+      signal === undefined ? undefined : { signal },
+    );
     if (result.code !== 0) throw new AppError("compose_start_failed", result.stderr || "Docker Compose failed", 500);
     return { started: true, tunnel };
   }
