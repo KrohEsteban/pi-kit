@@ -22,6 +22,11 @@ if (!isAuthenticated(Astro.request)) return Astro.redirect("/login");
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         </button>
       </header>
+      <a class="nav-link notification-nav" href="/notifications">
+        <span>{translate(locale, "nav.notifications")}</span>
+        <span id="notification-badge" class="notification-badge" hidden aria-hidden="true"></span>
+        <span id="notification-badge-label" class="sr-only" aria-live="polite"></span>
+      </a>
       <nav id="session-list" class="session-list" aria-label={translate(locale, "app.title")}></nav>
       <footer class="sidebar-footer">
         <form method="post" action="/api/locale" class="locale-inline">

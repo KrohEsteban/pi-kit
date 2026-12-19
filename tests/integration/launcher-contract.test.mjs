@@ -16,6 +16,8 @@ const CUSTOM_TOOLS = [
   "developer",
   "memory_propose",
   "memory_search",
+  "notifications_list",
+  "notify",
   "reviewer",
   "web_fetch",
   "web_search",
@@ -93,6 +95,8 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "web_fetch",
     "developer",
     "reviewer",
+    "notifications_list",
+    "notify",
   ].join(","));
   for (const key of ["PI_KIT_ENGINE_TOKEN", "PI_KIT_WEB_TOKEN", "SEARXNG_SECRET", "CLOUDFLARED_TOKEN"]) {
     assert.ok(!(key in chat.env), `${key} must not reach the chat child`);
@@ -256,7 +260,16 @@ test("documented orchestrator tool list and AGENTS.md instructions match the cha
   assert.deepEqual(documentedOrchestrator, ORCHESTRATOR_TOOLS.split(","));
 
   const instructions = readFileSync(resolve("roles/AGENTS.md"), "utf8");
-  for (const tool of ["developer", "reviewer", "memory_search", "memory_propose", "web_search", "web_fetch"]) {
+  for (const tool of [
+    "developer",
+    "reviewer",
+    "memory_search",
+    "memory_propose",
+    "web_search",
+    "web_fetch",
+    "notifications_list",
+    "notify",
+  ]) {
     assert.ok(instructions.includes(`\`${tool}\``), `AGENTS.md must mention ${tool}`);
   }
   assert.match(instructions, /explicit operator approval/);

@@ -8,10 +8,19 @@ import { analyzeBashCommand } from "../application/bash-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
 import { DEFAULT_WEB_FETCH_MAX_CHARS, MAX_WEB_FETCH_MAX_CHARS, fetchPage } from "../application/web-fetch.js";
 import { AppError } from "../domain/errors.js";
+import {
+  DEFAULT_NOTIFICATION_TOOL_LIMIT,
+  MAX_NOTIFICATION_BODY_CHARS,
+  MAX_NOTIFICATION_REF_CHARS,
+  MAX_NOTIFICATION_TITLE_CHARS,
+  MAX_NOTIFICATION_TOOL_LIMIT,
+  type NotificationLevel,
+  type NotificationRecord,
+} from "../domain/notification.js";
 import { guardProfileFromEnv, type GuardProfile } from "../domain/role.js";
 import { readDelegationCredential, readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { parseCommandArgs } from "../presentation/command-args.js";
-import { createMemoryService, createOperations } from "../presentation/operations-factory.js";
+import { createMemoryService, createNotificationService, createOperations } from "../presentation/operations-factory.js";
 
 function usage(): string {
   return [
@@ -226,6 +235,25 @@ function errorMessage(error: unknown): string {
 function formatFindings(label: string, findings: string[]): string[] {
   if (findings.length === 0) return [`${label}: none.`];
   return [`${label}:`, ...findings.map((finding) => `- ${finding}`)];
+}
+
+function toNotificationLevel(value: unknown): NotificationLevel | undefined {
+  return value === undefined ? undefined : (value as NotificationLevel);
+}
+
+function compactText(value: string, maxChars: number): string {
+  const normalized = value.replace(/\s+/g, " ").trim();
+  return normalized.length > maxChars ? `${normalized.slice(0, maxChars - 1)}…` : normalized;
+}
+
+function formatNotification(record: NotificationRecord): string {
+  const status = record.readAt === null ? "unread" : "read";
+  const lines = [
+    `- [${record.level}] ${record.createdAt} ${record.source} ${status} ${record.title}`,
+    `  ${compactText(record.body, 240)}`,
+  ];
+  if (record.ref !== null) lines.push(`  ref: ${record.ref}`);
+  return lines.join("\n");
 }
 
 function formatSupervision(events: SupervisionRecord[] | undefined): string[] {
@@ -489,6 +517,91 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         content: [{ type: "text", text: lines.join("\n") }],
         details: result,
       };
+    },
+  });
+
+  pi.registerTool({
+    name: "notifications_list",
+    label: "Notifications List",
+    description: "List durable notifications, newest first, with optional unread, level, and limit filters.",
+    promptSnippet: "List durable notifications with unread, level, and limit filters",
+    promptGuidelines: [
+      "Use notifications_list to inspect recorded failures and operator-facing events; notifications stay unread until explicitly marked.",
+    ],
+    parameters: Type.Object({
+      unread: Type.Optional(Type.Boolean({ description: "Only return unread notifications" })),
+      level: Type.Optional(StringEnum(["info", "warning", "error"] as const, { description: "Filter by notification level" })),
+      limit: Type.Optional(Type.Integer({
+        description: `Maximum notifications (default ${DEFAULT_NOTIFICATION_TOOL_LIMIT}, max ${MAX_NOTIFICATION_TOOL_LIMIT})`,
+        minimum: 1,
+        maximum: MAX_NOTIFICATION_TOOL_LIMIT,
+      })),
+    }),
+    async execute(_toolCallId, params) {
+      const service = createNotificationService();
+      try {
+        const level = toNotificationLevel(params.level);
+        const page = service.list({
+          ...(params.unread === undefined ? {} : { unread: params.unread }),
+          ...(level === undefined ? {} : { level }),
+          limit: params.limit ?? DEFAULT_NOTIFICATION_TOOL_LIMIT,
+        });
+        const header = `Unread: ${page.unreadCount}`;
+        const text = page.notifications.length === 0
+          ? `${header}\nNo notifications.`
+          : `${header}\n${page.notifications.map(formatNotification).join("\n")}`;
+        return {
+          content: [{ type: "text", text }],
+          details: page,
+        };
+      } finally {
+        service.close();
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "notify",
+    label: "Notify",
+    description: "Record a durable notification in the pi-kit notification centre with source orchestrator.",
+    promptSnippet: "Record a durable notification in the notification centre",
+    promptGuidelines: [
+      "Use notify to record an operator-facing event; the source is fixed to orchestrator and levels are info, warning, or error.",
+      "References must be same-origin relative paths or http(s) URLs; never use other schemes.",
+    ],
+    parameters: Type.Object({
+      level: Type.Optional(StringEnum(["info", "warning", "error"] as const, { description: "Notification level (default info)" })),
+      title: Type.String({ description: "Short notification title", minLength: 1, maxLength: MAX_NOTIFICATION_TITLE_CHARS }),
+      body: Type.String({ description: "Notification body text", minLength: 1, maxLength: MAX_NOTIFICATION_BODY_CHARS }),
+      ref: Type.Optional(Type.String({
+        description: "Optional same-origin relative path or http(s) URL",
+        maxLength: MAX_NOTIFICATION_REF_CHARS,
+      })),
+    }),
+    async execute(_toolCallId, params) {
+      const service = createNotificationService();
+      try {
+        const record = service.publish({
+          level: toNotificationLevel(params.level) ?? "info",
+          source: "orchestrator",
+          title: params.title,
+          body: params.body,
+          ...(params.ref === undefined ? {} : { ref: params.ref }),
+        });
+        const lines = [
+          `Notification recorded: ${record.id}`,
+          `Level: ${record.level}`,
+          `Source: ${record.source}`,
+          `Title: ${record.title}`,
+        ];
+        if (record.ref !== null) lines.push(`Ref: ${record.ref}`);
+        return {
+          content: [{ type: "text", text: lines.join("\n") }],
+          details: record,
+        };
+      } finally {
+        service.close();
+      }
     },
   });
 

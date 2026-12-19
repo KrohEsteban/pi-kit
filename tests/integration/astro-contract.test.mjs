@@ -43,6 +43,79 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(readFileSync(resolve("web/pages/api/sessions/[id]/commands.ts"), "utf8"), /isAuthenticated/);
 });
 
+test("notification centre page, BFF routes, badge, and catalogs are wired", () => {
+  const page = readFileSync(resolve("web/pages/notifications.astro"), "utf8");
+  assert.match(page, /isAuthenticated/);
+  assert.match(page, /Astro\.redirect\("\/login"\)/);
+  assert.match(page, /id="level-filter"/);
+  assert.match(page, /id="mark-all-read"/);
+  assert.match(page, /id="refresh-notifications"/);
+  assert.match(page, /aria-live="polite"/);
+  assert.match(page, /<select id="level-filter"/);
+  assert.match(page, /option value="info"/);
+  assert.match(page, /option value="warning"/);
+  assert.match(page, /option value="error"/);
+
+  for (const route of [
+    "web/pages/api/notifications/index.ts",
+    "web/pages/api/notifications/[id]/read.ts",
+    "web/pages/api/notifications/read-all.ts",
+  ]) {
+    const source = readFileSync(resolve(route), "utf8");
+    assert.match(source, /isAuthenticated\(request\)/, `${route} must check authentication`);
+    assert.match(source, /proxy\(/, `${route} must proxy to the engine`);
+  }
+  assert.match(readFileSync(resolve("web/pages/api/notifications/index.ts"), "utf8"), /\/v1\/notifications\$\{search\}/);
+  assert.match(readFileSync(resolve("web/pages/api/notifications/[id]/read.ts"), "utf8"), /\/v1\/notifications\/\$\{encodeURIComponent/, "mark-one route proxies encoded id");
+  assert.match(readFileSync(resolve("web/pages/api/notifications/read-all.ts"), "utf8"), /\/v1\/notifications\/read-all/);
+
+  const index = readFileSync(resolve("web/pages/index.astro"), "utf8");
+  assert.match(index, /href="\/notifications"/);
+  assert.match(index, /id="notification-badge"/);
+  assert.match(index, /id="notification-badge-label"/);
+  assert.match(index, /aria-hidden="true"/);
+  assert.match(index, /nav\.notifications/);
+  const chatScript = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+  assert.match(chatScript, /\/api\/notifications\?limit=1&unread=1/);
+  assert.match(chatScript, /notification-badge/);
+  assert.match(chatScript, /focus/);
+  assert.match(chatScript, /visibilitychange/);
+  assert.match(chatScript, /selectChat\(chatId\)/);
+
+  const script = readFileSync(resolve("web/scripts/notifications.ts"), "utf8");
+  assert.doesNotMatch(script, /innerHTML/);
+  assert.match(script, /createElement/);
+  assert.match(script, /textContent/);
+  assert.match(script, /safeRefKind/);
+  assert.match(script, /classifyNotificationRef/);
+  assert.match(script, /\/api\/notifications/);
+  assert.match(script, /read-all/);
+  assert.match(script, /mark_read/);
+  assert.match(script, /noopener noreferrer/);
+  assert.match(script, /focus/);
+  assert.match(script, /visibilitychange/);
+
+  const refHelper = readFileSync(resolve("src/domain/notification-ref.ts"), "utf8");
+  assert.match(refHelper, /new URL\(ref, INTERNAL_REF_ORIGIN\)/);
+  assert.match(refHelper, /resolved\.origin === INTERNAL_REF_ORIGIN/);
+  assert.match(refHelper, /\\]/);
+
+  const catalogs = readFileSync(resolve("web/i18n/catalogs.ts"), "utf8");
+  const [enCatalog, esCatalog] = catalogs.split(/\n  es: \{/);
+  const enKeys = [...enCatalog.matchAll(/"((?:nav\.notifications|notifications\.[a-z_]+))":/g)].map((match) => match[1]);
+  const esKeys = [...esCatalog.matchAll(/"((?:nav\.notifications|notifications\.[a-z_]+))":/g)].map((match) => match[1]);
+  assert.ok(enKeys.length >= 15);
+  assert.deepEqual(new Set(esKeys), new Set(enKeys));
+  for (const key of ["nav.notifications", "notifications.title", "notifications.filter", "notifications.empty", "notifications.mark_read", "notifications.mark_all_read", "notifications.read", "notifications.unread", "notifications.unread_badge", "notifications.open_reference", "notifications.refresh", "notifications.back", "notifications.load_error"]) {
+    assert.ok(enKeys.includes(key), `missing EN key ${key}`);
+    assert.ok(esKeys.includes(key), `missing ES key ${key}`);
+  }
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+  assert.match(css, /notification-card/);
+  assert.match(css, /notification-badge/);
+  assert.match(css, /focus-visible/);
+});
+
 test("task pages, endpoints, and navigation are removed", () => {
   assert.equal(existsSync(resolve("web/pages/tasks.astro")), false);
   assert.equal(existsSync(resolve("web/pages/api/tasks")), false);

@@ -19,7 +19,7 @@ pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    ├── ~/.pi-kit/sessions/     Pi session JSONL
    ├── ~/.pi-kit/run/         local delegation credential + engine URL (mode 600 in mode 700 dir)
    ├── ~/.pi-kit/agent-runs/   unified prompt/output/meta and Dream slice/report artifacts
-   ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata (legacy path)
+   ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata + durable notifications (WAL, legacy path)
    └── configured project directories
 
 pi-kit-engine ──► SearXNG (Docker container)
@@ -41,11 +41,11 @@ an HttpOnly session cookie.
 
 | Layer | Responsibility |
 | --- | --- |
-| `domain/` | Chat and configuration contracts, application errors |
-| `application/` | Chat, memory, Dream, and lifecycle use cases; guards; ports for external boundaries |
-| `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime, SQLite chat repository, Docker Compose, systemd, process runner, config |
+| `domain/` | Chat, notification, and configuration contracts, application errors |
+| `application/` | Chat, memory, notification, Dream, and lifecycle use cases; guards; ports for external boundaries |
+| `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime, shared SQLite database helper with chat/notification repositories, Docker Compose, systemd, process runner, config |
 | `presentation/` | HTTP engine and CLI composition roots |
-| `pi/` | Pi extension registering the `/pi-kit` command, memory/web tools, delegation tools, and role guards |
+| `pi/` | Pi extension registering the `/pi-kit` command, memory/web/notification/delegation tools, and role guards |
 
 ## Conversation flow
 
@@ -163,8 +163,9 @@ pass `--no-context-files`, so they never receive the orchestrator file.
 
 The operator talks only to the orchestrator in the main chat. The orchestrator has the full Pi
 toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
-`web_fetch`, `developer`, and `reviewer`. It acts directly when the operator asks and asks the
-operator before decisions; for coding work it delegates synchronously within the same chat turn:
+`web_fetch`, `developer`, `reviewer`, `notifications_list`, and `notify`. It acts directly when the
+operator asks and asks the operator before decisions; for coding work it delegates synchronously
+within the same chat turn:
 
 1. `developer` in `mode=plan` runs a clean read-only Pi invocation (`read,grep,find,ls,web_search,web_fetch`)
    with `roles/developer.md`. The orchestrator presents the plan and waits for operator approval or
@@ -361,6 +362,72 @@ pending history and staging proposals untouched and keeps `slice.jsonl`, any par
 `output.md`/`report.md`, and `meta.json` with the error and supervision events for retry. `pi-kit
 service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dream.timer`
 (`OnCalendar=*-*-* 00/2:00:00`, `Persistent=true`).
+
+## Notifications
+
+The notification centre shares the existing `PI_KIT_HOME/tasks/pi-kit.sqlite` database. All SQLite
+access goes through `src/infrastructure/sqlite-database.ts`: it creates the parent directory with
+mode 700, opens the database, sets `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, and
+`PRAGMA synchronous = NORMAL`, then applies hard-coded additive migrations tracked by
+`PRAGMA user_version` inside `BEGIN IMMEDIATE` transactions. v1 creates the existing `chats` table
+so legacy version-0 databases migrate without losing rows, v2 creates `notifications`
+(`id`, `created_at`, `level` check `info`/`warning`/`error`, `source`, `title`, `body`, nullable
+`ref`, nullable `read_at`) plus the `(read_at, created_at DESC)` index, and a future #100
+`chat_notices` change can add v3 with separate rows linked through `ref` instead of duplicating
+notifications. Reopening and multiple process connections are idempotent and WAL-safe.
+
+`NotificationRepository` uses explicit column mapping and parameterized SQL for `insert`, `find`,
+newest-first `list` (optional unread and level filters with bounded limit), `countUnread`,
+idempotent `markRead` (preserving the first read timestamp), `markAllRead` (global across all
+unread notifications regardless of the active level filter), and `close`. `NotificationService`
+implements the `NotificationPublisher` contract: it validates level, lowercase source, trimmed
+title (<=200), non-empty body (<=4000), and optional `ref` (same-origin `/` path not starting with
+`//`, or `http:`/`https:` URL, <=2048, rejecting other schemes/control characters), generates UTC
+ISO timestamps and UUID ids, and exposes `publish`, `list`, `markRead` (404 `notification_not_found`
+for missing ids), and `markAllRead` with typed `AppError` validation failures. Technical titles and
+bodies are stored in English; only UI labels and controls are localized through ES/EN catalogs.
+
+Authenticated engine routes are `GET /v1/notifications` (`?unread=true|1|false|0`, `?level=...`,
+`?limit=N`), `POST /v1/notifications/:id/read`, and `POST /v1/notifications/read-all`; malformed
+level/limit queries return typed 400 errors and missing tokens return 401. The Astro BFF exposes
+`GET /api/notifications`, `POST /api/notifications/:id/read`, and
+`POST /api/notifications/read-all`, each checking the web session cookie with `isAuthenticated`
+before proxying with the server-side engine token. The authenticated `/notifications` page renders
+with DOM APIs only (no `innerHTML`), native select/buttons, an `aria-live` list/status region,
+localized timestamps/state, level colors, and mark-one/mark-all/refresh controls; safe references
+render as links (relative same-origin links, or external http(s) with
+`rel="noopener noreferrer"`), while non-safe references are plain text or omitted and unsafe
+schemes are never linked. `index.astro` shows an unread badge in the sidebar, and the chat script
+refreshes it on load, window focus/visibility changes, and handles `?chat=<id>` deep links. The
+notifications page also reloads on filter change, actions, refresh, focus, and visibility changes;
+there is no polling or SSE push for notification writes.
+
+The orchestrator-only extension tools are `notifications_list` (unread, level, and limit 1..50 with
+default 20; compact `level`/`createdAt`/`source`/read state/title/truncated body/optional ref lines
+plus `{notifications, unreadCount}` details) and `notify` (default level `info`, required title and
+body, optional safe ref; source is fixed to `orchestrator` so the model cannot spoof another
+source). Delegated developer/reviewer/Dream tool allowlists remain unchanged. `notify` and
+`notifications_list` open and close their own repository connection in `finally`, while the engine
+holds one `NotificationService` over the same WAL database.
+
+Engine producers implement the generic `NotificationProducer<Event>` interface
+(`readonly source` plus `publish(event, publisher): NotificationRecord | null`) so future producers
+(including #51 long-running operations and #54 job runs) share one publish boundary without
+coupling to HTTP routes or the web UI. `DreamFailureProducer` maps `dream_failed`, `dream_timeout`,
+and `dream_stalled` to error notifications with source `dream`, titles `Dream run failed`/`Dream run
+timed out`/`Dream run stalled`, and a body containing the failure message plus
+`agent-runs/<runId>` (truncated to the 4000-character limit) with `ref: null`. `DreamService` accepts
+an optional `NotificationPublisher` wired by the operations factory as a lazy publisher that opens
+the store only when a Dream failure occurs, so `pi-kit status`/`memory status` create no SQLite
+state. Terminal typed failures publish exactly once before throwing the original error; success, no-op runs,
+progress, and supervisor stall warnings (`stall_warning`) emit no durable notification. If
+publishing itself fails, a structured `notification_publish_failed` error is logged and the
+original typed Dream error is preserved unchanged.
+
+Explicit non-goals for this change: no supervisor progress or warning notifications, no external
+delivery channels, no notification groups/threads/edit/delete, no per-user accounts, no job-run
+notifications yet (#54), no notification SSE/polling, and no browser-side localization of stored
+notification bodies.
 
 ## Operations
 

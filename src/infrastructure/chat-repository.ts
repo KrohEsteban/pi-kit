@@ -1,8 +1,7 @@
-import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import type { ChatSummary } from "../domain/chat.js";
 import { AppError } from "../domain/errors.js";
+import { openSqliteDatabase } from "./sqlite-database.js";
 
 interface ChatRow {
   id: string;
@@ -25,17 +24,7 @@ export class ChatRepository {
   readonly #database: DatabaseSync;
 
   public constructor(path: string) {
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    this.#database = new DatabaseSync(path);
-    this.#database.exec("PRAGMA journal_mode = WAL");
-    this.#database.exec(`
-      CREATE TABLE IF NOT EXISTS chats (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )
-    `);
+    this.#database = openSqliteDatabase(path);
   }
 
   public create(summary: ChatSummary): void {

@@ -2,10 +2,13 @@ import { BackupService } from "../application/backup-service.js";
 import { DoctorService } from "../application/doctor-service.js";
 import { DreamService } from "../application/dream-service.js";
 import { MemoryService } from "../application/memory-service.js";
+import { NotificationService } from "../application/notification-service.js";
 import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
 import { Operations } from "../application/operations.js";
+import type { NotificationPublisher } from "../domain/notification.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
+import { NotificationRepository } from "../infrastructure/notification-repository.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { RpcPiChildRunner } from "../infrastructure/pi-child-runner.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
@@ -19,6 +22,24 @@ import { SystemdManager } from "../infrastructure/systemd-manager.js";
 export function createMemoryService(): MemoryService {
   const paths = resolveRuntimePaths();
   return new MemoryService(new MemoryStore(), paths, readMemoryContextBudget(paths));
+}
+
+export function createNotificationService(): NotificationService {
+  const paths = resolveRuntimePaths();
+  return new NotificationService(new NotificationRepository(paths.databaseFile));
+}
+
+export function createLazyNotificationPublisher(): NotificationPublisher {
+  return {
+    publish(input) {
+      const service = createNotificationService();
+      try {
+        return service.publish(input);
+      } finally {
+        service.close();
+      }
+    },
+  };
 }
 
 export function createOperations(): Operations {
@@ -35,6 +56,7 @@ export function createOperations(): Operations {
   const dream = new DreamService(memory, store, paths, childRunner, packageRoot, {
     progressIntervalMs: delegationConfig.progressIntervalMs,
     supervision: supervisionInputFromDelegationConfig(delegationConfig),
+    notifications: createLazyNotificationPublisher(),
   });
   const backup = new BackupService(paths, runner);
   return new Operations(compose, systemd, doctor, memory, dream, backup);

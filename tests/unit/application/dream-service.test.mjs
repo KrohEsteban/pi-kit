@@ -95,6 +95,7 @@ function fixture(t, options = {}) {
     timeoutMs: 15 * 60_000,
     now: NOW,
     ...(options.progressIntervalMs === undefined ? {} : { progressIntervalMs: options.progressIntervalMs }),
+    ...(options.notifications === undefined ? {} : { notifications: options.notifications }),
   });
   t.after(() => rmSync(home, { recursive: true, force: true }));
   return { home, paths, store, memory, runner, dream };
@@ -468,6 +469,150 @@ test("rejects malformed history and invalid cursors", async (t) => {
   writeFileSync(join(paths.memoryDirectory, ".dream_cursor"), "0\n");
   writeFileSync(join(paths.memoryDirectory, "history.jsonl"), "not json\n");
   await assert.rejects(() => dream.run(), /not valid JSON/);
+});
+
+test("records one Dream failure notification per typed failure and none for success, no-op, progress, or warnings", async (t) => {
+  const published = [];
+  const notifications = {
+    publish(input) {
+      published.push(input);
+      return {
+        ...input,
+        id: `note-${published.length}`,
+        createdAt: NOW().toISOString(),
+        ref: input.ref ?? null,
+        readAt: null,
+      };
+    },
+  };
+  const { memory, runner, dream } = fixture(t, { notifications });
+  memory.appendHistory("chat-1", "user", "first");
+
+  runner.outcome = {
+    status: "completed",
+    output: "ok",
+    stderr: "",
+    exitCode: 0,
+    error: null,
+    failureReason: null,
+    supervision: [
+      { kind: "stall_warning", at: "2026-12-14T12:00:00.000Z", detail: "slow", inactiveMs: 300 },
+    ],
+  };
+  const progress = [];
+  assert.equal((await dream.run((event) => progress.push(event))).ran, true);
+  assert.equal(progress.length, 1);
+  assert.deepEqual(published, [], "success, progress, and supervisor warnings record no durable notification");
+  assert.deepEqual(await dream.run(), { ran: false, processed: 0, cursor: 1 });
+  assert.deepEqual(published, [], "a no-op Dream run records no notification");
+
+  memory.appendHistory("chat-1", "assistant", "second");
+  runner.outcome = {
+    status: "failed",
+    output: "",
+    stderr: "boom",
+    exitCode: 1,
+    error: "boom",
+    failureReason: "exit",
+  };
+  await assert.rejects(
+    () => dream.run(),
+    (error) => error.code === "dream_failed" && /boom/.test(error.message),
+  );
+  assert.equal(published.length, 1);
+  assert.equal(published[0].level, "error");
+  assert.equal(published[0].source, "dream");
+  assert.equal(published[0].title, "Dream run failed");
+  assert.match(published[0].body, /boom/);
+  assert.match(published[0].body, new RegExp(`agent-runs/${runner.calls.at(-1).meta.id}`));
+
+  runner.outcome = {
+    status: "timed_out",
+    output: "",
+    stderr: "",
+    exitCode: null,
+    error: "timed out",
+    failureReason: "timeout",
+  };
+  await assert.rejects(() => dream.run(), (error) => error.code === "dream_timeout");
+  assert.equal(published.length, 2);
+  assert.equal(published[1].title, "Dream run timed out");
+
+  runner.outcome = {
+    status: "failed",
+    output: "",
+    stderr: "",
+    exitCode: null,
+    error: "dream stalled",
+    failureReason: "stalled",
+    supervision: [
+      { kind: "stall_warning", at: "2026-12-14T12:00:00.000Z", detail: "warning", inactiveMs: 300 },
+      { kind: "stall_abort", at: "2026-12-14T12:00:01.000Z", detail: "abort", inactiveMs: 600 },
+    ],
+  };
+  await assert.rejects(() => dream.run(), (error) => error.code === "dream_stalled");
+  assert.equal(published.length, 3);
+  assert.equal(published[2].title, "Dream run stalled");
+  assert.match(published[2].body, /dream stalled/);
+});
+
+test("does not publish a notification for cancelled Dream outcomes", async (t) => {
+  const published = [];
+  const notifications = {
+    publish(input) {
+      published.push(input);
+      return {
+        ...input,
+        id: `note-${published.length}`,
+        createdAt: NOW().toISOString(),
+        ref: input.ref ?? null,
+        readAt: null,
+      };
+    },
+  };
+  const { memory, runner, dream } = fixture(t, { notifications });
+  memory.appendHistory("chat-1", "user", "first");
+  runner.outcome = {
+    status: "cancelled",
+    output: "",
+    stderr: "",
+    exitCode: null,
+    error: "Delegated run cancelled",
+    failureReason: "cancelled",
+  };
+  await assert.rejects(
+    () => dream.run(),
+    (error) => error.code === "dream_failed" && /cancelled/.test(error.message),
+  );
+  assert.deepEqual(published, [], "cancelled Dream outcomes record no durable notification");
+});
+
+test("logs notification publish failures and preserves the original typed Dream error", async (t) => {
+  const notifications = {
+    publish() {
+      throw new Error("notification store offline");
+    },
+  };
+  const { memory, runner, dream } = fixture(t, { notifications });
+  memory.appendHistory("chat-1", "user", "first");
+  runner.outcome = {
+    status: "failed",
+    output: "",
+    stderr: "boom",
+    exitCode: 1,
+    error: "boom",
+    failureReason: "exit",
+  };
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => { logs.push(args.map(String).join(" ")); };
+  t.after(() => { console.error = originalError; });
+  await assert.rejects(
+    () => dream.run(),
+    (error) => error.code === "dream_failed" && /boom/.test(error.message),
+  );
+  assert.ok(logs.some((line) => line.includes("notification_publish_failed")));
+  assert.ok(logs.some((line) => line.includes("notification store offline")));
 });
 
 test("allows only memory targets during Dream writes", () => {

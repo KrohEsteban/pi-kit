@@ -11,6 +11,8 @@ const EXTENSION_TOOLS = [
   "developer",
   "memory_propose",
   "memory_search",
+  "notifications_list",
+  "notify",
   "reviewer",
   "web_fetch",
   "web_search",
