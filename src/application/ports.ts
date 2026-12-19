@@ -1,4 +1,9 @@
 import type {
+  ExtensionUiCancelReason,
+  ExtensionUiReply,
+  ExtensionUiRequest,
+} from "../domain/extension-ui.js";
+import type {
   ChatEvent,
   ChatMessage,
   ChatSummary,
@@ -13,6 +18,9 @@ export interface ChatBackend {
   prompt(chatId: string, text: string, images?: ImageAttachment[]): Promise<PromptDisposition | void>;
   commands(chatId: string): Promise<PiCommand[]>;
   cancel(chatId: string): Promise<void>;
+  respondExtensionUi(chatId: string, requestId: string, response: ExtensionUiReply): Promise<void>;
+  pendingExtensionUi(chatId: string): ExtensionUiRequest[];
+  cancelPendingExtensionUi(chatId: string, reason: ExtensionUiCancelReason): void;
   removeChat(chatId: string): Promise<void>;
   isBusy(chatId: string): boolean;
   subscribe(listener: (event: ChatEvent) => void): () => void;

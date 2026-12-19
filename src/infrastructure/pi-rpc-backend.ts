@@ -8,6 +8,7 @@ import {
   type RuntimePaths,
 } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import type { ExtensionUiCancelReason, ExtensionUiReply, ExtensionUiRequest } from "../domain/extension-ui.js";
 import type {
   ChatEvent,
   ChatMessage,
@@ -94,6 +95,28 @@ export class PiRpcBackend implements ChatBackend {
     if (process !== undefined) await process.cancel();
     this.#busy.delete(chatId);
     this.emit({ type: "status", chatId, busy: false });
+  }
+
+  public async respondExtensionUi(
+    chatId: string,
+    requestId: string,
+    response: ExtensionUiReply,
+  ): Promise<void> {
+    const process = this.#processes.get(chatId);
+    if (process === undefined) {
+      throw new AppError("extension_ui_request_not_found", "Interactive extension request not found", 404);
+    }
+    process.respondExtensionUi(requestId, response);
+  }
+
+  public pendingExtensionUi(chatId: string): ExtensionUiRequest[] {
+    const process = this.#processes.get(chatId);
+    return process === undefined ? [] : process.pendingExtensionUi();
+  }
+
+  public cancelPendingExtensionUi(chatId: string, reason: ExtensionUiCancelReason): void {
+    const process = this.#processes.get(chatId);
+    if (process !== undefined) process.cancelPendingExtensionUi(reason);
   }
 
   public async removeChat(chatId: string): Promise<void> {

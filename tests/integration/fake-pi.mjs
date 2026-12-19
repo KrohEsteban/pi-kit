@@ -135,6 +135,7 @@ function appendPromptLog(record) {
 }
 
 let pendingUi = null;
+const pendingChatUi = new Map();
 let steerReceived = false;
 const steerWaiters = [];
 
@@ -300,6 +301,85 @@ const decoder = new StringDecoder("utf8");
 let buffer = "";
 let sequence = 0;
 
+function loadChatUiScript() {
+  const scriptPath = process.env.FAKE_PI_UI_SCRIPT;
+  if (!scriptPath) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(scriptPath, "utf8"));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function chatSessionArg() {
+  const index = argv.indexOf("--session-id");
+  return index >= 0 && typeof argv[index + 1] === "string" ? argv[index + 1] : "chat";
+}
+
+function requestChatUi(entry, index) {
+  const sessionId = chatSessionArg();
+  const rawId = typeof entry.id === "string" && entry.id.length > 0
+    ? entry.id.replaceAll("{chat}", sessionId)
+    : `chat-ui-${sessionId}-${index + 1}`;
+  const id = rawId;
+  return new Promise((resolvePromise) => {
+    const waitMs = Number(process.env.FAKE_PI_UI_WAIT_MS ?? "20000");
+    const timer = setTimeout(() => {
+      pendingChatUi.delete(id);
+      resolvePromise({ timeout: true });
+    }, Number.isFinite(waitMs) && waitMs > 0 ? waitMs : 20_000);
+    pendingChatUi.set(id, (command) => {
+      clearTimeout(timer);
+      pendingChatUi.delete(id);
+      resolvePromise(command);
+    });
+    const record = { type: "extension_ui_request", id, method: entry.method, title: entry.title };
+    for (const key of ["options", "message", "placeholder", "prefill", "timeout"]) {
+      if (entry[key] !== undefined) record[key] = entry[key];
+    }
+    write(record);
+    if (typeof entry.exitCode === "number" && Number.isFinite(entry.exitCode)) {
+      setTimeout(() => process.exit(entry.exitCode), 50);
+    }
+  });
+}
+
+async function handleChatPrompt(command) {
+  const history = loadHistory();
+  const user = message("user", command.message);
+  const assistant = message("assistant", `Fake response \u2028 ${history.length / 2 + 1}`);
+  history.push(user, assistant);
+  saveHistory(history);
+  if (process.env.FAKE_PROMPT_LOG) {
+    appendFileSync(
+      process.env.FAKE_PROMPT_LOG,
+      `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
+    );
+  }
+  response(command, { disposition: "started" });
+  write({ type: "agent_start" });
+  const uiScript = loadChatUiScript();
+  for (const [index, entry] of uiScript.entries()) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    await requestChatUi(entry, index);
+  }
+  write({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "Pensando..." } });
+  write({ type: "tool_execution_start", toolCallId: "tool-1", toolName: "read", args: { path: "README.md" } });
+  write({
+    type: "tool_execution_update",
+    toolCallId: "tool-1",
+    toolName: "read",
+    args: { path: "README.md" },
+    partialResult: { content: [{ type: "text", text: "tool progress" }], details: {} },
+  });
+  write({ type: "tool_execution_end", toolCallId: "tool-1", toolName: "read", result: { content: [{ type: "text", text: "tool result" }] }, isError: false, durationMs: 12 });
+  write({ type: "message_end", message: user });
+  write({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Fake response" } });
+  write({ type: "message_end", message: assistant });
+  write({ type: "agent_settled", aborted: false });
+}
+
 function handleChatCommand(command) {
   if (command.type === "get_state") {
     response(command, { sessionId: "fake-session", isStreaming: false });
@@ -326,33 +406,7 @@ function handleChatCommand(command) {
       notifyType: "info",
     });
   } else if (command.type === "prompt") {
-    const history = loadHistory();
-    const user = message("user", command.message);
-    const assistant = message("assistant", `Fake response \u2028 ${history.length / 2 + 1}`);
-    history.push(user, assistant);
-    saveHistory(history);
-    if (process.env.FAKE_PROMPT_LOG) {
-      appendFileSync(
-        process.env.FAKE_PROMPT_LOG,
-        `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
-      );
-    }
-    response(command, { disposition: "started" });
-    write({ type: "agent_start" });
-    write({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "Pensando..." } });
-    write({ type: "tool_execution_start", toolCallId: "tool-1", toolName: "read", args: { path: "README.md" } });
-    write({
-      type: "tool_execution_update",
-      toolCallId: "tool-1",
-      toolName: "read",
-      args: { path: "README.md" },
-      partialResult: { content: [{ type: "text", text: "tool progress" }], details: {} },
-    });
-    write({ type: "tool_execution_end", toolCallId: "tool-1", toolName: "read", result: { content: [{ type: "text", text: "tool result" }] }, isError: false, durationMs: 12 });
-    write({ type: "message_end", message: user });
-    write({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Fake response" } });
-    write({ type: "message_end", message: assistant });
-    write({ type: "agent_settled", aborted: false });
+    void handleChatPrompt(command);
   } else if (command.type === "abort") {
     response(command);
     write({ type: "agent_settled", aborted: true });
@@ -393,6 +447,12 @@ process.stdin.on("data", (chunk) => {
       } else {
         response(command);
       }
+    } else if (command.type === "extension_ui_response") {
+      if (process.env.FAKE_PI_UI_RESPONSE_LOG) {
+        appendFileSync(process.env.FAKE_PI_UI_RESPONSE_LOG, `${JSON.stringify(command)}\n`);
+      }
+      const waiter = pendingChatUi.get(command.id);
+      if (waiter !== undefined) waiter(command);
     } else {
       handleChatCommand(command);
     }

@@ -13,6 +13,7 @@ import {
   type PiCommand,
   type PromptDisposition,
 } from "../domain/chat.js";
+import type { ExtensionUiReply, ExtensionUiRequest } from "../domain/extension-ui.js";
 import { AppError } from "../domain/errors.js";
 import {
   DEFAULT_CHAT_TITLE,
@@ -320,6 +321,25 @@ export class ChatService {
   public async cancel(chatId: string): Promise<void> {
     this.repository.require(chatId);
     await this.backend.cancel(chatId);
+  }
+
+  public async respondExtensionUi(
+    chatId: string,
+    requestId: string,
+    response: ExtensionUiReply,
+  ): Promise<void> {
+    this.repository.require(chatId);
+    await this.backend.respondExtensionUi(chatId, requestId, response);
+  }
+
+  public pendingExtensionUi(chatId: string): ExtensionUiRequest[] {
+    this.repository.require(chatId);
+    return this.backend.pendingExtensionUi(chatId);
+  }
+
+  public extensionUiClientDisconnected(chatId: string): void {
+    this.repository.require(chatId);
+    this.backend.cancelPendingExtensionUi(chatId, "disconnected");
   }
 
   public subscribe(listener: (event: ChatEvent) => void): () => void {

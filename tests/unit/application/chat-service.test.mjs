@@ -18,6 +18,9 @@ class FakeBackend {
   messages = new Map();
   listeners = new Set();
   removedChats = [];
+  extensionPending = new Map();
+  extensionResponses = [];
+  extensionCancellations = [];
   async createChat(summary) { this.messages.set(summary.id, []); }
   async getMessages(chatId) { return this.messages.get(chatId) ?? []; }
   async prompt(chatId, text) {
@@ -36,6 +39,18 @@ class FakeBackend {
     this.messages.delete(chatId);
   }
   async commands(chatId) { return [{ name: `command-${chatId.slice(0, 4)}`, description: "A command", source: "extension" }]; }
+  async respondExtensionUi(chatId, requestId, response) {
+    const pending = this.extensionPending.get(chatId) ?? [];
+    if (!pending.some((request) => request.id === requestId)) {
+      throw new AppError("extension_ui_request_not_found", "Interactive extension request not found", 404);
+    }
+    this.extensionResponses.push({ chatId, requestId, response });
+  }
+  pendingExtensionUi(chatId) { return [...(this.extensionPending.get(chatId) ?? [])]; }
+  cancelPendingExtensionUi(chatId, reason) {
+    this.extensionCancellations.push({ chatId, reason });
+    this.extensionPending.delete(chatId);
+  }
   isBusy(chatId) { return this.busy.has(chatId); }
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   async dispose() {}
@@ -60,6 +75,9 @@ class TurnBackend {
   async cancel(chatId) { this.cancelCalls.push(chatId); this.busy.delete(chatId); }
   async removeChat(chatId) { this.removedChats.push(chatId); this.busy.delete(chatId); }
   async commands() { return []; }
+  async respondExtensionUi() {}
+  pendingExtensionUi() { return []; }
+  cancelPendingExtensionUi() {}
   isBusy(chatId) { return this.busy.has(chatId); }
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   async dispose() {}
@@ -434,6 +452,46 @@ test("deletes chats, artifacts, and backend state but rejects busy chats until c
     () => service.deleteChat(crypto.randomUUID()),
     (error) => error.code === "chat_not_found" && error.httpStatus === 404,
   );
+});
+
+test("delegates extension UI pending, responses, and disconnect cancellation per chat", async (t) => {
+  const { service, backend } = fixture(t);
+  const chatA = await service.createChat("Chat A");
+  const chatB = await service.createChat("Chat B");
+  const requestA = {
+    id: "req-a",
+    method: "input",
+    title: "Value A",
+  };
+  backend.extensionPending.set(chatA.id, [requestA]);
+
+  assert.deepEqual(service.pendingExtensionUi(chatA.id), [requestA]);
+  assert.deepEqual(service.pendingExtensionUi(chatB.id), []);
+  assert.throws(
+    () => service.pendingExtensionUi(crypto.randomUUID()),
+    (error) => error.code === "chat_not_found" && error.httpStatus === 404,
+  );
+
+  await service.respondExtensionUi(chatA.id, "req-a", { value: "ok" });
+  assert.deepEqual(backend.extensionResponses, [{ chatId: chatA.id, requestId: "req-a", response: { value: "ok" } }]);
+  await assert.rejects(
+    () => service.respondExtensionUi(chatB.id, "req-a", { value: "cross-chat" }),
+    (error) => error.code === "extension_ui_request_not_found" && error.httpStatus === 404,
+  );
+  await assert.rejects(
+    () => service.respondExtensionUi(crypto.randomUUID(), "req-a", { value: "ghost" }),
+    (error) => error.code === "chat_not_found" && error.httpStatus === 404,
+  );
+
+  assert.throws(
+    () => service.extensionUiClientDisconnected(crypto.randomUUID()),
+    (error) => error.code === "chat_not_found" && error.httpStatus === 404,
+  );
+  assert.deepEqual(backend.extensionCancellations, []);
+  service.extensionUiClientDisconnected(chatA.id);
+  assert.deepEqual(backend.extensionCancellations, [{ chatId: chatA.id, reason: "disconnected" }]);
+  assert.deepEqual(service.pendingExtensionUi(chatA.id), []);
+  assert.deepEqual(service.pendingExtensionUi(chatB.id), []);
 });
 
 test("derives sanitized titles from prompts and falls back for image-only prompts", async (t) => {

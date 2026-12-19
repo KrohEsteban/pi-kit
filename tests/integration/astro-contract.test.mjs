@@ -84,6 +84,14 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(readFileSync(resolve("web/pages/api/sessions/[id]/commands.ts"), "utf8"), /isAuthenticated/);
   assert.match(page, /id="session-error"/);
   assert.match(page, /role="alert"/);
+  assert.match(page, /<dialog id="extension-ui-dialog"/);
+  assert.match(page, /aria-labelledby="extension-ui-title"/);
+  assert.match(script, /showModal/);
+  assert.match(script, /extension_ui_cancel/);
+  assert.match(script, /ui-events/);
+  assert.match(script, /ui-response/);
+  assert.match(css, /\.extension-ui-dialog/);
+  assert.match(css, /\.extension-ui-actions/);
   assert.match(page, /id="session-filter"/);
   assert.match(page, /type="search"/);
   assert.match(page, /chat\.filter_label/);
@@ -137,6 +145,30 @@ test("chat session BFF routes authenticate and proxy create, rename, and delete"
   assert.match(detail, /method: "PATCH"/);
   assert.match(detail, /method: "DELETE"/);
   assert.match(detail, /\/v1\/sessions\/\$\{encodeURIComponent/);
+});
+
+test("extension UI BFF routes authenticate, proxy SSE with abort, and bound JSON responses", () => {
+  const events = readFileSync(resolve("web/pages/api/sessions/[id]/ui-events.ts"), "utf8");
+  const response = readFileSync(resolve("web/pages/api/sessions/[id]/ui-response.ts"), "utf8");
+  assert.match(events, /await isAuthenticated\(request\)/);
+  assert.match(events, /engineFetch\(/);
+  assert.match(events, /\/v1\/sessions\/\$\{id\}\/ui-events/);
+  assert.match(events, /signal: request\.signal/);
+  assert.match(events, /text\/event-stream/);
+  assert.match(events, /x-accel-buffering/);
+  assert.doesNotMatch(events, /PI_KIT_ENGINE_TOKEN/);
+  assert.match(response, /await isAuthenticated\(request\)/);
+  assert.match(response, /readBody\(request, MAX_EXTENSION_UI_RESPONSE_BODY_BYTES\)/);
+  assert.match(response, /invalid_json/);
+  assert.match(response, /proxy\(/);
+  assert.match(response, /\/v1\/sessions\/\$\{id\}\/ui-response/);
+  assert.doesNotMatch(response, /PI_KIT_ENGINE_TOKEN/);
+  const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+  assert.match(script, /new EventSource\(`\/api\/sessions\/\$\{encodeURIComponent\(chatId\)\}\/ui-events`\)/);
+  assert.match(script, /ui_request/);
+  assert.match(script, /ui_resolved/);
+  assert.match(script, /showModal/);
+  assert.match(script, /addEventListener\("cancel"/);
 });
 
 test("notification centre page, BFF routes, badge, and catalogs are wired", () => {
@@ -231,6 +263,8 @@ test("protection checks await engine-backed session validation and login errors 
     "web/pages/api/sessions/[id]/cancel.ts",
     "web/pages/api/sessions/[id]/commands.ts",
     "web/pages/api/sessions/[id]/prompt.ts",
+    "web/pages/api/sessions/[id]/ui-events.ts",
+    "web/pages/api/sessions/[id]/ui-response.ts",
   ]) {
     const source = readFileSync(resolve(route), "utf8");
     assert.match(source, /await isAuthenticated\(/, `${route} must await session validation`);

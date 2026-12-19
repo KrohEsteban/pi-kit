@@ -1,3 +1,5 @@
+import type { ExtensionUiRequest, ExtensionUiResolvedReason } from "./extension-ui.js";
+
 export const DEFAULT_CHAT_LIST_LIMIT = 30;
 export const MAX_CHAT_LIST_LIMIT = 100;
 export const MAX_CHAT_FILTER_CHARS = 200;
@@ -71,4 +73,6 @@ export type ChatEvent =
   }
   | { type: "notice"; chatId: string; message: string; level: "info" | "warning" | "error" }
   | { type: "message"; chatId: string; message: ChatMessage }
+  | { type: "ui_request"; chatId: string; request: ExtensionUiRequest }
+  | { type: "ui_resolved"; chatId: string; requestId: string; reason: ExtensionUiResolvedReason }
   | { type: "error"; chatId: string; message: string };

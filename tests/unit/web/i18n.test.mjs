@@ -50,6 +50,18 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
     "chat.filter_placeholder",
     "chat.load_more",
     "chat.not_found",
+    "chat.extension_ui_timeout",
+    "chat.extension_ui_disconnected",
+    "chat.extension_ui_invalid",
+    "chat.extension_ui_title",
+    "chat.extension_ui_select_label",
+    "chat.extension_ui_input_label",
+    "chat.extension_ui_editor_label",
+    "chat.extension_ui_confirm",
+    "chat.extension_ui_decline",
+    "chat.extension_ui_submit",
+    "chat.extension_ui_cancel",
+    "chat.extension_ui_error",
   ]) {
     assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
     assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
@@ -60,6 +72,12 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
   assert.equal(translate("en", "chat.avatar_user"), "YOU");
   assert.equal(translate("es", "chat.tool_output"), "Resultado");
   assert.equal(translate("en", "chat.tool_output"), "Output");
+  assert.equal(translate("es", "chat.extension_ui_confirm"), "Confirmar");
+  assert.equal(translate("en", "chat.extension_ui_confirm"), "Confirm");
+  assert.equal(translate("es", "chat.extension_ui_decline"), "Rechazar");
+  assert.equal(translate("en", "chat.extension_ui_decline"), "Decline");
+  assert.equal(translate("es", "chat.extension_ui_cancel"), "Cancelar");
+  assert.equal(translate("en", "chat.extension_ui_cancel"), "Cancel");
 
   assert.equal(web.DEFAULT_LOCALE, "es");
   assert.deepEqual(web.catalogs, catalogs);
@@ -85,6 +103,12 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
     "At most",
     "exceeds 10 MiB",
     "Attachments exceed",
+    "Acción requerida",
+    "Elegí una opción",
+    "No se pudo enviar la respuesta",
+    "Action required",
+    "Choose an option",
+    "Could not send the response",
   ];
   for (const path of scripts) {
     const source = read(path);
@@ -105,12 +129,29 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
   assert.match(chat, /validateChatTitle/);
   assert.match(chat, /window\.confirm/);
   assert.match(chat, /session-error/);
+  assert.match(chat, /t\("chat\.extension_ui_confirm"\)/);
+  assert.match(chat, /t\("chat\.extension_ui_decline"\)/);
+  assert.match(chat, /t\("chat\.extension_ui_submit"\)/);
+  assert.match(chat, /t\("chat\.extension_ui_cancel"\)/);
+  assert.match(chat, /t\("chat\.extension_ui_error"\)/);
+  assert.match(chat, /showModal/);
+  assert.match(chat, /\.close/);
+  assert.match(chat, /ui-events/);
+  assert.match(chat, /ui-response/);
   assert.doesNotMatch(chat, /innerHTML/);
 
   const engine = read("src/presentation/engine.ts");
   assert.ok(!engine.includes("Imagen adjunta"));
   assert.ok(!engine.includes("Attached image"));
   assert.match(engine, /translate\(readConfiguredLocale\(paths\), "chat\.attachment_image_prompt"\)/);
+  assert.match(engine, /ui-events/);
+  assert.match(engine, /ui-response/);
+
+  const rpc = read("src/infrastructure/pi-rpc-process.ts");
+  assert.match(rpc, /translate\(locale, key\)/);
+  assert.match(rpc, /readConfiguredLocale\(this\.paths\)/);
+  assert.ok(!rpc.includes("Interactive command prompts are not supported"));
+  assert.ok(!rpc.includes("agotó el tiempo de espera"));
 
   for (const page of [
     "web/pages/index.astro",
