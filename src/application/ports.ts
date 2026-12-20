@@ -11,6 +11,7 @@ import type {
   PiCommand,
   PromptDisposition,
 } from "../domain/chat.js";
+import type { ChatHistoryEntry } from "../domain/chat-history.js";
 import type {
   UpdateNoticeDelivery,
   UpdateOperationRecord,
@@ -38,6 +39,14 @@ export interface ChatBackend {
 
 export interface ChatArtifacts {
   remove(chatId: string): void;
+}
+
+export type SessionHistoryReadResult =
+  | { kind: "ok"; entries: ChatHistoryEntry[]; legacyMessages: ChatMessage[] }
+  | { kind: "fallback" };
+
+export interface SessionHistoryReader {
+  read(chatId: string): SessionHistoryReadResult;
 }
 
 export interface CommandResult {

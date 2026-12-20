@@ -137,6 +137,57 @@ test("session BFF GET forwards the exact query string to the engine", async (t) 
   assert.equal(new Headers(calls[0].init.headers).get("authorization"), `Bearer ${ENGINE_TOKEN}`);
 });
 
+test("session detail BFF GET forwards the exact query string and preserves legacy responses", async (t) => {
+  const calls = withStubEnvironment(t, (url) => {
+    if (String(url).includes("?")) {
+      return Response.json(
+        {
+          summary: { id: "chat-a", title: "Chat", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", busy: false },
+          history: { entries: [], nextCursor: null },
+          notices: [],
+        },
+        { status: 200 },
+      );
+    }
+    return Response.json(
+      {
+        summary: { id: "chat-a", title: "Chat", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", busy: false },
+        messages: [{ id: "m1", role: "user", text: "legacy" }],
+        notices: [],
+      },
+      { status: 200 },
+    );
+  });
+
+  const paginated = await sessionRoute.GET({
+    request: new Request("http://localhost/api/sessions/chat-a?limit=2&cursor=abc_-", {
+      headers: { cookie: `pi_kit_auth=${SESSION_ID}` },
+    }),
+    params: { id: "chat-a" },
+  });
+  assert.equal(paginated.status, 200);
+  assert.equal(paginated.headers.get("cache-control"), "no-store");
+  assert.deepEqual((await paginated.json()).history, { entries: [], nextCursor: null });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "http://engine.test:8787/v1/sessions/chat-a?limit=2&cursor=abc_-");
+  assert.equal(new Headers(calls[0].init.headers).get("authorization"), `Bearer ${ENGINE_TOKEN}`);
+
+  const legacy = await sessionRoute.GET({
+    request: new Request("http://localhost/api/sessions/chat-a", {
+      headers: { cookie: `pi_kit_auth=${SESSION_ID}` },
+    }),
+    params: { id: "chat-a" },
+  });
+  assert.equal(legacy.status, 200);
+  assert.deepEqual(await legacy.json(), {
+    summary: { id: "chat-a", title: "Chat", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", busy: false },
+    messages: [{ id: "m1", role: "user", text: "legacy" }],
+    notices: [],
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, "http://engine.test:8787/v1/sessions/chat-a");
+});
+
 test("session BFF POST forwards optional JSON bodies to the engine", async (t) => {
   const calls = withStubEnvironment(t, () => Response.json({ session: { id: "chat-a", title: "Titled" } }, { status: 201 }));
 

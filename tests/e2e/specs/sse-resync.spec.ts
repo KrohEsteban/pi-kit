@@ -14,8 +14,10 @@ test("clean SSE reconnect resyncs chat snapshot and session list", async ({ page
     .toContainText("partial before reconnect");
   await expect(page.locator(".tool-card")).toHaveAttribute("data-status", "running");
 
-  app.appendHistory("user", "Earlier question");
-  app.appendHistory("assistant", "resynced final answer");
+  const chatId = new URL(page.url()).searchParams.get("chat");
+  if (chatId === null) throw new Error("Chat id missing from URL");
+  app.appendHistory(chatId, "user", "Earlier question");
+  app.appendHistory(chatId, "assistant", "resynced final answer");
   await app.createChat("Fresh session");
 
   await expect.poll(() => app.activeEventStreams()).toBeGreaterThan(0);
@@ -25,8 +27,8 @@ test("clean SSE reconnect resyncs chat snapshot and session list", async ({ page
   await expect(page.locator("#connection-error")).toBeHidden();
   await expect(page.locator("#messages .message-assistant .message-text"))
     .toContainText("resynced final answer");
-  await expect(page.locator("#messages .message-user .message-text"))
-    .toContainText("Earlier question");
+  await expect(page.locator("#messages .message-user .message-text", { hasText: "Earlier question" }))
+    .toHaveText("Earlier question");
   await expect(page.locator(".message.streaming")).toHaveCount(0);
   await expect(page.locator(".tool-card")).toHaveCount(0);
   await expect(page.locator("#session-list .session-item", { hasText: "Fresh session" }))

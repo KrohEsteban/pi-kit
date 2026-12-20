@@ -63,8 +63,10 @@ events. An authenticated
 `/operations` page exposes memory status plus the Dream trigger, doctor checks, and backup
 creation; Dream and backup run asynchronously with progress over the existing SSE stream and
 durable completion notifications. Type `/` to
-open the live command palette: Pi's extension, prompt, and skill commands are discovered from the
-engine, not hardcoded in the web client. Set a working
+open the live command palette: Pi's extension, prompt, and skill commands are discovered lazily from the
+engine on first `/` input per chat, cached in memory with in-flight deduplication and retry after
+failure, and not hardcoded in the web client; selecting a chat does not fetch commands or spawn Pi.
+Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
 `defaultModel`) before chatting. You talk only to the orchestrator in this chat; it delegates
 coding work to the developer and reviewer agents as described below.
@@ -92,6 +94,32 @@ title filter (debounced server-side substring match, case-insensitive for ASCII 
 and an explicit **Load more chats** button page and append deduplicated rows; selecting a chat
 keeps loaded pages, while rename/delete/reconnect refresh the first page with the active filter.
 The previous silent 200-row list cap is removed.
+
+Chat history is restored from Pi's session JSONL files through the authenticated engine
+`GET /v1/sessions/:id?limit=<1..100>&cursor=<opaque>` query (the `GET /api/sessions/:id` BFF
+forwards the exact query string). The default page size is 30 and the maximum is 100; paged
+responses return `{ summary, history: { entries, nextCursor }, notices }` with typed `message`,
+`thinking`, `tool`, and `compaction` entries in chronological order and bounded text/args/output
+fields. `nextCursor` is an opaque base64url JSON `{v:1,chatId,before}` value bound to the chat
+and the first entry of the page; following it returns the previous window. Invalid query values
+return typed `400 invalid_chat_history_limit` or `invalid_chat_history_cursor` (including foreign
+or stale cursors); limit, cursor-payload, and foreign-chat checks run before reading the session
+file, while stale-entry membership is checked against the resolved history, so a corrupt-file
+fallback may read backend messages before rejecting a stale cursor. The parser supports session
+JSONL versions 1-3: v2/v3 follow the active `parentId` chain from the last entry to the root and
+render `compaction` summaries, while v1 uses linear order; malformed or truncated lines are
+tolerated, redacted thinking and orphan tool results are omitted, and long fields are truncated
+with an explicit marker. Opening a chat or loading an earlier page reads the session file
+directly and never spawns a Pi RPC process; when the session file is absent or empty the history
+is an empty page. If the session file is missing a valid header or uses an unsupported version,
+the history reader declines and the engine falls back to the backend message list (spawning Pi
+only for that fallback). A request that omits the history query keeps the legacy
+`GET /v1/sessions/:id` `{ summary, messages, notices }` response: a valid session file supplies its
+legacy `messages` directly without spawning Pi, and only a reader fallback reads backend messages.
+This keeps older web clients and older engines compatible during rollout: the web UI renders
+structured `history` pages with collapsible thinking, tool cards, and compaction blocks, prepends
+older pages through the native **Load earlier messages** button, and still renders legacy
+`messages` snapshots.
 
 To run the engine and the Dream timer as systemd user units:
 

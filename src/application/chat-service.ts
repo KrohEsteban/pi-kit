@@ -13,6 +13,14 @@ import {
   type PiCommand,
   type PromptDisposition,
 } from "../domain/chat.js";
+import {
+  decodeChatHistoryCursor,
+  historyEntriesFromMessages,
+  paginateChatHistory,
+  validateChatHistoryLimit,
+  type ChatHistoryQuery,
+  type ChatHistorySnapshot,
+} from "../domain/chat-history.js";
 import type { ExtensionUiReply, ExtensionUiRequest } from "../domain/extension-ui.js";
 import { AppError } from "../domain/errors.js";
 import {
@@ -26,12 +34,16 @@ import {
   MAX_JOB_SUMMARY_CHARS,
   truncateText,
 } from "../domain/job.js";
-import type { ChatArtifacts, ChatBackend } from "./ports.js";
+import type { ChatArtifacts, ChatBackend, SessionHistoryReader } from "./ports.js";
 import type { ChatRepository } from "../infrastructure/chat-repository.js";
 import { MAX_CHAT_NOTICES_PER_SNAPSHOT } from "../domain/update.js";
 
 const MAX_PROMPT_LENGTH = 32_000;
 const MAX_CHAT_CURSOR_CHARS = 512;
+
+const FALLBACK_SESSION_HISTORY_READER: SessionHistoryReader = {
+  read: () => ({ kind: "fallback" }),
+};
 
 function validateChatListLimit(raw: unknown): number {
   if (raw === undefined) return DEFAULT_CHAT_LIST_LIMIT;
@@ -123,6 +135,7 @@ export class ChatService {
     private readonly backend: ChatBackend,
     private readonly artifacts: ChatArtifacts,
     private readonly now: () => Date = () => new Date(),
+    private readonly historyReader: SessionHistoryReader = FALLBACK_SESSION_HISTORY_READER,
   ) {}
 
   public async createChat(title?: unknown): Promise<ChatSummary> {
@@ -177,12 +190,41 @@ export class ChatService {
     };
   }
 
-  public async getChat(chatId: string): Promise<ChatSnapshot> {
+  public async getChat(chatId: string): Promise<ChatSnapshot>;
+  public async getChat(chatId: string, query: ChatHistoryQuery): Promise<ChatHistorySnapshot>;
+  public async getChat(
+    chatId: string,
+    query?: ChatHistoryQuery,
+  ): Promise<ChatSnapshot | ChatHistorySnapshot> {
     const stored = this.repository.require(chatId);
+    const summary = { ...stored, busy: this.backend.isBusy(chatId) };
+    const notices = this.repository.listNotices(chatId, MAX_CHAT_NOTICES_PER_SNAPSHOT);
+    if (query === undefined) {
+      const result = await this.historyReader.read(chatId);
+      const messages = result.kind === "ok"
+        ? result.legacyMessages
+        : await this.backend.getMessages(chatId);
+      return { summary, messages, notices };
+    }
+    const limit = validateChatHistoryLimit(query.limit);
+    const cursor = decodeChatHistoryCursor(query.cursor);
+    if (cursor !== null && cursor.chatId !== chatId) {
+      throw new AppError("invalid_chat_history_cursor", "cursor is invalid", 400);
+    }
+    // Cursor syntax and chat ownership are checked before reading; whether the referenced
+    // entry still exists can only be validated once the history entries are resolved.
+    const result = await this.historyReader.read(chatId);
+    const entries = result.kind === "ok"
+      ? result.entries
+      : historyEntriesFromMessages(await this.backend.getMessages(chatId));
+    const validatedQuery: ChatHistoryQuery = {
+      limit,
+      ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
+    };
     return {
-      summary: { ...stored, busy: this.backend.isBusy(chatId) },
-      messages: await this.backend.getMessages(chatId),
-      notices: this.repository.listNotices(chatId, MAX_CHAT_NOTICES_PER_SNAPSHOT),
+      summary,
+      history: paginateChatHistory(chatId, entries, validatedQuery),
+      notices,
     };
   }
 

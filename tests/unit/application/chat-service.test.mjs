@@ -18,11 +18,12 @@ class FakeBackend {
   messages = new Map();
   listeners = new Set();
   removedChats = [];
+  getMessagesCalls = [];
   extensionPending = new Map();
   extensionResponses = [];
   extensionCancellations = [];
   async createChat(summary) { this.messages.set(summary.id, []); }
-  async getMessages(chatId) { return this.messages.get(chatId) ?? []; }
+  async getMessages(chatId) { this.getMessagesCalls.push(chatId); return this.messages.get(chatId) ?? []; }
   async prompt(chatId, text) {
     this.busy.add(chatId);
     this.messages.get(chatId).push({ id: "user-1", role: "user", text });
@@ -548,4 +549,119 @@ test("getChat includes bounded durable notices for the chat", async (t) => {
   }
   assert.equal((await service.getChat(created.id)).notices.length, 50);
   await assert.rejects(service.getChat(crypto.randomUUID()), /not found/);
+});
+
+test("getChat prefers session history reader and paginates without calling the backend", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-chat-history-service-"));
+  const path = join(directory, "state.sqlite");
+  const repository = new ChatRepository(path);
+  const backend = new FakeBackend();
+  const reads = [];
+  const entries = [
+    { type: "message", id: "e1", role: "user", text: "old question" },
+    { type: "message", id: "e2", role: "assistant", text: "old answer" },
+    { type: "message", id: "e3", role: "user", text: "latest question" },
+  ];
+  const reader = {
+    read(chatId) {
+      reads.push(chatId);
+      return {
+        kind: "ok",
+        entries,
+        legacyMessages: [
+          { id: "message-0", role: "user", text: "old question" },
+          { id: "message-1", role: "assistant", text: "old answer" },
+          { id: "message-2", role: "user", text: "latest question" },
+        ],
+      };
+    },
+  };
+  const service = new ChatService(
+    repository,
+    backend,
+    new FakeArtifacts(),
+    () => new Date("2026-12-14T12:00:00.000Z"),
+    reader,
+  );
+  t.after(() => {
+    repository.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const created = await service.createChat("History");
+  const legacy = await service.getChat(created.id);
+  assert.deepEqual(legacy.messages.map((message) => message.text), [
+    "old question",
+    "old answer",
+    "latest question",
+  ]);
+  assert.equal(legacy.history, undefined);
+  assert.equal(backend.getMessagesCalls.length, 0);
+
+  const first = await service.getChat(created.id, { limit: 2 });
+  assert.equal(first.messages, undefined);
+  assert.deepEqual(first.history.entries.map((entry) => entry.id), ["e2", "e3"]);
+  assert.equal(typeof first.history.nextCursor, "string");
+  const second = await service.getChat(created.id, { limit: 2, cursor: first.history.nextCursor });
+  assert.deepEqual(second.history.entries.map((entry) => entry.id), ["e1"]);
+  assert.equal(second.history.nextCursor, null);
+  assert.equal(backend.getMessagesCalls.length, 0);
+
+  const readsBefore = reads.length;
+  await assert.rejects(
+    service.getChat(created.id, { limit: 0 }),
+    (error) => error.code === "invalid_chat_history_limit" && error.httpStatus === 400,
+  );
+  await assert.rejects(
+    service.getChat(created.id, { limit: 2, cursor: "bad cursor" }),
+    (error) => error.code === "invalid_chat_history_cursor" && error.httpStatus === 400,
+  );
+  const foreign = Buffer.from(JSON.stringify({ v: 1, chatId: "other-chat", before: "e3" })).toString("base64url");
+  await assert.rejects(
+    service.getChat(created.id, { limit: 2, cursor: foreign }),
+    (error) => error.code === "invalid_chat_history_cursor" && error.httpStatus === 400,
+  );
+  assert.equal(reads.length, readsBefore, "invalid queries must fail before reading session history");
+  assert.equal(backend.getMessagesCalls.length, 0, "invalid queries must fail before backend fallback");
+});
+
+test("getChat paginated falls back to backend messages when the session history reader declines", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-chat-history-fallback-"));
+  const path = join(directory, "state.sqlite");
+  const repository = new ChatRepository(path);
+  const backend = new FakeBackend();
+  const reader = { read: () => ({ kind: "fallback" }) };
+  const service = new ChatService(
+    repository,
+    backend,
+    new FakeArtifacts(),
+    () => new Date("2026-12-14T12:00:00.000Z"),
+    reader,
+  );
+  t.after(() => {
+    repository.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const created = await service.createChat("Fallback");
+  await service.prompt(created.id, "first");
+  const page = await service.getChat(created.id, { limit: 1 });
+  assert.equal(page.messages, undefined);
+  assert.equal(page.history.entries.length, 1);
+  assert.equal(page.history.entries[0].role, "assistant");
+  assert.equal(page.history.entries[0].text, "done");
+  assert.equal(typeof page.history.nextCursor, "string");
+  const older = await service.getChat(created.id, { limit: 1, cursor: page.history.nextCursor });
+  assert.equal(older.history.entries[0].role, "user");
+  assert.equal(older.history.entries[0].text, "first");
+  assert.equal(older.history.nextCursor, null);
+  assert.equal(backend.getMessagesCalls.length, 2);
+  const stale = Buffer.from(JSON.stringify({ v: 1, chatId: created.id, before: "missing-entry" })).toString("base64url");
+  await assert.rejects(
+    service.getChat(created.id, { limit: 1, cursor: stale }),
+    (error) => error.code === "invalid_chat_history_cursor" && error.httpStatus === 400,
+  );
+  assert.equal(
+    backend.getMessagesCalls.length,
+    3,
+    "stale cursor membership is validated after fallback history resolution",
+  );
 });

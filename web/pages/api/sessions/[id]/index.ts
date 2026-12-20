@@ -27,7 +27,8 @@ function isJsonObject(text: string): boolean {
 
 export const GET: APIRoute = async ({ request, params }) => {
   if (!(await isAuthenticated(request))) return unauthorized();
-  return proxy(`/v1/sessions/${encodeURIComponent(params.id ?? "")}`);
+  const search = new URL(request.url).search;
+  return proxy(`/v1/sessions/${encodeURIComponent(params.id ?? "")}${search}`);
 };
 
 export const PATCH: APIRoute = async ({ request, params }) => {

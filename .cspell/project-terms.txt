@@ -281,3 +281,5 @@ labelledby
 blockedbyclient
 resynced
 userinfo
+anteriores
+Compactación

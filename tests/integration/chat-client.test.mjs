@@ -88,6 +88,14 @@ class FakeElement {
     }
   }
 
+  prepend(...nodes) {
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
+      const node = nodes[index];
+      node.parentNode = this;
+      this.children.unshift(node);
+    }
+  }
+
   replaceChildren(...nodes) {
     this.children = [];
     this.text = "";
@@ -198,6 +206,7 @@ const ELEMENT_TAGS = {
   "slash-menu": "div",
   "composer-error": "p",
   "connection-error": "p",
+  "load-older": "button",
   "session-error": "p",
   "extension-ui-dialog": "dialog",
 };
@@ -219,6 +228,8 @@ async function mountChat(t, options = {}) {
   elements["connection-error"].hidden = true;
   elements["connection-error"].setAttribute("role", "alert");
   elements["connection-error"].classList.add("form-error");
+  elements["load-older"].hidden = true;
+  elements["load-older"].type = "button";
   elements["session-error"].hidden = true;
   elements["session-error"].setAttribute("role", "alert");
   elements["session-error"].classList.add("form-error");
@@ -270,7 +281,7 @@ async function mountChat(t, options = {}) {
     if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
     if (path.endsWith("/prompt")) return jsonResponse({ accepted: true });
     if (path.endsWith("/cancel")) return jsonResponse({ cancelled: true });
-    const id = path.split("/").pop();
+    const id = path.split("?")[0].split("/").pop();
     return jsonResponse({ summary: { id, title: "Chat", busy: false }, messages: [] });
   };
 
@@ -375,14 +386,14 @@ test("stale chat selection responses are ignored", { timeout: 20_000 }, async (t
   const chat = await mountChat(t, {
     sessions,
     fetch: async (path) => {
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         await firstGate;
         return jsonResponse({
           summary: { id: "chat-a", title: "Chat A", busy: true },
           messages: [{ id: "m1", role: "assistant", text: "from A" }],
         });
       }
-      if (path === "/api/sessions/chat-b") {
+      if (path === "/api/sessions/chat-b?limit=30") {
         return jsonResponse({
           summary: { id: "chat-b", title: "Chat B", busy: false },
           messages: [{ id: "m2", role: "assistant", text: "from B" }],
@@ -416,6 +427,7 @@ test("stale chat selection responses are ignored", { timeout: 20_000 }, async (t
 
   chat.elements["prompt-input"].value = "/";
   chat.elements["prompt-input"].dispatchEvent("input");
+  await flush();
   const palette = chat.elements["slash-menu"].textContent;
   assert.ok(palette.includes("cmd-b"));
   assert.ok(!palette.includes("cmd-a"));
@@ -427,7 +439,7 @@ test("attachment-only prompts submit and clear the composer", { timeout: 20_000 
   const chat = await mountChat(t, {
     sessions,
     fetch: async (path, init) => {
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
       }
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
@@ -544,7 +556,7 @@ test("English chat client localizes avatars and tool output", { timeout: 20_000 
     sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
     locale: "en",
     fetch: async (path) => {
-      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
       return undefined;
     },
@@ -587,7 +599,7 @@ test("Spanish chat client localizes avatars and tool output", { timeout: 20_000 
     sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
     locale: "es",
     fetch: async (path) => {
-      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
       return undefined;
     },
@@ -658,7 +670,7 @@ test("reconnect reloads sessions and replaces in-progress chat rendering from th
     sessions: sessionList,
     fetch: async (path) => {
       if (path === "/api/sessions") return jsonResponse({ sessions: sessionList });
-      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
       return undefined;
     },
@@ -692,7 +704,7 @@ test("reconnect reloads sessions and replaces in-progress chat rendering from th
     { id: "chat-a", title: "Chat A", busy: true },
     { id: "chat-b", title: "Chat B", busy: false },
   ];
-  const snapshotCallsBefore = chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a").length;
+  const snapshotCallsBefore = chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a?limit=30").length;
   events.fail();
   assert.equal(chat.elements["connection-error"].hidden, false);
   assert.equal(chat.elements["connection-error"].getAttribute("role"), "alert");
@@ -700,7 +712,7 @@ test("reconnect reloads sessions and replaces in-progress chat rendering from th
 
   events.emit({ type: "ready" });
   await flush();
-  const snapshotCallsAfter = chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a").length;
+  const snapshotCallsAfter = chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a?limit=30").length;
   assert.ok(snapshotCallsAfter > snapshotCallsBefore, "reconnect must fetch a fresh chat snapshot");
   assert.equal(chat.elements["connection-error"].hidden, true);
   assert.ok(chat.elements["session-list"].textContent.includes("Chat B"));
@@ -784,7 +796,7 @@ test("assistant Markdown renders headings, lists, quotes, links, code blocks, ta
   const chat = await mountChat(t, {
     sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
     fetch: async (path) => {
-      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
       return undefined;
     },
@@ -862,7 +874,7 @@ test("assistant Markdown sanitizes raw HTML, event handlers, and unsafe URLs", {
   const chat = await mountChat(t, {
     sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
     fetch: async (path) => {
-      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
       return undefined;
     },
@@ -946,7 +958,7 @@ test("Markdown handles balanced parentheses in links, literal trailing hashes, a
   const chat = await mountChat(t, {
     sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
     fetch: async (path) => {
-      if (path === "/api/sessions/chat-a") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
       return undefined;
     },
@@ -1019,7 +1031,7 @@ test("sidebar rename and delete controls are native, accessible, and update the 
         sessionsList = [{ id: "chat-a", title: payload.title, busy: false }];
         return jsonResponse({ session: { id: "chat-a", title: payload.title, busy: false } });
       }
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({
           summary: { id: "chat-a", title: sessionsList[0]?.title ?? "Chat A", busy: false },
           messages: [],
@@ -1118,7 +1130,7 @@ test("deleting the current chat confirms with its title, resets selection, and c
         sessionsList = sessionsList.filter((session) => session.id !== "chat-a");
         return jsonResponse({ deleted: true, id: "chat-a" });
       }
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({
           summary: { id: "chat-a", title: "Chat A", busy: false },
           messages: [{ id: "m1", role: "assistant", text: "from A" }],
@@ -1235,7 +1247,7 @@ test("deep-linked chat restores on reload without rewriting history", { timeout:
     sessions,
     location: "http://localhost/?chat=chat-a&ref=notification",
     fetch: async (path) => {
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({
           summary: { id: "chat-a", title: "Chat A", busy: false },
           messages: [{ id: "m1", role: "assistant", text: "restored A" }],
@@ -1263,10 +1275,10 @@ test("unknown deep-linked chat shows a localized alert, resets to landing, and r
     locale: "en",
     location: "http://localhost/?chat=ghost",
     fetch: async (path) => {
-      if (path === "/api/sessions/ghost") {
+      if (path === "/api/sessions/ghost?limit=30") {
         return jsonResponse({ code: "chat_not_found", message: "Chat not found" }, false, 404);
       }
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({
           summary: { id: "chat-a", title: "Chat A", busy: false },
           messages: [{ id: "m1", role: "assistant", text: "from A" }],
@@ -1287,9 +1299,9 @@ test("unknown deep-linked chat shows a localized alert, resets to landing, and r
   assert.equal(chat.historyCalls[0].method, "replace");
   assert.equal(chat.historyCalls[0].url, "/");
   assert.equal(chat.locationStub.href, "http://localhost/");
-  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions/ghost").length, 1);
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions/ghost?limit=30").length, 1);
   await flush();
-  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions/ghost").length, 1, "must not retry in a loop");
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions/ghost?limit=30").length, 1, "must not retry in a loop");
 
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
@@ -1307,7 +1319,7 @@ test("unknown deep-linked chat preserves other query parameters and hash when re
     locale: "en",
     location: "http://localhost/?chat=ghost&ref=notification&view=compact#messages",
     fetch: async (path) => {
-      if (path === "/api/sessions/ghost") {
+      if (path === "/api/sessions/ghost?limit=30") {
         return jsonResponse({ code: "chat_not_found", message: "Chat not found" }, false, 404);
       }
       return undefined;
@@ -1335,11 +1347,11 @@ test("successful selections push history entries and popstate restores chats, la
     sessions,
     location: "http://localhost/",
     fetch: async (path) => {
-      if (path === "/api/sessions/ghost") {
+      if (path === "/api/sessions/ghost?limit=30") {
         return jsonResponse({ code: "chat_not_found", message: "Chat not found" }, false, 404);
       }
-      if (path === "/api/sessions/chat-a") return jsonResponse(snapshots["chat-a"]);
-      if (path === "/api/sessions/chat-b") return jsonResponse(snapshots["chat-b"]);
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshots["chat-a"]);
+      if (path === "/api/sessions/chat-b?limit=30") return jsonResponse(snapshots["chat-b"]);
       if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
       return undefined;
     },
@@ -1574,7 +1586,7 @@ test("selecting a chat preserves loaded sidebar pages without refetching the lis
       if (path === "/api/sessions?cursor=cursor-2") {
         return jsonResponse({ sessions: [{ id: "chat-c", title: "Chat C", busy: false }], nextCursor: null });
       }
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({
           summary: { id: "chat-a", title: "Chat A", busy: false },
           messages: [{ id: "m1", role: "assistant", text: "from A" }],
@@ -1608,7 +1620,7 @@ test("renders and submits all four extension dialogs in English with queueing an
     sessions,
     locale: "en",
     fetch: async (path, init) => {
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
       }
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
@@ -1714,7 +1726,7 @@ test("localizes Spanish extension dialogs, keeps errors accessible, supports fal
     sessions,
     locale: "es",
     fetch: async (path, init) => {
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
       }
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
@@ -1786,14 +1798,14 @@ test("closes extension UI streams and dialogs on chat switch and delete, ignorin
       if (path === "/api/sessions" || path.startsWith("/api/sessions?")) {
         return jsonResponse({ sessions, nextCursor: null });
       }
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
       }
       if (path === "/api/sessions/chat-b" && init.method === "DELETE") {
         sessions = sessions.filter((session) => session.id !== "chat-b");
         return jsonResponse({ deleted: true, id: "chat-b" });
       }
-      if (path === "/api/sessions/chat-b") {
+      if (path === "/api/sessions/chat-b?limit=30") {
         return jsonResponse({ summary: { id: "chat-b", title: "Chat B", busy: false }, messages: [] });
       }
       if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
@@ -1858,7 +1870,7 @@ test("re-selecting the active chat and resyncing keep the UI stream and pending 
     sessions,
     locale: "en",
     fetch: async (path) => {
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
       }
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
@@ -1903,7 +1915,7 @@ test("drops active and queued dialogs on UI stream error and reopens the stream 
     sessions,
     locale: "en",
     fetch: async (path, init) => {
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
       }
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
@@ -1968,7 +1980,7 @@ test("disables extension dialog actions while a response is in flight and accept
     sessions,
     locale: "en",
     fetch: async (path) => {
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
       }
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
@@ -2029,7 +2041,7 @@ test("rename and delete refresh the first page while preserving the active filte
         filteredRows = filteredRows.filter((session) => session.id !== "chat-a");
         return jsonResponse({ deleted: true, id: "chat-a" });
       }
-      if (path === "/api/sessions/chat-a") {
+      if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({
           summary: { id: "chat-a", title: filteredRows[0]?.title ?? "Alpha A", busy: false },
           messages: [],
@@ -2069,4 +2081,363 @@ test("rename and delete refresh the first page while preserving the active filte
   assert.equal(chat.locationStub.href, "http://localhost/");
   assert.equal(sessionRows(chat).length, 0);
   assert.ok(chat.elements["session-list"].textContent.includes("No matching conversations"));
+});
+
+test("commands load lazily on slash input with per-chat caching, in-flight dedupe, and retry after failure", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  let chatACommandsCalls = 0;
+  let chatBCommandsCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30" || path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ summary: { id: path.includes("chat-a") ? "chat-a" : "chat-b", title: "Chat", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        chatACommandsCalls += 1;
+        if (chatACommandsCalls === 1) {
+          return jsonResponse({ code: "internal_error", message: "boom" }, false, 500);
+        }
+        return jsonResponse({ commands: [{ name: "cmd-a", description: "Command A", source: "extension" }] });
+      }
+      if (path === "/api/sessions/chat-b/commands") {
+        chatBCommandsCalls += 1;
+        return jsonResponse({ commands: [{ name: "cmd-b", description: "Command B", source: "extension" }] });
+      }
+      return undefined;
+    },
+  });
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(chatACommandsCalls, 0, "selecting a chat must not request commands");
+
+  chat.elements["prompt-input"].value = "/";
+  chat.elements["prompt-input"].dispatchEvent("input");
+  await flush();
+  assert.equal(chatACommandsCalls, 1, "typing slash triggers the first lazy commands request");
+  assert.equal(chat.elements["slash-menu"].hidden, true, "failed commands are not shown");
+
+  chat.elements["prompt-input"].dispatchEvent("input");
+  await flush();
+  assert.equal(chatACommandsCalls, 2, "commands failures are not cached and retry is allowed");
+  assert.ok(chat.elements["slash-menu"].textContent.includes("cmd-a"));
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  assert.equal(chatBCommandsCalls, 0, "switching chats must not eagerly fetch commands");
+  chat.elements["prompt-input"].value = "/";
+  chat.elements["prompt-input"].dispatchEvent("input");
+  await flush();
+  assert.equal(chatBCommandsCalls, 1);
+  assert.ok(chat.elements["slash-menu"].textContent.includes("cmd-b"));
+  assert.ok(!chat.elements["slash-menu"].textContent.includes("cmd-a"));
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  chat.elements["prompt-input"].value = "/";
+  chat.elements["prompt-input"].dispatchEvent("input");
+  await flush();
+  assert.equal(chatACommandsCalls, 2, "cached commands are reused per chat");
+  assert.ok(chat.elements["slash-menu"].textContent.includes("cmd-a"));
+  assert.equal(chatBCommandsCalls, 1);
+});
+
+test("structured paginated history renders thinking, tools, compaction, and falls back to legacy messages", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const structured = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    history: {
+      entries: [
+        { type: "message", id: "u1:0", role: "user", text: "hello history" },
+        { type: "thinking", id: "a1:0", text: "hidden reasoning" },
+        { type: "message", id: "a1:1", role: "assistant", text: "**bold answer**" },
+        {
+          type: "tool",
+          id: "a1:2",
+          toolCallId: "call-1",
+          name: "read",
+          args: "{\"path\":\"README.md\"}",
+          output: "file body",
+          status: "done",
+        },
+        { type: "compaction", id: "comp:compaction", summary: "older context summary" },
+        { type: "message", id: "a2:0", role: "assistant", text: "after compaction" },
+      ],
+      nextCursor: "older-cursor",
+    },
+    notices: [],
+  };
+  const legacy = {
+    summary: { id: "chat-b", title: "Chat B", busy: false },
+    messages: [{ id: "legacy-1", role: "user", text: "legacy message" }],
+    notices: [],
+  };
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(structured);
+      if (path === "/api/sessions/chat-b?limit=30") return jsonResponse(legacy);
+      if (path === "/api/sessions/chat-a?limit=30&cursor=older-cursor") {
+        return jsonResponse({
+          summary: structured.summary,
+          history: {
+            entries: [
+              { type: "message", id: "u0:0", role: "user", text: "older message" },
+              { type: "message", id: "a0:0", role: "assistant", text: "older reply" },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.ok(chat.elements.messages.textContent.includes("hello history"));
+  assert.ok(chat.elements.messages.textContent.includes("bold answer"));
+  const assistant = chat.elements.messages.querySelector(".message-assistant");
+  assert.ok(assistant);
+  assert.equal(assistant.querySelector("strong")?.textContent, "bold answer");
+
+  const thinking = chat.elements.messages.querySelector(".thinking-panel");
+  assert.ok(thinking);
+  assert.equal(thinking.open, false, "history thinking is rendered closed");
+  assert.equal(thinking.querySelector("summary")?.textContent, "Thinking");
+  assert.equal(thinking.querySelector(".thinking-text")?.textContent, "hidden reasoning");
+
+  const tool = chat.elements.messages.querySelector(".tool-card");
+  assert.ok(tool);
+  assert.equal(tool.dataset.status, "done");
+  assert.equal(tool.querySelector(".tool-status")?.textContent, "Done");
+  assert.equal(tool.querySelector(".tool-header")?.querySelector("strong")?.textContent, "read");
+  assert.equal(tool.querySelector(".tool-args")?.textContent, "{\"path\":\"README.md\"}");
+  const toolOutput = tool.querySelector(".tool-output");
+  assert.ok(toolOutput);
+  assert.equal(toolOutput.querySelector("summary")?.textContent, "Output");
+  assert.equal(toolOutput.querySelector("pre")?.textContent, "file body");
+
+  const compaction = chat.elements.messages.querySelector(".history-compaction");
+  assert.ok(compaction);
+  assert.equal(compaction.open, false, "history compaction is rendered closed");
+  assert.equal(compaction.querySelector("summary")?.textContent, "Compaction");
+  assert.equal(compaction.querySelector(".compaction-summary")?.textContent, "older context summary");
+
+  const loadOlder = chat.elements["load-older"];
+  assert.equal(loadOlder.hidden, false);
+  assert.equal(loadOlder.disabled, false);
+  loadOlder.click();
+  await flush();
+  assert.ok(chat.fetchCalls.some((call) => call.path === "/api/sessions/chat-a?limit=30&cursor=older-cursor"));
+  const rendered = chat.elements.messages.children.map((child) => child.textContent);
+  assert.ok(rendered[0].includes("older message"), "older page is prepended before current messages");
+  assert.ok(rendered[1].includes("older reply"));
+  assert.equal(loadOlder.hidden, true, "load earlier hides when the cursor is exhausted");
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  assert.ok(chat.elements.messages.textContent.includes("legacy message"), "legacy engine responses still render messages");
+  assert.equal(chat.elements["load-older"].hidden, true);
+});
+
+test("stale command responses are ignored after invalidation and resync", { timeout: 20_000 }, async (t) => {
+  let releaseFirst;
+  const firstGate = new Promise((resolvePromise) => { releaseFirst = resolvePromise; });
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let commandsCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        commandsCalls += 1;
+        if (commandsCalls === 1) {
+          await firstGate;
+          return jsonResponse({ commands: [{ name: "stale-cmd", description: "Stale", source: "extension" }] });
+        }
+        return jsonResponse({ commands: [{ name: "fresh-cmd", description: "Fresh", source: "extension" }] });
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      return undefined;
+    },
+  });
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  chat.elements["prompt-input"].value = "/";
+  chat.elements["prompt-input"].dispatchEvent("input");
+  await flush();
+  assert.equal(commandsCalls, 1);
+
+  const [events] = chat.eventSources;
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(chat.elements["slash-menu"].hidden, true, "resync invalidates the in-flight commands request");
+  releaseFirst();
+  await flush();
+  assert.equal(commandsCalls, 1, "a stale command response must not trigger a duplicate request");
+  assert.equal(chat.elements["slash-menu"].hidden, true, "a stale command response must not populate the palette");
+  assert.ok(!chat.elements["slash-menu"].textContent.includes("stale-cmd"));
+
+  chat.elements["prompt-input"].dispatchEvent("input");
+  await flush();
+  assert.equal(commandsCalls, 2);
+  assert.ok(chat.elements["slash-menu"].textContent.includes("fresh-cmd"));
+  assert.ok(!chat.elements["slash-menu"].textContent.includes("stale-cmd"));
+});
+
+test("live tool events update structured history tool cards instead of duplicating them", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: true },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: true },
+          history: {
+            entries: [
+              { type: "message", id: "u1:0", role: "user", text: "run a tool" },
+              {
+                type: "tool",
+                id: "a1:1",
+                toolCallId: "call-live",
+                name: "read",
+                args: "{\"path\":\"README.md\"}",
+                output: "",
+                status: "running",
+              },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-b", title: "Chat B", busy: false },
+          messages: [{ id: "m2", role: "assistant", text: "from B" }],
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  let cards = chat.elements.messages.querySelectorAll(".tool-card");
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].dataset.status, "running");
+  assert.equal(cards[0].querySelector(".tool-header")?.querySelector("strong")?.textContent, "read");
+
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "call-live",
+    name: "read",
+    status: "done",
+    args: "{\"path\":\"README.md\"}",
+    output: "file body",
+    durationMs: 1200,
+  });
+  cards = chat.elements.messages.querySelectorAll(".tool-card");
+  assert.equal(cards.length, 1, "live update must mutate the history card");
+  assert.equal(cards[0].dataset.status, "done");
+  assert.equal(cards[0].querySelector(".tool-status")?.textContent, "Done · 1.2s");
+  assert.equal(cards[0].querySelector(".tool-output")?.querySelector("pre")?.textContent, "file body");
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  events.emit({
+    type: "tool",
+    chatId: "chat-b",
+    toolCallId: "call-live",
+    name: "bash",
+    status: "running",
+    args: "ls",
+  });
+  cards = chat.elements.messages.querySelectorAll(".tool-card");
+  assert.equal(cards.length, 1, "switching chats clears registered history tool cards");
+  assert.equal(cards[0].querySelector(".tool-header")?.querySelector("strong")?.textContent, "bash");
+});
+
+test("load earlier responses are ignored after switching chats", { timeout: 20_000 }, async (t) => {
+  let releaseOlder;
+  const olderGate = new Promise((resolvePromise) => { releaseOlder = resolvePromise; });
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [{ type: "message", id: "a-current", role: "assistant", text: "current A" }],
+            nextCursor: "older-a",
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a?limit=30&cursor=older-a") {
+        await olderGate;
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [{ type: "message", id: "a-older", role: "user", text: "stale older A" }],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-b", title: "Chat B", busy: false },
+          history: {
+            entries: [{ type: "message", id: "b-current", role: "assistant", text: "current B" }],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  chat.elements["load-older"].click();
+  await flush();
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  releaseOlder();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  assert.ok(chat.elements.messages.textContent.includes("current B"));
+  assert.ok(!chat.elements.messages.textContent.includes("stale older A"));
+  assert.equal(chat.elements["load-older"].hidden, true);
 });
