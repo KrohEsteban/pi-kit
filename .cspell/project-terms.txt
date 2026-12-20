@@ -252,6 +252,8 @@ intentos
 fallidos
 Esperá
 rotate-secrets
+cgroup
+cgroups
 Restarter
 transactionally
 Acción

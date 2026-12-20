@@ -11,6 +11,7 @@ export const DEFAULT_JOB_RUN_TIMEOUT_SECONDS = 600;
 export const DEFAULT_DOCTOR_COMMAND_TIMEOUT_MS = 5_000;
 export const DEFAULT_DOCTOR_CACHE_TTL_MS = 10_000;
 export const MAX_PROGRESS_INTERVAL_MS = 2_147_483_647;
+export const ENGINE_SERVICE_UNIT = "pi-kit-engine.service";
 
 export interface ChatLifecycleConfig {
   idleTimeoutMs: number;

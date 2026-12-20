@@ -16,6 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createJiti } from "jiti";
 import { readEnvValues, writeEnvFileAtomic } from "../../dist/infrastructure/env-file.js";
+import { SystemProcessLiveness, writeEngineRecord } from "../../dist/infrastructure/process-liveness.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
 import { WebSessionRepository } from "../../dist/infrastructure/web-session-repository.js";
 
@@ -91,11 +92,13 @@ function runCli(context, extraEnv = {}) {
     PI_KIT_HOME: context.state,
     PATH: `${context.bin}:${process.env.PATH}`,
     FAKE_ROTATE_LOG: context.log,
-    ...extraEnv,
   };
   delete env.PI_KIT_ENGINE_TOKEN;
   delete env.PI_KIT_WEB_TOKEN;
   delete env.SEARXNG_SECRET;
+  delete env.PI_KIT_ENGINE_PID;
+  delete env.PI_KIT_CHAT_ID;
+  Object.assign(env, extraEnv);
   return spawnSync(process.execPath, [resolve("dist/cli.js"), "rotate-secrets"], {
     env,
     encoding: "utf8",
@@ -231,9 +234,83 @@ test("rotate-secrets fails loudly after Compose recreation failure without leaki
   assertNoSecrets(`${result.stdout}\n${result.stderr}`, newSecrets);
 });
 
+test("rotate-secrets refuses an in-engine caller before reading .env or mutating sessions and services", { timeout: 30_000 }, (t) => {
+  const context = setup(t);
+  const beforeBytes = readFileSync(context.paths.envFile);
+  const beforeMode = statSync(context.paths.envFile).mode & 0o777;
+  const beforeCounts = counts(context.paths);
+  assert.deepEqual(beforeCounts, { sessions: 2, attempts: 1 });
+
+  const result = runCli(context, {
+    PI_KIT_ENGINE_PID: "424242",
+    PI_KIT_CHAT_ID: "chat-1",
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  const payload = JSON.parse(result.stderr);
+  assert.equal(payload.code, "secret_rotation_requires_host_terminal");
+  assert.match(payload.message, /inside pi-kit-engine\.service/);
+  assert.match(payload.message, /No secrets were changed and no sessions were revoked/);
+  assert.match(payload.message, /external host terminal/);
+  assert.match(payload.message, /terminal Pi session outside the engine cgroup/);
+  assert.match(payload.message, /revokes all web sessions/);
+  assert.match(payload.message, /current web session becomes invalid and redirects to \/login/);
+  assert.match(payload.message, /grep '\^PI_KIT_WEB_TOKEN=' ~\/\.pi-kit\/\.env/);
+  assert.match(payload.message, /never printed or returned/);
+
+  assert.equal(readFileSync(context.paths.envFile).equals(beforeBytes), true, ".env bytes must be unchanged");
+  assert.equal(statSync(context.paths.envFile).mode & 0o777, beforeMode, ".env mode must be unchanged");
+  assert.deepEqual(counts(context.paths), beforeCounts, "sessions and attempts must be unchanged");
+  assert.deepEqual(logLines(context), [], "no systemctl or docker commands may run");
+  assertNoSecrets(`${result.stdout}\n${result.stderr}`);
+});
+
+test("rotate-secrets refuses env-scrubbed callers with engine-record ancestry before mutation", { timeout: 30_000 }, (t) => {
+  const context = setup(t);
+  const liveness = new SystemProcessLiveness();
+  const bootId = liveness.currentBootId();
+  const starttime = liveness.selfStarttime();
+  assert.ok(bootId, "current boot id");
+  assert.ok(starttime, "current process starttime");
+  writeEngineRecord(context.paths, {
+    version: 1,
+    pid: process.pid,
+    bootId,
+    starttime,
+    startedAt: new Date().toISOString(),
+  });
+  const beforeBytes = readFileSync(context.paths.envFile);
+  const beforeMode = statSync(context.paths.envFile).mode & 0o777;
+  const beforeCounts = counts(context.paths);
+
+  const result = runCli(context);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  const payload = JSON.parse(result.stderr);
+  assert.equal(payload.code, "secret_rotation_requires_host_terminal");
+  assert.match(payload.message, /No secrets were changed and no sessions were revoked/);
+  assert.match(payload.message, /external host terminal/);
+  assert.equal(readFileSync(context.paths.envFile).equals(beforeBytes), true);
+  assert.equal(statSync(context.paths.envFile).mode & 0o777, beforeMode);
+  assert.deepEqual(counts(context.paths), beforeCounts);
+  assert.deepEqual(logLines(context), []);
+  assertNoSecrets(`${result.stdout}\n${result.stderr}`);
+});
+
 test("/pi-kit rotate-secrets command rotates through the extension and reports metadata", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
-  const keys = ["PI_KIT_DEVELOPER_MODE", "PI_KIT_DELEGATION_CWD", "PI_KIT_REVIEWER_MODE", "PI_KIT_DREAM_MODE", "PI_KIT_HOME", "HOME", "PATH", "FAKE_ROTATE_LOG"];
+  const keys = [
+    "PI_KIT_DEVELOPER_MODE",
+    "PI_KIT_DELEGATION_CWD",
+    "PI_KIT_REVIEWER_MODE",
+    "PI_KIT_DREAM_MODE",
+    "PI_KIT_HOME",
+    "PI_KIT_ENGINE_PID",
+    "PI_KIT_CHAT_ID",
+    "HOME",
+    "PATH",
+    "FAKE_ROTATE_LOG",
+  ];
   const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   process.env.HOME = context.root;
   process.env.PI_KIT_HOME = context.state;
@@ -243,6 +320,8 @@ test("/pi-kit rotate-secrets command rotates through the extension and reports m
   delete process.env.PI_KIT_DELEGATION_CWD;
   delete process.env.PI_KIT_REVIEWER_MODE;
   delete process.env.PI_KIT_DREAM_MODE;
+  delete process.env.PI_KIT_ENGINE_PID;
+  delete process.env.PI_KIT_CHAT_ID;
   t.after(() => {
     for (const key of keys) {
       const value = previous[key];
@@ -273,6 +352,67 @@ test("/pi-kit rotate-secrets command rotates through the extension and reports m
   const newSecrets = Object.keys(OLD_SECRETS).map((key) => next.get(key));
   assertNoSecrets(`${notice.message}\n${resultText(notice)}`, newSecrets);
   assert.ok(logLines(context).some((line) => line.includes("up -d --force-recreate --no-deps web searxng")));
+});
+
+test("/pi-kit rotate-secrets command surfaces the typed refusal in-engine without mutating state", { timeout: 30_000 }, async (t) => {
+  const context = setup(t);
+  const keys = [
+    "PI_KIT_DEVELOPER_MODE",
+    "PI_KIT_DELEGATION_CWD",
+    "PI_KIT_REVIEWER_MODE",
+    "PI_KIT_DREAM_MODE",
+    "PI_KIT_HOME",
+    "PI_KIT_ENGINE_PID",
+    "PI_KIT_CHAT_ID",
+    "HOME",
+    "PATH",
+    "FAKE_ROTATE_LOG",
+  ];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  process.env.HOME = context.root;
+  process.env.PI_KIT_HOME = context.state;
+  process.env.PATH = `${context.bin}:${process.env.PATH}`;
+  process.env.FAKE_ROTATE_LOG = context.log;
+  process.env.PI_KIT_ENGINE_PID = "424242";
+  process.env.PI_KIT_CHAT_ID = "chat-1";
+  delete process.env.PI_KIT_DEVELOPER_MODE;
+  delete process.env.PI_KIT_DELEGATION_CWD;
+  delete process.env.PI_KIT_REVIEWER_MODE;
+  delete process.env.PI_KIT_DREAM_MODE;
+  t.after(() => {
+    for (const key of keys) {
+      const value = previous[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const beforeBytes = readFileSync(context.paths.envFile);
+  const beforeMode = statSync(context.paths.envFile).mode & 0o777;
+  const beforeCounts = counts(context.paths);
+  const jiti = createJiti(import.meta.url);
+  const extension = await jiti.import(resolve("extensions/index.ts"));
+  const commands = new Map();
+  extension.default({
+    registerCommand: (name, options) => commands.set(name, options),
+    registerTool: () => {},
+    on: () => () => {},
+  });
+  let notice = null;
+  await commands.get("pi-kit").handler("rotate-secrets", {
+    ui: { notify: (message, level) => { notice = { message, level }; } },
+  });
+  assert.ok(notice);
+  assert.equal(notice.level, "error");
+  const payload = JSON.parse(notice.message);
+  assert.equal(payload.code, "secret_rotation_requires_host_terminal");
+  assert.match(payload.message, /external host terminal/);
+  assert.match(payload.message, /No secrets were changed and no sessions were revoked/);
+  assert.equal(readFileSync(context.paths.envFile).equals(beforeBytes), true);
+  assert.equal(statSync(context.paths.envFile).mode & 0o777, beforeMode);
+  assert.deepEqual(counts(context.paths), beforeCounts);
+  assert.deepEqual(logLines(context), []);
+  assertNoSecrets(notice.message);
 });
 
 function resultText(notice) {

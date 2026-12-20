@@ -24,6 +24,7 @@ function fakeProc(t) {
   writeFileSync(join(root, "sys", "kernel", "random", "boot_id"), "boot-a\n");
   mkdirSync(join(root, "123"), { recursive: true });
   writeFileSync(join(root, "123", "stat"), fakeStat("S", 45, 987654));
+  writeFileSync(join(root, "123", "cgroup"), "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pi-kit-engine.service\n");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
@@ -46,6 +47,24 @@ test("process liveness reads boot id, self starttime, parents, and detects dead 
   const starttime = real.selfStarttime();
   assert.equal(typeof starttime, "string");
   assert.equal(real.isAlive(process.pid, starttime, real.currentBootId()), true);
+});
+
+test("readCgroup reads the injected proc root cgroup and rejects missing or invalid pids", (t) => {
+  const root = fakeProc(t);
+  const liveness = new SystemProcessLiveness(root);
+  assert.equal(
+    liveness.readCgroup(123),
+    "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pi-kit-engine.service\n",
+  );
+  assert.equal(liveness.readCgroup(999), null, "missing pid directory");
+  assert.equal(liveness.readCgroup(0), null);
+  assert.equal(liveness.readCgroup(-1), null);
+  assert.equal(liveness.readCgroup(1.5), null);
+  assert.equal(liveness.readCgroup(Number.NaN), null);
+
+  mkdirSync(join(root, "124"), { recursive: true });
+  writeFileSync(join(root, "124", "stat"), fakeStat("S", 45, 987654));
+  assert.equal(liveness.readCgroup(124), null, "missing cgroup file");
 });
 
 test("engine records are written atomically with private permissions and validated on read", (t) => {

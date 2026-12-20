@@ -103,15 +103,23 @@ prefer `cf-connecting-ip` and then the first `X-Forwarded-For` entry. Blocked lo
 message for both ES and EN. Raw tokens, session ids, and client IPs are never logged.
 
 `SecretRotationService` rotates `PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, and `SEARXNG_SECRET` in
-this order: read `~/.pi-kit/.env` (fail with `runtime_config_missing` when absent), generate fresh
+this order: refuse before reading `~/.pi-kit/.env` when the caller is inside the engine scope
+(`PI_KIT_ENGINE_PID`, current `/proc/self/cgroup` path component `pi-kit-engine.service`, or live
+`run/engine.json` ancestry through the shared `engine-scope` detector) with typed
+`409 secret_rotation_requires_host_terminal` and no secret or session mutation; then read
+`~/.pi-kit/.env` (fail with `runtime_config_missing` when absent), generate fresh
 distinct values while preserving unrelated keys, atomically write the file with mode 600 through an
 exclusive same-directory temp file + fsync + rename, revoke all sessions and login attempts,
 restart an active engine unit (inactive units produce a warning), and recreate `web`/`searxng`
 with `compose up -d --force-recreate --no-deps`. Results contain only key names, counts, restart
-metadata, and an optional warning; secret values are never printed. Restart failures do not roll
-back because `.env` and revocation already committed; the typed error says `.env` was rotated and
-tells the operator to retry `pi-kit restart`. `pi-kit rotate-secrets` and `/pi-kit rotate-secrets`
-share this service.
+metadata, and an optional warning; secret values are never printed or returned. Rotation revokes
+all web sessions so the current session becomes invalid and redirects to `/login`; the new
+`PI_KIT_WEB_TOKEN` is read only on the host with `grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env`.
+Restart failures do not roll back because `.env` and revocation already committed; the typed error
+says `.env` was rotated and tells the operator to retry `pi-kit restart`. `pi-kit rotate-secrets`
+and `/pi-kit rotate-secrets` share this service and are supported only from an external host
+terminal or a terminal Pi session outside the `pi-kit-engine.service` cgroup; web chat, chat bash,
+and other in-engine callers are refused by both `Operations.rotateSecrets()` and the service.
 
 ## Layers in `src/`
 
@@ -828,8 +836,11 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
 
 An in-chat `/pi-kit restart` or a CLI `pi-kit restart` started inside an engine-managed process
 tree must survive the engine unit restart that kills the chat's cgroup. Origin detection in
-`src/application/update-origin.ts` classifies the caller as `in-tree` when `PI_KIT_ENGINE_PID` is
-present or when `/proc` ancestry reaches the pid, starttime, and boot id recorded in
+`src/application/update-origin.ts` uses the shared `src/application/engine-scope.ts` detector and
+classifies the caller as `in-tree` when `PI_KIT_ENGINE_PID` is present, the current
+`/proc/self/cgroup` contains an exact `pi-kit-engine.service` path component (including nested
+subgroups; similar names, transient update units, Docker, and ordinary user cgroups do not
+match), or `/proc` ancestry reaches the pid, starttime, and boot id recorded in
 `PI_KIT_HOME/run/engine.json` (the engine writes the record only after its listener binds,
 removes the record on graceful shutdown and failed start, and ancestry detection ignores stale
 records whose recorded pid is no longer alive with the same starttime and boot id; the chat RPC

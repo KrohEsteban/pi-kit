@@ -241,6 +241,7 @@ test("engine issues, validates, throttles, persists, and revokes web sessions", 
       restartEngine: async () => ({ restarted: false }),
       recreateServices: async () => ({ recreated: ["web", "searxng"] }),
     },
+    isInEngineScope: () => false,
   });
   const rotation = await rotationService.rotate();
   assert.ok(rotation.sessionsRevoked >= 1);

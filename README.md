@@ -234,7 +234,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, and the Dream cursor |
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
 | `/pi-kit dream` | Consolidate pending history into `MEMORY.md` and the wiki with a Dream Pi run |
-| `/pi-kit rotate-secrets` | Atomically rotate the engine, web, and SearXNG secrets in `~/.pi-kit/.env`, revoke all web sessions, and restart the engine and web/SearXNG containers |
+| `/pi-kit rotate-secrets` | Atomically rotate the engine, web, and SearXNG secrets in `~/.pi-kit/.env`, revoke all web sessions, and restart the engine and web/SearXNG containers; supported only from an external host terminal or terminal Pi session outside the `pi-kit-engine.service` cgroup and refused in web chat, chat bash, and in-engine processes before any mutation |
 | `/pi-kit service install` | Install and enable the systemd user unit |
 | `pi-kit job` (`add`, `list`, `enable`, `disable`, `remove`, `history`) | Manage durable scheduled jobs from the CLI (see Scheduled jobs); the orchestrator uses the `cron` tool |
 
@@ -361,12 +361,18 @@ Managed orchestrator instructions live outside `PI_KIT_HOME` at `~/.pi/agent/AGE
 `PI_CODING_AGENT_DIR`); the runtime `AGENTS.md` remains the operator-editable operating rules that
 feed the memory context.
 
-Secret values are never committed. `pi-kit rotate-secrets` (or `/pi-kit rotate-secrets`) rotates
-`PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, and `SEARXNG_SECRET` together: it writes `~/.pi-kit/.env`
+Secret values are never committed. Run `pi-kit rotate-secrets` (or `/pi-kit rotate-secrets` from
+a terminal Pi session outside the `pi-kit-engine.service` cgroup) only from an external host
+terminal or terminal Pi session outside the engine cgroup. Callers inside `pi-kit-engine.service`
+(web chat, chat bash, or a process classified by `PI_KIT_ENGINE_PID`, cgroup path, or engine
+ancestry) are refused before reading `.env` with typed `secret_rotation_requires_host_terminal`
+(`409`), no secrets changed, and no sessions revoked. Rotation rewrites `~/.pi-kit/.env`
 atomically with mode 600 while preserving unrelated keys, revokes all web sessions and login
-attempts, restarts the active engine unit (warning when the unit is inactive), and recreates the
-`web` and `searxng` containers with `up -d --force-recreate --no-deps`. Results contain only key
-names and counts, never secret values. If a restart fails, `.env` remains rotated and sessions
+attempts (the current web session becomes invalid and redirects to `/login`), restarts the active
+engine unit (warning when the unit is inactive), and recreates the `web` and `searxng` containers
+with `up -d --force-recreate --no-deps`. Results contain only key names and counts; secret values
+are never printed or returned. Read the new `PI_KIT_WEB_TOKEN` only on the host with
+`grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env`. If a restart fails, `.env` remains rotated and sessions
 remain revoked; retry with `pi-kit restart`. Pi child processes (chat, delegated developer/reviewer, and
 Dream) are spawned with an environment that strips the engine, web, SearXNG, Cloudflare, and
 delegation tokens while keeping `PI_KIT_HOME`, SearXNG settings, mode flags, `PATH`, `HOME`, and

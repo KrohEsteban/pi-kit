@@ -741,29 +741,37 @@ image publishes no numeric release tag.
 ## Secrets and rotation
 
 Secrets live only in `~/.pi-kit/.env`, which is created with mode 600 and never committed. Rotate
-the engine token, web login token, and SearXNG secret together:
+the engine token, web login token, and SearXNG secret together from an external host terminal or
+a terminal Pi session outside the `pi-kit-engine.service` cgroup:
 
 ```bash
 pi-kit rotate-secrets
 ```
 
-or inside Pi with `/pi-kit rotate-secrets`. The command atomically rewrites `~/.pi-kit/.env` with
-mode 600, preserves unrelated keys (`CLOUDFLARED_TOKEN`, ports, custom settings), generates new
-64-character hex values for `PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, and `SEARXNG_SECRET`,
-revokes every web session and login-throttle attempt, restarts the active `pi-kit-engine.service`
-unit, and recreates the `web` and `searxng` containers with
-`docker compose ... up -d --force-recreate --no-deps web searxng`. Output contains only key names,
-counts, restart status, and an optional warning; secret values are never printed. If the engine
-systemd unit is inactive (for example a manually started `pi-kit serve`), the command still
-rotates secrets, revokes sessions, and recreates the containers, and returns a warning to restart
-the engine manually or run `pi-kit restart`.
+or `/pi-kit rotate-secrets` from that terminal Pi session. Rotation is refused before reading
+`~/.pi-kit/.env` (typed `409 secret_rotation_requires_host_terminal`, no secrets changed and no
+sessions revoked) when invoked from web chat, chat bash, or any process inside the
+`pi-kit-engine.service` cgroup (`PI_KIT_ENGINE_PID`, `/proc/self/cgroup` path component
+`pi-kit-engine.service`, or engine-record ancestry). The refusal message points the operator to an
+external host terminal or a terminal Pi session outside the engine cgroup. From a supported
+caller, the command atomically rewrites `~/.pi-kit/.env` with mode 600, preserves unrelated keys
+(`CLOUDFLARED_TOKEN`, ports, custom settings), generates new 64-character hex values for
+`PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, and `SEARXNG_SECRET`, revokes every web session and
+login-throttle attempt (the current web session becomes invalid and redirects to `/login`),
+restarts the active `pi-kit-engine.service` unit, and recreates the `web` and `searxng` containers
+with `docker compose ... up -d --force-recreate --no-deps web searxng`. Output contains only key
+names, counts, restart status, and an optional warning; secret values are never printed or
+returned. If the engine systemd unit is inactive (for example a manually started `pi-kit serve`),
+the command still rotates secrets, revokes sessions, and recreates the containers, and returns a
+warning to restart the engine manually or run `pi-kit restart`.
 
 There is no automatic rollback after a restart failure: `.env` is already rotated and sessions are
 revoked before restarts begin, so retry `pi-kit restart` rather than mixing old and new secrets
 across services. When rotation succeeds, verify with `pi-kit status`, `pi-kit doctor`, and a fresh
-web login using the new `PI_KIT_WEB_TOKEN` (`grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env`). If a web
-token is exposed or stolen, rotate immediately: existing sessions become invalid on the next
-request because session validation is server-side and fails closed.
+web login using the new `PI_KIT_WEB_TOKEN`, read only on the host with
+`grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env`. If a web token is exposed or stolen, rotate
+immediately: existing sessions become invalid on the next request because session validation is
+server-side and fails closed.
 
 ## Sessions and login throttling
 

@@ -38,7 +38,7 @@ import {
 function usage(): string {
   return [
     "Usage: /pi-kit <command> [--tunnel]",
-    "Commands: start, stop, restart, status, doctor, memory status, dream, backup, rotate-secrets, service install",
+    "Commands: start, stop, restart, status, doctor, memory status, dream, backup, rotate-secrets (external host terminal or terminal Pi outside pi-kit-engine.service only), service install",
   ].join("\n");
 }
 
@@ -387,7 +387,7 @@ function registerGuard(pi: ExtensionAPI, profile: GuardProfile): void {
 
 export default function registerPiKit(pi: ExtensionAPI): void {
   pi.registerCommand("pi-kit", {
-    description: "Operate the pi-kit engine and Docker services",
+    description: "Operate the pi-kit engine and Docker services; rotate-secrets is supported only from an external host terminal or terminal Pi session outside pi-kit-engine.service",
     handler: async (args, ctx) => {
       try {
         const { command, subcommand, args: restArgs, tunnel } = parseCommandArgs(
