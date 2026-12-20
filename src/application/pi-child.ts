@@ -88,6 +88,7 @@ export interface PiChildRunRequest {
   baseEnv?: NodeJS.ProcessEnv;
   progressIntervalMs?: number;
   onProgress?: (progress: PiChildProgress) => void;
+  onSpawn?: (pid: number) => void;
   postRun?: (context: PiChildPostRunContext) => void | Promise<void>;
   signal?: AbortSignal;
   workspace?: { git: boolean; baseSha?: string | null };

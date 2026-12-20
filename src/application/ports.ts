@@ -13,6 +13,13 @@ import type {
 } from "../domain/chat.js";
 import type { ChatHistoryEntry } from "../domain/chat-history.js";
 import type {
+  DreamLockClaimOutcome,
+  DreamLockClassification,
+  DreamLockClearResult,
+  DreamLockReadResult,
+  DreamLockRecord,
+} from "../domain/dream-lock.js";
+import type {
   UpdateNoticeDelivery,
   UpdateOperationRecord,
   UpdateOperationSnapshot,
@@ -68,11 +75,40 @@ export interface ProcessRunner {
   run(command: string, args: string[], timeoutMs?: number, options?: RunOptions): Promise<CommandResult>;
 }
 
+export type ProcessStatus = "alive" | "dead" | "unknown";
+
 export interface ProcessLiveness {
   currentBootId(): string | null;
   selfStarttime(): string | null;
   isAlive(pid: number, starttime: string | null, bootId: string | null): boolean;
+  /**
+   * Distinguishes a proven-dead process from one whose liveness could not be verified
+   * (for example a permission-denied or otherwise unreadable `/proc/<pid>/stat`).
+   * Optional for compatibility; callers that require fail-closed classification must treat a
+   * missing probe as unknown rather than falling back to `isAlive` alone.
+   */
+  processStatus?(pid: number, starttime: string | null, bootId: string | null): ProcessStatus;
   readParentPid(pid: number): number | null;
+  readStarttime(pid: number): string | null;
+}
+
+export interface DreamLockChildIdentity {
+  pid: number;
+  starttime: string | null;
+  bootId: string | null;
+}
+
+export interface DreamLockStore {
+  read(): DreamLockReadResult;
+  tryClaim(
+    record: DreamLockRecord,
+    classifyExisting: (existing: DreamLockRecord) => DreamLockClassification,
+  ): DreamLockClaimOutcome;
+  recordChild(runId: string, child: DreamLockChildIdentity): boolean;
+  release(runId: string): boolean;
+  clear(runId: string): DreamLockClearResult;
+  clearCorrupt(): DreamLockClearResult;
+  close(): void;
 }
 
 export interface UpdateDispatcher {

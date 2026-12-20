@@ -21,6 +21,7 @@ export interface RoleRunRequestInput {
   timeoutMs?: number;
   progressIntervalMs?: number;
   onProgress?: (progress: PiChildProgress) => void;
+  onSpawn?: (pid: number) => void;
   postRun?: (context: PiChildPostRunContext) => void | Promise<void>;
   signal?: AbortSignal;
   now?: () => Date;
@@ -67,6 +68,7 @@ export function buildRoleRunRequest(
     },
     ...(input.progressIntervalMs === undefined ? {} : { progressIntervalMs: input.progressIntervalMs }),
     ...(input.onProgress === undefined ? {} : { onProgress: input.onProgress }),
+    ...(input.onSpawn === undefined ? {} : { onSpawn: input.onSpawn }),
     ...(input.postRun === undefined ? {} : { postRun: input.postRun }),
     ...(input.signal === undefined ? {} : { signal: input.signal }),
     ...(input.now === undefined ? {} : { now: input.now }),

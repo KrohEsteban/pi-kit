@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { isDreamWriteAllowed } from "../../../dist/application/dream-guard.js";
 import { DreamService } from "../../../dist/application/dream-service.js";
 import { MemoryService } from "../../../dist/application/memory-service.js";
+import { DreamLockRepository } from "../../../dist/infrastructure/dream-lock-repository.js";
 import { MemoryStore } from "../../../dist/infrastructure/memory-store.js";
 import { loadRoleRegistry } from "../../../dist/infrastructure/role-registry.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+import { openSqliteDatabase } from "../../../dist/infrastructure/sqlite-database.js";
 
 const NOW = () => new Date("2026-12-14T12:00:00.000Z");
 const DREAM_ROLE = loadRoleRegistry(process.cwd()).get("dream");
@@ -648,4 +650,343 @@ test("forwards an abort signal to the shared child runner", async (t) => {
   await dream.run(undefined, { signal: controller.signal });
   assert.equal(runner.calls.length, 1);
   assert.equal(runner.calls[0].signal, controller.signal);
+});
+
+function readDreamLock(paths) {
+  const database = openSqliteDatabase(paths.databaseFile);
+  try {
+    const row = database.prepare("SELECT * FROM dream_locks WHERE id = 1").get();
+    return row === undefined ? null : { ...row };
+  } finally {
+    database.close();
+  }
+}
+
+class DeferredRunner {
+  calls = [];
+  resolveOutcome = null;
+  rejectRun = null;
+
+  run(request) {
+    this.calls.push(request);
+    return new Promise((resolvePromise, rejectPromise) => {
+      this.resolveOutcome = resolvePromise;
+      this.rejectRun = rejectPromise;
+    });
+  }
+}
+
+test("holds the shared Dream lease across two services and releases after completion", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-dream-lock-test-"));
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
+  ensureRuntimeConfig(paths);
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const store = new MemoryStore();
+  const memory = new MemoryService(store, paths, 8000, NOW);
+  memory.appendHistory("chat-1", "user", "first");
+  const runner = new DeferredRunner();
+  const first = new DreamService(memory, store, paths, runner, process.cwd(), {
+    timeoutMs: 15 * 60_000,
+    now: NOW,
+  });
+  const secondRunner = new FakeChildRunner();
+  const second = new DreamService(memory, store, paths, secondRunner, process.cwd(), {
+    timeoutMs: 15 * 60_000,
+    now: NOW,
+  });
+
+  const running = first.run();
+  assert.equal(runner.calls.length, 1, "Dream started its child while holding the lease");
+  const request = runner.calls[0];
+  const held = readDreamLock(paths);
+  assert.equal(held.run_id, request.runId);
+  assert.equal(held.owner_host, hostname());
+  assert.equal(held.owner_pid, process.pid);
+  assert.equal(held.expires_at, new Date(NOW().getTime() + 15 * 60_000 + 60_000).toISOString());
+
+  request.onSpawn?.(process.pid);
+  const withChild = readDreamLock(paths);
+  assert.equal(withChild.child_pid, process.pid);
+  assert.equal(typeof withChild.child_starttime, "string");
+
+  const beforeConflict = runDirectories(paths);
+  await assert.rejects(
+    () => second.run(),
+    (error) => error.code === "dream_running" && error.httpStatus === 409,
+  );
+  assert.deepEqual(runDirectories(paths), beforeConflict, "lock conflict creates no run artifacts");
+  assert.throws(() => readFileSync(join(paths.memoryDirectory, ".dream_cursor"), "utf8"), /ENOENT/);
+  assert.equal(secondRunner.calls.length, 0, "lock conflict never spawns a child");
+  assert.equal(readDreamLock(paths).run_id, request.runId);
+
+  await request.postRun?.({ output: "ok", meta: request.meta, request });
+  request.meta.status = "completed";
+  request.meta.exitCode = 0;
+  request.meta.finishedAt = NOW().toISOString();
+  runner.resolveOutcome({
+    status: "completed",
+    output: "ok",
+    stderr: "",
+    exitCode: 0,
+    error: null,
+    failureReason: null,
+    startedAt: NOW().toISOString(),
+    finishedAt: NOW().toISOString(),
+    supervision: [],
+  });
+  const result = await running;
+  assert.deepEqual(result, { ran: true, processed: 1, cursor: 1, output: "ok" });
+  assert.equal(readDreamLock(paths), null, "lease is released after completion");
+
+  const noop = await second.run();
+  assert.deepEqual(noop, { ran: false, processed: 0, cursor: 1 });
+  assert.equal(readDreamLock(paths), null, "lease is released after a no-op");
+});
+
+test("releases the Dream lease after success, no-op, failure, timeout, stall, cancellation, and post-run errors", async (t) => {
+  const cases = [
+    {
+      name: "success",
+      pending: true,
+      async exercise(fixture) {
+        assert.equal((await fixture.dream.run()).ran, true);
+      },
+    },
+    {
+      name: "no-op",
+      pending: false,
+      async exercise(fixture) {
+        assert.deepEqual(await fixture.dream.run(), { ran: false, processed: 0, cursor: 0 });
+      },
+    },
+    {
+      name: "failure",
+      pending: true,
+      async exercise(fixture) {
+        fixture.runner.throwError = new Error("runner failed");
+        await assert.rejects(() => fixture.dream.run(), /runner failed/);
+      },
+    },
+    {
+      name: "timeout",
+      pending: true,
+      async exercise(fixture) {
+        fixture.runner.outcome = {
+          status: "timed_out",
+          output: "",
+          stderr: "",
+          exitCode: null,
+          error: "timed out",
+          failureReason: "timeout",
+        };
+        await assert.rejects(() => fixture.dream.run(), (error) => error.code === "dream_timeout");
+      },
+    },
+    {
+      name: "stall",
+      pending: true,
+      async exercise(fixture) {
+        fixture.runner.outcome = {
+          status: "failed",
+          output: "",
+          stderr: "",
+          exitCode: null,
+          error: "dream stalled",
+          failureReason: "stalled",
+        };
+        await assert.rejects(() => fixture.dream.run(), (error) => error.code === "dream_stalled");
+      },
+    },
+    {
+      name: "cancellation",
+      pending: true,
+      async exercise(fixture) {
+        fixture.runner.outcome = {
+          status: "cancelled",
+          output: "",
+          stderr: "",
+          exitCode: null,
+          error: "cancelled",
+          failureReason: "cancelled",
+        };
+        await assert.rejects(() => fixture.dream.run(), (error) => error.code === "dream_failed");
+      },
+    },
+    {
+      name: "post-run error",
+      pending: true,
+      async exercise(fixture) {
+        let refreshes = 0;
+        const brokenMemory = {
+          refreshContext() {
+            refreshes += 1;
+            if (refreshes >= 2) throw new Error("context refresh failed");
+          },
+          seed() {},
+        };
+        const broken = new DreamService(
+          brokenMemory,
+          new MemoryStore(),
+          fixture.paths,
+          fixture.runner,
+          process.cwd(),
+          { timeoutMs: 15 * 60_000, now: NOW },
+        );
+        await assert.rejects(() => broken.run(), /context refresh failed/);
+      },
+    },
+  ];
+
+  for (const testCase of cases) {
+    const fixture = fixtureFor(t);
+    if (testCase.pending) fixture.memory.appendHistory("chat-1", "user", testCase.name);
+    await testCase.exercise(fixture);
+    assert.equal(readDreamLock(fixture.paths), null, `${testCase.name} must release the Dream lease`);
+  }
+});
+
+function fixtureFor(t) {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-dream-release-test-"));
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
+  ensureRuntimeConfig(paths);
+  const store = new MemoryStore();
+  const memory = new MemoryService(store, paths, 8000, NOW);
+  const runner = new FakeChildRunner();
+  const dream = new DreamService(memory, store, paths, runner, process.cwd(), {
+    timeoutMs: 15 * 60_000,
+    now: NOW,
+  });
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  return { home, paths, store, memory, runner, dream };
+}
+
+test("closes the owned lazy Dream lock repository on close/dispose but leaves an injected manager open", async (t) => {
+  const closes = [];
+  const originalClose = DreamLockRepository.prototype.close;
+  DreamLockRepository.prototype.close = function () {
+    closes.push(this);
+    return originalClose.call(this);
+  };
+  t.after(() => { DreamLockRepository.prototype.close = originalClose; });
+
+  const { paths, memory, runner, dream } = fixture(t);
+  const unused = fixture(t).dream;
+  unused.close();
+  assert.equal(closes.length, 0, "an unopened lazy repository has nothing to close");
+
+  memory.appendHistory("chat-1", "user", "first");
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  assert.equal(closes.length, 0, "the lazy repository stays open across runs");
+
+  dream.close();
+  assert.equal(closes.length, 1, "close releases the owned lazy repository connection");
+  dream.close();
+  dream.dispose();
+  assert.equal(closes.length, 1, "close/dispose are idempotent");
+  assert.throws(
+    () => dream.acquireLease("after-close"),
+    (error) => error.code === "dream_service_closed",
+  );
+  assert.equal(runner.calls.length, 1);
+
+  let injectedClosed = 0;
+  const providedLease = {
+    runId: "injected-run",
+    recordChild() { return false; },
+    release() {},
+    close() {},
+  };
+  const injectedManager = {
+    acquire() { return providedLease; },
+    recover() { return { recovered: false, owner: null }; },
+    close() { injectedClosed += 1; },
+  };
+  const injected = new DreamService(memory, new MemoryStore(), paths, runner, process.cwd(), {
+    timeoutMs: 15 * 60_000,
+    now: NOW,
+    lockManager: injectedManager,
+  });
+  assert.equal(injected.acquireLease("injected-run"), providedLease);
+  injected.close();
+  injected.dispose();
+  assert.equal(injectedClosed, 0, "an injected/shared lock manager is owned by its caller");
+  assert.equal(closes.length, 1, "closing an injected-manager service never closes a repository it did not create");
+});
+
+test("retries transient lease release failures during run and cleans up an unreleased lease on close", async (t) => {
+  const originalRelease = DreamLockRepository.prototype.release;
+  let releaseFailures = 0;
+  let releaseCalls = 0;
+  DreamLockRepository.prototype.release = function (runId) {
+    releaseCalls += 1;
+    if (releaseFailures > 0) {
+      releaseFailures -= 1;
+      throw new Error("SQLITE_BUSY: database is locked");
+    }
+    return originalRelease.call(this, runId);
+  };
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => { logs.push(args.map(String).join(" ")); };
+  t.after(() => {
+    DreamLockRepository.prototype.release = originalRelease;
+    console.error = originalError;
+  });
+
+  const { paths, memory, dream } = fixture(t);
+  memory.appendHistory("chat-1", "user", "first");
+  releaseFailures = 1;
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  assert.equal(releaseCalls, 2, "a transient delete failure is retried during run release");
+  assert.equal(readDreamLock(paths), null, "transient release failure does not wedge the lease");
+
+  releaseFailures = 3;
+  releaseCalls = 0;
+  const noop = await dream.run();
+  assert.deepEqual(noop, { ran: false, processed: 0, cursor: 1 });
+  assert.equal(releaseCalls, 3, "run release retries are bounded");
+  assert.ok(readDreamLock(paths) !== null, "exhausted release leaves the lease for close cleanup");
+  assert.ok(logs.some((line) => line.includes("dream_lock_release_failed")));
+
+  releaseCalls = 0;
+  dream.close();
+  assert.equal(releaseCalls, 1, "service close retries the manager's unreleased lease");
+  assert.equal(readDreamLock(paths), null, "service close removes the owner's lease");
+  dream.close();
+  assert.equal(releaseCalls, 1, "service close stays idempotent");
+});
+
+test("logs Dream child lease callback failures without failing the run", async (t) => {
+  const { paths, memory, runner } = fixture(t);
+  memory.appendHistory("chat-1", "user", "first");
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => { logs.push(args.map(String).join(" ")); };
+  t.after(() => { console.error = originalError; });
+  const failingLease = {
+    runId: "lease-1",
+    recordChild() { throw new Error("lease write failed"); },
+    release() {},
+    close() {},
+  };
+  const lockManager = {
+    acquire() { return failingLease; },
+    recover() { return { recovered: false, owner: null }; },
+  };
+  const originalRun = runner.run.bind(runner);
+  runner.run = async (request) => {
+    request.onSpawn?.(process.pid);
+    return originalRun(request);
+  };
+  const dream = new DreamService(memory, new MemoryStore(), paths, runner, process.cwd(), {
+    timeoutMs: 15 * 60_000,
+    now: NOW,
+    lockManager,
+  });
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  assert.ok(logs.some((line) => line.includes("dream_lock_child_record_failed")));
+  assert.ok(logs.some((line) => line.includes("lease write failed")));
 });

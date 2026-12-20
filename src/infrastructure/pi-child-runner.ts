@@ -726,6 +726,17 @@ export class RpcPiChildRunner implements PiChildRunner {
       }
 
       const spawnedChild = child;
+      if (typeof spawnedChild.pid === "number" && spawnedChild.pid > 0) {
+        try {
+          request.onSpawn?.(spawnedChild.pid);
+        } catch (spawnCallbackError) {
+          console.error(JSON.stringify({
+            level: "error",
+            code: "child_on_spawn_failed",
+            message: errorMessage(spawnCallbackError),
+          }));
+        }
+      }
       spawnedChild.stdout.on("data", (chunk: Buffer) => {
         stdoutBuffer += decoder.write(chunk);
         const lines = stdoutBuffer.split("\n");

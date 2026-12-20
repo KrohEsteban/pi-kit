@@ -19,7 +19,7 @@ pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    ├── ~/.pi-kit/sessions/     Pi session JSONL
    ├── ~/.pi-kit/run/         local delegation credential + engine URL (mode 600 in mode 700 dir)
    ├── ~/.pi-kit/agent-runs/   unified prompt/output/meta and Dream slice/report artifacts
-   ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history + hashed web sessions/login attempts (WAL, legacy path)
+   ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history + hashed web sessions/login attempts + Dream lock lease (WAL, legacy path)
    └── configured project directories
 
 pi-kit-engine ──► SearXNG (Docker container)
@@ -638,7 +638,8 @@ their Agent Skills frontmatter as part of `make check`.
 
 ## Dream consolidation
 
-`/pi-kit dream` and `pi-kit dream` read the pending slice of `memory/history.jsonl` after the
+`/pi-kit dream` and `pi-kit dream` acquire the shared cross-process lease before reading any Dream
+state (see Dream locking and recovery), then read the pending slice of `memory/history.jsonl` after the
 cursor in `memory/.dream_cursor`, plus pending proposals under `memory/staging/`. `memory/staging/`
 holds only pending proposals. When pending entries or proposals exist, Dream creates a run
 directory `PI_KIT_HOME/agent-runs/<runId>/` (mode 700): it writes `slice.jsonl` (pending history
@@ -665,6 +666,84 @@ pending history and staging proposals untouched and keeps `slice.jsonl`, any par
 `output.md`/`report.md`, and `meta.json` with the error and supervision events for retry. `pi-kit
 service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dream.timer`
 (`OnCalendar=*-*-* 00/2:00:00`, `Persistent=true`).
+
+## Dream locking and recovery
+
+Every Dream entry point shares one cross-process lease row in `PI_KIT_HOME/tasks/pi-kit.sqlite`
+(`dream_locks`, SQLite migration v6): the engine `POST /v1/memory/dream` route and `/operations`
+trigger, `/pi-kit dream` in chat, `pi-kit dream` CLI/bash, and
+`pi-kit-dream.timer`/`pi-kit-dream.service`. The table holds a single row (`id = 1`) with
+`run_id`, owner identity (`owner_host`, `owner_pid`, `owner_starttime`, `owner_boot_id`), optional
+child identity (`child_pid`, `child_starttime`, `child_boot_id`), `acquired_at`, and `expires_at`
+(`acquired_at` plus the Dream timeout plus a 60-second post-run grace for orphan bounds).
+`DreamLockManager` and its SQLite lock repository use the shared `openSqliteDatabase` WAL database.
+The domain classifier in `src/domain/dream-lock.ts` validates records and classifies leases;
+`src/application/dream-lock.ts` implements `DreamLockManager` and `DreamLease`, and
+`src/infrastructure/dream-lock-repository.ts` implements the single-row store with a 1-second
+SQLite busy timeout for fast failure.
+
+`DreamLockManager` acquires the lease synchronously before any Dream state is read or written
+(pending slice/history, cursor, staging proposals, memory context refresh, run directory and
+slice, child process, cursor advance, staging archive, and run `meta.json`). `OperationService`
+keeps its in-memory single-flight `409 dream_running` check as the first defense and acquires the
+cross-process lease before creating an operation snapshot, so two HTTP triggers cannot create
+operations while another process holds the lease. `Operations.dream()`, the CLI, the extension
+command (including `--recover-lock`), and the unchanged timer service all route through the same
+lease manager. When the Dream child spawns, its pid, starttime, and boot id are written to the
+lease; the lease is held for the whole run and released idempotently in `finally` on
+success, no-op, failure, timeout, stall, cancellation, and post-run errors; release checks
+`run_id` ownership so a stale owner cannot delete a reclaimed lease and retries transient failures
+with bounded exponential backoff (3 attempts by default, 25 ms then 50 ms) before logging
+`dream_lock_release_failed` with the run id and attempts, without masking the run outcome.
+`DreamLockManager.close()` releases any still-tracked lease—including one whose release attempts
+were exhausted—before closing its store, so a live owner's leftover lease cannot wedge later
+Dream runs. `DreamService.close()` idempotently closes its lazily created lock manager and owned
+repository connection while leaving an injected/shared manager caller-owned. `Operations.close()`
+(also `dispose()`) calls `DreamService.close()` and closes its lazy update/chat repositories. CLI
+`pi-kit dream`, `pi-kit dream --recover-lock`, extension `/pi-kit dream`, and
+`/pi-kit dream --recover-lock` construct per-invocation `Operations` and close them in `finally`
+after each command, releasing the lazily opened lock connection; the engine instead owns the
+long-lived `DreamService` and closes it in `disposeRuntime` during shutdown or failed startup
+after aborting active operations and alongside the other engine resources. Rejected
+acquisitions write no memory, staging, cursor, archive, run artifacts, operation snapshot,
+progress event, or notification. Failure is fast (under about two seconds; no queue or waiting).
+
+Lease classification uses host, PID, starttime, boot id, and `/proc` liveness:
+
+- A same-host live owner with matching boot id, live non-zombie PID, and matching starttime is
+  active; a recorded live orphan child is active before `expires_at` and stale at or after
+  expiry.
+- A same-host dead owner, zombie, or starttime mismatch with no live child, a differing boot id,
+  or an expired orphan is stale and is reclaimed automatically by the next Dream.
+- A differing host, missing ownership identity (including child identity when a child is
+  recorded), or unverifiable `/proc` state is unverifiable and fails closed; it is never
+  automatically stolen.
+
+Active, conflicting, and unverifiable leases map to typed `dream_running`: engine HTTP `409`, CLI
+JSON error on stderr with exit 1, extension error notification, and timer service exit 1 on the
+next scheduled fire. A busy or unavailable lock database maps to typed `dream_lock_unavailable`:
+engine HTTP `503` with `Retry-After: 1`, CLI JSON error on stderr with exit 1, and extension error
+notification. The supported scope is one host sharing a local `PI_KIT_HOME`; SQLite WAL is not
+supported over NFS/SMB network filesystems and cross-host locking fails closed.
+
+`pi-kit dream --recover-lock` and `/pi-kit dream --recover-lock` are the explicit last-resort
+recovery path. Without a lease they return `{recovered:false,owner:null}` and exit 0. An active
+same-host lease is refused with `dream_running`. A stale or unverifiable lease is deleted and the
+command returns `{recovered:true,owner}`; it never runs Dream or advances memory state, and
+forcing an unverifiable lease requires confirming that no Dream is active on another host or
+process. Normal runs, artifacts, cursor advance, archive and notification semantics, and the
+unchanged `pi-kit-dream.timer` cadence remain the same.
+
+Unit tests cover the lock domain/classifier, `DreamLockManager`/`DreamLease` including bounded
+release retry and manager close cleanup, SQLite repository and migration v6, Dream service
+lifecycle and close ownership, OperationService lease ordering and rejection before snapshot
+creation, and process liveness; they do not exercise `RpcPiChildRunner`/`buildRoleRunRequest`
+`onSpawn`. Integration tests (`dream-lock`, `dream-cli`) exercise real cross-process contention,
+real child `onSpawn` and orphan identity from the shared child runner, SIGKILL auto-recovery,
+orphan expiry, unverifiable recovery with `--recover-lock`, engine-versus-CLI contention, and the
+unchanged timer contract; `memory-tools` covers extension per-invocation `Operations` closure and
+CLI `dream`/`--recover-lock` close their per-invocation resources; `make check` and
+`make test-integration` pass.
 
 ## Scheduled jobs
 
@@ -732,7 +811,8 @@ so legacy version-0 databases migrate without losing rows, v2 creates `notificat
 `created_at`, `expires_at`, expiry index) and `login_attempts` (`key_hash`, `attempted_at`, composite
 index) for revocable web sessions and persistent login throttling (see Web authentication and
 secrets), and v5 adds the host update transaction tables `update_operations`, `update_steps`, and
-`chat_notices` (see In-chat host update transactions). Reopening and multiple process connections
+`chat_notices` (see In-chat host update transactions), and v6 adds the single-row `dream_locks`
+lease (see Dream locking and recovery). Reopening and multiple process connections
 are idempotent and WAL-safe.
 
 `NotificationRepository` uses explicit column mapping and parameterized SQL for `insert`, `find`,
@@ -804,7 +884,9 @@ The engine composes the existing `MemoryService`, `DreamService`, `DoctorService
 - `GET /v1/memory/status` returns `MemoryService.status()` fields including `dreamCursor` from
   `memory/.dream_cursor`, plus `pendingCount` from `DreamService.pendingCount()`.
 - `POST /v1/memory/dream` returns `202 { accepted: true, operation }`; concurrent starts fail with
-  `409 dream_running`.
+  `409 dream_running`, and the shared Dream lease can reject before snapshot creation with
+  `409 dream_running` or `503 dream_lock_unavailable` (`Retry-After: 1`) with no operation side
+  effects.
 - `GET /v1/doctor` returns `DoctorReport { checks, ok, checkedAt, cached }`; `?refresh=1` (or
   `true`) bypasses the cache. Commands run in parallel with a 5 s per-command timeout, reports are
   cached for 10 s, and `ok` is true only when every required check passes. CLI `doctor` still
@@ -826,7 +908,9 @@ endpoints.
 
 `OperationService` coordinates asynchronous Dream and backup runs without duplicating service
 logic. It captures in-memory snapshots (`id`, `kind`, `status`, `startedAt`, `finishedAt`,
-`progress`, `result`, `error`), enforces single-flight per kind, emits `{ type: "operation",
+`progress`, `result`, `error`), enforces single-flight per kind, and leaves Dream's durable
+cross-process lease to `DreamLockManager` (acquired before snapshot creation so rejected triggers
+create no operation), emits `{ type: "operation",
 operation }` events over the existing `/v1/events` SSE stream on start/progress/completion/failure,
 publishes completion/failure notifications through the shared producers, and aborts active work in
 `dispose()` during engine shutdown before SQLite closes. There is no HTTP cancel endpoint; the UI

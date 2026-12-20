@@ -78,13 +78,14 @@ export function createOperations(): Operations {
   const memory = new MemoryService(store, paths, readMemoryContextBudget(paths));
   const childRunner = new RpcPiChildRunner(runner);
   const delegationConfig = readDelegationRuntimeConfig(paths);
+  const liveness = new SystemProcessLiveness();
   const dream = new DreamService(memory, store, paths, childRunner, packageRoot, {
     progressIntervalMs: delegationConfig.progressIntervalMs,
     supervision: supervisionInputFromDelegationConfig(delegationConfig),
     notifications: createLazyNotificationPublisher(),
+    liveness,
   });
   const backup = new BackupService(paths, runner);
-  const liveness = new SystemProcessLiveness();
   const originDeps = {
     env: process.env,
     currentPid: process.pid,
@@ -125,6 +126,17 @@ export function createOperations(): Operations {
     chatRepository ??= new ChatRepository(paths.databaseFile);
     return chatRepository;
   };
+  const closeResources = (): void => {
+    const updates = updateRepository;
+    const chats = chatRepository;
+    updateRepository = null;
+    chatRepository = null;
+    try {
+      updates?.close();
+    } finally {
+      chats?.close();
+    }
+  };
   const hostUpdate = new HostUpdateService({
     packageRoot,
     openUpdates,
@@ -144,6 +156,7 @@ export function createOperations(): Operations {
     secretRotation,
     hostUpdate,
     detectOrigin,
+    closeResources,
   );
 }
 

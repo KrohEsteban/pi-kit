@@ -251,7 +251,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit doctor` | Check prerequisites, Docker daemon, and runtime state; CLI exits non-zero when a required check fails |
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, and the Dream cursor |
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
-| `/pi-kit dream` | Consolidate pending history into `MEMORY.md` and the wiki with a Dream Pi run |
+| `/pi-kit dream [--recover-lock]` | Consolidate pending history into `MEMORY.md` and the wiki with a single-flight Dream Pi run; `--recover-lock` explicitly clears a stale or unverifiable cross-process lock without running Dream |
 | `/pi-kit rotate-secrets` | Atomically rotate the engine, web, and SearXNG secrets in `~/.pi-kit/.env`, revoke all web sessions, and restart the engine and web/SearXNG containers; supported only from an external host terminal or terminal Pi session outside the `pi-kit-engine.service` cgroup and refused in web chat, chat bash, and in-engine processes before any mutation |
 | `/pi-kit service install` | Install and enable the systemd user unit |
 | `pi-kit job` (`add`, `list`, `enable`, `disable`, `remove`, `history`) | Manage durable scheduled jobs from the CLI (see Scheduled jobs); the orchestrator uses the `cron` tool |
@@ -365,7 +365,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
 | `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
 | `sessions/` | Pi session JSONL files |
-| `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v5) with chat metadata, durable notifications, scheduled jobs with run history, hashed web sessions, login-throttle attempts, and host update transaction state (`update_operations`, `update_steps`, `chat_notices`) |
+| `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v6) with chat metadata, durable notifications, scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations`, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
 | `memory/MEMORY.md` | Seeded long-term memory index |
 | `memory/wiki/` | Wiki pages and `index.md` |
@@ -487,6 +487,28 @@ after success, and a failed run keeps the slice and partial `output.md`/`report.
 `memory/staging/` contains only pending memory proposals; `memory status` lists those staging
 files and the `.dream_cursor` position.
 
+Dream is single-flight across every entry point — engine `POST /v1/memory/dream` (including the
+`/operations` trigger), `/pi-kit dream` in chat, `pi-kit dream` from the CLI or chat bash, and
+`pi-kit-dream.timer`/`pi-kit-dream.service` — through one lease row in `tasks/pi-kit.sqlite`
+(`dream_locks`, schema v6). The lease is acquired synchronously before any Dream state is read or
+written and released idempotently in `finally` on success, no-op, failure, timeout, stall,
+cancel, and post-run errors, so the cursor, staging archive, memory context refresh, and run
+artifacts stay consistent. A concurrent or unverifiable trigger fails fast (under about two
+seconds; no queue or wait) with typed `dream_running` (HTTP `409`; CLI JSON error on stderr with
+exit 1; extension error notification; timer service exits 1 and retries on the next fire); a busy
+or unavailable lock database fails with typed `dream_lock_unavailable` (HTTP `503` with
+`Retry-After: 1`; CLI JSON error on stderr with exit 1; extension error notification). Rejected
+triggers write no memory, staging, cursor, archive, run artifacts, operations, or notifications.
+Stale leases (dead, zombie, or reused-process owner, reboot, or expired orphan) are reclaimed
+automatically by the next Dream, while active or unverifiable leases are not auto-stolen. Use
+`pi-kit dream --recover-lock` (or `/pi-kit dream --recover-lock`) as the explicit last-resort
+recovery command: it returns `{recovered:false,owner:null}` and exits 0 without a lease, refuses
+an active same-host run with `dream_running`, deletes a stale or unverifiable lease and returns
+`{recovered:true,owner}`, and never runs Dream. Locking supports one host sharing a local
+`PI_KIT_HOME`; SQLite WAL is unsupported on NFS/SMB network filesystems and cross-host access
+fails closed. Normal runs, artifacts, cursor, archive, notifications, and the two-hour timer
+cadence are unchanged. See the [Dream locking and recovery runbook](doc/runbook.md#dream-locking-and-recovery).
+
 ## Operations web page
 
 The authenticated `/operations` page (linked from the chat sidebar) exposes the operator services
@@ -504,7 +526,10 @@ Dream and backup requests return `202` with an operation snapshot instead of hol
 request open. Progress and completion arrive as `operation` events on `/api/events` (the existing
 SSE stream) and as durable notifications, and `GET /api/operations` recovers the running or last
 state after a reload. Single-flight rules reject concurrent triggers with `409`
-(`dream_running` / `backup_running`); active operations cancel only on engine shutdown. Backup
+(`dream_running` / `backup_running`); Dream is also serialized against CLI, chat extension, and
+timer callers by the shared `dream_locks` lease, so a busy or unavailable lock database returns
+`503 dream_lock_unavailable` with `Retry-After: 1` and a rejected trigger creates no operation or
+notification. Active operations cancel only on engine shutdown. Backup
 destinations keep CLI semantics (existing files are overwritten; relative paths resolve against the
 engine working directory, so absolute paths are recommended). Dream history/restore
 (`/dream-log`, `/dream-restore`) is a follow-up outside this scope.
