@@ -29,6 +29,11 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
   for (const key of [
     "chat.avatar_user",
     "chat.tool_output",
+    "chat.tool_label",
+    "chat.tool_args",
+    "chat.activity_close",
+    "chat.close_activity",
+    "chat.jump_latest",
     "chat.attachment_image_prompt",
     "chat.attachment_count",
     "chat.attachment_size",
@@ -50,6 +55,7 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
     "chat.filter_placeholder",
     "chat.load_more",
     "chat.load_older",
+    "chat.load_older_error",
     "chat.not_found",
     "chat.compaction",
     "chat.extension_ui_timeout",
@@ -82,6 +88,18 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
   assert.equal(translate("en", "chat.avatar_user"), "YOU");
   assert.equal(translate("es", "chat.tool_output"), "Resultado");
   assert.equal(translate("en", "chat.tool_output"), "Output");
+  assert.equal(translate("es", "chat.tool_label"), "Herramienta");
+  assert.equal(translate("en", "chat.tool_label"), "Tool");
+  assert.equal(translate("es", "chat.tool_args"), "Argumentos");
+  assert.equal(translate("en", "chat.tool_args"), "Arguments");
+  assert.equal(translate("es", "chat.activity_close"), "Cerrar");
+  assert.equal(translate("en", "chat.activity_close"), "Close");
+  assert.equal(translate("es", "chat.close_activity"), "Cerrar tarjeta de actividad");
+  assert.equal(translate("en", "chat.close_activity"), "Close activity card");
+  assert.equal(translate("es", "chat.jump_latest"), "Ir al último mensaje");
+  assert.equal(translate("en", "chat.jump_latest"), "Jump to latest message");
+  assert.equal(translate("es", "chat.load_older_error"), "No se pudieron cargar los mensajes anteriores. Intentá de nuevo.");
+  assert.equal(translate("en", "chat.load_older_error"), "Could not load earlier messages. Try again.");
   assert.equal(translate("es", "chat.extension_ui_confirm"), "Confirmar");
   assert.equal(translate("en", "chat.extension_ui_confirm"), "Confirm");
   assert.equal(translate("es", "chat.extension_ui_decline"), "Rechazar");
@@ -122,6 +140,10 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
     "Open chat menu",
     "Close chat menu",
     "Close sidebar",
+    "Jump to latest message",
+    "Close activity card",
+    "Ir al último mensaje",
+    "Cerrar tarjeta de actividad",
   ];
   for (const path of scripts) {
     const source = read(path);
@@ -133,6 +155,11 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
   const chat = read("web/scripts/chat.ts");
   assert.match(chat, /t\("chat\.avatar_user"\)/);
   assert.match(chat, /t\("chat\.tool_output"\)/);
+  assert.match(chat, /t\("chat\.tool_label"\)/);
+  assert.match(chat, /t\("chat\.tool_args"\)/);
+  assert.match(chat, /t\("chat\.activity_close"\)/);
+  assert.match(chat, /t\("chat\.close_activity"\)/);
+  assert.match(chat, /jump-latest/);
   assert.match(chat, /formatMessage\("chat\.attachment_count"/);
   assert.match(chat, /formatMessage\("chat\.attachment_size"/);
   assert.match(chat, /t\("chat\.attachment_total"\)/);

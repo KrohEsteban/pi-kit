@@ -100,6 +100,27 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(page, /chat\.load_more/);
   assert.match(page, /id="load-older"/);
   assert.match(page, /chat\.load_older/);
+  assert.match(page, /id="history-error"[^>]*class="form-error history-error"[^>]*role="alert"[^>]*hidden/);
+  assert.match(script, /history-error/);
+  assert.match(script, /showHistoryError/);
+  assert.match(script, /chat\.load_older_error/);
+  assert.doesNotMatch(script, /followTail/);
+  assert.match(page, /id="jump-latest"/);
+  assert.match(page, /class="jump-latest"/);
+  assert.match(page, /chat\.jump_latest/);
+  assert.match(page, /id="messages"[^>]*tabindex="-1"/);
+  assert.match(script, /jump-latest/);
+  assert.match(script, /activity-close/);
+  assert.match(script, /activity-footer/);
+  assert.match(script, /tool-section-label/);
+  assert.match(script, /createThinkingCard/);
+  assert.match(script, /createToolCard/);
+  assert.match(script, /updateToolCardContent/);
+  assert.match(css, /\.jump-latest/);
+  assert.match(css, /\.activity-close/);
+  assert.match(css, /\.tool-args/);
+  assert.match(css, /\.tool-card > summary::before \{[^}]*transform: rotate\(-45deg\);/s);
+  assert.match(css, /\.tool-card\[open\] > summary::before \{[^}]*transform: rotate\(45deg\);/s);
   assert.match(script, /chatIdFromLocation/);
   assert.match(script, /writeChatUrl/);
   assert.match(script, /pushState/);
@@ -128,6 +149,7 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(styles, /\.sidebar-error/);
   assert.match(styles, /\.history-compaction/);
   assert.match(styles, /\.history-load-older/);
+  assert.match(styles, /\.history-error \{[^}]*overflow-wrap: anywhere;/s);
   assert.match(styles, /focus-visible/);
 });
 

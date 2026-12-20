@@ -100,13 +100,15 @@ browser fixture blocks and fails any request outside the test web origin, listen
 for uncaught `pageerror` events, and fails on browser console `error` messages; tests use DOM
 assertions, network/file release gates, and a local SSE-cutting proxy instead of fixed sleeps.
 Coverage includes structured paginated chat history opened and loaded without spawning Pi,
-real-viewport scroll-position preservation while prepending older pages, command palette lazy
+reverse infinite scroll auto-loading older pages at the top while preserving the anchor viewport
+offset and hiding the manual control at exhaustion, activity card open/close focus and live-state
+preservation, streaming follow-tail versus detached jump-latest behavior, command palette lazy
 loading, and responsive mobile-first checks at 390x844 and 1280x720. The responsive spec verifies
 drawer open/close, focus trap, Escape/backdrop, mobile selection/new-chat focus, dynamic viewport
 resize, desktop in-flow sidebar and hidden toggle/backdrop, single internal messages scroll,
-composer safe-area/desktop insets and square controls, wrap-safe thinking/tool/compaction blocks,
-login locale-control equal heights at 320/390, and notifications/operations overflow at
-320/390/768/1280 with seeded data.
+composer safe-area/desktop insets and square controls, wrap-safe thinking/tool/compaction blocks
+with no nested card scroll, 44px activity summary/close targets, login locale-control equal
+heights at 320/390, and notifications/operations overflow at 320/390/768/1280 with seeded data.
 
 Playwright writes its HTML report to `tests/e2e/playwright-report/` and failure traces,
 screenshots, and stack browser logs to `tests/e2e/test-results/` (both ignored by Git and uploaded
@@ -567,9 +569,14 @@ directly and does not spawn a Pi RPC process; only prompts, `commands`, or fallb
 
 The web chat renders structured entries DOM-only (collapsible thinking, tool cards, compaction
 blocks, sanitized Markdown) and prepends older pages through the native **Load earlier messages**
-button, hiding it at the end of history and ignoring stale responses after a chat switch. Legacy
-`messages` snapshots still render, so engine and web can be deployed independently in either
-order during rollout. The `/` palette calls `GET /v1/sessions/<id>/commands` lazily on the first
+button or automatically when you scroll near the top (`<= 96px`); it keeps the anchor offset,
+deduplicates entries, hides the button at the end of history, ignores stale responses after a
+chat switch, and keeps the newest page pinned at the bottom with a **Jump to latest message**
+pill when you scroll away while new content arrives. Thinking and tool activity cards are closed
+by default, keep their chosen open state across live updates, wrap/truncate args and output
+safely, and expose a close button that restores focus to the summary. Legacy `messages`
+snapshots still render, so engine and web can be deployed independently in either order during
+rollout. The `/` palette calls `GET /v1/sessions/<id>/commands` lazily on the first
 slash input per chat, caches successful results in memory, deduplicates in-flight requests,
 retries after failures, and invalidates the chat cache on resync or delete; selecting a chat no
 longer fetches commands or spawns Pi. Use `?limit=30&cursor=<nextCursor>` to page older messages

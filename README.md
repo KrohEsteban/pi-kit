@@ -137,6 +137,26 @@ structured `history` pages with collapsible thinking, tool cards, and compaction
 older pages through the native **Load earlier messages** button, and still renders legacy
 `messages` snapshots.
 
+Chat history uses reverse infinite scroll with a follow-tail policy: opening or resyncing a chat
+renders the newest page at the bottom, keeps the viewport pinned while new streaming thinking,
+tool events, text, notices, or errors arrive near the bottom, and otherwise leaves the scroll
+position untouched while showing a subtle **Jump to latest message** pill (`#jump-latest`) that
+clears as soon as you scroll back to the bottom. Scrolling near the top (`<= 96px`) with an older
+cursor automatically loads the previous page single-flight with `aria-busy` on the control and
+`#messages`, deduplicates by entry id, preserves the anchor viewport offset while prepending, and
+ignores stale responses after a chat switch; the native **Load earlier messages** button remains
+as an accessible manual fallback, hides at exhaustion, and moves focus to `#messages` (never
+`body`) when it disappears while focused. Thinking and tool activity cards are native
+`<details>`/`<summary>` elements shared by history and live SSE: both start closed, keep their
+chosen open state across running/done/error and thinking deltas, pretty-print parseable JSON tool
+arguments (truncated at 600 characters) with safe raw fallback, wrap and truncate tool output at
+2000 characters, surface localized status/duration and error output, and include a bottom-right
+close button that closes the card and returns focus to its summary. Catalogs gain ES/EN
+`chat.jump_latest`, `chat.tool_label`, `chat.tool_args`, `chat.activity_close`, and
+`chat.close_activity`; CSS keeps mobile 44px summary/close/jump touch targets with compact desktop
+sizing and no smooth scroll or nested card scrolling. Unit, Astro contract, fake-DOM client, and
+Playwright history/streaming/responsive/resync specs cover this behavior.
+
 To run the engine and the Dream timer as systemd user units:
 
 ```bash

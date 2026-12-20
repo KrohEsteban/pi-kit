@@ -31,6 +31,11 @@ test("clean SSE reconnect resyncs chat snapshot and session list", async ({ page
     .toHaveText("Earlier question");
   await expect(page.locator(".message.streaming")).toHaveCount(0);
   await expect(page.locator(".tool-card")).toHaveCount(0);
+  await expect(page.locator("#jump-latest")).toBeHidden();
+  await expect.poll(async () => page.locator("#messages").evaluate((element) => {
+    const container = element as HTMLElement;
+    return container.scrollHeight - container.clientHeight - container.scrollTop;
+  })).toBeLessThanOrEqual(8);
   await expect(page.locator("#session-list .session-item", { hasText: "Fresh session" }))
     .toBeVisible();
 });
