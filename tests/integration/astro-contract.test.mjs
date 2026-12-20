@@ -375,6 +375,48 @@ test("mobile-first chat layout, drawer accessibility, and safe-area contracts ar
   assert.doesNotMatch(script, /innerHTML/);
 });
 
+test("Compose environment template stays aligned with compose.yaml", () => {
+  const envTemplate = readFileSync(resolve(".docker/.env.dist"), "utf8");
+  const compose = readFileSync(resolve(".docker/compose.yaml"), "utf8");
+  const templateKeys = new Set();
+
+  for (const [index, line] of envTemplate.split(/\r?\n/).entries()) {
+    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
+    const match = /^([A-Z][A-Z0-9_]*)=/.exec(line);
+    assert.ok(match, `.docker/.env.dist:${index + 1} must match KEY=value syntax`);
+    const key = match[1];
+    assert.equal(templateKeys.has(key), false, `.docker/.env.dist has duplicate key ${key}`);
+    templateKeys.add(key);
+  }
+
+  const referencedKeys = new Set(
+    [...compose.matchAll(/\$\{([A-Z][A-Z0-9_]*)/g)].map((match) => match[1]),
+  );
+  const requiredKeys = new Set(
+    [...compose.matchAll(/\$\{([A-Z][A-Z0-9_]*):\?/g)].map((match) => match[1]),
+  );
+
+  for (const key of templateKeys) {
+    assert.ok(
+      referencedKeys.has(key),
+      `${key} from .docker/.env.dist is not referenced by .docker/compose.yaml`,
+    );
+  }
+  for (const key of requiredKeys) {
+    assert.ok(
+      templateKeys.has(key),
+      `${key} is required by .docker/compose.yaml but missing from .docker/.env.dist`,
+    );
+  }
+
+  for (const key of ["PI_KIT_ENGINE_TOKEN", "SEARXNG_SECRET"]) {
+    assert.ok(templateKeys.has(key), `${key} must be present in .docker/.env.dist`);
+    assert.ok(requiredKeys.has(key), `${key} must be required by .docker/compose.yaml`);
+  }
+  assert.equal(templateKeys.has("PI_KIT_WEB_TOKEN"), false);
+  assert.doesNotMatch(compose, /PI_KIT_WEB_TOKEN/);
+});
+
 test("task pages, endpoints, and navigation are removed", () => {
   assert.equal(existsSync(resolve("web/pages/tasks.astro")), false);
   assert.equal(existsSync(resolve("web/pages/api/tasks")), false);
