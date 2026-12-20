@@ -35,6 +35,11 @@ test("process liveness reads boot id, self starttime, parents, and detects dead 
   assert.equal(liveness.currentBootId(), "boot-a");
   assert.equal(liveness.readParentPid(123), 45);
   assert.equal(liveness.readParentPid(999), null);
+  assert.equal(liveness.readStarttime(123), "987654");
+  assert.equal(liveness.readStarttime(999), null);
+  assert.equal(liveness.readStarttime(0), null);
+  assert.equal(liveness.readStarttime(-1), null);
+  assert.equal(liveness.readStarttime(1.5), null);
   assert.equal(liveness.isAlive(123, "987654", "boot-a"), true);
   assert.equal(liveness.isAlive(123, "1", "boot-a"), false, "starttime mismatch means recycled pid");
   assert.equal(liveness.isAlive(123, "987654", "boot-b"), false, "different boot means dead");
@@ -47,6 +52,40 @@ test("process liveness reads boot id, self starttime, parents, and detects dead 
   const starttime = real.selfStarttime();
   assert.equal(typeof starttime, "string");
   assert.equal(real.isAlive(process.pid, starttime, real.currentBootId()), true);
+});
+
+test("processStatus distinguishes dead pids from unreadable or malformed stat metadata", (t) => {
+  const root = fakeProc(t);
+  const liveness = new SystemProcessLiveness(root);
+  assert.equal(liveness.processStatus(123, "987654", "boot-a"), "alive");
+  assert.equal(liveness.processStatus(999, "987654", "boot-a"), "dead", "missing pid is proven dead");
+  assert.equal(liveness.processStatus(0, null, null), "dead");
+  assert.equal(liveness.processStatus(123, "987654", "boot-b"), "dead", "different boot is proven dead");
+  assert.equal(liveness.processStatus(123, "1", "boot-a"), "dead", "starttime mismatch is proven dead");
+
+  mkdirSync(join(root, "125", "stat"), { recursive: true });
+  writeFileSync(join(root, "125", "stat", "unexpected"), "not a file");
+  assert.equal(
+    liveness.processStatus(125, "987654", "boot-a"),
+    "unknown",
+    "non-ENOENT stat read failure is unverifiable",
+  );
+  assert.equal(
+    liveness.isAlive(125, "987654", "boot-a"),
+    false,
+    "isAlive preserves its boolean false fallback for unknown status",
+  );
+
+  mkdirSync(join(root, "126"), { recursive: true });
+  writeFileSync(join(root, "126", "stat"), "malformed stat content\n");
+  assert.equal(liveness.processStatus(126, "987654", "boot-a"), "unknown", "malformed stat is unverifiable");
+
+  rmSync(join(root, "sys", "kernel", "random", "boot_id"), { force: true });
+  assert.equal(
+    liveness.processStatus(123, "987654", "boot-a"),
+    "unknown",
+    "unavailable current boot id makes liveness unverifiable",
+  );
 });
 
 test("readCgroup reads the injected proc root cgroup and rejects missing or invalid pids", (t) => {

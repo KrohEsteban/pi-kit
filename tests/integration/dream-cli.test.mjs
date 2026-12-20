@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { SystemProcessLiveness } from "../../dist/infrastructure/process-liveness.js";
+import { openSqliteDatabase } from "../../dist/infrastructure/sqlite-database.js";
 
 function setup(t) {
   const directory = mkdtempSync(join(tmpdir(), "pi-kit-dream-cli-"));
@@ -98,6 +100,138 @@ test("CLI dream processes pending history and staging once with unified artifact
   assert.equal(again.status, 0, again.stderr);
   assert.deepEqual(JSON.parse(again.stdout), { ran: false, processed: 0, cursor: 2 });
   assert.equal(readdirSync(join(home, "agent-runs")).length, 1, "no-op run writes no artifacts");
+});
+
+function seedLock(home, record) {
+  const database = openSqliteDatabase(join(home, "tasks", "pi-kit.sqlite"));
+  try {
+    database.prepare("DELETE FROM dream_locks WHERE id = 1").run();
+    database.prepare(
+      `INSERT INTO dream_locks (
+        id, run_id, owner_host, owner_pid, owner_starttime, owner_boot_id,
+        child_pid, child_starttime, child_boot_id, acquired_at, expires_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      record.runId,
+      record.ownerHost,
+      record.ownerPid,
+      record.ownerStarttime,
+      record.ownerBootId,
+      record.childPid,
+      record.childStarttime,
+      record.childBootId,
+      record.acquiredAt,
+      record.expiresAt,
+    );
+  } finally {
+    database.close();
+  }
+}
+
+function readLock(home) {
+  const path = join(home, "tasks", "pi-kit.sqlite");
+  if (!existsSync(path)) return null;
+  const database = openSqliteDatabase(path);
+  try {
+    const row = database.prepare("SELECT * FROM dream_locks WHERE id = 1").get();
+    return row === undefined ? null : { ...row };
+  } finally {
+    database.close();
+  }
+}
+
+test("CLI dream reports typed dream_running JSON and --recover-lock refuses active then clears stale owners", { timeout: 30_000 }, (t) => {
+  const { home, bin } = setup(t);
+  writeHistory(home, [ENTRY("user", "only")]);
+  mkdirSync(join(home, "memory", "staging"), { recursive: true });
+  writeFileSync(join(home, "memory", "staging", "pending.md"), "pending idea\n");
+  const liveness = new SystemProcessLiveness();
+  const now = Date.now();
+  const active = {
+    runId: "active-run",
+    ownerHost: hostname(),
+    ownerPid: process.pid,
+    ownerStarttime: liveness.selfStarttime(),
+    ownerBootId: liveness.currentBootId(),
+    childPid: null,
+    childStarttime: null,
+    childBootId: null,
+    acquiredAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + 60_000).toISOString(),
+  };
+  seedLock(home, active);
+  const historyBefore = readFileSync(join(home, "memory", "history.jsonl"), "utf8");
+
+  const refused = runCli(home, bin, ["dream"]);
+  assert.equal(refused.status, 1, refused.stderr || refused.stdout);
+  assert.equal(refused.stdout.trim(), "");
+  const error = JSON.parse(refused.stderr);
+  assert.equal(error.code, "dream_running");
+  assert.match(error.message, /^A Dream run is already active/);
+  assert.equal(readLock(home).run_id, "active-run");
+  assert.equal(readFileSync(join(home, "memory", "history.jsonl"), "utf8"), historyBefore);
+  assert.equal(existsSync(join(home, "memory", ".dream_cursor")), false);
+  assert.equal(readFileSync(join(home, "memory", "staging", "pending.md"), "utf8"), "pending idea\n");
+  assert.equal(existsSync(join(home, "memory", "archive")), false);
+  assert.equal(existsSync(join(home, "agent-runs")), false);
+
+  const activeRecover = runCli(home, bin, ["dream", "--recover-lock"]);
+  assert.equal(activeRecover.status, 1, activeRecover.stderr || activeRecover.stdout);
+  const activeError = JSON.parse(activeRecover.stderr);
+  assert.equal(activeError.code, "dream_running");
+  assert.match(activeError.message, /^A Dream run is already active/);
+  assert.equal(readLock(home).run_id, "active-run");
+
+  seedLock(home, {
+    ...active,
+    runId: "stale-run",
+    ownerPid: 999_999,
+    ownerStarttime: "gone-start",
+  });
+  const recovered = runCli(home, bin, ["dream", "--recover-lock"]);
+  assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
+  const payload = JSON.parse(recovered.stdout);
+  assert.equal(payload.recovered, true);
+  assert.equal(payload.owner.runId, "stale-run");
+  assert.equal(readLock(home), null);
+});
+
+test("CLI dream reports dream_running with the recovery hint for unverifiable locks and --recover-lock clears them", { timeout: 30_000 }, (t) => {
+  const { home, bin } = setup(t);
+  writeHistory(home, [ENTRY("user", "only")]);
+
+  const empty = runCli(home, bin, ["dream", "--recover-lock"]);
+  assert.equal(empty.status, 0, empty.stderr || empty.stdout);
+  assert.deepEqual(JSON.parse(empty.stdout), { recovered: false, owner: null });
+
+  const now = Date.now();
+  seedLock(home, {
+    runId: "foreign-run",
+    ownerHost: `${hostname()}-foreign`,
+    ownerPid: 999_999,
+    ownerStarttime: "foreign-start",
+    ownerBootId: "foreign-boot",
+    childPid: null,
+    childStarttime: null,
+    childBootId: null,
+    acquiredAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + 60_000).toISOString(),
+  });
+
+  const refused = runCli(home, bin, ["dream"]);
+  assert.equal(refused.status, 1, refused.stderr || refused.stdout);
+  const error = JSON.parse(refused.stderr);
+  assert.equal(error.code, "dream_running");
+  assert.match(error.message, /unverifiable/i);
+  assert.match(error.message, /--recover-lock/);
+  assert.equal(readLock(home).run_id, "foreign-run");
+
+  const recovered = runCli(home, bin, ["dream", "--recover-lock"]);
+  assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout);
+  const payload = JSON.parse(recovered.stdout);
+  assert.equal(payload.recovered, true);
+  assert.equal(payload.owner.runId, "foreign-run");
+  assert.equal(readLock(home), null);
 });
 
 test("CLI dream keeps the cursor, slice, staging and partial artifacts when the child fails", { timeout: 30_000 }, (t) => {

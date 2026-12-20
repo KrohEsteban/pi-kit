@@ -15,6 +15,7 @@ import type { BackupService } from "./backup-service.js";
 import { BackupNotificationProducer } from "./backup-notification-producer.js";
 import type { DreamService } from "./dream-service.js";
 import { DreamCompletionProducer } from "./dream-notification-producer.js";
+import type { DreamLease } from "./dream-lock.js";
 
 export interface OperationServiceOptions {
   now?: () => Date;
@@ -75,22 +76,33 @@ export class OperationService {
     if (this.#active.has("dream")) {
       throw new AppError("dream_running", "A Dream run is already active", 409);
     }
-    const snapshot = this.#createSnapshot("dream");
+    const lease = this.dream.acquireLease();
+    let snapshotId: string | null = null;
     const controller = new AbortController();
-    const active: ActiveOperation = {
-      id: snapshot.id,
-      kind: snapshot.kind,
-      startedAt: snapshot.startedAt,
-      controller,
-      done: Promise.resolve(),
-    };
-    this.#active.set("dream", active);
-    this.#save(snapshot);
-    this.#emit(snapshot);
-    active.done = this.#executeDream(snapshot.id, controller.signal).finally(() => {
-      if (this.#active.get("dream")?.id === snapshot.id) this.#active.delete("dream");
-    });
-    return cloneSnapshot(snapshot);
+    try {
+      const snapshot = this.#createSnapshot("dream");
+      snapshotId = snapshot.id;
+      const active: ActiveOperation = {
+        id: snapshot.id,
+        kind: snapshot.kind,
+        startedAt: snapshot.startedAt,
+        controller,
+        done: Promise.resolve(),
+      };
+      this.#active.set("dream", active);
+      this.#save(snapshot);
+      this.#emit(snapshot);
+      active.done = this.#executeDream(snapshot.id, controller.signal, lease).finally(() => {
+        if (this.#active.get("dream")?.id === snapshot.id) this.#active.delete("dream");
+      });
+      return cloneSnapshot(snapshot);
+    } catch (error) {
+      if (snapshotId !== null && this.#active.get("dream")?.id === snapshotId) {
+        this.#active.delete("dream");
+      }
+      lease.release();
+      throw error;
+    }
   }
 
   public startBackup(destination?: string): OperationSnapshot {
@@ -200,9 +212,9 @@ export class OperationService {
     }
   }
 
-  async #executeDream(id: string, signal: AbortSignal): Promise<void> {
+  async #executeDream(id: string, signal: AbortSignal, lease: DreamLease): Promise<void> {
     try {
-      const result = await this.dream.run((progress) => {
+      const result = await this.dream.runWithLease(lease, (progress) => {
         this.#update(id, {
           progress: {
             message: progress.message,
@@ -238,6 +250,8 @@ export class OperationService {
         result: null,
         error: toOperationError(error, "dream_failed"),
       });
+    } finally {
+      lease.release();
     }
   }
 

@@ -22,7 +22,7 @@ test("fresh databases enable WAL, busy timeout, and the versioned additive schem
   assert.equal(database.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
   assert.equal(database.prepare("PRAGMA busy_timeout").get().timeout, 5000);
   assert.equal(database.prepare("PRAGMA synchronous").get().synchronous, 1);
-  assert.equal(database.prepare("PRAGMA user_version").get().user_version, 5);
+  assert.equal(database.prepare("PRAGMA user_version").get().user_version, 6);
 
   const tables = database.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
@@ -36,6 +36,7 @@ test("fresh databases enable WAL, busy timeout, and the versioned additive schem
   assert.ok(tables.includes("update_operations"));
   assert.ok(tables.includes("update_steps"));
   assert.ok(tables.includes("chat_notices"));
+  assert.ok(tables.includes("dream_locks"));
 
   const columns = database.prepare("PRAGMA table_info(notifications)").all().map((row) => row.name);
   assert.deepEqual(columns, ["id", "created_at", "level", "source", "title", "body", "ref", "read_at"]);
@@ -119,6 +120,22 @@ test("fresh databases enable WAL, busy timeout, and the versioned additive schem
     database.prepare("PRAGMA table_info(chat_notices)").all().map((row) => row.name),
     ["id", "chat_id", "created_at", "level", "title", "body", "operation_id"],
   );
+  assert.deepEqual(
+    database.prepare("PRAGMA table_info(dream_locks)").all().map((row) => row.name),
+    [
+      "id",
+      "run_id",
+      "owner_host",
+      "owner_pid",
+      "owner_starttime",
+      "owner_boot_id",
+      "child_pid",
+      "child_starttime",
+      "child_boot_id",
+      "acquired_at",
+      "expires_at",
+    ],
+  );
   const updateIndexes = database.prepare("PRAGMA index_list(update_operations)").all().map((row) => row.name);
   assert.ok(updateIndexes.includes("update_operations_created_idx"));
   assert.ok(updateIndexes.includes("update_operations_delivery_idx"));
@@ -152,7 +169,7 @@ test("legacy chat databases migrate without losing rows and reopening is idempot
   legacy.close();
 
   const migrated = openSqliteDatabase(path);
-  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 5);
+  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 6);
   assert.equal(migrated.prepare("PRAGMA journal_mode").get().journal_mode, "wal");
   const chat = migrated.prepare("SELECT id, title FROM chats WHERE id = ?").get("chat-1");
   assert.deepEqual({ ...chat }, { id: "chat-1", title: "Existing chat" });
@@ -162,7 +179,7 @@ test("legacy chat databases migrate without losing rows and reopening is idempot
 
   const reopened = openSqliteDatabase(path);
   t.after(() => reopened.close());
-  assert.equal(reopened.prepare("PRAGMA user_version").get().user_version, 5);
+  assert.equal(reopened.prepare("PRAGMA user_version").get().user_version, 6);
   assert.equal(reopened.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 1);
   reopened.prepare(
     "INSERT INTO notifications (id, created_at, level, source, title, body, ref, read_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -178,7 +195,7 @@ test("legacy chat databases migrate without losing rows and reopening is idempot
   assert.equal(reopened.prepare("SELECT COUNT(*) AS count FROM job_runs").get().count, 1);
 });
 
-test("version-2 notification databases migrate to version 5 without losing rows", (t) => {
+test("version-2 notification databases migrate to version 6 without losing rows", (t) => {
   const root = tempRoot(t);
   const path = join(root, "v2.sqlite");
   const legacy = new DatabaseSync(path);
@@ -208,7 +225,7 @@ test("version-2 notification databases migrate to version 5 without losing rows"
   legacy.close();
 
   const migrated = openSqliteDatabase(path);
-  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 5);
+  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 6);
   const notification = migrated.prepare("SELECT id, source, title FROM notifications WHERE id = ?").get("note-old");
   assert.deepEqual({ ...notification }, { id: "note-old", source: "dream", title: "Old" });
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM jobs").get().count, 0);
@@ -236,8 +253,8 @@ test("two connections write sequentially under WAL without losing rows", (t) => 
 
   assert.equal(first.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 10);
   assert.equal(second.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 10);
-  assert.equal(first.prepare("PRAGMA user_version").get().user_version, 5);
-  assert.equal(second.prepare("PRAGMA user_version").get().user_version, 5);
+  assert.equal(first.prepare("PRAGMA user_version").get().user_version, 6);
+  assert.equal(second.prepare("PRAGMA user_version").get().user_version, 6);
 });
 
 test("snapshotSqliteDatabase captures committed WAL rows as a standalone mode-600 copy", (t) => {
@@ -323,7 +340,7 @@ test("snapshotSqliteDatabase fails loudly when the source database is missing", 
   assert.equal(existsSync(source), false);
 });
 
-test("version-3 job databases migrate to version 5 preserving chats, jobs, and notifications", (t) => {
+test("version-3 job databases migrate to version 6 preserving chats, jobs, and notifications", (t) => {
   const root = tempRoot(t);
   const path = join(root, "v3.sqlite");
   const legacy = new DatabaseSync(path);
@@ -355,7 +372,7 @@ test("version-3 job databases migrate to version 5 preserving chats, jobs, and n
 
   const migrated = openSqliteDatabase(path);
   t.after(() => migrated.close());
-  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 5);
+  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 6);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 1);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM notifications").get().count, 1);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM jobs").get().count, 0);

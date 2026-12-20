@@ -273,6 +273,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     progressIntervalMs: delegationRuntimeConfig.progressIntervalMs,
     supervision: supervisionInputFromDelegationConfig(delegationRuntimeConfig),
     notifications,
+    liveness: processLiveness,
   });
   const delegations = new PiDelegationRuntime(packageRoot, paths, processRunner, {
     locks,
@@ -338,6 +339,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       delegations.dispose(),
     ]);
     await Promise.allSettled([
+      Promise.resolve().then(() => { dreamService.close(); }),
       Promise.resolve().then(() => { notifications.close(); }),
       Promise.resolve().then(() => { jobsRepository.close(); }),
       Promise.resolve().then(() => { webAuth.dispose(); webSessions.close(); }),

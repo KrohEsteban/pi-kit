@@ -1,14 +1,22 @@
-import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import type { RoleDefinition } from "../domain/role.js";
+import { DreamLockRepository } from "../infrastructure/dream-lock-repository.js";
 import type { MemoryStore } from "../infrastructure/memory-store.js";
+import { SystemProcessLiveness } from "../infrastructure/process-liveness.js";
 import { loadRoleRegistry, requireRoleDefinition } from "../infrastructure/role-registry.js";
+import {
+  DreamLease,
+  DreamLockManager,
+  dreamLockUnavailableError,
+  type DreamLockRecoveryResult,
+} from "./dream-lock.js";
 import { DreamFailureProducer, type DreamFailureCode } from "./dream-notification-producer.js";
 import type { MemoryService } from "./memory-service.js";
+import type { ProcessLiveness } from "./ports.js";
 import {
   resolveProgressIntervalMs,
   resolveSupervisionConfig,
@@ -33,6 +41,9 @@ export interface DreamServiceOptions {
   progressIntervalMs?: number;
   supervision?: PiChildSupervisionInput;
   notifications?: NotificationPublisher;
+  liveness?: ProcessLiveness;
+  /** Caller-owned lock manager; DreamService never closes an injected/shared manager. */
+  lockManager?: DreamLockManager;
 }
 
 const DREAM_FAILURE_CODES = new Set<DreamFailureCode>(["dream_failed", "dream_timeout", "dream_stalled"]);
@@ -70,6 +81,10 @@ export class DreamService {
   readonly #progressIntervalMs: number | undefined;
   readonly #supervision: PiChildSupervisionConfig;
   readonly #notifications: NotificationPublisher | undefined;
+  readonly #liveness: ProcessLiveness;
+  readonly #providedLockManager: DreamLockManager | undefined;
+  #lockManager: DreamLockManager | undefined;
+  #closed = false;
   readonly #failureProducer = new DreamFailureProducer();
 
   public constructor(
@@ -88,6 +103,58 @@ export class DreamService {
       : resolveProgressIntervalMs(options.progressIntervalMs);
     this.#supervision = resolveSupervisionConfig(options.supervision);
     this.#notifications = options.notifications;
+    this.#liveness = options.liveness ?? new SystemProcessLiveness();
+    this.#providedLockManager = options.lockManager;
+  }
+
+  #dreamLockManager(): DreamLockManager {
+    if (this.#providedLockManager !== undefined) return this.#providedLockManager;
+    if (this.#closed) {
+      throw new AppError("dream_service_closed", "Dream service is closed", 500);
+    }
+    if (this.#lockManager === undefined) {
+      const store = new DreamLockRepository(this.paths.databaseFile);
+      this.#lockManager = new DreamLockManager(store, this.#liveness, {
+        now: this.#now,
+        timeoutMs: this.#timeoutMs,
+      });
+    }
+    return this.#lockManager;
+  }
+
+  /**
+   * Closes the lazily created lock manager (and its owned repository connection) idempotently.
+   * An injected/shared lock manager is caller-owned and is left open.
+   */
+  public close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    if (this.#providedLockManager !== undefined) return;
+    const manager = this.#lockManager;
+    this.#lockManager = undefined;
+    manager?.close();
+  }
+
+  public dispose(): void {
+    this.close();
+  }
+
+  public acquireLease(runId?: string): DreamLease {
+    try {
+      return this.#dreamLockManager().acquire(runId);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw dreamLockUnavailableError(error);
+    }
+  }
+
+  public recoverLock(): DreamLockRecoveryResult {
+    try {
+      return this.#dreamLockManager().recover();
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw dreamLockUnavailableError(error);
+    }
   }
 
   #publishFailure(error: unknown, runId: string, startedAt: string): void {
@@ -121,6 +188,19 @@ export class DreamService {
     onProgress?: (progress: PiChildProgress) => void,
     options: { signal?: AbortSignal } = {},
   ): Promise<DreamResult> {
+    const lease = this.acquireLease();
+    try {
+      return await this.runWithLease(lease, onProgress, options);
+    } finally {
+      lease.release();
+    }
+  }
+
+  public async runWithLease(
+    lease: DreamLease,
+    onProgress?: (progress: PiChildProgress) => void,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<DreamResult> {
     const records = this.store.historyRecords(this.paths);
     const cursor = this.store.readDreamCursor(this.paths);
     if (cursor > records.length) {
@@ -133,7 +213,7 @@ export class DreamService {
     this.memory.seed();
     this.memory.refreshContext();
 
-    const runId = randomUUID();
+    const runId = lease.runId;
     const runDirectory = join(this.paths.agentRunsDirectory, runId);
     mkdirSync(this.paths.agentRunsDirectory, { recursive: true, mode: 0o700 });
     mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
@@ -193,6 +273,17 @@ export class DreamService {
       ...(this.#progressIntervalMs === undefined ? {} : { progressIntervalMs: this.#progressIntervalMs }),
       ...(onProgress === undefined ? {} : { onProgress }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
+      onSpawn: (pid: number) => {
+        try {
+          lease.recordChild(pid);
+        } catch (error) {
+          console.error(JSON.stringify({
+            level: "error",
+            code: "dream_lock_child_record_failed",
+            message: errorMessage(error),
+          }));
+        }
+      },
       now: this.#now,
       postRun: () => {
         this.memory.refreshContext();

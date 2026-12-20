@@ -60,42 +60,48 @@ async function main(): Promise<void> {
   }
   const operations = createOperations();
   let result: unknown;
-  if (command === "start") result = await operations.start(tunnel);
-  else if (command === "stop") result = await operations.stop();
-  else if (command === "restart") result = await operations.restart(tunnel);
-  else if (command === "status") result = await operations.status();
-  else if (command === "doctor") {
-    result = await operations.doctor();
-    if (Array.isArray(result) && result.some((check) => {
-      const record = check as { required?: unknown; ok?: unknown };
-      return record.required === true && record.ok !== true;
-    })) {
-      process.exitCode = 1;
-    }
-  }
-  else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
-  else if (command === "dream") result = await operations.dream();
-  else if (command === "backup") result = await operations.backup(args[0]);
-  else if (command === "rotate-secrets") result = await operations.rotateSecrets();
-  else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
-  else if (command === "job") {
-    try {
-      result = runJobCommand(args);
-    } catch (error) {
-      if (error instanceof AppError && error.code === "invalid_job_usage") {
-        console.log(JSON.stringify({ code: error.code, message: error.message, usage: JOB_USAGE }, null, 2));
-        process.exitCode = 2;
-        return;
+  try {
+    if (command === "start") result = await operations.start(tunnel);
+    else if (command === "stop") result = await operations.stop();
+    else if (command === "restart") result = await operations.restart(tunnel);
+    else if (command === "status") result = await operations.status();
+    else if (command === "doctor") {
+      result = await operations.doctor();
+      if (Array.isArray(result) && result.some((check) => {
+        const record = check as { required?: unknown; ok?: unknown };
+        return record.required === true && record.ok !== true;
+      })) {
+        process.exitCode = 1;
       }
-      throw error;
     }
-  }
-  else {
-    result = {
-      code: "invalid_command",
-      usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream|backup|rotate-secrets|serve|service install|job ...> [--tunnel]",
-    };
-    process.exitCode = 2;
+    else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
+    else if (command === "dream") {
+      result = args.includes("--recover-lock") ? operations.recoverDreamLock() : await operations.dream();
+    }
+    else if (command === "backup") result = await operations.backup(args[0]);
+    else if (command === "rotate-secrets") result = await operations.rotateSecrets();
+    else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
+    else if (command === "job") {
+      try {
+        result = runJobCommand(args);
+      } catch (error) {
+        if (error instanceof AppError && error.code === "invalid_job_usage") {
+          console.log(JSON.stringify({ code: error.code, message: error.message, usage: JOB_USAGE }, null, 2));
+          process.exitCode = 2;
+          return;
+        }
+        throw error;
+      }
+    }
+    else {
+      result = {
+        code: "invalid_command",
+        usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream [--recover-lock]|backup|rotate-secrets|serve|service install|job ...> [--tunnel]",
+      };
+      process.exitCode = 2;
+    }
+  } finally {
+    operations.close();
   }
   console.log(JSON.stringify(result, null, 2));
 }

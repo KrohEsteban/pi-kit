@@ -138,6 +138,24 @@ const MIGRATIONS: Migration[] = [
         ON chat_notices (chat_id, created_at);
     `,
   },
+  {
+    version: 6,
+    sql: `
+      CREATE TABLE IF NOT EXISTS dream_locks (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        run_id TEXT NOT NULL,
+        owner_host TEXT NOT NULL,
+        owner_pid INTEGER NOT NULL CHECK (owner_pid > 0),
+        owner_starttime TEXT NULL,
+        owner_boot_id TEXT NULL,
+        child_pid INTEGER NULL CHECK (child_pid IS NULL OR child_pid > 0),
+        child_starttime TEXT NULL,
+        child_boot_id TEXT NULL,
+        acquired_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 function currentVersion(database: DatabaseSync): number {
@@ -172,11 +190,21 @@ function migrate(database: DatabaseSync): void {
   }
 }
 
-export function openSqliteDatabase(path: string): DatabaseSync {
+export interface OpenSqliteDatabaseOptions {
+  busyTimeoutMs?: number;
+}
+
+export const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5_000;
+
+export function openSqliteDatabase(path: string, options: OpenSqliteDatabaseOptions = {}): DatabaseSync {
+  const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_SQLITE_BUSY_TIMEOUT_MS;
+  if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs <= 0) {
+    throw new RangeError("busyTimeoutMs must be a positive integer");
+  }
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const database = new DatabaseSync(path);
   try {
-    database.exec("PRAGMA busy_timeout = 5000");
+    database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
     database.exec("PRAGMA journal_mode = WAL");
     database.exec("PRAGMA synchronous = NORMAL");
     migrate(database);

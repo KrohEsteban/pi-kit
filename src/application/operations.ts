@@ -20,7 +20,20 @@ export class Operations {
     private readonly secretRotationService: SecretRotationService,
     private readonly hostUpdate: HostUpdateService,
     private readonly detectOrigin: () => UpdateOrigin,
+    private readonly closeResources?: () => void,
   ) {}
+
+  public close(): void {
+    try {
+      this.dreamService.close();
+    } finally {
+      this.closeResources?.();
+    }
+  }
+
+  public dispose(): void {
+    this.close();
+  }
 
   public async start(tunnel: boolean) {
     const engine = await this.systemd.install();
@@ -64,6 +77,10 @@ export class Operations {
 
   public dream() {
     return this.dreamService.run();
+  }
+
+  public recoverDreamLock() {
+    return this.dreamService.recoverLock();
   }
 
   public backup(destination?: string) {

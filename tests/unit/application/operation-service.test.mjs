@@ -35,6 +35,38 @@ class FakeDream {
   calls = [];
   pending = null;
   abortAware = false;
+  acquireError = null;
+  acquireCalls = 0;
+  leases = [];
+  releases = [];
+
+  acquireLease() {
+    this.acquireCalls += 1;
+    if (this.acquireError !== null) throw this.acquireError;
+    const fakeDream = this;
+    const lease = {
+      runId: `lease-${this.acquireCalls}`,
+      released: false,
+      recordChild() {
+        return true;
+      },
+      release() {
+        if (lease.released) return;
+        lease.released = true;
+        fakeDream.releases.push(lease.runId);
+      },
+      close() {
+        lease.release();
+      },
+    };
+    this.leases.push(lease);
+    return lease;
+  }
+
+  runWithLease(lease, onProgress, options = {}) {
+    this.leases.at(-1).used = lease;
+    return this.run(onProgress, options);
+  }
 
   run(onProgress, options = {}) {
     const pending = deferred();
@@ -283,4 +315,53 @@ test("dispose aborts active operations and waits for settlement", async () => {
   assert.equal(service.get(backupOperation.id).status, "failed");
   assert.equal(service.get(backupOperation.id).error.code, "backup_failed");
   await service.dispose();
+});
+
+test("acquires a Dream lease before creating operation snapshots and releases it on every outcome", async () => {
+  const { dream, events, publisher, service } = setup();
+  dream.acquireError = new AppError("dream_running", "A Dream run is already active", 409);
+  assert.throws(
+    () => service.startDream(),
+    (error) => error instanceof AppError && error.code === "dream_running" && error.httpStatus === 409,
+  );
+  assert.equal(dream.acquireCalls, 1);
+  assert.equal(service.list().length, 0, "lock conflict must not create an operation snapshot");
+  assert.equal(events.length, 0, "lock conflict must not emit an operation event");
+  assert.equal(publisher.published.length, 0, "lock conflict must not publish a notification");
+
+  dream.acquireError = null;
+  const started = service.startDream();
+  assert.equal(dream.acquireCalls, 2);
+  assert.equal(dream.leases.length, 1);
+  assert.equal(dream.leases[0].released, false);
+  const reused = service.get(started.id);
+  assert.equal(reused.status, "running");
+  dream.pending.resolve({ ran: true, processed: 1, cursor: 1, output: "ok" });
+  await waitFor(() => service.get(started.id).status === "completed", "dream completion");
+  assert.equal(dream.leases[0].released, true);
+  assert.equal(dream.releases.length, 1, "exactly one lease release for the active operation");
+  await service.dispose();
+  assert.equal(dream.releases.length, 1, "release is idempotent");
+});
+
+test("releases the Dream lease after failure and does not create a snapshot for lock unavailability", async () => {
+  const { dream, events, publisher, service } = setup();
+  dream.acquireError = new AppError("dream_lock_unavailable", "busy", 503, 1);
+  assert.throws(
+    () => service.startDream(),
+    (error) => error instanceof AppError
+      && error.code === "dream_lock_unavailable"
+      && error.httpStatus === 503
+      && error.retryAfterSeconds === 1,
+  );
+  assert.equal(service.list().length, 0);
+  assert.equal(events.length, 0);
+  assert.equal(publisher.published.length, 0);
+
+  dream.acquireError = null;
+  const started = service.startDream();
+  dream.pending.reject(new AppError("dream_failed", "boom", 500));
+  await waitFor(() => service.get(started.id).status === "failed", "dream failure");
+  assert.equal(dream.leases[0].released, true);
+  assert.equal(dream.releases.length, 1);
 });

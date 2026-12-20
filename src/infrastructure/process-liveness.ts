@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ProcessLiveness } from "../application/ports.js";
+import type { ProcessLiveness, ProcessStatus } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { isValidEngineRecord, type EngineRecord } from "../domain/update.js";
 
@@ -10,26 +10,39 @@ interface StatFields {
   starttime: string;
 }
 
-function readStat(procRoot: string, pid: number): StatFields | null {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+type StatReadOutcome =
+  | { status: "ok"; stat: StatFields }
+  | { status: "dead" }
+  | { status: "unknown" };
+
+function readStat(procRoot: string, pid: number): StatReadOutcome {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return { status: "dead" };
   let raw: string;
   try {
     raw = readFileSync(join(procRoot, String(pid), "stat"), "utf8");
-  } catch {
-    return null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ESRCH" ? { status: "dead" } : { status: "unknown" };
   }
   const close = raw.lastIndexOf(")");
-  if (close < 0) return null;
+  if (close < 0) return { status: "unknown" };
   const fields = raw.slice(close + 1).trim().split(/\s+/);
   // After "pid (comm)": fields[0] is state (field 3), fields[1] is ppid (field 4),
   // and fields[19] is starttime (field 22).
   const state = fields[0];
   const ppidRaw = fields[1];
   const starttime = fields[19];
-  if (state === undefined || ppidRaw === undefined || starttime === undefined) return null;
+  if (state === undefined || ppidRaw === undefined || starttime === undefined) {
+    return { status: "unknown" };
+  }
   const ppid = Number(ppidRaw);
-  if (!Number.isSafeInteger(ppid) || !/^[0-9]+$/.test(starttime)) return null;
-  return { state, ppid, starttime };
+  if (!Number.isSafeInteger(ppid) || !/^[0-9]+$/.test(starttime)) return { status: "unknown" };
+  return { status: "ok", stat: { state, ppid, starttime } };
+}
+
+function readStatOrNull(procRoot: string, pid: number): StatFields | null {
+  const outcome = readStat(procRoot, pid);
+  return outcome.status === "ok" ? outcome.stat : null;
 }
 
 export class SystemProcessLiveness implements ProcessLiveness {
@@ -49,25 +62,33 @@ export class SystemProcessLiveness implements ProcessLiveness {
   }
 
   public selfStarttime(): string | null {
-    return readStat(this.#procRoot, process.pid)?.starttime ?? null;
+    return readStatOrNull(this.#procRoot, process.pid)?.starttime ?? null;
+  }
+
+  public processStatus(pid: number, starttime: string | null, bootId: string | null): ProcessStatus {
+    if (bootId !== null) {
+      const current = this.currentBootId();
+      if (current === null) return "unknown";
+      if (current !== bootId) return "dead";
+    }
+    const outcome = readStat(this.#procRoot, pid);
+    if (outcome.status !== "ok") return outcome.status;
+    const stat = outcome.stat;
+    if (stat.state === "Z" || stat.state === "X" || stat.state === "x") return "dead";
+    if (starttime !== null && stat.starttime !== starttime) return "dead";
+    return "alive";
   }
 
   public isAlive(pid: number, starttime: string | null, bootId: string | null): boolean {
-    if (bootId !== null) {
-      const current = this.currentBootId();
-      if (current === null || current !== bootId) return false;
-    }
-    const stat = readStat(this.#procRoot, pid);
-    if (stat === null) return false;
-    if (stat.state === "Z" || stat.state === "X" || stat.state === "x") return false;
-    if (starttime !== null && stat.starttime !== starttime) return false;
-    return true;
+    return this.processStatus(pid, starttime, bootId) === "alive";
   }
 
   public readParentPid(pid: number): number | null {
-    const stat = readStat(this.#procRoot, pid);
-    if (stat === null) return null;
-    return stat.ppid;
+    return readStatOrNull(this.#procRoot, pid)?.ppid ?? null;
+  }
+
+  public readStarttime(pid: number): string | null {
+    return readStatOrNull(this.#procRoot, pid)?.starttime ?? null;
   }
 
   public readCgroup(pid: number): string | null {

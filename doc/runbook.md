@@ -180,7 +180,8 @@ Run Dream consolidation on demand:
 pi-kit dream
 ```
 
-or inside Pi with `/pi-kit dream`. Dream consumes pending history lines and pending
+or inside Pi with `/pi-kit dream`. All Dream entry points share the cross-process lease described
+in [Dream locking and recovery](#dream-locking-and-recovery). Dream consumes pending history lines and pending
 `memory/staging/` proposals, runs the shared RPC child runner, writes its unified run artifacts
 under `PI_KIT_HOME/agent-runs/<runId>/` (`prompt.md`, `output.md`, `report.md`, `meta.json`, plus
 temporary `slice.jsonl` when history is pending), and updates `memory/MEMORY.md` and `memory/wiki/`;
@@ -190,6 +191,105 @@ slice is removed, consumed proposals are archived under `memory/archive/staging-
 staging proposals stay unchanged and the slice/partial output/report/meta remain for retry. `memory/staging/` contains only
 pending proposals. Dream also runs from the independent `pi-kit-dream.timer` user unit (every two
 hours); scheduled jobs never modify or replace that timer.
+
+## Dream locking and recovery
+
+Dream is single-flight across every entry point that can touch the same `PI_KIT_HOME`: the engine
+`POST /v1/memory/dream` route (including `/operations`), `/pi-kit dream` in chat, `pi-kit dream`
+from the CLI or chat bash, and `pi-kit-dream.timer`/`pi-kit-dream.service`. The lease is a single
+row (`id=1`) in `tasks/pi-kit.sqlite` (`dream_locks`, schema v6) acquired synchronously before any
+Dream state is read or written and released on every exit path (success, no-op, failure, timeout,
+stall, cancel, and post-run errors). It is held across the pending slice, cursor, staging, child
+run, memory context refresh, cursor advance, staging archive, and run metadata.
+
+Supported scope is one host sharing a local `PI_KIT_HOME`. SQLite WAL and this lease are not
+supported on network filesystems such as NFS or SMB; cross-host access fails closed instead of
+allowing concurrent runs.
+
+### Concurrent triggers
+
+If another Dream already holds the lease, a new trigger fails fast (under about two seconds; no
+queue or wait) with a typed error and makes no changes: no slice or run artifacts, cursor
+advance, staging archive, operation snapshot, notification, or memory update.
+
+| Trigger | `dream_running` (active/conflicting/unverifiable) | `dream_lock_unavailable` (lock DB busy/unavailable) |
+| --- | --- | --- |
+| Engine `POST /v1/memory/dream` | HTTP `409` JSON error | HTTP `503` with `Retry-After: 1` |
+| `pi-kit dream` CLI / chat bash | JSON `{"code":"dream_running",...}` on stderr, exit 1 | JSON `{"code":"dream_lock_unavailable",...}` on stderr, exit 1 |
+| `/pi-kit dream` extension | error notification with the typed code and message | error notification with the typed code and message |
+| `pi-kit-dream.service` (timer) | exits 1; the next scheduled timer fire retries | exits 1; the next scheduled timer fire retries |
+
+The in-memory `OperationService` `409 dream_running` check remains the first defense for two
+simultaneous HTTP triggers; the shared lease is acquired before the operation snapshot is created,
+so a rejected trigger creates no operation. The timer schedule is unchanged:
+`pi-kit-dream.timer` fires every two hours (`OnCalendar=*-*-* 00/2:00:00`, `Persistent=true`,
+`RandomizedDelaySec=300`) and `pi-kit-dream.service` still runs `pi-kit dream`.
+
+### Automatic recovery
+
+On each trigger the lease is classified from host, PID, starttime, boot id, `/proc` liveness, and
+any recorded child:
+
+- A same-host live owner (matching boot id, live non-zombie PID, matching starttime) is active; a
+  recorded live orphan child is active before `expires_at` and stale at or after expiry.
+- A same-host dead owner, zombie, starttime mismatch with no live child, a different boot id, or
+  an expired orphan is stale and is reclaimed automatically by the next Dream.
+- A different-host owner, missing ownership identity, or unverifiable `/proc` state is
+  unverifiable and fails closed; it is never automatically stolen.
+
+A successful trigger checks the single lease row (`id=1`) and replaces it with its own `run_id`,
+owner identity, child identity (recorded when the child spawns), `acquired_at`, and `expires_at`
+(acquired time plus the Dream timeout plus a 60-second post-run grace). The lease is released
+idempotently in `finally` on success, no-op, failure, timeout, stall, cancel, and post-run
+errors; release is scoped by `run_id` so a stale owner cannot delete a newer lease and retries
+transient failures with bounded exponential backoff (3 attempts by default, 25 ms then 50 ms).
+If all attempts fail, the lease remains tracked and `DreamLockManager.close()` retries releasing
+it before closing the store, preventing a live owner's leftover lease from wedging later Dream
+runs. CLI `pi-kit dream`/`pi-kit dream --recover-lock` and extension `/pi-kit dream`/
+`/pi-kit dream --recover-lock` close their per-invocation `Operations` (including the lazily
+opened lock connection) after each command via `DreamService.close()`; the engine owns its
+long-lived `DreamService` and closes it in `disposeRuntime` during shutdown, not per command.
+
+### Explicit lock recovery
+
+Use the explicit recovery command only as a last resort when automatic reclaim cannot decide
+(such as a different host or unverifiable process state):
+
+```bash
+pi-kit dream --recover-lock
+```
+
+or inside Pi with `/pi-kit dream --recover-lock`.
+
+- No lease exists: prints `{"recovered":false,"owner":null}` and exits 0.
+- An active same-host lease: refused with `dream_running`, leaving the lease intact.
+- A stale lease: deletes it and returns `{recovered:true,owner}` with the removed owner.
+- An unverifiable lease: deletes it and returns `{recovered:true,owner}` with the removed owner.
+  Confirm first that no Dream is active on another host or process; do not run this while a Dream
+  may still be running, because deleting its lease allows a second concurrent Dream.
+
+The recovery command never runs Dream, advances the cursor, archives staging, or writes run
+artifacts. After recovery, run `pi-kit memory status` and start a normal Dream when ready.
+
+Inspect the current lease if needed:
+
+```bash
+sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite "SELECT * FROM dream_locks WHERE id=1;"
+```
+
+### Logs and exit status
+
+A rejected CLI or timer run logs the typed JSON error (`code`, `message`) to stderr and exits 1;
+HTTP errors return JSON with `code` and `message` (and `Retry-After: 1` for
+`dream_lock_unavailable`); the extension shows the same typed error as an error notification.
+Unverifiable-owner errors include the owner identity and an explicit `--recover-lock` hint.
+Successful runs and no-ops keep the existing output and exit 0. If recording the child identity or
+releasing the lease fails after acquisition, the process logs `dream_lock_child_record_failed` or,
+after the bounded release retries are exhausted, `dream_lock_release_failed` (with run id and
+attempt count) without masking the Dream outcome; manager close retries any still-tracked
+unreleased lease. Timer rejections are visible with
+`systemctl --user status pi-kit-dream.service` and `journalctl --user -u pi-kit-dream.service`;
+the timer remains enabled and fires again at its normal two-hour cadence.
 
 ## Operations web page
 
@@ -215,7 +315,10 @@ uses the same engine services and auth as the CLI.
   show the absolute path and size.
 
 Dream and backup requests are single-flight per kind (`dream_running` / `backup_running`, HTTP
-409) and the UI disables submit while active; there is no browser cancel control and active
+409); Dream is additionally serialized against CLI, chat extension, and timer callers by the
+shared lease, so a busy or unavailable lock database returns `503 dream_lock_unavailable` with
+`Retry-After: 1`. Rejected triggers create no operation snapshot or notification. The UI disables
+submit while active; there is no browser cancel control and active
 operations are cancelled only by engine shutdown. Completion and failures stream over the existing
 SSE channel and are recorded as durable notifications (`dream` source for UI-triggered completion
 or no-op, `backup` source for backup outcome, existing `dream` source for terminal Dream failures)

@@ -51,6 +51,7 @@ const roleName = rolePath.endsWith("developer.md")
 
 const hangEnabled = process.env.FAKE_ROLE_HANG === "1"
   || (roleName === "developer" && process.env.FAKE_DELEGATE_HANG === "1");
+const keepAliveOnStdinEnd = hangEnabled && process.env.FAKE_ROLE_HANG_KEEPALIVE === "1";
 
 if (process.env.FAKE_ROLE_PID_FILE) {
   writeFileSync(process.env.FAKE_ROLE_PID_FILE, String(process.pid));
@@ -377,6 +378,9 @@ async function handleRolePrompt(command) {
   const partial = process.env.FAKE_ROLE_PARTIAL_OUTPUT;
   if (hangEnabled) {
     if (partial !== undefined && partial !== "") emitPartial(partial);
+    if (process.env.FAKE_ROLE_HANG_READY_FILE) {
+      writeFileSync(process.env.FAKE_ROLE_HANG_READY_FILE, String(process.pid));
+    }
     return;
   }
 
@@ -749,4 +753,6 @@ process.stdin.on("data", (chunk) => {
   }
 });
 
-process.stdin.on("end", () => process.exit(0));
+process.stdin.on("end", () => {
+  if (!keepAliveOnStdinEnd) process.exit(0);
+});
