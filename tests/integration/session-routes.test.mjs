@@ -137,26 +137,50 @@ test("session BFF GET forwards the exact query string to the engine", async (t) 
   assert.equal(new Headers(calls[0].init.headers).get("authorization"), `Bearer ${ENGINE_TOKEN}`);
 });
 
-test("session detail BFF GET forwards the exact query string and preserves legacy responses", async (t) => {
+test("session detail BFF GET forwards the exact query string and preserves merged and legacy notice payloads", async (t) => {
+  const summary = {
+    id: "chat-a",
+    title: "Chat",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    busy: false,
+  };
+  const notice = {
+    id: "notice-1",
+    chatId: "chat-a",
+    createdAt: "2026-01-01T00:00:05.000Z",
+    level: "warning",
+    title: "Host update interrupted",
+    body: "refresh-links: skipped",
+    operationId: "op-1",
+  };
+  const structuredResponse = {
+    summary,
+    history: {
+      entries: [{
+        type: "notice",
+        id: "notice-1",
+        createdAt: "2026-01-01T00:00:05.000Z",
+        level: "warning",
+        title: "Host update interrupted",
+        body: "refresh-links: skipped",
+        operationId: "op-1",
+      }],
+      nextCursor: "older-cursor",
+      noticesMerged: true,
+    },
+    notices: [notice],
+  };
+  const legacyResponse = {
+    summary,
+    messages: [{ id: "m1", role: "user", text: "legacy" }],
+    notices: [notice],
+  };
   const calls = withStubEnvironment(t, (url) => {
     if (String(url).includes("?")) {
-      return Response.json(
-        {
-          summary: { id: "chat-a", title: "Chat", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", busy: false },
-          history: { entries: [], nextCursor: null },
-          notices: [],
-        },
-        { status: 200 },
-      );
+      return Response.json(structuredResponse, { status: 200 });
     }
-    return Response.json(
-      {
-        summary: { id: "chat-a", title: "Chat", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", busy: false },
-        messages: [{ id: "m1", role: "user", text: "legacy" }],
-        notices: [],
-      },
-      { status: 200 },
-    );
+    return Response.json(legacyResponse, { status: 200 });
   });
 
   const paginated = await sessionRoute.GET({
@@ -167,7 +191,7 @@ test("session detail BFF GET forwards the exact query string and preserves legac
   });
   assert.equal(paginated.status, 200);
   assert.equal(paginated.headers.get("cache-control"), "no-store");
-  assert.deepEqual((await paginated.json()).history, { entries: [], nextCursor: null });
+  assert.deepEqual(await paginated.json(), structuredResponse, "structured history keeps noticesMerged, typed notice entries, and top-level notices");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "http://engine.test:8787/v1/sessions/chat-a?limit=2&cursor=abc_-");
   assert.equal(new Headers(calls[0].init.headers).get("authorization"), `Bearer ${ENGINE_TOKEN}`);
@@ -179,11 +203,8 @@ test("session detail BFF GET forwards the exact query string and preserves legac
     params: { id: "chat-a" },
   });
   assert.equal(legacy.status, 200);
-  assert.deepEqual(await legacy.json(), {
-    summary: { id: "chat-a", title: "Chat", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", busy: false },
-    messages: [{ id: "m1", role: "user", text: "legacy" }],
-    notices: [],
-  });
+  assert.equal(legacy.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await legacy.json(), legacyResponse);
   assert.equal(calls.length, 2);
   assert.equal(calls[1].url, "http://engine.test:8787/v1/sessions/chat-a");
 });

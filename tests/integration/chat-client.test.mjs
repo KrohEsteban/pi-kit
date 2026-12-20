@@ -210,6 +210,18 @@ function collectElements(node, predicate, out = []) {
   return out;
 }
 
+function renderedTimeline(messages) {
+  return messages.children.map((child) => {
+    if (typeof child.tagName !== "string") return `text:${child.textContent}`;
+    if (child.classList.contains("notice")) return `notice:${child.dataset.noticeId}`;
+    if (child.classList.contains("message")) {
+      const text = child.querySelector(".message-text")?.textContent;
+      if (typeof text === "string") return `message:${text}`;
+    }
+    return `other:${child.className}`;
+  });
+}
+
 function delay(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
@@ -2368,6 +2380,335 @@ test("structured paginated history renders thinking, tools, compaction, and fall
   assert.equal(chat.elements["chat-title"].textContent, "Chat B");
   assert.ok(chat.elements.messages.textContent.includes("legacy message"), "legacy engine responses still render messages");
   assert.equal(chat.elements["load-older"].hidden, true);
+});
+
+test("merged notice entries render once chronologically and dedupe SSE, reload, switch, resync, and older pages", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const noticeOne = {
+    type: "notice",
+    id: "n-1",
+    createdAt: "2026-12-14T12:00:01.000Z",
+    level: "info",
+    title: "Update ready",
+    body: "Body one",
+    operationId: "op-1",
+  };
+  const topNoticeOne = {
+    id: "n-1",
+    chatId: "chat-a",
+    createdAt: "2026-12-14T12:00:01.000Z",
+    level: "info",
+    title: "Update ready",
+    body: "Body one",
+    operationId: "op-1",
+  };
+  let snapshotA = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    history: {
+      entries: [
+        { type: "message", id: "a-m1", role: "user", text: "first" },
+        noticeOne,
+        { type: "message", id: "a-m2", role: "assistant", text: "second" },
+      ],
+      nextCursor: "older-a",
+      noticesMerged: true,
+    },
+    notices: [
+      topNoticeOne,
+      {
+        id: "n-top-only",
+        chatId: "chat-a",
+        createdAt: "2026-12-14T12:00:02.000Z",
+        level: "warning",
+        title: "Top only",
+        body: "must be ignored",
+        operationId: "op-top",
+      },
+    ],
+  };
+  const snapshotB = {
+    summary: { id: "chat-b", title: "Chat B", busy: false },
+    history: {
+      entries: [
+        {
+          type: "notice",
+          id: "n-b",
+          createdAt: "2026-12-14T12:01:00.000Z",
+          level: "warning",
+          title: "B notice",
+          body: "Body B",
+          operationId: "op-b",
+        },
+        { type: "message", id: "b-m1", role: "assistant", text: "B answer" },
+      ],
+      nextCursor: null,
+      noticesMerged: true,
+    },
+    notices: [{
+      id: "n-b",
+      chatId: "chat-b",
+      createdAt: "2026-12-14T12:01:00.000Z",
+      level: "warning",
+      title: "B notice",
+      body: "Body B",
+      operationId: "op-b",
+    }],
+  };
+  const olderA = {
+    summary: snapshotA.summary,
+    history: {
+      entries: [
+        { type: "message", id: "a-m0", role: "user", text: "oldest" },
+        {
+          type: "notice",
+          id: "n-old",
+          createdAt: "2026-12-14T12:00:00.500Z",
+          level: "info",
+          title: "Older notice",
+          body: "Older body",
+          operationId: "op-old",
+        },
+        { type: "message", id: "a-m1", role: "user", text: "first" },
+        noticeOne,
+      ],
+      nextCursor: null,
+      noticesMerged: true,
+    },
+    notices: [],
+  };
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    location: "http://localhost/?chat=chat-a",
+    fetch: async (path) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshotA);
+      if (path === "/api/sessions/chat-b?limit=30") return jsonResponse(snapshotB);
+      if (path === "/api/sessions/chat-a?limit=30&cursor=older-a") return jsonResponse(olderA);
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  await flush();
+  const messages = chat.elements.messages;
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.deepEqual(renderedTimeline(messages), [
+    "message:first",
+    "notice:n-1",
+    "message:second",
+  ]);
+  assert.equal(messages.querySelectorAll(".notice").length, 1, "top-level notices are ignored when noticesMerged is true");
+  const renderedNotice = messages.querySelector(".notice");
+  assert.equal(renderedNotice.dataset.noticeId, "n-1");
+  assert.equal(renderedNotice.querySelector(".notice-title")?.textContent, "Update ready");
+  assert.equal(renderedNotice.querySelector(".notice-body")?.textContent, "Body one");
+
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "notice",
+    chatId: "chat-a",
+    noticeId: "n-1",
+    level: "info",
+    message: "Update ready\nBody one",
+  });
+  await flush();
+  assert.equal(messages.querySelectorAll(".notice").length, 1, "SSE duplicates of merged history notices are ignored");
+  events.emit({
+    type: "notice",
+    chatId: "chat-a",
+    noticeId: "n-live",
+    level: "warning",
+    message: "Live warning\nLive body",
+  });
+  events.emit({
+    type: "notice",
+    chatId: "chat-a",
+    noticeId: "n-live",
+    level: "warning",
+    message: "Live warning\nLive body",
+  });
+  await flush();
+  assert.deepEqual(renderedTimeline(messages), [
+    "message:first",
+    "notice:n-1",
+    "message:second",
+    "notice:n-live",
+  ]);
+
+  snapshotA = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    history: {
+      entries: [
+        { type: "message", id: "a-m1", role: "user", text: "first" },
+        noticeOne,
+        { type: "message", id: "a-m2", role: "assistant", text: "second" },
+        {
+          type: "notice",
+          id: "n-live",
+          createdAt: "2026-12-14T12:00:03.000Z",
+          level: "warning",
+          title: "Live warning",
+          body: "Live body",
+          operationId: "op-live",
+        },
+      ],
+      nextCursor: "older-a",
+      noticesMerged: true,
+    },
+    notices: [topNoticeOne, {
+      id: "n-live",
+      chatId: "chat-a",
+      createdAt: "2026-12-14T12:00:03.000Z",
+      level: "warning",
+      title: "Live warning",
+      body: "Live body",
+      operationId: "op-live",
+    }],
+  };
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.deepEqual(renderedTimeline(messages), [
+    "message:first",
+    "notice:n-1",
+    "message:second",
+    "notice:n-live",
+  ], "reconnect resync replaces live notices with one chronological snapshot copy");
+
+  const sessionButtons = () => chat.elements["session-list"].querySelectorAll(".session-item");
+  sessionButtons().find((button) => button.textContent === "Chat B").click();
+  await flush();
+  assert.deepEqual(renderedTimeline(messages), ["notice:n-b", "message:B answer"]);
+  assert.equal(messages.querySelectorAll(".notice").length, 1);
+  sessionButtons().find((button) => button.textContent === "Chat A").click();
+  await flush();
+  assert.deepEqual(renderedTimeline(messages), [
+    "message:first",
+    "notice:n-1",
+    "message:second",
+    "notice:n-live",
+  ], "switching away and back resets per-chat notice dedupe without duplicates");
+
+  chat.elements["load-older"].click();
+  await flush();
+  assert.ok(chat.fetchCalls.some((call) => call.path === "/api/sessions/chat-a?limit=30&cursor=older-a"));
+  assert.deepEqual(renderedTimeline(messages), [
+    "message:oldest",
+    "notice:n-old",
+    "message:first",
+    "notice:n-1",
+    "message:second",
+    "notice:n-live",
+  ], "older pages prepend new notices chronologically and skip duplicate history or notice ids");
+  assert.equal(messages.querySelectorAll(".notice").length, 3);
+  assert.equal(messages.querySelectorAll(".notice").filter((element) => element.dataset.noticeId === "n-1").length, 1);
+});
+
+test("old-engine structured and legacy snapshots fall back to top-level notices once without duplicates", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-old", title: "Chat Old", busy: false },
+    { id: "chat-legacy", title: "Chat Legacy", busy: false },
+  ];
+  const oldNotices = [
+    {
+      id: "old-1",
+      chatId: "chat-old",
+      createdAt: "2026-12-14T12:00:01.000Z",
+      level: "info",
+      title: "Old one",
+      body: "Old body one",
+      operationId: "op-old-1",
+    },
+    {
+      id: "old-2",
+      chatId: "chat-old",
+      createdAt: "2026-12-14T12:00:02.000Z",
+      level: "warning",
+      title: "Old two",
+      body: "Old body two",
+      operationId: "op-old-2",
+    },
+  ];
+  const legacyNotices = [{
+    id: "legacy-n",
+    chatId: "chat-legacy",
+    createdAt: "2026-12-14T12:00:01.000Z",
+    level: "error",
+    title: "Legacy notice",
+    body: "Legacy body",
+    operationId: "op-legacy",
+  }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    location: "http://localhost/?chat=chat-old",
+    fetch: async (path) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      if (path === "/api/sessions/chat-old?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-old", title: "Chat Old", busy: false },
+          history: {
+            entries: [{ type: "message", id: "old-m1", role: "user", text: "old entry" }],
+            nextCursor: null,
+          },
+          notices: oldNotices,
+        });
+      }
+      if (path === "/api/sessions/chat-legacy?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-legacy", title: "Chat Legacy", busy: false },
+          messages: [{ id: "legacy-m1", role: "user", text: "legacy message" }],
+          notices: legacyNotices,
+        });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  await flush();
+  const messages = chat.elements.messages;
+  assert.equal(chat.elements["chat-title"].textContent, "Chat Old");
+  assert.deepEqual(renderedTimeline(messages), [
+    "message:old entry",
+    "notice:old-1",
+    "notice:old-2",
+  ], "responses without noticesMerged render top-level notices once in order");
+  assert.equal(messages.querySelectorAll(".notice").length, 2);
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "notice",
+    chatId: "chat-old",
+    noticeId: "old-1",
+    level: "info",
+    message: "Old one\nOld body one",
+  });
+  await flush();
+  assert.equal(messages.querySelectorAll(".notice").length, 2, "SSE duplicates of old-engine top-level notices are ignored");
+
+  const sessionButtons = () => chat.elements["session-list"].querySelectorAll(".session-item");
+  sessionButtons().find((button) => button.textContent === "Chat Legacy").click();
+  await flush();
+  assert.deepEqual(renderedTimeline(messages), [
+    "message:legacy message",
+    "notice:legacy-n",
+  ], "legacy snapshots without history still render messages and top-level notices once");
+  assert.equal(messages.querySelectorAll(".notice").length, 1);
+  events.emit({
+    type: "notice",
+    chatId: "chat-legacy",
+    noticeId: "legacy-n",
+    level: "error",
+    message: "Legacy notice\nLegacy body",
+  });
+  await flush();
+  assert.equal(messages.querySelectorAll(".notice").length, 1, "legacy top-level notices also dedupe SSE by id");
+
+  sessionButtons().find((button) => button.textContent === "Chat Old").click();
+  await flush();
+  assert.equal(messages.querySelectorAll(".notice").length, 2, "switching back does not duplicate top-level notices");
 });
 
 test("stale command responses are ignored after invalidation and resync", { timeout: 20_000 }, async (t) => {

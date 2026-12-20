@@ -11,9 +11,10 @@ import {
 } from "node:fs";
 import { createServer as createNetServer, type AddressInfo, type Server as NetServer } from "node:net";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join, resolve } from "node:path";
 import { startEngineProxy, type EngineProxy } from "./engine-proxy.js";
-import type { ChatScriptStep, HistorySeed, UiScriptEntry } from "./scenarios.js";
+import type { ChatScriptStep, HistorySeed, NoticeSeed, UiScriptEntry } from "./scenarios.js";
 
 const ENGINE_TOKEN = "e".repeat(64);
 const WEB_TOKEN = "w".repeat(64);
@@ -39,6 +40,7 @@ export interface Stack {
   release(name: string): void;
   appendHistory(chatId: string, role: string, text: string): void;
   writeHistory(chatId: string, messages: HistorySeed[]): void;
+  seedNotices(chatId: string, notices: NoticeSeed[]): void;
   piPidCount(): number;
   createChat(title?: string): Promise<StackChat>;
   seedChats(titles: string[]): Promise<StackChat[]>;
@@ -321,17 +323,19 @@ export async function startStack(): Promise<Stack> {
     text: string,
     id: string,
     parentId: string | null,
+    timestamp = new Date().toISOString(),
   ): Record<string, unknown> => ({
     type: "message",
     id,
     parentId,
-    timestamp: new Date().toISOString(),
+    timestamp,
     message: {
       role,
       content: [{ type: "text", text }],
-      timestamp: Date.now(),
+      timestamp: Number.isFinite(Date.parse(timestamp)) ? Date.parse(timestamp) : Date.now(),
     },
   });
+  const DETERMINISTIC_SEED_BASE_MS = Date.UTC(2026, 11, 14, 12, 0, 0);
 
   const stack: Stack = {
     webUrl,
@@ -374,20 +378,52 @@ export async function startStack(): Promise<Stack> {
       writeSessionRecords(chatId, records);
     },
     writeHistory(chatId: string, messages: HistorySeed[]): void {
-      const seeds = messages.map((entry) => ({
-        role: entry.role,
-        content: [{ type: "text", text: entry.text }],
-        timestamp: Date.now(),
+      const resolved = messages.map((entry, index) => ({
+        entry,
+        timestamp: entry.timestamp
+          ?? new Date(DETERMINISTIC_SEED_BASE_MS + index * 1_000).toISOString(),
       }));
+      const seeds = resolved.map(({ entry, timestamp }, index) => {
+        const parsed = Date.parse(timestamp);
+        return {
+          role: entry.role,
+          content: [{ type: "text", text: entry.text }],
+          timestamp: Number.isFinite(parsed)
+            ? parsed
+            : DETERMINISTIC_SEED_BASE_MS + index * 1_000,
+        };
+      });
       writeFileSync(historyFile, `${JSON.stringify(seeds)}\n`);
       const records: Array<Record<string, unknown>> = [sessionHeaderRecord(chatId)];
       let parentId: string | null = null;
-      for (const entry of messages) {
+      for (const { entry, timestamp } of resolved) {
         const id = randomUUID().slice(0, 8);
-        records.push(sessionMessageEntry(entry.role, entry.text, id, parentId));
+        records.push(sessionMessageEntry(entry.role, entry.text, id, parentId, timestamp));
         parentId = id;
       }
       writeSessionRecords(chatId, records);
+    },
+    seedNotices(chatId: string, notices: NoticeSeed[]): void {
+      const database = new DatabaseSync(join(home, "tasks", "pi-kit.sqlite"));
+      try {
+        database.exec("PRAGMA busy_timeout = 5000");
+        const insert = database.prepare(
+          "INSERT INTO chat_notices (id, chat_id, created_at, level, title, body, operation_id) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(operation_id, chat_id) DO NOTHING",
+        );
+        for (const notice of notices) {
+          insert.run(
+            notice.id,
+            chatId,
+            notice.createdAt,
+            notice.level ?? "info",
+            notice.title,
+            notice.body,
+            notice.operationId ?? null,
+          );
+        }
+      } finally {
+        database.close();
+      }
     },
     piPidCount(): number {
       if (!existsSync(pidLog)) return 0;

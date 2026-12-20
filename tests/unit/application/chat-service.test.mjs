@@ -547,7 +547,10 @@ test("getChat includes bounded durable notices for the chat", async (t) => {
       operationId: `op-extra-${index}`,
     });
   }
-  assert.equal((await service.getChat(created.id)).notices.length, 50);
+  const capped = (await service.getChat(created.id)).notices;
+  assert.equal(capped.length, 50);
+  assert.equal(capped[0].id, "notice-extra-10");
+  assert.equal(capped[49].id, "notice-extra-59");
   await assert.rejects(service.getChat(crypto.randomUUID()), /not found/);
 });
 
@@ -599,6 +602,7 @@ test("getChat prefers session history reader and paginates without calling the b
 
   const first = await service.getChat(created.id, { limit: 2 });
   assert.equal(first.messages, undefined);
+  assert.equal(first.history.noticesMerged, true);
   assert.deepEqual(first.history.entries.map((entry) => entry.id), ["e2", "e3"]);
   assert.equal(typeof first.history.nextCursor, "string");
   const second = await service.getChat(created.id, { limit: 2, cursor: first.history.nextCursor });
@@ -645,6 +649,7 @@ test("getChat paginated falls back to backend messages when the session history 
   await service.prompt(created.id, "first");
   const page = await service.getChat(created.id, { limit: 1 });
   assert.equal(page.messages, undefined);
+  assert.equal(page.history.noticesMerged, true);
   assert.equal(page.history.entries.length, 1);
   assert.equal(page.history.entries[0].role, "assistant");
   assert.equal(page.history.entries[0].text, "done");
@@ -664,4 +669,183 @@ test("getChat paginated falls back to backend messages when the session history 
     3,
     "stale cursor membership is validated after fallback history resolution",
   );
+});
+
+test("getChat structured history merges notices chronologically and keeps legacy fields", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-chat-history-notices-"));
+  const path = join(directory, "state.sqlite");
+  const repository = new ChatRepository(path);
+  const backend = new FakeBackend();
+  const entries = [
+    { type: "message", id: "e1", role: "user", text: "one", createdAt: "2026-12-14T12:00:01.000Z" },
+    { type: "message", id: "e2", role: "assistant", text: "two", createdAt: "2026-12-14T12:00:04.000Z" },
+    { type: "message", id: "e3", role: "user", text: "three", createdAt: "2026-12-14T12:00:06.000Z" },
+  ];
+  const reader = {
+    read: () => ({
+      kind: "ok",
+      entries,
+      legacyMessages: entries.map((entry, index) => ({
+        id: `message-${index}`,
+        role: entry.role,
+        text: entry.text,
+      })),
+    }),
+  };
+  const service = new ChatService(
+    repository,
+    backend,
+    new FakeArtifacts(),
+    () => new Date("2026-12-14T12:00:00.000Z"),
+    reader,
+  );
+  t.after(() => {
+    repository.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const created = await service.createChat("Merged");
+  const insertNotice = (id, createdAt, level, operationId) => repository.insertNoticeIfAbsent({
+    id,
+    chatId: created.id,
+    createdAt,
+    level,
+    title: `Title ${id}`,
+    body: `Body ${id}`,
+    operationId,
+  });
+  insertNotice("n-early", "2026-12-14T12:00:02.000Z", "info", "op-1");
+  insertNotice("n-equal", "2026-12-14T12:00:04.000Z", "warning", "op-2");
+  insertNotice("n-late", "2026-12-14T12:00:05.000Z", "error", null);
+
+  const legacy = await service.getChat(created.id);
+  assert.equal(legacy.history, undefined);
+  assert.equal(legacy.messages.length, 3);
+  assert.deepEqual(legacy.notices.map((notice) => notice.id), ["n-early", "n-equal", "n-late"]);
+
+  const structured = await service.getChat(created.id, { limit: 10 });
+  assert.equal(structured.messages, undefined);
+  assert.equal(structured.history.noticesMerged, true);
+  assert.deepEqual(structured.history.entries.map((entry) => entry.id), [
+    "e1",
+    "n-early",
+    "e2",
+    "n-equal",
+    "n-late",
+    "e3",
+  ]);
+  assert.deepEqual(structured.history.entries.find((entry) => entry.id === "n-equal"), {
+    type: "notice",
+    id: "n-equal",
+    createdAt: "2026-12-14T12:00:04.000Z",
+    level: "warning",
+    title: "Title n-equal",
+    body: "Body n-equal",
+    operationId: "op-2",
+  });
+  assert.deepEqual(structured.notices.map((notice) => notice.id), ["n-early", "n-equal", "n-late"]);
+
+  const first = await service.getChat(created.id, { limit: 2 });
+  assert.deepEqual(first.history.entries.map((entry) => entry.id), ["n-late", "e3"]);
+  const second = await service.getChat(created.id, { limit: 2, cursor: first.history.nextCursor });
+  assert.deepEqual(second.history.entries.map((entry) => entry.id), ["e2", "n-equal"]);
+  const third = await service.getChat(created.id, { limit: 2, cursor: second.history.nextCursor });
+  assert.deepEqual(third.history.entries.map((entry) => entry.id), ["e1", "n-early"]);
+  assert.equal(third.history.nextCursor, null);
+
+  const beforeNotice = Buffer.from(JSON.stringify({ v: 1, chatId: created.id, before: "n-equal" })).toString("base64url");
+  const crossingNotice = await service.getChat(created.id, { limit: 2, cursor: beforeNotice });
+  assert.deepEqual(crossingNotice.history.entries.map((entry) => entry.id), ["n-early", "e2"]);
+
+  const stale = Buffer.from(JSON.stringify({ v: 1, chatId: created.id, before: "missing" })).toString("base64url");
+  await assert.rejects(
+    service.getChat(created.id, { limit: 2, cursor: stale }),
+    (error) => error.code === "invalid_chat_history_cursor" && error.httpStatus === 400,
+  );
+});
+
+test("getChat structured history caps merged notices at the newest 50 and handles empty or notice-only history", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-chat-history-notice-cap-"));
+  const path = join(directory, "state.sqlite");
+  const repository = new ChatRepository(path);
+  const backend = new FakeBackend();
+  const reader = { read: () => ({ kind: "ok", entries: [], legacyMessages: [] }) };
+  const service = new ChatService(
+    repository,
+    backend,
+    new FakeArtifacts(),
+    () => new Date("2026-12-14T12:00:00.000Z"),
+    reader,
+  );
+  t.after(() => {
+    repository.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const empty = await service.createChat("Empty");
+  assert.deepEqual(await service.getChat(empty.id, { limit: 10 }), {
+    summary: { ...empty, busy: false },
+    history: { entries: [], nextCursor: null, noticesMerged: true },
+    notices: [],
+  });
+
+  const noticed = await service.createChat("Noticed");
+  const base = Date.parse("2026-12-14T12:00:00.000Z");
+  for (let index = 0; index < 60; index += 1) {
+    repository.insertNoticeIfAbsent({
+      id: `notice-${String(index).padStart(2, "0")}`,
+      chatId: noticed.id,
+      createdAt: new Date(base + index * 1000).toISOString(),
+      level: "info",
+      title: `Notice ${index}`,
+      body: "body",
+      operationId: `op-${index}`,
+    });
+  }
+  const expectedIds = Array.from({ length: 50 }, (_, offset) => `notice-${String(offset + 10).padStart(2, "0")}`);
+  const page = await service.getChat(noticed.id, { limit: 100 });
+  assert.equal(page.history.noticesMerged, true);
+  assert.deepEqual(page.history.entries.map((entry) => entry.id), expectedIds);
+  assert.ok(page.history.entries.every((entry) => entry.type === "notice"));
+  assert.deepEqual(page.notices.map((notice) => notice.id), expectedIds);
+
+  const legacy = await service.getChat(noticed.id);
+  assert.equal(legacy.history, undefined);
+  assert.deepEqual(legacy.messages, []);
+  assert.deepEqual(legacy.notices.map((notice) => notice.id), expectedIds);
+
+  const excluded = Buffer.from(JSON.stringify({ v: 1, chatId: noticed.id, before: "notice-00" })).toString("base64url");
+  await assert.rejects(
+    service.getChat(noticed.id, { limit: 5, cursor: excluded }),
+    (error) => error.code === "invalid_chat_history_cursor" && error.httpStatus === 400,
+  );
+
+  const fallbackChat = await service.createChat("Fallback notice");
+  backend.messages.set(fallbackChat.id, [
+    { id: "m1", role: "user", text: "fallback question" },
+    { id: "m2", role: "assistant", text: "fallback answer" },
+  ]);
+  repository.insertNoticeIfAbsent({
+    id: "fallback-notice",
+    chatId: fallbackChat.id,
+    createdAt: "2026-12-14T12:00:05.000Z",
+    level: "warning",
+    title: "Fallback notice",
+    body: "body",
+    operationId: "op-fallback",
+  });
+  const fallbackService = new ChatService(
+    repository,
+    backend,
+    new FakeArtifacts(),
+    () => new Date("2026-12-14T12:00:00.000Z"),
+    { read: () => ({ kind: "fallback" }) },
+  );
+  const fallbackPage = await fallbackService.getChat(fallbackChat.id, { limit: 10 });
+  assert.equal(fallbackPage.history.noticesMerged, true);
+  assert.deepEqual(fallbackPage.history.entries.map((entry) => entry.id), [
+    "m1",
+    "m2",
+    "fallback-notice",
+  ]);
+  assert.equal(fallbackPage.notices.length, 1);
 });

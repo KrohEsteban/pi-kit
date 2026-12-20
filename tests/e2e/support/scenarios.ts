@@ -37,6 +37,16 @@ export interface UiScriptEntry {
 export interface HistorySeed {
   role: string;
   text: string;
+  timestamp?: string;
+}
+
+export interface NoticeSeed {
+  id: string;
+  createdAt: string;
+  level?: "info" | "warning" | "error";
+  title: string;
+  body: string;
+  operationId?: string | null;
 }
 
 function emit(record: Record<string, unknown>): EmitStep {

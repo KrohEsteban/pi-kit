@@ -99,8 +99,9 @@ No host Pi credentials, model provider credentials, or external network access a
 browser fixture blocks and fails any request outside the test web origin, listens before navigation
 for uncaught `pageerror` events, and fails on browser console `error` messages; tests use DOM
 assertions, network/file release gates, and a local SSE-cutting proxy instead of fixed sleeps.
-Coverage includes structured paginated chat history opened and loaded without spawning Pi,
-reverse infinite scroll auto-loading older pages at the top while preserving the anchor viewport
+Coverage includes structured paginated chat history opened and loaded without spawning Pi, seeded
+durable notices rendered once chronologically across reload, chat switch, reconnect resync, and
+older-page loads, reverse infinite scroll auto-loading older pages at the top while preserving the anchor viewport
 offset and hiding the manual control at exhaustion, activity card open/close focus and live-state
 preservation, streaming follow-tail versus detached jump-latest behavior, command palette lazy
 loading, and responsive mobile-first checks at 390x844 and 1280x720. The responsive spec verifies
@@ -546,12 +547,22 @@ under filtering and paging.
 ## Chat history and command loading
 
 `GET /v1/sessions/<id>?limit=<1..100>&cursor=<opaque>` returns the paginated structured history
-`{ summary, history: { entries, nextCursor }, notices }` in chronological order (newest page
-first), while `GET /v1/sessions/<id>` without those query parameters keeps the legacy
-`{ summary, messages, notices }` shape. The default history page size is 30 and the maximum is
-100; `cursor` is an opaque base64url JSON `{v:1,chatId,before}` bound to the chat and the first
-entry of the current page. Invalid `limit`, malformed/oversized cursors, foreign chat ids, and
-stale cursors return typed `400 invalid_chat_history_limit` or `invalid_chat_history_cursor`.
+`{ summary, history: { entries, nextCursor, noticesMerged: true }, notices }` in chronological
+order (newest page first), while `GET /v1/sessions/<id>` without those query parameters keeps the
+legacy `{ summary, messages, notices }` shape. The default history page size is 30 and the maximum
+is 100; `cursor` is an opaque base64url JSON `{v:1,chatId,before}` bound to the chat and the first
+entry of the current merged page. Structured history entries carry optional `createdAt`
+timestamps mapped from Pi JSONL records (blocks inherit the previous valid timestamp), and durable
+chat notices (`type: "notice"`) are merged into the timeline by `createdAt` with deterministic
+ordering: undated or invalid entries sort first, equal timestamps keep history before notices, and
+source order is preserved. Both the merged timeline and the retained top-level `notices` array
+contain the newest 50 notices (`MAX_CHAT_NOTICES_PER_SNAPSHOT`) chronologically, so the web client
+ignores top-level notices when `noticesMerged: true`, falls back to top-level notices once when a
+response lacks the flag (new web + old engine), and old web clients continue to render retained
+top-level notices. Deleting a chat removes its notice rows in the same transaction, and delivery
+is idempotent per `(operation_id, chat_id)`. Invalid `limit`, malformed/oversized cursors, foreign
+chat ids, and stale cursors return typed `400 invalid_chat_history_limit` or
+`invalid_chat_history_cursor`.
 Limit, cursor-payload, and foreign-chat checks run before reading the session file; stale-cursor
 membership is checked against resolved history, so a corrupt-file fallback may read backend
 messages (and spawn Pi) before rejecting a stale cursor.
@@ -568,15 +579,21 @@ return an empty history page. Opening a chat or loading earlier pages reads the 
 directly and does not spawn a Pi RPC process; only prompts, `commands`, or fallback paths do.
 
 The web chat renders structured entries DOM-only (collapsible thinking, tool cards, compaction
-blocks, sanitized Markdown) and prepends older pages through the native **Load earlier messages**
-button or automatically when you scroll near the top (`<= 96px`); it keeps the anchor offset,
-deduplicates entries, hides the button at the end of history, ignores stale responses after a
-chat switch, and keeps the newest page pinned at the bottom with a **Jump to latest message**
-pill when you scroll away while new content arrives. Thinking and tool activity cards are closed
-by default, keep their chosen open state across live updates, wrap/truncate args and output
-safely, and expose a close button that restores focus to the summary. Legacy `messages`
-snapshots still render, so engine and web can be deployed independently in either order during
-rollout. The `/` palette calls `GET /v1/sessions/<id>/commands` lazily on the first
+blocks, typed notice entries, sanitized Markdown) and prepends older pages through the native
+**Load earlier messages** button or automatically when you scroll near the top (`<= 96px`); it
+keeps the anchor offset, deduplicates entries and notices, hides the button at the end of history,
+ignores stale responses after a chat switch, and keeps the newest page pinned at the bottom with a
+**Jump to latest message** pill when you scroll away while new content arrives. Notice elements
+carry `data-notice-id` and are deduplicated across initial history, SSE `notice` events, top-level
+fallback, reconnect resync, chat switches, and older pages, with per-chat dedupe sets reset on
+selection and reset. Thinking and tool activity cards are closed by default, keep their chosen
+open state across live updates, wrap/truncate args and output safely, and expose a close button
+that restores focus to the summary. Legacy `messages` snapshots still render, so engine and web
+can be deployed independently in either order during rollout: new web + new engine uses merged
+`noticesMerged: true` history, new web + old engine falls back to top-level notices once, and
+old web + new engine ignores unknown notice entries and renders retained top-level notices, while
+the legacy no-query shape stays `{ summary, messages, notices }`. The `/` palette calls
+`GET /v1/sessions/<id>/commands` lazily on the first
 slash input per chat, caches successful results in memory, deduplicates in-flight requests,
 retries after failures, and invalidates the chat cache on resync or delete; selecting a chat no
 longer fetches commands or spawns Pi. Use `?limit=30&cursor=<nextCursor>` to page older messages

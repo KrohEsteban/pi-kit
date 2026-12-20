@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ChatListCursor, ChatNotice, ChatSummary } from "../domain/chat.js";
 import { AppError } from "../domain/errors.js";
+import { MAX_CHAT_NOTICES_PER_SNAPSHOT } from "../domain/update.js";
 import { openSqliteDatabase } from "./sqlite-database.js";
 
 interface ChatRow {
@@ -130,10 +131,11 @@ export class ChatRepository {
   }
 
   public listNotices(chatId: string, limit: number): ChatNotice[] {
+    const boundedLimit = Math.min(limit, MAX_CHAT_NOTICES_PER_SNAPSHOT);
     const rows = this.#database.prepare(
-      "SELECT id, chat_id, created_at, level, title, body, operation_id FROM chat_notices WHERE chat_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?",
-    ).all(chatId, limit) as unknown as ChatNoticeRow[];
-    return rows.map(mapNoticeRow);
+      "SELECT id, chat_id, created_at, level, title, body, operation_id FROM chat_notices WHERE chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+    ).all(chatId, boundedLimit) as unknown as ChatNoticeRow[];
+    return rows.reverse().map(mapNoticeRow);
   }
 
   public insertNoticeIfAbsent(notice: ChatNotice): boolean {

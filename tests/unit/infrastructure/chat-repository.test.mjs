@@ -172,9 +172,55 @@ test("chat notices are ordered, bounded, idempotent per operation and chat, and 
     repository.listNotices("chat-a", 10).map((row) => row.id),
     ["n-a", "n-b"],
   );
-  assert.deepEqual(repository.listNotices("chat-a", 1).map((row) => row.id), ["n-a"]);
+  assert.deepEqual(repository.listNotices("chat-a", 1).map((row) => row.id), ["n-b"]);
 
   assert.equal(repository.delete("chat-a"), true);
   assert.deepEqual(repository.listNotices("chat-a", 10), []);
   assert.deepEqual(repository.listNotices("chat-b", 10).map((row) => row.id), ["n-other-chat"]);
+});
+
+test("listNotices retains the newest 50 rows chronologically with rowid ties", (t) => {
+  const repository = openRepository(t);
+  seed(repository, [{ id: "chat-many" }, { id: "chat-ties" }]);
+  const notice = (chatId, id, createdAt) => ({
+    id,
+    chatId,
+    createdAt,
+    level: "info",
+    title: id,
+    body: "body",
+    operationId: id,
+  });
+
+  const base = Date.parse("2026-01-01T00:00:00.000Z");
+  for (let index = 0; index < 60; index += 1) {
+    const id = `n-${String(index).padStart(2, "0")}`;
+    const createdAt = new Date(base + index * 1000).toISOString();
+    assert.equal(repository.insertNoticeIfAbsent(notice("chat-many", id, createdAt)), true);
+  }
+  const expectedIds = Array.from({ length: 50 }, (_, offset) => `n-${offset + 10}`);
+  assert.deepEqual(repository.listNotices("chat-many", 50).map((row) => row.id), expectedIds);
+  assert.deepEqual(
+    repository.listNotices("chat-many", 100).map((row) => row.id),
+    expectedIds,
+    "callers cannot request more than the newest 50 notices",
+  );
+  assert.deepEqual(
+    repository.listNotices("chat-many", 5).map((row) => row.id),
+    ["n-55", "n-56", "n-57", "n-58", "n-59"],
+  );
+
+  const tied = "2026-02-01T00:00:00.000Z";
+  for (let index = 0; index < 52; index += 1) {
+    const id = `tie-${String(index).padStart(2, "0")}`;
+    assert.equal(repository.insertNoticeIfAbsent(notice("chat-ties", id, tied)), true);
+  }
+  const tiedIds = repository.listNotices("chat-ties", 100).map((row) => row.id);
+  assert.equal(tiedIds.length, 50);
+  assert.equal(tiedIds[0], "tie-02");
+  assert.equal(tiedIds[49], "tie-51");
+
+  assert.equal(repository.delete("chat-many"), true);
+  assert.deepEqual(repository.listNotices("chat-many", 50), []);
+  assert.equal(repository.listNotices("chat-ties", 50).length, 50);
 });

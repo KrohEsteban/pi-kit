@@ -51,6 +51,11 @@ function contentText(content: unknown, imagesAsPlaceholders: boolean): string {
   return parts.join("\n");
 }
 
+function validRecordTimestamp(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length === 0) return undefined;
+  return Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
 function toolArgsText(args: unknown): string {
   try {
     const serialized = JSON.stringify(args ?? {});
@@ -154,9 +159,14 @@ function mapChain(chain: ChainEntry[]): { entries: ChatHistoryEntry[]; legacyMes
     return tool;
   };
 
+  let previousTimestamp: string | undefined;
   for (const item of chain) {
     const record = item.record;
     const base = item.entryId;
+    const recordTimestamp = validRecordTimestamp(record.timestamp);
+    if (recordTimestamp !== undefined) previousTimestamp = recordTimestamp;
+    const createdAt = recordTimestamp ?? previousTimestamp;
+    const timestampFields = createdAt === undefined ? {} : { createdAt };
     if (record.type === "message") {
       const message = record.message;
       if (!isRecord(message)) continue;
@@ -169,6 +179,7 @@ function mapChain(chain: ChainEntry[]): { entries: ChatHistoryEntry[]; legacyMes
             id: `${base}:0`,
             role: "user",
             text: boundHistoryText(text, MAX_CHAT_HISTORY_TEXT_CHARS),
+            ...timestampFields,
           });
         }
         continue;
@@ -189,6 +200,7 @@ function mapChain(chain: ChainEntry[]): { entries: ChatHistoryEntry[]; legacyMes
               id: `${base}:${blockIndex}`,
               role: "assistant",
               text: boundHistoryText(text, MAX_CHAT_HISTORY_TEXT_CHARS),
+              ...timestampFields,
             });
           } else if (block.type === "thinking") {
             if (block.redacted === true || typeof block.thinking !== "string") continue;
@@ -198,6 +210,7 @@ function mapChain(chain: ChainEntry[]): { entries: ChatHistoryEntry[]; legacyMes
               type: "thinking",
               id: `${base}:${blockIndex}`,
               text: boundHistoryText(text, MAX_CHAT_HISTORY_THINKING_CHARS),
+              ...timestampFields,
             });
           } else if (block.type === "toolCall") {
             const toolCallId = typeof block.id === "string" && block.id.length > 0
@@ -212,6 +225,7 @@ function mapChain(chain: ChainEntry[]): { entries: ChatHistoryEntry[]; legacyMes
               args: boundHistoryText(toolArgsText(block.arguments), MAX_CHAT_HISTORY_ARGS_CHARS),
               output: "",
               status: "running",
+              ...timestampFields,
             };
             entries.push(tool);
             registerTool(toolCallId, tool);
@@ -239,6 +253,7 @@ function mapChain(chain: ChainEntry[]): { entries: ChatHistoryEntry[]; legacyMes
         type: "compaction",
         id: `${base}:compaction`,
         summary: boundHistoryText(summary, MAX_CHAT_HISTORY_COMPACTION_CHARS),
+        ...timestampFields,
       });
     }
   }

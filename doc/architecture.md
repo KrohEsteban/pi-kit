@@ -183,11 +183,18 @@ forwards the exact query string to `/v1/sessions`.
 
 Chat history is read directly from Pi's session JSONL files without spawning a Pi RPC process.
 The domain module `src/domain/chat-history.ts` defines the typed `message`, `thinking`, `tool`,
-and `compaction` entries, field caps (`MAX_CHAT_HISTORY_*`), default/maximum page sizes (30/100),
-and opaque base64url JSON cursor `{v:1,chatId,before}` validation; `paginateChatHistory` returns
-chronological windows newest-page-first and points `nextCursor` at the first entry of the current
-page. `ChatService.getChat` has overloads: without a query it returns the legacy `ChatSnapshot`,
-and with `limit`/`cursor` it returns `ChatHistorySnapshot` with `history: { entries, nextCursor }`.
+`compaction`, and `notice` entries, field caps (`MAX_CHAT_HISTORY_*`), default/maximum page sizes
+(30/100), and opaque base64url JSON cursor `{v:1,chatId,before}` validation; history entries carry
+optional `createdAt` timestamps and `mergeChatHistoryNotices` converts durable notices into typed
+`notice` entries and sorts them with history by `createdAt` deterministically (undated or invalid
+entries first, equal timestamps keep history before notices, and source order is preserved within
+each input without mutating either list). `paginateChatHistory` returns chronological windows
+newest-page-first over the merged array and points `nextCursor` at the first entry of the current
+page. `ChatService.getChat` has overloads: without a query it returns the legacy `ChatSnapshot`
+with `{ summary, messages, notices }`, and with `limit`/`cursor` it merges the repository's
+newest-50 notices (`MAX_CHAT_NOTICES_PER_SNAPSHOT`) into the timeline and returns
+`ChatHistorySnapshot` with `history: { entries, nextCursor, noticesMerged: true }` plus the
+retained chronological top-level `notices` array for older web clients.
 Invalid limits, malformed/oversized cursors, and foreign chat ids fail with typed
 `400 invalid_chat_history_limit` or `invalid_chat_history_cursor` before reading history or
 spawning Pi. Stale cursors (a `before` entry no longer present in the resolved history) are
@@ -200,8 +207,12 @@ stale cursor is rejected. The `SessionHistoryReader` port is implemented by `PiS
 1-3, follows the active `parentId` chain for v2/v3 (last entry as leaf, cycle/missing-parent
 guards) or linear records for v1, tolerates malformed/truncated lines, maps user/assistant text,
 non-redacted thinking, tool calls plus matched results (`running`/`done`/`error`), and compaction
-summaries, truncates long fields, omits orphan tool results, and also derives the legacy message
-list from the same chain. Absent or empty files return an empty `ok` result; missing headers,
+summaries, maps valid JSONL record timestamps to `createdAt` (each block inherits the previous
+valid timestamp and undated records omit it), truncates long fields, omits orphan tool results,
+and also derives the legacy message list from the same chain. `ChatRepository.listNotices`
+bounds to `MAX_CHAT_NOTICES_PER_SNAPSHOT`, selects newest rows with `ORDER BY created_at DESC,
+rowid DESC LIMIT ?`, and reverses them so both legacy and structured responses expose the newest
+50 notices chronologically with deterministic rowid ties. Absent or empty files return an empty `ok` result; missing headers,
 unsupported versions, corrupt files, and unreadable paths return `fallback`, in which the
 service reads backend messages and converts them into synthetic history entries. The engine
 `GET /v1/sessions/:id` route forwards `limit`/`cursor` when present, and the Astro BFF
@@ -210,12 +221,17 @@ service reads backend messages and converts them into synthetic history entries.
 does.
 
 The web client renders structured history entries DOM-only with collapsible thinking panels,
-tool cards and outputs, compaction blocks, and sanitized assistant Markdown. A native
-`#load-older` button (`aria-controls`, `aria-busy`, localized `chat.load_older`) fetches the next
-cursor, prepends deduplicated entries while preserving scroll position, ignores stale responses
-after a chat switch, and hides when `nextCursor` is null. Responses without `history` still
-render legacy `messages`, so a new web build works against an older engine and an older web build
-works against the new engine's legacy endpoint. Chat scrolling is reverse infinite with a
+tool cards and outputs, compaction blocks, typed notice entries through a shared
+`createNoticeElement` builder with `data-notice-id`, and sanitized assistant Markdown. It ignores
+top-level `notices` when `history.noticesMerged === true`, falls back to top-level notices once
+when the flag is absent (new web + old engine), and still renders legacy `messages` snapshots
+(legacy no-query). `renderedNoticeIds` and `renderedHistoryEntryIds` deduplicate across initial
+history, SSE `notice` events, top-level fallback, reconnect resync, chat switches, and older
+pages, with both sets reset per selection and reset; old web clients keep rendering the retained
+top-level notices and ignore unknown notice entry types. A native `#load-older` button
+(`aria-controls`, `aria-busy`, localized `chat.load_older`) fetches the next cursor, prepends
+deduplicated entries while preserving scroll position, ignores stale responses after a chat
+switch, and hides when `nextCursor` is null. Chat scrolling is reverse infinite with a
 follow-tail state: selection, reset, and reconnect resync render the newest page at the bottom
 and hide the subtle `#jump-latest` pill; content arriving while near the bottom (`<= 8px`) pins
 the viewport without smooth scrolling, while detached content leaves `scrollTop` untouched and
@@ -885,12 +901,17 @@ At engine startup and on each 2 s unref'd tick, `HostUpdateService.reconcileInFl
 `running` operation whose runner pid/starttime/boot id is no longer alive as `interrupted` (and
 stale `scheduled` rows past the 30 s grace as interrupted), skipping unfinished steps and clearing
 `active_key`. `deliverOutcomes` selects terminal operations with no `notice_delivery`: for an
-existing chat it inserts the notice idempotently, emits a `notice` SSE event carrying `noticeId`
-and marks `delivered`; for a deleted chat it records `chat_missing` without a notice. The chat
-snapshot returns up to 50 notices and the chat UI renders snapshot notices and SSE notices while
-deduplicating by `noticeId`; outcomes are not mirrored into the notification centre or injected
-into Pi session transcripts. Deleting a chat removes its `chat_notices` rows in the same
-transaction while the update operation record remains. `pi-kit doctor` exposes the latest
+existing chat it inserts the notice idempotently (`UNIQUE(operation_id, chat_id)`), emits a
+`notice` SSE event carrying `noticeId`, and marks `delivered`; for a deleted chat it records
+`chat_missing` without a notice. The chat snapshot returns the newest 50 notices chronologically:
+legacy no-query responses keep `{ summary, messages, notices }`, structured history merges the
+typed `notice` entries with `createdAt` timestamps and sets `noticesMerged: true` while retaining
+the same top-level `notices` array for old web clients, and the UI renders initial/older history,
+snapshot/top-level fallback, SSE notices, reload/switch/resync, and older pages once each with
+per-chat `renderedNoticeIds`/`renderedHistoryEntryIds` dedupe and `data-notice-id`; outcomes are
+not mirrored into the notification centre or injected into Pi session transcripts. Deleting a
+chat removes its `chat_notices` rows in the same transaction while the update operation record
+remains. `pi-kit doctor` exposes the latest
 operation as an optional `update-operation` check (`ok` false for failed, interrupted, or
 cancelled) and operators inspect rows directly with SQLite; there is no added CLI verb or
 Operations UI, and cancellation is the documented `systemctl --user stop
