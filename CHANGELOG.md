@@ -46,6 +46,8 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- Clarified host-update documentation in README (issue #135): the `/pi-kit restart [--tunnel]` command table row and a new paragraph after the CLI command list now distinguish the synchronous external-terminal path from the detached in-chat or engine-managed transaction, documenting the prompt `{"operationId":"...","scheduled":true,"tunnel":false}` result, durable chat notices (snapshot plus SSE, once per notice id) instead of Pi transcript output, `503 update_dispatch_unavailable` refusals for an inactive unit or unavailable `systemd-run` with no host change, `409 update_in_progress` single-flight, ordered `refresh-links`/`compose-up`/`restart-engine`/`verify` steps in `tasks/pi-kit.sqlite`, and the runbook upgrades link for inspection, cancellation, and failure handling.
+
 - Clarified pull-request rework guidance so branch updates amend the single PR commit and republish only the PR's own branch with an explicit lease (`git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>`), prohibit force-pushing shared or base/default branches and plain `--force`, and add contract tests guarding the wording across docs and skills (issue #134).
 
 - Removed the unused `PI_KIT_WEB_TOKEN` placeholder from `.docker/.env.dist` and added an Astro contract test ensuring the Compose environment template stays aligned with `.docker/compose.yaml` (all template keys referenced, required interpolation variables present, `PI_KIT_ENGINE_TOKEN` and `SEARXNG_SECRET` required, and `PI_KIT_WEB_TOKEN` absent from both files) (issue #132).

@@ -246,7 +246,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | --- | --- |
 | `/pi-kit start [--tunnel]` | Install/enable engine + Dream systemd user units, start the engine, create runtime state, and start web, SearXNG, and optionally the tunnel |
 | `/pi-kit stop` | Stop the Compose services (the systemd engine unit is managed with systemctl) |
-| `/pi-kit restart [--tunnel]` | Restart an installed and active engine unit, then recreate Compose services from the current package |
+| `/pi-kit restart [--tunnel]` | From an external terminal, synchronously refresh links, restart the installed and active engine unit, and recreate Compose services from the current package; from web chat or an engine-managed process, schedule a detached update transaction (see [Upgrades](doc/runbook.md#upgrades)) |
 | `/pi-kit status` | Show the Compose services |
 | `/pi-kit doctor` | Check prerequisites, Docker daemon, and runtime state; CLI exits non-zero when a required check fails |
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, and the Dream cursor |
@@ -257,6 +257,8 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `pi-kit job` (`add`, `list`, `enable`, `disable`, `remove`, `history`) | Manage durable scheduled jobs from the CLI (see Scheduled jobs); the orchestrator uses the `cron` tool |
 
 The same commands exist in the `pi-kit` CLI.
+
+A `pi-kit restart` from an external terminal is synchronous: it refreshes runtime config, the `~/.pi-kit/current` link, launcher, and shared instructions, restarts the installed and active `pi-kit-engine.service` unit, and recreates Compose services from the current package. From web chat or any engine-managed process, `/pi-kit restart [--tunnel]` instead schedules a detached update transaction and returns promptly with `{"operationId":"...","scheduled":true,"tunnel":false}`; the outcome arrives as a durable chat notice (chat snapshot notices plus the SSE `notice` event, rendered once per notice id), not in the Pi session transcript. Before any host change, dispatch requires an active `pi-kit-engine.service` user unit; an inactive or missing unit is refused with `503 update_dispatch_unavailable` and no host change, and an unavailable `systemd-run` fails with `update_dispatch_unavailable` and no mutation. Only one update may be active at a time, and a concurrent request returns `409 update_in_progress`. The transaction runs the ordered steps `refresh-links`, `compose-up`, `restart-engine`, and `verify`, records durable rows in `tasks/pi-kit.sqlite` (`update_operations` and `update_steps`), and is documented in the [Upgrades runbook](doc/runbook.md#upgrades) for step inspection, cancellation, and failure handling.
 
 ## Orchestrator delegation
 
