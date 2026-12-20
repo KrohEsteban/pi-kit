@@ -575,11 +575,103 @@ until it is `null` instead of assuming a single response contains every chat.
 `pi-kit doctor` checks required tools (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
 optional `gh`, runtime configuration, the engine entrypoint, the CLI launcher, the shared
 orchestrator instructions (`orchestrator-instructions`), the local delegation credential
-(`delegation-credential`), and the latest host update transaction (`update-operation`, optional;
-detail summarizes `status`, `id`, `finished`, `error`, and per-step statuses, and `ok` is false for
-failed, interrupted, or cancelled). It exits non-zero when a required check fails; extension
-`/pi-kit doctor` prints the same JSON checks. Model credentials are not checked by doctor; use
-`pi auth check --provider <provider>` or `pi auth check --model <model>`.
+(`delegation-credential`), the optional read-only `package-lock` check (see
+[Package-lock check and recovery](#package-lock-check-and-recovery)), and the latest host update
+transaction (`update-operation`, optional; detail summarizes `status`, `id`, `finished`, `error`,
+and per-step statuses, and `ok` is false for failed, interrupted, or cancelled). It exits non-zero
+when a required check fails; extension `/pi-kit doctor` prints the same JSON checks. Model
+credentials are not checked by doctor; use `pi auth check --provider <provider>` or `pi auth check
+--model <model>`.
+
+## Package-lock check and recovery
+
+The optional `package-lock` check in `pi-kit doctor` (and `/pi-kit doctor`) inspects only the
+package's tracked `package-lock.json` using read-only git commands (`git -C <packageRoot> rev-parse
+--show-toplevel`, `rev-parse --show-prefix`, and `git -C <root> status --porcelain=v1 -z
+--untracked-files=no`). It never mutates files, and because the check is optional its failure does
+not change the required-only overall `ok` or the CLI exit status. It reports `ok: true` when the
+lockfile has no tracked changes or when the package is not inside a git checkout (`skipped: not a
+git checkout`). When only `package-lock.json` is modified it returns `ok: false` with the git root
+and the exact path-limited restore command:
+
+```bash
+git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'
+```
+
+`<lockPath>` is relative to the git root (using the package's `--show-prefix`), for example
+`packages/app/package-lock.json` for a nested package. When other tracked files, including
+`package.json`, are modified alongside the lockfile, the check returns `ok: false`, reports the
+number of other tracked changes, and tells the operator to review and preserve intentional
+`package.json`/dependency changes; it does not recommend a blanket checkout or reset.
+
+### Confirmed cause
+
+Pi's git-package installer runs `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund` in
+the package checkout (upstream source:
+[packages/coding-agent/src/core/package-manager.ts](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/package-manager.ts)).
+`--omit=dev` omits development dependencies, and `--legacy-peer-deps` disables npm's automatic peer
+dependency installation and solving. Together they rewrite `package-lock.json` by pruning
+peer/optional entries resolved in the full graph, such as `@anthropic-ai/sdk` and `@aws-sdk/*`
+packages, while `package.json` stays unchanged. The lockfile churn is peer/optional pruning, not an
+intentional dependency declaration change.
+
+### Safe reproduction
+
+Do not run the install in the live checkout or installed package; reproduce it in an isolated
+temporary clone and remove it afterwards:
+
+```bash
+tmp="$(mktemp -d)"
+git clone https://github.com/KrohEsteban/pi-kit.git "$tmp/pi-kit"
+cd "$tmp/pi-kit"
+npm install --omit=dev --legacy-peer-deps --no-audit --no-fund
+git status --short -- package.json package-lock.json
+git diff --stat -- package-lock.json
+git diff -- package-lock.json | head -80
+cd / && rm -rf "$tmp"
+```
+
+Expect `package.json` to remain unchanged and `package-lock.json` to show tracked peer/optional
+pruning (for example `@anthropic-ai/sdk` and `@aws-sdk/*` entries).
+
+### Recovery
+
+1. Run `pi-kit doctor` and inspect the optional `package-lock` check.
+2. If only `package-lock.json` is modified, confirm with `git diff -- package-lock.json` that the
+diff is solely Pi peer/optional pruning, then run the exact path-limited restore command printed by
+doctor:
+
+   ```bash
+   git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'
+   ```
+
+   This restores only `<lockPath>` and leaves `package.json`, other tracked or untracked files, and
+   staged changes alone.
+3. If `package.json` or other tracked files differ as well, the check reports mixed changes.
+   Review and preserve intentional `package.json`/dependency changes; never discard them with
+   `git checkout -- .` or `git reset --hard`. Only after verifying the lock diff is solely Pi
+   peer pruning may you run the path-limited restore for just `<lockPath>`; otherwise keep the
+   intentional manifest and lock changes and update the lockfile through your normal npm
+   workflow.
+
+Do not add `.npmrc` with `package-lock=false`: that suppresses lockfile writes for this repository,
+breaking development/tooling lockfile updates (`npm ci` and local dev installs) and Dependabot
+lockfile maintenance. The targeted doctor check and path-limited recovery address the churn without
+disabling lockfile maintenance.
+
+### Upstream report
+
+Prepared upstream report for Pi (not yet filed; populate the link below if it is filed):
+
+- Title: Pi git-package install rewrites tracked package-lock.json via peer/optional pruning.
+- Summary: Pi's git package install/update runs `npm install --omit=dev --legacy-peer-deps
+  --no-audit --no-fund` in git-installed package checkouts, rewriting a tracked `package-lock.json`
+  while leaving `package.json` unchanged.
+- Reproduction: use the safe temporary clone steps above and inspect `git diff -- package-lock.json`.
+- Expected: preserve the tracked lockfile, or use a lockfile-preserving install (`npm ci` or
+  `--package-lock=false`) for dependency installs in git package checkouts.
+- pi-kit issue: [#138](https://github.com/KrohEsteban/pi-kit/issues/138).
+- Upstream report link: pending (populate if filed).
 
 ## Orchestrator instructions
 
@@ -769,7 +861,9 @@ pi update --extensions
 Then restart the services. From an external terminal, `pi-kit restart` keeps the synchronous
 order: it refreshes `~/.pi-kit/current` and the launcher, restarts `pi-kit-engine.service` when its
 unit is installed and active, and starts the Compose services from the current package (including
-rebuilding the web image).
+rebuilding the web image). If the optional `package-lock` check in `pi-kit doctor` reports a
+modified lockfile after a Pi update, follow
+[Package-lock check and recovery](#package-lock-check-and-recovery).
 
 From inside a chat (`/pi-kit restart`, or a CLI `pi-kit restart` run inside an engine-managed chat
 process), the restart is a detached update transaction so killing the chat's engine cgroup cannot

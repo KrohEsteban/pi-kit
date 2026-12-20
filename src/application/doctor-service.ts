@@ -10,6 +10,7 @@ import {
 } from "../domain/config.js";
 import { sharedAgentsStatus } from "../infrastructure/agent-instructions.js";
 import { delegationCredentialStatus } from "../infrastructure/runtime-config.js";
+import { inspectPackageLock } from "../infrastructure/package-lock.js";
 import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { MAX_DOCTOR_UPDATE_DETAIL_CHARS, boundDiagnostic } from "../domain/update.js";
 import { errorMessage } from "../domain/errors.js";
@@ -119,6 +120,17 @@ export class DoctorService {
       required: false,
       ok: delegationCredential.ok,
       detail: delegationCredential.detail,
+    });
+    const packageLock = await inspectPackageLock(
+      this.runner,
+      this.packageRoot,
+      this.#commandTimeoutMs,
+    );
+    checks.push({
+      name: "package-lock",
+      required: false,
+      ok: packageLock.ok,
+      detail: packageLock.detail,
     });
     checks.push(this.updateOperationCheck());
     return checks;

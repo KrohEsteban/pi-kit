@@ -10,11 +10,23 @@ import { UpdateRepository } from "../../../dist/infrastructure/update-repository
 class FakeRunner {
   calls = [];
   failures = new Map();
+  git = { root: "/repo", prefix: "", status: "" };
 
   async run(command, args, timeoutMs) {
     this.calls.push({ command, args, timeoutMs });
     const failure = this.failures.get(command);
     if (failure !== undefined) throw failure;
+    if (command === "git") {
+      if (args.includes("rev-parse") && args.includes("--show-toplevel")) {
+        return { code: 0, stdout: `${this.git.root}\n`, stderr: "" };
+      }
+      if (args.includes("rev-parse") && args.includes("--show-prefix")) {
+        return { code: 0, stdout: `${this.git.prefix}\n`, stderr: "" };
+      }
+      if (args.includes("status")) {
+        return { code: 0, stdout: this.git.status, stderr: "" };
+      }
+    }
     return { code: 0, stdout: `${command} version 1`, stderr: "" };
   }
 }
@@ -64,18 +76,18 @@ test("doctor report bounds commands, computes overall ok from required checks, a
   const second = await doctor.report();
   assert.equal(second.cached, true);
   assert.equal(second.checkedAt, first.checkedAt);
-  assert.equal(runner.calls.length, 7, "cache hit does not rerun commands");
+  assert.equal(runner.calls.length, 10, "cache hit does not rerun commands or git inspection");
 
   nowMs += 5_000;
   const forced = await doctor.report({ force: true });
   assert.equal(forced.cached, false);
   assert.equal(forced.checkedAt, "2026-12-14T12:00:05.000Z");
-  assert.equal(runner.calls.length, 14);
+  assert.equal(runner.calls.length, 20);
 
   nowMs += 10_000;
   const expired = await doctor.report();
   assert.equal(expired.cached, false);
-  assert.equal(runner.calls.length, 21);
+  assert.equal(runner.calls.length, 30);
 });
 
 test("doctor report fails overall ok on a required failure and surfaces timeout detail", async (t) => {
@@ -90,6 +102,33 @@ test("doctor report fails overall ok on a required failure and surfaces timeout 
   assert.ok(runner.calls.some((call) => call.command === "pi" && call.timeoutMs === 5_000));
 });
 
+
+test("doctor surfaces an optional package-lock check without changing required-only overall ok", async (t) => {
+  const { runner, doctor } = fixture(t);
+  const clean = (await doctor.check()).find((check) => check.name === "package-lock");
+  assert.deepEqual(clean, {
+    name: "package-lock",
+    required: false,
+    ok: true,
+    detail: "package-lock.json has no tracked changes",
+  });
+
+  runner.git = { root: "/repo", prefix: "", status: " M package-lock.json\0" };
+  const dirty = (await doctor.check()).find((check) => check.name === "package-lock");
+  assert.equal(dirty.required, false);
+  assert.equal(dirty.ok, false);
+  assert.match(dirty.detail, /Pi npm peer\/optional pruning/);
+  assert.match(
+    dirty.detail,
+    /git -C '\/repo' restore --source=HEAD --staged --worktree -- 'package-lock\.json'/,
+  );
+
+  const report = await doctor.report({ force: true });
+  assert.equal(report.ok, true, "optional package-lock failure does not change required-only ok");
+  const packageLock = report.checks.find((check) => check.name === "package-lock");
+  assert.equal(packageLock.ok, false);
+  assert.equal(packageLock.required, false);
+});
 
 test("doctor reports the latest optional update operation and ignores missing state", async (t) => {
   const { paths, doctor } = fixture(t);

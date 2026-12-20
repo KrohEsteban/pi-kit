@@ -306,3 +306,6 @@ actividad
 Último
 journalctl
 oneshot
+toplevel
+mktemp
+NOSYSTEM

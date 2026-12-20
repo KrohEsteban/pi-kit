@@ -920,8 +920,14 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
 
 - `doctor` checks required commands (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
   optional `gh`, runtime config, the engine entrypoint, the CLI launcher, the shared
-  orchestrator instructions (`orchestrator-instructions`), the local delegation credential, and
-  the latest host update transaction (`update-operation`).
+  orchestrator instructions (`orchestrator-instructions`), the local delegation credential, an
+  optional read-only `package-lock` check, and the latest host update transaction
+  (`update-operation`). The `package-lock` check runs only `git rev-parse` and `git status`,
+  never mutates files, skips non-git checkouts as ok, reports a modified package
+  `package-lock.json` with a POSIX-quoted path-limited restore command, and warns to review and
+  preserve intentional `package.json`/dependency changes (never blanket checkout/reset) when
+  other tracked files also differ; optional failure does not change required-only overall `ok`
+  or CLI exit status.
 - `BackupService` (`pi-kit backup [path]`) snapshots SQLite online with `VACUUM INTO` into a private
   mode-700 staging directory outside `PI_KIT_HOME`, copies the rest of the state into a filtered
   staging tree excluding the live database, its `-wal`/`-shm`/`-journal` sidecars, and `*.tmp`
