@@ -98,6 +98,8 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(page, /chat\.filter_placeholder/);
   assert.match(page, /id="session-load-more"/);
   assert.match(page, /chat\.load_more/);
+  assert.match(page, /id="load-older"/);
+  assert.match(page, /chat\.load_older/);
   assert.match(script, /chatIdFromLocation/);
   assert.match(script, /writeChatUrl/);
   assert.match(script, /pushState/);
@@ -108,6 +110,9 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(script, /session-load-more/);
   assert.match(script, /chat\.no_matches/);
   assert.match(script, /chat\.not_found/);
+  assert.match(script, /chat\.compaction/);
+  assert.match(script, /history-compaction/);
+  assert.match(script, /load-older/);
   assert.match(script, /session-rename-form/);
   assert.match(script, /session-delete/);
   assert.match(script, /window\.confirm/);
@@ -121,6 +126,8 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(styles, /\.session-action/);
   assert.match(styles, /\.session-rename-form/);
   assert.match(styles, /\.sidebar-error/);
+  assert.match(styles, /\.history-compaction/);
+  assert.match(styles, /\.history-load-older/);
   assert.match(styles, /focus-visible/);
 });
 
@@ -144,6 +151,7 @@ test("chat session BFF routes authenticate and proxy create, rename, and delete"
   assert.match(detail, /export const DELETE/);
   assert.match(detail, /method: "PATCH"/);
   assert.match(detail, /method: "DELETE"/);
+  assert.match(detail, /new URL\(request\.url\)\.search/);
   assert.match(detail, /\/v1\/sessions\/\$\{encodeURIComponent/);
 });
 

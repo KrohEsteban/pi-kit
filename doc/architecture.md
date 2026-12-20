@@ -173,6 +173,45 @@ with typed `400 invalid_chat_limit`, `invalid_chat_cursor`, and `invalid_chat_qu
 `ChatRepository.listPage` uses explicit columns. The authenticated `GET /api/sessions` BFF route
 forwards the exact query string to `/v1/sessions`.
 
+Chat history is read directly from Pi's session JSONL files without spawning a Pi RPC process.
+The domain module `src/domain/chat-history.ts` defines the typed `message`, `thinking`, `tool`,
+and `compaction` entries, field caps (`MAX_CHAT_HISTORY_*`), default/maximum page sizes (30/100),
+and opaque base64url JSON cursor `{v:1,chatId,before}` validation; `paginateChatHistory` returns
+chronological windows newest-page-first and points `nextCursor` at the first entry of the current
+page. `ChatService.getChat` has overloads: without a query it returns the legacy `ChatSnapshot`,
+and with `limit`/`cursor` it returns `ChatHistorySnapshot` with `history: { entries, nextCursor }`.
+Invalid limits, malformed/oversized cursors, and foreign chat ids fail with typed
+`400 invalid_chat_history_limit` or `invalid_chat_history_cursor` before reading history or
+spawning Pi. Stale cursors (a `before` entry no longer present in the resolved history) are
+rejected with `400 invalid_chat_history_cursor` after the history is resolved, because entry
+membership can only be checked against those entries; a valid or absent session file still never
+spawns Pi for this, but a corrupt-file fallback may read backend messages (spawning Pi) before the
+stale cursor is rejected. The `SessionHistoryReader` port is implemented by `PiSessionHistory`
+(`src/infrastructure/pi-session-history.ts`): it resolves `<id>.jsonl` and
+`<timestamp>_<id>.jsonl` candidates newest-first within the sessions directory, parses versions
+1-3, follows the active `parentId` chain for v2/v3 (last entry as leaf, cycle/missing-parent
+guards) or linear records for v1, tolerates malformed/truncated lines, maps user/assistant text,
+non-redacted thinking, tool calls plus matched results (`running`/`done`/`error`), and compaction
+summaries, truncates long fields, omits orphan tool results, and also derives the legacy message
+list from the same chain. Absent or empty files return an empty `ok` result; missing headers,
+unsupported versions, corrupt files, and unreadable paths return `fallback`, in which the
+service reads backend messages and converts them into synthetic history entries. The engine
+`GET /v1/sessions/:id` route forwards `limit`/`cursor` when present, and the Astro BFF
+`GET /api/sessions/:id` forwards the exact query string. Opening a chat with the history query
+(or a valid/absent session file) never spawns Pi; only the fallback or a prompt/commands request
+does.
+
+The web client renders structured history entries DOM-only with collapsible thinking panels,
+tool cards and outputs, compaction blocks, and sanitized assistant Markdown. A native
+`#load-older` button (`aria-controls`, `aria-busy`, localized `chat.load_older`) fetches the next
+cursor, prepends deduplicated entries while preserving scroll position, ignores stale responses
+after a chat switch, and hides when `nextCursor` is null. Responses without `history` still
+render legacy `messages`, so a new web build works against an older engine and an older web build
+works against the new engine's legacy endpoint. The `/` palette now loads
+`GET /v1/sessions/:id/commands` lazily on the first slash input for a chat instead of on
+selection; commands are cached per chat, in-flight requests deduplicate, failures are not cached
+so they retry, and resync/delete invalidate the cache.
+
 Web routing keeps the canonical deep link `/?chat=<id>` (compatible with notification and job
 links), preserving unrelated query parameters and hash when writing. `chatIdFromLocation` reads
 the selected id, `writeChatUrl` uses `pushState`/`replaceState`, and initial restoration or
@@ -204,7 +243,9 @@ with drag-and-drop.
 
 The composer's `/` palette calls `GET /v1/sessions/:id/commands`, which proxies Pi's own
 `get_commands` RPC response. Extension, prompt, and skill commands therefore appear without a
-hand-maintained list; selecting one inserts `/name` followed by a space and sending it uses the
+hand-maintained list; the web client requests them lazily on the first `/` input per chat, caches
+them per chat, deduplicates in-flight requests, retries failures, and invalidates on resync/delete
+so selecting a chat does not fetch commands or spawn Pi. Selecting one inserts `/name` followed by a space and sending it uses the
 normal prompt route, so Pi expands skills and prompt templates itself. Extension notifications are
 streamed as `notice` SSE events and rendered inline. Interactive extension dialogs (`select`,
 `confirm`, `input`, `editor`) are delivered to the browser over an authenticated per-chat SSE stream

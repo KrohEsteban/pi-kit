@@ -91,7 +91,7 @@ test("ignores a stale chat snapshot during rapid selection", async ({ page, app 
   const gate = new Promise<void>((resolvePromise) => { releaseA = resolvePromise; });
   let markRequested = (): void => {};
   const requested = new Promise<void>((resolvePromise) => { markRequested = resolvePromise; });
-  const routePattern = `**/api/sessions/${chatA.id}`;
+  const routePattern = new RegExp(`/api/sessions/${chatA.id}(\\?.*)?$`);
   await page.route(routePattern, async (route) => {
     if (route.request().method() === "GET") {
       markRequested();

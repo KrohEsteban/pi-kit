@@ -75,12 +75,17 @@ const locale = await getLocale(Astro.request);
         </div>
       </header>
       <p id="connection-error" class="form-error connection-error" role="alert" hidden></p>
-      <section id="messages" class="messages" aria-live="polite">
-        <div class="empty-state">
-          <span class="empty-symbol">π</span>
-          <p>{translate(locale, "chat.empty")}</p>
-        </div>
-      </section>
+      <div class="history-region">
+        <button id="load-older" class="history-load-older" type="button" aria-controls="messages" hidden>
+          {translate(locale, "chat.load_older")}
+        </button>
+        <section id="messages" class="messages" aria-live="polite">
+          <div class="empty-state">
+            <span class="empty-symbol">π</span>
+            <p>{translate(locale, "chat.empty")}</p>
+          </div>
+        </section>
+      </div>
       <div class="composer-wrap">
         <div id="slash-menu" class="slash-menu" role="listbox" hidden></div>
         <div id="attachments" class="attachments" hidden></div>

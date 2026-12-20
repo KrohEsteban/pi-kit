@@ -99,6 +99,9 @@ No host Pi credentials, model provider credentials, or external network access a
 browser fixture blocks and fails any request outside the test web origin, listens before navigation
 for uncaught `pageerror` events, and fails on browser console `error` messages; tests use DOM
 assertions, network/file release gates, and a local SSE-cutting proxy instead of fixed sleeps.
+Coverage includes structured paginated chat history opened and loaded without spawning Pi,
+real-viewport scroll-position preservation while prepending older pages, and command palette lazy
+loading.
 
 Playwright writes its HTML report to `tests/e2e/playwright-report/` and failure traces,
 screenshots, and stack browser logs to `tests/e2e/test-results/` (both ignored by Git and uploaded
@@ -515,6 +518,40 @@ native title filter (debounced 250 ms, server-side `q`) and an explicit **Load m
 that appends deduplicated pages; selecting a chat preserves already loaded pages, while
 rename/delete/reconnect refresh the first page with the active filter. Rename and delete still work
 under filtering and paging.
+
+## Chat history and command loading
+
+`GET /v1/sessions/<id>?limit=<1..100>&cursor=<opaque>` returns the paginated structured history
+`{ summary, history: { entries, nextCursor }, notices }` in chronological order (newest page
+first), while `GET /v1/sessions/<id>` without those query parameters keeps the legacy
+`{ summary, messages, notices }` shape. The default history page size is 30 and the maximum is
+100; `cursor` is an opaque base64url JSON `{v:1,chatId,before}` bound to the chat and the first
+entry of the current page. Invalid `limit`, malformed/oversized cursors, foreign chat ids, and
+stale cursors return typed `400 invalid_chat_history_limit` or `invalid_chat_history_cursor`.
+Limit, cursor-payload, and foreign-chat checks run before reading the session file; stale-cursor
+membership is checked against resolved history, so a corrupt-file fallback may read backend
+messages (and spawn Pi) before rejecting a stale cursor.
+The authenticated BFF `GET /api/sessions/<id>` forwards the exact query string.
+
+History is parsed directly from Pi's session JSONL files under `PI_KIT_HOME/sessions/`
+(`<id>.jsonl` or newest `<timestamp>_<id>.jsonl`): versions 1-3 are accepted, v2/v3 follow the
+active `parentId` branch from the last entry, v1 is linear, and entries cover user/assistant text,
+thinking (redacted blocks omitted), tool calls plus matched results (`running`/`done`/`error`),
+and `compaction` summaries bounded with explicit truncation markers. Malformed or truncated
+lines are tolerated; missing headers, unsupported versions, corrupt files, and unreadable paths
+fall back to the backend message list (which may spawn Pi), while absent or empty session files
+return an empty history page. Opening a chat or loading earlier pages reads the session file
+directly and does not spawn a Pi RPC process; only prompts, `commands`, or fallback paths do.
+
+The web chat renders structured entries DOM-only (collapsible thinking, tool cards, compaction
+blocks, sanitized Markdown) and prepends older pages through the native **Load earlier messages**
+button, hiding it at the end of history and ignoring stale responses after a chat switch. Legacy
+`messages` snapshots still render, so engine and web can be deployed independently in either
+order during rollout. The `/` palette calls `GET /v1/sessions/<id>/commands` lazily on the first
+slash input per chat, caches successful results in memory, deduplicates in-flight requests,
+retries after failures, and invalidates the chat cache on resync or delete; selecting a chat no
+longer fetches commands or spawns Pi. Use `?limit=30&cursor=<nextCursor>` to page older messages
+when inspecting history manually or in logs.
 
 ## Services
 

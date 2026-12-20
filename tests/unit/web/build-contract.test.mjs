@@ -79,6 +79,8 @@ test("web Dockerfile build stage copies every shared src directory imported by w
   const shared = sharedSrcDirectories();
   assert.ok(shared.has("src/domain"), "expected web sources to import src/domain");
   assert.ok(shared.has("src/i18n"), "expected web sources to import src/i18n");
+  assert.equal(shared.has("src/application"), false, "web sources must not import engine-only application modules");
+  assert.equal(shared.has("src/infrastructure"), false, "web sources must not import engine-only infrastructure modules");
 
   const { foundBuild, copies } = buildStageCopies(readFileSync(resolve(".docker/web/Dockerfile"), "utf8"));
   assert.ok(foundBuild, "expected a Dockerfile build stage named build");

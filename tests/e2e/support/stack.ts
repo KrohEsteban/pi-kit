@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -36,8 +37,9 @@ export interface Stack {
   setChatScenario(steps: ChatScriptStep[]): void;
   setUiScript(entries: UiScriptEntry[]): void;
   release(name: string): void;
-  appendHistory(role: string, text: string): void;
-  writeHistory(messages: HistorySeed[]): void;
+  appendHistory(chatId: string, role: string, text: string): void;
+  writeHistory(chatId: string, messages: HistorySeed[]): void;
+  piPidCount(): number;
   createChat(title?: string): Promise<StackChat>;
   seedChats(titles: string[]): Promise<StackChat[]>;
   cutEvents(): number;
@@ -172,6 +174,7 @@ export async function startStack(): Promise<Stack> {
   writeFileSync(join(home, "config.json"), `${JSON.stringify({ locale: "en" }, null, 2)}\n`, { mode: 0o600 });
 
   const historyFile = join(root, "history.json");
+  const sessionDirectory = join(home, "sessions");
   const promptLog = join(fixtures, "prompts.jsonl");
   const uiResponseLog = join(fixtures, "ui-responses.jsonl");
   const abortLog = join(fixtures, "aborts.jsonl");
@@ -284,6 +287,52 @@ export async function startStack(): Promise<Stack> {
 
   const readAborts = (): Array<Record<string, unknown>> => readJsonLines(abortLog);
 
+  const sessionFile = (chatId: string): string => join(sessionDirectory, `${chatId}.jsonl`);
+  const readSessionRecords = (chatId: string): Array<Record<string, unknown>> => {
+    const file = sessionFile(chatId);
+    if (!existsSync(file)) return [];
+    const records: Array<Record<string, unknown>> = [];
+    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+      if (line.trim().length === 0) continue;
+      try {
+        const parsed = JSON.parse(line) as unknown;
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          records.push(parsed as Record<string, unknown>);
+        }
+      } catch {
+        // Ignore a partial trailing line while the fake Pi process writes.
+      }
+    }
+    return records;
+  };
+  const writeSessionRecords = (chatId: string, records: Array<Record<string, unknown>>): void => {
+    mkdirSync(sessionDirectory, { recursive: true, mode: 0o700 });
+    writeFileSync(sessionFile(chatId), `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+  };
+  const sessionHeaderRecord = (chatId: string): Record<string, unknown> => ({
+    type: "session",
+    version: 3,
+    id: chatId,
+    timestamp: new Date().toISOString(),
+    cwd: repoRoot,
+  });
+  const sessionMessageEntry = (
+    role: string,
+    text: string,
+    id: string,
+    parentId: string | null,
+  ): Record<string, unknown> => ({
+    type: "message",
+    id,
+    parentId,
+    timestamp: new Date().toISOString(),
+    message: {
+      role,
+      content: [{ type: "text", text }],
+      timestamp: Date.now(),
+    },
+  });
+
   const stack: Stack = {
     webUrl,
     engineUrl,
@@ -305,7 +354,7 @@ export async function startStack(): Promise<Stack> {
     release(name: string): void {
       writeFileSync(join(releases, `${name}.release`), "released\n");
     },
-    appendHistory(role: string, text: string): void {
+    appendHistory(chatId: string, role: string, text: string): void {
       const messages = readHistoryFile(historyFile);
       messages.push({
         role,
@@ -313,16 +362,39 @@ export async function startStack(): Promise<Stack> {
         timestamp: Date.now(),
       });
       writeFileSync(historyFile, `${JSON.stringify(messages)}\n`);
+      const records = readSessionRecords(chatId);
+      if (records.length === 0) records.push(sessionHeaderRecord(chatId));
+      let parentId: string | null = null;
+      for (const record of records) {
+        if (record.type !== "session" && typeof record.id === "string" && record.id.length > 0) {
+          parentId = record.id;
+        }
+      }
+      records.push(sessionMessageEntry(role, text, randomUUID().slice(0, 8), parentId));
+      writeSessionRecords(chatId, records);
     },
-    writeHistory(messages: HistorySeed[]): void {
-      writeFileSync(
-        historyFile,
-        `${JSON.stringify(messages.map((entry) => ({
-          role: entry.role,
-          content: [{ type: "text", text: entry.text }],
-          timestamp: Date.now(),
-        })))}\n`,
-      );
+    writeHistory(chatId: string, messages: HistorySeed[]): void {
+      const seeds = messages.map((entry) => ({
+        role: entry.role,
+        content: [{ type: "text", text: entry.text }],
+        timestamp: Date.now(),
+      }));
+      writeFileSync(historyFile, `${JSON.stringify(seeds)}\n`);
+      const records: Array<Record<string, unknown>> = [sessionHeaderRecord(chatId)];
+      let parentId: string | null = null;
+      for (const entry of messages) {
+        const id = randomUUID().slice(0, 8);
+        records.push(sessionMessageEntry(entry.role, entry.text, id, parentId));
+        parentId = id;
+      }
+      writeSessionRecords(chatId, records);
+    },
+    piPidCount(): number {
+      if (!existsSync(pidLog)) return 0;
+      return readFileSync(pidLog, "utf8")
+        .split("\n")
+        .filter((line) => line.trim().length > 0)
+        .length;
     },
     async createChat(title?: string): Promise<StackChat> {
       const response = await fetch(`${engineUrl}/v1/sessions`, {

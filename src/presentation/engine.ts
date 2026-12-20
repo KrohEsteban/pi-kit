@@ -16,6 +16,7 @@ import { NotificationService } from "../application/notification-service.js";
 import { OperationService } from "../application/operation-service.js";
 import { WebAuthService } from "../application/web-auth-service.js";
 import type { ChatEvent, ChatListQuery, ImageAttachment } from "../domain/chat.js";
+import type { ChatHistoryQuery } from "../domain/chat-history.js";
 import type { OperationEvent } from "../domain/operation.js";
 import { JOB_POLL_INTERVAL_MS } from "../domain/job.js";
 import { UPDATE_DELIVERY_POLL_INTERVAL_MS } from "../domain/update.js";
@@ -41,6 +42,7 @@ import { NotificationRepository } from "../infrastructure/notification-repositor
 import { WebSessionRepository } from "../infrastructure/web-session-repository.js";
 import { findPackageRoot } from "../infrastructure/package-layout.js";
 import { PiRpcBackend } from "../infrastructure/pi-rpc-backend.js";
+import { PiSessionHistory } from "../infrastructure/pi-session-history.js";
 import {
   createDelegationCredential,
   engineUrlHost,
@@ -289,7 +291,13 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       tokenForChat: (chatId) => delegations.issueChatToken(chatId),
     },
   });
-  const chats = new ChatService(repository, backend, new ChatArtifacts(paths));
+  const chats = new ChatService(
+    repository,
+    backend,
+    new ChatArtifacts(paths),
+    () => new Date(),
+    new PiSessionHistory(paths),
+  );
   const jobScheduler = new JobScheduler(jobsRepository, new ChatJobActionRunner(chats), notifications, {
     runTimeoutMs: jobTimeoutMs,
   });
@@ -523,6 +531,14 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         const chatId = match[1];
         const action = match[2];
         if (action === undefined && request.method === "GET") {
+          const limit = url.searchParams.get("limit");
+          const cursor = url.searchParams.get("cursor");
+          if (limit !== null || cursor !== null) {
+            const query: ChatHistoryQuery = {};
+            if (limit !== null) query.limit = limit;
+            if (cursor !== null) query.cursor = cursor;
+            return json(response, 200, await chats.getChat(chatId, query));
+          }
           return json(response, 200, await chats.getChat(chatId));
         }
         if (action === undefined && request.method === "PATCH") {

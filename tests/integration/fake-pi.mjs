@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
@@ -78,6 +79,152 @@ function saveHistory(history) {
   writeFileSync(historyPath, JSON.stringify(history));
 }
 
+const sessionDirIndex = argv.indexOf("--session-dir");
+const sessionIdIndex = argv.indexOf("--session-id");
+const sessionDir = sessionDirIndex >= 0 && typeof argv[sessionDirIndex + 1] === "string" && argv[sessionDirIndex + 1].length > 0
+  ? argv[sessionDirIndex + 1]
+  : null;
+const sessionId = sessionIdIndex >= 0 && typeof argv[sessionIdIndex + 1] === "string" && argv[sessionIdIndex + 1].length > 0
+  ? argv[sessionIdIndex + 1]
+  : null;
+const sessionFile = sessionDir !== null && sessionId !== null ? join(sessionDir, `${sessionId}.jsonl`) : null;
+
+function readSessionRecords() {
+  if (sessionFile === null || !existsSync(sessionFile)) return [];
+  const raw = readFileSync(sessionFile, "utf8");
+  const records = [];
+  for (const line of raw.split(/\r?\n/)) {
+    if (line.trim().length === 0) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) records.push(parsed);
+    } catch {
+      // Skip incomplete or malformed lines while another writer appends.
+    }
+  }
+  return records;
+}
+
+function sessionHeader() {
+  return {
+    type: "session",
+    version: 3,
+    id: sessionId,
+    timestamp: new Date().toISOString(),
+    cwd: process.cwd(),
+  };
+}
+
+function writeSessionHeaderIfNeeded() {
+  if (sessionFile === null || sessionDir === null) return;
+  mkdirSync(sessionDir, { recursive: true });
+  if (existsSync(sessionFile)) {
+    try {
+      if (readFileSync(sessionFile, "utf8").trim().length > 0) return;
+    } catch {
+      // Rewrite an unreadable/empty file below.
+    }
+  }
+  writeFileSync(sessionFile, `${JSON.stringify(sessionHeader())}\n`);
+}
+
+function appendSessionMessage(message, options = {}) {
+  if (sessionFile === null) return;
+  writeSessionHeaderIfNeeded();
+  const records = readSessionRecords();
+  if (options.dedupeLastUser === true && message.role === "user") {
+    for (let index = records.length - 1; index >= 0; index -= 1) {
+      const record = records[index];
+      if (record.type === "session") break;
+      if (record.type !== "message") continue;
+      const lastMessage = record.message;
+      if (
+        typeof lastMessage === "object"
+        && lastMessage !== null
+        && lastMessage.role === "user"
+        && JSON.stringify(lastMessage.content) === JSON.stringify(message.content)
+      ) {
+        return;
+      }
+      break;
+    }
+  }
+  const parentId = (() => {
+    let leaf = null;
+    for (const record of records) {
+      if (record.type !== "session" && typeof record.id === "string" && record.id.length > 0) leaf = record.id;
+    }
+    return leaf;
+  })();
+  const storedMessage = {
+    ...message,
+    timestamp: typeof message.timestamp === "number" ? message.timestamp : Date.now(),
+  };
+  const entry = {
+    type: "message",
+    id: randomUUID().slice(0, 8),
+    parentId,
+    timestamp: new Date().toISOString(),
+    message: storedMessage,
+  };
+  appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+}
+
+function promptMessage(command) {
+  const content = [];
+  if (typeof command.message === "string" && command.message.length > 0) {
+    content.push({ type: "text", text: command.message });
+  }
+  if (Array.isArray(command.images)) {
+    for (const image of command.images) {
+      if (
+        typeof image === "object"
+        && image !== null
+        && typeof image.data === "string"
+        && typeof image.mimeType === "string"
+      ) {
+        content.push({ type: "image", data: image.data, mimeType: image.mimeType });
+      }
+    }
+  }
+  if (content.length === 0) {
+    content.push({ type: "text", text: typeof command.message === "string" ? command.message : "" });
+  }
+  return { role: "user", content, timestamp: Date.now() };
+}
+
+function materializeSessionFromHistory() {
+  if (sessionFile === null || sessionDir === null) return;
+  if (existsSync(sessionFile)) {
+    try {
+      if (readFileSync(sessionFile, "utf8").trim().length > 0) return;
+    } catch {
+      return;
+    }
+  }
+  const history = loadHistory();
+  if (!Array.isArray(history) || history.length === 0) return;
+  mkdirSync(sessionDir, { recursive: true });
+  const records = [sessionHeader()];
+  let parentId = null;
+  for (const message of history) {
+    if (typeof message !== "object" || message === null || Array.isArray(message)) continue;
+    const id = randomUUID().slice(0, 8);
+    records.push({
+      type: "message",
+      id,
+      parentId,
+      timestamp: new Date().toISOString(),
+      message: {
+        ...message,
+        timestamp: typeof message.timestamp === "number" ? message.timestamp : Date.now(),
+      },
+    });
+    parentId = id;
+  }
+  writeFileSync(sessionFile, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+}
+
 function write(record) {
   process.stdout.write(`${JSON.stringify(record)}\n`);
 }
@@ -89,6 +236,8 @@ function response(command, data = null) {
 function message(role, text) {
   return { role, content: [{ type: "text", text }], timestamp: Date.now() };
 }
+
+materializeSessionFromHistory();
 
 function roleOutput(commandMessage) {
   if (process.env.FAKE_ROLE_OUTPUT !== undefined) return process.env.FAKE_ROLE_OUTPUT;
@@ -362,10 +511,12 @@ async function handleChatPrompt(command) {
     return;
   }
   const history = loadHistory();
-  const user = message("user", command.message);
+  const user = promptMessage(command);
   const assistant = message("assistant", `Fake response \u2028 ${history.length / 2 + 1}`);
   history.push(user, assistant);
   saveHistory(history);
+  appendSessionMessage(user);
+  appendSessionMessage(assistant);
   if (process.env.FAKE_PROMPT_LOG) {
     appendFileSync(
       process.env.FAKE_PROMPT_LOG,
@@ -452,12 +603,22 @@ function appendScriptHistory(entry) {
   const role = typeof entry.role === "string" && entry.role.length > 0 ? entry.role : "user";
   const text = typeof entry.text === "string" ? entry.text : "";
   const history = loadHistory();
-  history.push({ role, content: [{ type: "text", text }], timestamp: Date.now() });
+  const stored = { role, content: [{ type: "text", text }], timestamp: Date.now() };
+  history.push(stored);
   saveHistory(history);
+  appendSessionMessage(stored);
 }
 
 function emitScriptStep(run, record) {
   if (typeof record !== "object" || record === null || Array.isArray(record)) return;
+  if (
+    record.type === "message_end"
+    && typeof record.message === "object"
+    && record.message !== null
+    && !Array.isArray(record.message)
+  ) {
+    appendSessionMessage(record.message, { dedupeLastUser: true });
+  }
   write(record);
   if (record.type === "agent_settled") run.settled = true;
 }
@@ -469,6 +630,7 @@ async function handleScriptedChatPrompt(command, script) {
       `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
     );
   }
+  appendSessionMessage(promptMessage(command));
   response(command, { disposition: "started" });
   const run = { aborted: false, settled: false, waiters: new Set() };
   activeScriptRun = run;

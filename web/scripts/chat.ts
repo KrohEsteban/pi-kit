@@ -27,9 +27,50 @@ interface ChatMessage {
   text: string;
 }
 
+interface ChatHistoryMessageEntry {
+  type: "message";
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+}
+
+interface ChatHistoryThinkingEntry {
+  type: "thinking";
+  id: string;
+  text: string;
+}
+
+interface ChatHistoryToolEntry {
+  type: "tool";
+  id: string;
+  toolCallId: string;
+  name: string;
+  args: string;
+  output: string;
+  status: ToolStatus;
+}
+
+interface ChatHistoryCompactionEntry {
+  type: "compaction";
+  id: string;
+  summary: string;
+}
+
+type ChatHistoryEntry =
+  | ChatHistoryMessageEntry
+  | ChatHistoryThinkingEntry
+  | ChatHistoryToolEntry
+  | ChatHistoryCompactionEntry;
+
+interface ChatHistoryPage {
+  entries: ChatHistoryEntry[];
+  nextCursor: string | null;
+}
+
 interface ChatSnapshot {
   summary: ChatSummary;
-  messages: ChatMessage[];
+  messages?: ChatMessage[];
+  history?: ChatHistoryPage;
   notices: ChatNotice[];
 }
 
@@ -112,6 +153,7 @@ const attachmentsBox = requiredElement<HTMLElement>("#attachments");
 const slashMenu = requiredElement<HTMLElement>("#slash-menu");
 const composerError = requiredElement<HTMLElement>("#composer-error");
 const connectionError = requiredElement<HTMLElement>("#connection-error");
+const loadOlderButton = requiredElement<HTMLButtonElement>("#load-older");
 const extensionUiDialog = requiredElement<HTMLDialogElement>("#extension-ui-dialog");
 const notificationBadge = document.querySelector<HTMLElement>("#notification-badge");
 const notificationBadgeLabel = document.querySelector<HTMLElement>("#notification-badge-label");
@@ -137,9 +179,16 @@ let thinkingPanel: HTMLElement | null = null;
 const toolCards = new Map<string, HTMLElement>();
 const pendingAttachments: PendingAttachment[] = [];
 let commands: PiCommand[] = [];
+const commandsCache = new Map<string, PiCommand[]>();
+const commandsInFlight = new Map<string, Promise<PiCommand[] | null>>();
+const commandsGeneration = new Map<string, number>();
+let commandsGenerationCounter = 0;
 let slashItems: PiCommand[] = [];
 let slashIndex = 0;
 let creatingForCommands: Promise<void> | null = null;
+let historyNextCursor: string | null = null;
+let historyLoading = false;
+let renderedHistoryEntryIds = new Set<string>();
 let streamConnected = false;
 let streamNeedsResync = false;
 let extensionUiStream: EventSource | null = null;
@@ -296,6 +345,139 @@ function renderMessage(message: ChatMessage): HTMLElement {
   return article;
 }
 
+function renderHistoryEntry(entry: ChatHistoryEntry): HTMLElement | null {
+  if (entry.type === "message") {
+    if (entry.role !== "user" && entry.role !== "assistant") return null;
+    const article = renderMessage({ id: entry.id, role: entry.role, text: entry.text });
+    article.dataset.entryId = entry.id;
+    return article;
+  }
+  if (entry.type === "thinking") {
+    const details = document.createElement("details");
+    details.className = "thinking-panel";
+    details.dataset.entryId = entry.id;
+    const summary = document.createElement("summary");
+    summary.textContent = t("chat.thinking");
+    const body = document.createElement("div");
+    body.className = "thinking-text";
+    body.textContent = entry.text;
+    details.append(summary, body);
+    return details;
+  }
+  if (entry.type === "tool") {
+    const card = document.createElement("div");
+    card.className = "tool-card";
+    card.dataset.status = entry.status;
+    card.dataset.entryId = entry.id;
+    const header = document.createElement("div");
+    header.className = "tool-header";
+    const status = document.createElement("span");
+    status.className = "tool-status";
+    status.textContent = entry.status === "running"
+      ? t("chat.tool_running")
+      : entry.status === "done" ? t("chat.tool_done") : t("chat.tool_error");
+    const name = document.createElement("strong");
+    name.textContent = entry.name;
+    const args = document.createElement("code");
+    args.className = "tool-args";
+    args.textContent = entry.args.length > 160 ? `${entry.args.slice(0, 160)}…` : entry.args;
+    header.append(status, name, args);
+    card.append(header);
+    if (entry.output.length > 0) {
+      const details = document.createElement("details");
+      details.className = "tool-output";
+      const summary = document.createElement("summary");
+      summary.textContent = t("chat.tool_output");
+      const pre = document.createElement("pre");
+      pre.textContent = entry.output.length > 1200 ? `${entry.output.slice(0, 1200)}…` : entry.output;
+      details.append(summary, pre);
+      card.append(details);
+    }
+    toolCards.set(entry.toolCallId, card);
+    return card;
+  }
+  if (entry.type === "compaction") {
+    const details = document.createElement("details");
+    details.className = "history-compaction";
+    details.dataset.entryId = entry.id;
+    const summary = document.createElement("summary");
+    summary.textContent = t("chat.compaction");
+    const body = document.createElement("div");
+    body.className = "compaction-summary";
+    body.textContent = entry.summary;
+    details.append(summary, body);
+    return details;
+  }
+  return null;
+}
+
+function renderStructuredHistory(entries: ChatHistoryEntry[]): void {
+  for (const entry of entries) {
+    if (renderedHistoryEntryIds.has(entry.id)) continue;
+    renderedHistoryEntryIds.add(entry.id);
+    const element = renderHistoryEntry(entry);
+    if (element !== null) messages.append(element);
+  }
+}
+
+function prependHistoryEntries(entries: ChatHistoryEntry[]): void {
+  const previousHeight = messages.scrollHeight;
+  const previousTop = messages.scrollTop;
+  const nodes: HTMLElement[] = [];
+  for (const entry of entries) {
+    if (renderedHistoryEntryIds.has(entry.id)) continue;
+    renderedHistoryEntryIds.add(entry.id);
+    const element = renderHistoryEntry(entry);
+    if (element !== null) nodes.push(element);
+  }
+  if (nodes.length === 0) return;
+  if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+  for (let index = nodes.length - 1; index >= 0; index -= 1) {
+    const node = nodes[index];
+    if (node !== undefined) messages.prepend(node);
+  }
+  const targetTop = messages.scrollHeight - previousHeight + previousTop;
+  if (typeof messages.scrollTo === "function") {
+    messages.scrollTo({ top: targetTop, behavior: "instant" });
+  } else {
+    messages.scrollTop = targetTop;
+  }
+}
+
+function updateHistoryLoadOlderState(): void {
+  loadOlderButton.hidden = historyNextCursor === null;
+  loadOlderButton.disabled = historyLoading;
+  loadOlderButton.setAttribute("aria-busy", String(historyLoading));
+}
+
+async function loadEarlierMessages(): Promise<void> {
+  const chatId = currentChatId;
+  const cursor = historyNextCursor;
+  if (chatId === null || cursor === null || historyLoading) return;
+  const sequence = selectionSequence;
+  historyLoading = true;
+  updateHistoryLoadOlderState();
+  try {
+    const data = await api<ChatSnapshot>(
+      `/api/sessions/${encodeURIComponent(chatId)}?limit=30&cursor=${encodeURIComponent(cursor)}`,
+    );
+    if (sequence !== selectionSequence || currentChatId !== chatId) return;
+    const history = data.history;
+    if (history === undefined || !Array.isArray(history.entries)) return;
+    prependHistoryEntries(history.entries);
+    historyNextCursor = typeof history.nextCursor === "string" && history.nextCursor.length > 0
+      ? history.nextCursor
+      : null;
+  } catch (error) {
+    if (sequence === selectionSequence && currentChatId === chatId) showError(error);
+  } finally {
+    if (sequence === selectionSequence) {
+      historyLoading = false;
+      updateHistoryLoadOlderState();
+    }
+  }
+}
+
 function scrollToBottom(): void {
   messages.scrollTop = messages.scrollHeight;
 }
@@ -384,7 +566,9 @@ function refreshSessions(): void {
 async function resyncAfterReconnect(): Promise<void> {
   try {
     if (currentChatId !== null) {
-      await selectChat(currentChatId, { history: "none" });
+      const chatId = currentChatId;
+      invalidateCommands(chatId);
+      await selectChat(chatId, { history: "none" });
     }
     await loadSessions();
     hideConnectionError();
@@ -755,6 +939,15 @@ function updateSlashMenu(): void {
     void ensureCommandsSession();
     return;
   }
+  const chatId = currentChatId;
+  const cached = commandsCache.get(chatId);
+  if (cached === undefined) {
+    commands = [];
+    hideSlashMenu();
+    void ensureCommandsLoaded(chatId);
+    return;
+  }
+  commands = cached;
   const query = value.slice(1).toLowerCase();
   slashItems = commands
     .filter((command) => command.name.toLowerCase().includes(query)
@@ -803,24 +996,60 @@ function chooseSlashCommand(command: PiCommand): void {
   promptInput.focus();
 }
 
+function invalidateCommands(chatId: string): void {
+  commandsCache.delete(chatId);
+  commandsInFlight.delete(chatId);
+  commandsGeneration.delete(chatId);
+  commandsGenerationCounter += 1;
+}
+
+function fetchCommands(chatId: string): Promise<PiCommand[] | null> {
+  const cached = commandsCache.get(chatId);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const existing = commandsInFlight.get(chatId);
+  if (existing !== undefined) return existing;
+  const generation = ++commandsGenerationCounter;
+  commandsGeneration.set(chatId, generation);
+  const request = api<{ commands: PiCommand[] }>(`/api/sessions/${encodeURIComponent(chatId)}/commands`)
+    .then((data) => {
+      if (commandsGeneration.get(chatId) !== generation) return null;
+      const list = Array.isArray(data.commands) ? data.commands : [];
+      commandsCache.set(chatId, list);
+      commandsInFlight.delete(chatId);
+      return list;
+    }, (error: unknown) => {
+      if (commandsGeneration.get(chatId) !== generation) return null;
+      commandsInFlight.delete(chatId);
+      throw error;
+    });
+  commandsInFlight.set(chatId, request);
+  return request;
+}
+
+async function ensureCommandsLoaded(chatId: string): Promise<void> {
+  try {
+    const loaded = await fetchCommands(chatId);
+    if (loaded === null || currentChatId !== chatId) return;
+    commands = loaded;
+    updateSlashMenu();
+  } catch {
+    if (currentChatId !== chatId) return;
+    commands = [];
+    hideSlashMenu();
+  }
+}
+
 function ensureCommandsSession(): Promise<void> {
   if (currentChatId !== null) return Promise.resolve();
   if (creatingForCommands !== null) return creatingForCommands;
   creatingForCommands = createChat()
+    .then(async () => {
+      if (currentChatId === null) return;
+      await ensureCommandsLoaded(currentChatId);
+    })
     .catch(showError)
     .finally(() => { creatingForCommands = null; });
   return creatingForCommands;
-}
-
-async function loadCommands(chatId: string, sequence: number): Promise<void> {
-  try {
-    const data = await api<{ commands: PiCommand[] }>(`/api/sessions/${encodeURIComponent(chatId)}/commands`);
-    if (sequence !== selectionSequence) return;
-    commands = data.commands;
-    updateSlashMenu();
-  } catch {
-    if (sequence === selectionSequence) commands = [];
-  }
 }
 
 function toBase64(buffer: ArrayBuffer): string {
@@ -1136,6 +1365,10 @@ function resetSelectedChat(options: { history?: "replace" | "none" } = {}): void
   thinkingPanel = null;
   toolCards.clear();
   commands = [];
+  historyNextCursor = null;
+  historyLoading = false;
+  renderedHistoryEntryIds = new Set<string>();
+  updateHistoryLoadOlderState();
   hideSlashMenu();
   chatTitle.textContent = t("chat.new");
   setBusy(false);
@@ -1154,6 +1387,7 @@ async function deleteChat(session: ChatSummary): Promise<void> {
   const wasCurrent = currentChatId === session.id;
   try {
     await api<{ deleted: boolean; id: string }>(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
+    invalidateCommands(session.id);
     if (editingChatId === session.id) editingChatId = null;
     if (wasCurrent) resetSelectedChat();
     await loadSessions();
@@ -1171,7 +1405,7 @@ async function selectChat(
   const sequence = ++selectionSequence;
   let snapshot: ChatSnapshot;
   try {
-    snapshot = await api<ChatSnapshot>(`/api/sessions/${encodeURIComponent(chatId)}`);
+    snapshot = await api<ChatSnapshot>(`/api/sessions/${encodeURIComponent(chatId)}?limit=30`);
   } catch (error) {
     if (sequence !== selectionSequence) return;
     if (isChatNotFoundError(error)) {
@@ -1186,17 +1420,32 @@ async function selectChat(
   showSessionError(null);
   resetLiveState();
   renderedNoticeIds = new Set<string>();
+  renderedHistoryEntryIds = new Set<string>();
+  historyNextCursor = null;
+  historyLoading = false;
   thinkingPanel = null;
   toolCards.clear();
-  commands = [];
+  commands = commandsCache.get(chatId) ?? [];
   hideSlashMenu();
   chatTitle.textContent = snapshot.summary.title;
   messages.replaceChildren();
-  if (snapshot.messages.length === 0) {
-    renderEmptyState();
+  const historyPage = snapshot.history;
+  if (historyPage !== undefined && Array.isArray(historyPage.entries)) {
+    renderStructuredHistory(historyPage.entries);
+    historyNextCursor = typeof historyPage.nextCursor === "string" && historyPage.nextCursor.length > 0
+      ? historyPage.nextCursor
+      : null;
+    if (messages.children.length === 0) renderEmptyState();
+    else scrollToBottom();
   } else {
-    for (const message of snapshot.messages) appendMessage(message);
+    const legacyMessages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+    if (legacyMessages.length === 0) {
+      renderEmptyState();
+    } else {
+      for (const message of legacyMessages) appendMessage(message);
+    }
   }
+  updateHistoryLoadOlderState();
   for (const notice of snapshot.notices ?? []) {
     showNotice(`${notice.title}\n${notice.body}`, notice.level, notice.id);
   }
@@ -1204,7 +1453,6 @@ async function selectChat(
   if (historyMode !== "none") writeChatUrl(chatId, historyMode);
   renderSessions();
   openExtensionUiStream(chatId);
-  await loadCommands(chatId, sequence);
 }
 
 async function restoreSelectionFromLocation(): Promise<void> {
@@ -1381,6 +1629,7 @@ for (const target of [promptForm, messages]) {
 newChatButton.addEventListener("click", () => { void createChat().catch(showError); });
 sessionFilter.addEventListener("input", () => { queueFilterChange(sessionFilter.value); });
 sessionLoadMore.addEventListener("click", () => { void loadMoreSessions().catch(markConnectionLost); });
+loadOlderButton.addEventListener("click", () => { void loadEarlierMessages(); });
 cancelButton.addEventListener("click", () => {
   if (currentChatId === null) return;
   void api(`/api/sessions/${encodeURIComponent(currentChatId)}/cancel`, { method: "POST" })
