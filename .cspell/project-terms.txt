@@ -309,3 +309,12 @@ oneshot
 toplevel
 mktemp
 NOSYSTEM
+fdx
+ff-only
+unpinned
+lockfile
+npmrc
+reconcile
+reconciles
+rollback
+rollbacks

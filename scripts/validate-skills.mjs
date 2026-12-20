@@ -26,6 +26,18 @@ const PORTABILITY_MARKERS = [
   { pattern: /KrohEsteban/i, label: "host owner identifier" },
 ];
 
+// The package's own canonical repository source and managed checkout path are
+// portable and appear in the maintenance skill's install/update/rollback commands.
+// Remove only those exact literals before scanning for the host owner identifier;
+// any other occurrence (including issue URLs or standalone owner names) must still
+// be rejected.
+function stripCanonicalPackageSources(text) {
+  return text
+    .replace(/git:github\.com\/KrohEsteban\/pi-kit(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_/-])/g, "")
+    .replace(/https:\/\/github\.com\/KrohEsteban\/pi-kit(?:\.git)?(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_/-])/g, "")
+    .replace(/~\/\.pi\/agent\/git\/github\.com\/KrohEsteban\/pi-kit(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_/-])/g, "");
+}
+
 function stripQuotes(value, line, errors) {
   if (value.length === 0) return value;
   const first = value[0];
@@ -186,8 +198,9 @@ export function validateSkillContent(content, { directoryName, filePath = "SKILL
 
   const lines = content.replace(/^\uFEFF/, "").split(/\r?\n/);
   lines.forEach((text, index) => {
+    const portableText = stripCanonicalPackageSources(text);
     for (const marker of PORTABILITY_MARKERS) {
-      if (marker.pattern.test(text)) add(index + 1, `host-specific marker: ${marker.label}`);
+      if (marker.pattern.test(portableText)) add(index + 1, `host-specific marker: ${marker.label}`);
     }
   });
 

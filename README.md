@@ -8,21 +8,31 @@ the web chat survives engine restarts.
 
 ## Prerequisites
 
-- Node.js 24 or newer
-- Pi CLI
+- Node.js 24 or newer (Pi itself requires Node.js 22.19 or newer)
+- Pi CLI installed first (see Quickstart)
 - Docker Engine with Compose v2
 - Git; GitHub CLI when the agents need to work with issues and pull requests
 - A configured Pi model provider (`/login` inside Pi)
 
 ## Quickstart
 
-Install the package:
+Install Pi first using the official installer or npm:
 
 ```bash
-pi install git:github.com/KrohEsteban/pi-kit@v0.1.0
+curl -fsSL https://pi.dev/install.sh | sh
+# or: npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 ```
 
-Then, inside Pi:
+Then install pi-kit unpinned so Pi tracks `main`:
+
+```bash
+pi install git:github.com/KrohEsteban/pi-kit
+```
+
+pi-kit is installed unpinned from `main`: there are no stable/unstable release channels or pinned
+tags yet, and Pi does not advance a pinned git ref during `pi update`. When versioning/tags exist
+later, the chosen pin or `latest` strategy will be documented here; until then stay on unpinned
+`main`. Configure a model provider with `/login` inside Pi if needed, then run:
 
 ```text
 /pi-kit start
@@ -190,6 +200,28 @@ Or through the Pi command:
 /pi-kit service install
 ```
 
+## Updating
+
+Update pi-kit from an external host terminal during low activity, never from web chat or an
+engine-managed process:
+
+```bash
+# Update the pi-kit package (or `pi update --extensions` for all installed packages):
+pi update git:github.com/KrohEsteban/pi-kit
+
+# Apply the code already on disk, rebuild web, and restart the engine and services:
+pi-kit restart --tunnel
+```
+
+`pi update` with no arguments updates Pi core only, not pi-kit. `pi install` is the initial
+installation and settings declaration, not the routine update path; re-running it on an existing
+managed git checkout can fetch and reconcile that checkout. `pi-kit restart --tunnel` applies the
+code already on disk, rebuilds the web image, and restarts the engine and services;
+it never fetches package code or runs `pi update`. Pi updates a git package by fetching upstream
+and may hard-reset and clean its managed checkout, so run updates from a host terminal during low
+activity. The full procedure, `pi update` variants, rollback, verification, and the dirty
+`package-lock.json` caveat are in the [Upgrades runbook](doc/runbook.md#upgrades).
+
 ## Health endpoints
 
 | Endpoint | Kind | Response | Consumer |
@@ -258,7 +290,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 
 The same commands exist in the `pi-kit` CLI.
 
-A `pi-kit restart` from an external terminal is synchronous: it refreshes runtime config, the `~/.pi-kit/current` link, launcher, and shared instructions, restarts the installed and active `pi-kit-engine.service` unit, and recreates Compose services from the current package. From web chat or any engine-managed process, `/pi-kit restart [--tunnel]` instead schedules a detached update transaction and returns promptly with `{"operationId":"...","scheduled":true,"tunnel":false}`; the outcome arrives as a durable chat notice (chat snapshot notices plus the SSE `notice` event, rendered once per notice id), not in the Pi session transcript. Before any host change, dispatch requires an active `pi-kit-engine.service` user unit; an inactive or missing unit is refused with `503 update_dispatch_unavailable` and no host change, and an unavailable `systemd-run` fails with `update_dispatch_unavailable` and no mutation. Only one update may be active at a time, and a concurrent request returns `409 update_in_progress`. The transaction runs the ordered steps `refresh-links`, `compose-up`, `restart-engine`, and `verify`, records durable rows in `tasks/pi-kit.sqlite` (`update_operations` and `update_steps`), and is documented in the [Upgrades runbook](doc/runbook.md#upgrades) for step inspection, cancellation, and failure handling. If `pi-kit doctor` reports the optional `package-lock` check after a Pi update with only `package-lock.json` modified, use the [package-lock check and recovery runbook](doc/runbook.md#package-lock-check-and-recovery) to review and restore that path; if `package.json` or other tracked files also differ, review and preserve intentional dependency changes instead of discarding them.
+A `pi-kit restart` from an external terminal is synchronous: it refreshes runtime config, the `~/.pi-kit/current` link, launcher, and shared instructions, restarts the installed and active `pi-kit-engine.service` unit, and recreates Compose services from the current package. Restart never fetches package code or runs `pi update`. From web chat or any engine-managed process, `/pi-kit restart [--tunnel]` instead schedules a detached update transaction and returns promptly with `{"operationId":"...","scheduled":true,"tunnel":false}`; the outcome arrives as a durable chat notice (chat snapshot notices plus the SSE `notice` event, rendered once per notice id), not in the Pi session transcript. Before any host change, dispatch requires an active `pi-kit-engine.service` user unit; an inactive or missing unit is refused with `503 update_dispatch_unavailable` and no host change, and an unavailable `systemd-run` fails with `update_dispatch_unavailable` and no mutation. Only one update may be active at a time, and a concurrent request returns `409 update_in_progress`. The transaction runs the ordered steps `refresh-links`, `compose-up`, `restart-engine`, and `verify`, records durable rows in `tasks/pi-kit.sqlite` (`update_operations` and `update_steps`), and is documented in the [Upgrades runbook](doc/runbook.md#upgrades) for step inspection, cancellation, and failure handling. If `pi-kit doctor` reports the optional `package-lock` check after a Pi update with only `package-lock.json` modified, use the [package-lock check and recovery runbook](doc/runbook.md#package-lock-check-and-recovery) to review and restore that path; if `package.json` or other tracked files also differ, review and preserve intentional dependency changes instead of discarding them.
 
 ## Orchestrator delegation
 
@@ -547,19 +579,21 @@ engine working directory, so absolute paths are recommended). Dream history/rest
 | `.docker/` | Compose file, toolchain and web images, SearXNG settings |
 | `service/` | systemd user unit template |
 | `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions) |
-| `skills/` | Eleven developer skills shipped by the package as `skills/<name>/SKILL.md` |
+| `skills/` | Twelve packaged skills (eleven developer skills plus `pi-kit-maintenance`) shipped as `skills/<name>/SKILL.md` |
 | `tests/` | Unit, integration, and browser E2E tests |
 | `doc/` | Architecture and operations |
 
 ## Developer skills
 
-The package ships exactly eleven developer skills under `skills/<name>/SKILL.md`:
-`architecture`, `build-project`, `ci-cd`, `code-review`, `conventions`, `create-pr`, `docker`,
-`project-layout`, `quality-gates`, `security`, and `testing`. `package.json` exposes them through
-`pi.skills` (`["./skills"]`) and includes `skills/` in the published `files` whitelist. Their
-Agent Skills frontmatter is validated by `make lint-skills`, which is part of `make check`; the
-skills are generic to any host and project. Other workstation-only skills are intentionally not
-shipped.
+The package ships exactly twelve packaged skills under `skills/<name>/SKILL.md`: eleven generic
+developer skills (`architecture`, `build-project`, `ci-cd`, `code-review`, `conventions`,
+`create-pr`, `docker`, `project-layout`, `quality-gates`, `security`, and `testing`) plus
+`pi-kit-maintenance`, which documents the safe host procedure for updating, restarting, verifying,
+and rolling back pi-kit. `package.json` exposes them through `pi.skills` (`["./skills"]`) and
+includes `skills/` in the published `files` whitelist. Their Agent Skills frontmatter is validated
+by `make lint-skills`, which is part of `make check`; the developer skills are generic to any host
+and project, while `pi-kit-maintenance` is specific to pi-kit hosts. Other workstation-only skills
+are intentionally not shipped.
 
 ## Development
 

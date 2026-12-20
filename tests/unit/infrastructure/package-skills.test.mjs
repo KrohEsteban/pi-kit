@@ -12,7 +12,7 @@ import {
 } from "../../../scripts/validate-skills.mjs";
 
 const SKILLS_ROOT = resolve("skills");
-const EXPECTED_SKILLS = [
+const DEVELOPER_SKILLS = [
   "architecture",
   "build-project",
   "ci-cd",
@@ -25,6 +25,7 @@ const EXPECTED_SKILLS = [
   "security",
   "testing",
 ];
+const EXPECTED_SKILLS = [...DEVELOPER_SKILLS, "pi-kit-maintenance"].sort();
 
 function readSkill(name) {
   return readFileSync(join(SKILLS_ROOT, name, "SKILL.md"), "utf8");
@@ -42,7 +43,7 @@ function expectContentError(content, directoryName, pattern) {
   assert.match(errors.join("\n"), pattern);
 }
 
-test("ships exactly the eleven developer skills and no other entries", () => {
+test("ships exactly the twelve packaged skills and no other entries", () => {
   const entries = readdirSync(SKILLS_ROOT, { withFileTypes: true });
   assert.deepEqual(entries.map((entry) => entry.name).sort(), EXPECTED_SKILLS);
   for (const entry of entries) {
@@ -182,7 +183,7 @@ test("directory validation fails loudly on missing roots, missing SKILL.md, and 
 test("validator CLI succeeds on the repository skills directory", () => {
   const cli = spawnSync(process.execPath, [resolve("scripts/validate-skills.mjs"), "skills"], { encoding: "utf8" });
   assert.equal(cli.status, 0, cli.stderr);
-  assert.match(cli.stdout, /Validated 11 skill\(s\) in skills/);
+  assert.match(cli.stdout, /Validated 12 skill\(s\) in skills/);
 });
 
 test("package manifest ships and exposes the skills directory", () => {
@@ -199,7 +200,7 @@ test("AC-2: shipped skills are generic and carry no host or workspace-specific i
   assert.doesNotMatch(layout, /this workspace/i);
   assert.doesNotMatch(layout, /make install/i);
 
-  for (const name of EXPECTED_SKILLS) {
+  for (const name of DEVELOPER_SKILLS) {
     const content = readSkill(name);
     assert.doesNotMatch(content, /\/home\/|\/Users\/|\/root\/|KrohEsteban/i, `${name} contains a host-specific marker`);
     assert.doesNotMatch(content, /pi-kit/i, `${name} contains the repository name`);
@@ -208,6 +209,87 @@ test("AC-2: shipped skills are generic and carry no host or workspace-specific i
   assert.doesNotMatch(readSkill("testing"), /55%|PostgreSQL/);
   assert.doesNotMatch(readSkill("quality-gates"), /overrides it with the Go tests|Go coverage floor|`static`, `integration`, `security` and `race`/);
   assert.doesNotMatch(readSkill("ci-cd"), /This repository has no consumer pipelines|\bmaster\b/);
+});
+
+test("validator allows the canonical package source while still rejecting host-specific markers", () => {
+  const canonical = [
+    "---",
+    "name: maintenance",
+    "description: Canonical source is allowed.",
+    "---",
+    "",
+    "Run `pi update git:github.com/KrohEsteban/pi-kit` or visit https://github.com/KrohEsteban/pi-kit.",
+    "git -C ~/.pi/agent/git/github.com/KrohEsteban/pi-kit checkout <sha>",
+    "",
+  ].join("\n");
+  assert.deepEqual(
+    validateSkillContent(canonical, { directoryName: "maintenance", filePath: "maintenance/SKILL.md" }),
+    [],
+  );
+  for (const marker of [
+    "KrohEsteban",
+    "https://github.com/KrohEsteban/pi-kit/issues/146",
+    "git:github.com/KrohEsteban/other",
+    "/home/alice/project",
+  ]) {
+    expectContentError(
+      `---\nname: alpha\ndescription: Host specific skill.\n---\n\nSee ${marker} for details.\n`,
+      "alpha",
+      /host-specific marker/,
+    );
+  }
+});
+
+test("pi-kit-maintenance carries the canonical host update, restart, verification, and rollback contract", () => {
+  const content = readSkill("pi-kit-maintenance");
+  const parsed = parseFrontmatter(content);
+  assert.deepEqual(parsed.errors, []);
+  assert.equal(parsed.fields.get("name").value, "pi-kit-maintenance");
+  assert.match(parsed.fields.get("description").value, /update.*restart.*verify.*roll/i);
+
+  assert.doesNotMatch(content, /@v0\.1\.0/);
+  assert.doesNotMatch(content, /\/home\/|\/Users\/|\/root\//);
+  assert.match(content, /pi update git:github\.com\/KrohEsteban\/pi-kit/);
+  assert.match(content, /pi update --extensions/);
+  assert.match(content, /pi-kit restart --tunnel/);
+  assert.match(content, /host terminal/i);
+  assert.match(content, /web chat/i);
+  assert.match(content, /engine-managed process/i);
+  assert.match(content, /never run `pi update`/i);
+  assert.match(content, /git reset --hard/);
+  assert.match(content, /git clean -fdx/);
+  assert.match(content, /npm install --omit=dev --legacy-peer-deps --no-audit --no-fund/);
+  assert.match(content, /Do not edit the Pi-managed package checkout/i);
+  assert.match(content, /does not fetch or update package code/i);
+  assert.match(content, /detached/i);
+  assert.match(content, /#128/);
+  assert.match(content, /rotate-secrets/);
+  assert.match(content, /secret_rotation_requires_host_terminal/);
+  assert.match(content, /#131/);
+  assert.match(content, /pi-kit status/);
+  assert.match(content, /pi-kit doctor/);
+  assert.match(content, /\/healthz/);
+  assert.match(content, /\/readyz/);
+  assert.match(content, /package-lock/);
+  assert.match(content, /#138/);
+  const rollback = content.slice(content.indexOf("## Rollback"));
+  const rollbackInstall =
+    "npm --prefix ~/.pi/agent/git/github.com/KrohEsteban/pi-kit install --omit=dev --legacy-peer-deps --no-audit --no-fund";
+  const rollbackRestart = "pi-kit restart --tunnel";
+  const rollbackInstallIndex = rollback.indexOf(rollbackInstall);
+  const rollbackRestartIndex = rollback.indexOf(rollbackRestart);
+  assert.match(
+    rollback,
+    /git -C ~\/\.pi\/agent\/git\/github\.com\/KrohEsteban\/pi-kit checkout <sha>/,
+  );
+  assert.doesNotMatch(rollback, /(^|\n)git checkout <sha>/);
+  assert.notEqual(rollbackInstallIndex, -1, "rollback must reinstall runtime dependencies");
+  assert.ok(
+    rollbackRestartIndex > rollbackInstallIndex,
+    "rollback must reinstall runtime dependencies before restarting",
+  );
+  assert.match(content, /pi-kit restart --tunnel/);
+  assert.match(content, /\[Upgrades runbook\]\(\.\.\/\.\.\/doc\/runbook\.md#upgrades\)/);
 });
 
 test("AC-3: create-pr documents the draft PR, comment-loop, and zero-comment ready flow", () => {
