@@ -154,6 +154,8 @@ const slashMenu = requiredElement<HTMLElement>("#slash-menu");
 const composerError = requiredElement<HTMLElement>("#composer-error");
 const connectionError = requiredElement<HTMLElement>("#connection-error");
 const loadOlderButton = requiredElement<HTMLButtonElement>("#load-older");
+const historyError = requiredElement<HTMLElement>("#history-error");
+const jumpLatestButton = requiredElement<HTMLButtonElement>("#jump-latest");
 const extensionUiDialog = requiredElement<HTMLDialogElement>("#extension-ui-dialog");
 const sidebar = requiredElement<HTMLElement>("#sidebar");
 const sidebarBackdrop = requiredElement<HTMLElement>("#sidebar-backdrop");
@@ -164,6 +166,10 @@ const notificationBadge = document.querySelector<HTMLElement>("#notification-bad
 const notificationBadgeLabel = document.querySelector<HTMLElement>("#notification-badge-label");
 
 const LIVE_RENDER_INTERVAL_MS = 50;
+const FOLLOW_BOTTOM_THRESHOLD_PX = 8;
+const LOAD_OLDER_THRESHOLD_PX = 96;
+const MAX_TOOL_ARGS_CHARS = 600;
+const MAX_TOOL_OUTPUT_CHARS = 2000;
 
 const FILTER_DEBOUNCE_MS = 250;
 
@@ -180,8 +186,8 @@ let liveAssistant: HTMLElement | null = null;
 let liveAssistantText = "";
 let liveRenderTimer: ReturnType<typeof setTimeout> | null = null;
 let lastLiveRenderAt = 0;
-let thinkingPanel: HTMLElement | null = null;
-const toolCards = new Map<string, HTMLElement>();
+let thinkingPanel: HTMLDetailsElement | null = null;
+const toolCards = new Map<string, HTMLDetailsElement>();
 const pendingAttachments: PendingAttachment[] = [];
 let commands: PiCommand[] = [];
 const commandsCache = new Map<string, PiCommand[]>();
@@ -194,6 +200,8 @@ let creatingForCommands: Promise<void> | null = null;
 let historyNextCursor: string | null = null;
 let historyLoading = false;
 let renderedHistoryEntryIds = new Set<string>();
+let hasUnseenContent = false;
+let lastScrollTop = 0;
 let streamConnected = false;
 let streamNeedsResync = false;
 let extensionUiStream: EventSource | null = null;
@@ -558,6 +566,151 @@ function renderMessage(message: ChatMessage): HTMLElement {
   return article;
 }
 
+function truncateText(value: string, maxChars: number): string {
+  return value.length > maxChars ? `${value.slice(0, maxChars)}…` : value;
+}
+
+function formatToolArgs(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed !== null && typeof parsed === "object") {
+        return truncateText(JSON.stringify(parsed, null, 2), MAX_TOOL_ARGS_CHARS);
+      }
+    } catch {
+      // Fall back to the safe raw argument text.
+    }
+  }
+  return truncateText(raw, MAX_TOOL_ARGS_CHARS);
+}
+
+function toolStatusText(status: ToolStatus, durationMs?: number): string {
+  const label = status === "running"
+    ? t("chat.tool_running")
+    : status === "done" ? t("chat.tool_done") : t("chat.tool_error");
+  if (typeof durationMs === "number" && Number.isFinite(durationMs)) {
+    return `${label} · ${(durationMs / 1000).toFixed(1)}s`;
+  }
+  return label;
+}
+
+function createActivityFooter(card: HTMLDetailsElement): HTMLElement {
+  const footer = document.createElement("div");
+  footer.className = "activity-footer";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "activity-close";
+  close.textContent = t("chat.activity_close");
+  close.title = t("chat.close_activity");
+  close.setAttribute("aria-label", t("chat.close_activity"));
+  close.addEventListener("click", () => {
+    card.open = false;
+    focusElement(card.querySelector<HTMLElement>("summary"));
+  });
+  footer.append(close);
+  return footer;
+}
+
+function createThinkingCard(options: { id?: string; text: string }): HTMLDetailsElement {
+  const details = document.createElement("details");
+  details.className = "thinking-panel";
+  if (options.id !== undefined) details.dataset.entryId = options.id;
+  const summary = document.createElement("summary");
+  summary.textContent = t("chat.thinking");
+  const body = document.createElement("div");
+  body.className = "thinking-text";
+  body.textContent = options.text;
+  details.append(summary, body, createActivityFooter(details));
+  return details;
+}
+
+function appendText(element: HTMLElement, text: string): void {
+  const first = element.firstChild;
+  if (first !== null && first !== undefined && first.nodeType === 3) {
+    first.textContent = `${first.textContent ?? ""}${text}`;
+    return;
+  }
+  element.textContent = `${element.textContent ?? ""}${text}`;
+}
+
+function createToolCard(options: {
+  entryId?: string;
+  toolCallId?: string;
+  name: string;
+  args: string;
+  output: string;
+  status: ToolStatus;
+  durationMs?: number | undefined;
+}): HTMLDetailsElement {
+  const card = document.createElement("details");
+  card.className = "tool-card";
+  card.dataset.status = options.status;
+  if (options.entryId !== undefined) card.dataset.entryId = options.entryId;
+  if (options.toolCallId !== undefined) card.dataset.toolCallId = options.toolCallId;
+  const summary = document.createElement("summary");
+  summary.className = "tool-header";
+  const label = document.createElement("span");
+  label.className = "tool-label";
+  label.textContent = t("chat.tool_label");
+  const name = document.createElement("strong");
+  name.textContent = options.name;
+  const status = document.createElement("span");
+  status.className = "tool-status";
+  status.textContent = toolStatusText(options.status, options.durationMs);
+  summary.append(label, name, status);
+
+  const body = document.createElement("div");
+  body.className = "activity-body";
+  const argsSection = document.createElement("div");
+  argsSection.className = "tool-section";
+  const argsLabel = document.createElement("div");
+  argsLabel.className = "tool-section-label";
+  argsLabel.textContent = t("chat.tool_args");
+  const argsPre = document.createElement("pre");
+  argsPre.className = "tool-args";
+  argsPre.textContent = formatToolArgs(options.args);
+  argsSection.append(argsLabel, argsPre);
+
+  const outputSection = document.createElement("div");
+  outputSection.className = "tool-section tool-output";
+  const outputLabel = document.createElement("div");
+  outputLabel.className = "tool-section-label";
+  outputLabel.textContent = t("chat.tool_output");
+  const outputPre = document.createElement("pre");
+  outputPre.textContent = truncateText(options.output, MAX_TOOL_OUTPUT_CHARS);
+  outputSection.append(outputLabel, outputPre);
+  outputSection.hidden = options.output.length === 0;
+  body.append(argsSection, outputSection);
+  card.append(summary, body, createActivityFooter(card));
+  return card;
+}
+
+function updateToolCardContent(card: HTMLDetailsElement, content: {
+  name: string;
+  args: string;
+  output?: string | undefined;
+  status: ToolStatus;
+  durationMs?: number | undefined;
+}): void {
+  card.dataset.status = content.status;
+  const header = card.querySelector<HTMLElement>(".tool-header");
+  const name = header?.querySelector<HTMLElement>("strong") ?? null;
+  if (name !== null) name.textContent = content.name;
+  const status = card.querySelector<HTMLElement>(".tool-status");
+  if (status !== null) status.textContent = toolStatusText(content.status, content.durationMs);
+  const argsPre = card.querySelector<HTMLElement>(".tool-args");
+  if (argsPre !== null) argsPre.textContent = formatToolArgs(content.args);
+  if (content.output !== undefined) {
+    const outputSection = card.querySelector<HTMLElement>(".tool-output");
+    if (outputSection !== null) {
+      const pre = outputSection.querySelector<HTMLElement>("pre");
+      if (pre !== null) pre.textContent = truncateText(content.output, MAX_TOOL_OUTPUT_CHARS);
+      outputSection.hidden = content.output.length === 0;
+    }
+  }
+}
+
 function renderHistoryEntry(entry: ChatHistoryEntry): HTMLElement | null {
   if (entry.type === "message") {
     if (entry.role !== "user" && entry.role !== "assistant") return null;
@@ -566,46 +719,17 @@ function renderHistoryEntry(entry: ChatHistoryEntry): HTMLElement | null {
     return article;
   }
   if (entry.type === "thinking") {
-    const details = document.createElement("details");
-    details.className = "thinking-panel";
-    details.dataset.entryId = entry.id;
-    const summary = document.createElement("summary");
-    summary.textContent = t("chat.thinking");
-    const body = document.createElement("div");
-    body.className = "thinking-text";
-    body.textContent = entry.text;
-    details.append(summary, body);
-    return details;
+    return createThinkingCard({ id: entry.id, text: entry.text });
   }
   if (entry.type === "tool") {
-    const card = document.createElement("div");
-    card.className = "tool-card";
-    card.dataset.status = entry.status;
-    card.dataset.entryId = entry.id;
-    const header = document.createElement("div");
-    header.className = "tool-header";
-    const status = document.createElement("span");
-    status.className = "tool-status";
-    status.textContent = entry.status === "running"
-      ? t("chat.tool_running")
-      : entry.status === "done" ? t("chat.tool_done") : t("chat.tool_error");
-    const name = document.createElement("strong");
-    name.textContent = entry.name;
-    const args = document.createElement("code");
-    args.className = "tool-args";
-    args.textContent = entry.args.length > 160 ? `${entry.args.slice(0, 160)}…` : entry.args;
-    header.append(status, name, args);
-    card.append(header);
-    if (entry.output.length > 0) {
-      const details = document.createElement("details");
-      details.className = "tool-output";
-      const summary = document.createElement("summary");
-      summary.textContent = t("chat.tool_output");
-      const pre = document.createElement("pre");
-      pre.textContent = entry.output.length > 1200 ? `${entry.output.slice(0, 1200)}…` : entry.output;
-      details.append(summary, pre);
-      card.append(details);
-    }
+    const card = createToolCard({
+      entryId: entry.id,
+      toolCallId: entry.toolCallId,
+      name: entry.name,
+      args: entry.args,
+      output: entry.output,
+      status: entry.status,
+    });
     toolCards.set(entry.toolCallId, card);
     return card;
   }
@@ -633,9 +757,48 @@ function renderStructuredHistory(entries: ChatHistoryEntry[]): void {
   }
 }
 
+function updateJumpLatestState(): void {
+  jumpLatestButton.hidden = !hasUnseenContent;
+}
+
+function resetScrollState(): void {
+  hasUnseenContent = false;
+  if (messages.scrollTop !== 0) messages.scrollTop = 0;
+  lastScrollTop = 0;
+  updateJumpLatestState();
+}
+
+function distanceFromBottom(): number {
+  return messages.scrollHeight - messages.clientHeight - messages.scrollTop;
+}
+
+function isNearBottom(): boolean {
+  return distanceFromBottom() <= FOLLOW_BOTTOM_THRESHOLD_PX;
+}
+
+function scrollToBottom(): void {
+  messages.scrollTop = messages.scrollHeight;
+  lastScrollTop = messages.scrollTop;
+}
+
+function applyNewContent(stickToBottom: boolean): void {
+  if (stickToBottom) {
+    hasUnseenContent = false;
+    scrollToBottom();
+    updateJumpLatestState();
+  } else {
+    hasUnseenContent = true;
+    updateJumpLatestState();
+  }
+}
+
 function prependHistoryEntries(entries: ChatHistoryEntry[]): void {
   const previousHeight = messages.scrollHeight;
   const previousTop = messages.scrollTop;
+  const anchor = (messages.children[0] as HTMLElement | undefined) ?? null;
+  const anchorTopBefore = anchor !== null && typeof anchor.getBoundingClientRect === "function"
+    ? anchor.getBoundingClientRect().top
+    : null;
   const nodes: HTMLElement[] = [];
   for (const entry of entries) {
     if (renderedHistoryEntryIds.has(entry.id)) continue;
@@ -649,18 +812,44 @@ function prependHistoryEntries(entries: ChatHistoryEntry[]): void {
     const node = nodes[index];
     if (node !== undefined) messages.prepend(node);
   }
-  const targetTop = messages.scrollHeight - previousHeight + previousTop;
+  let targetTop = messages.scrollHeight - previousHeight + previousTop;
+  if (anchor !== null && anchorTopBefore !== null && typeof anchor.getBoundingClientRect === "function") {
+    const anchorTopAfter = anchor.getBoundingClientRect().top;
+    const delta = anchorTopAfter - anchorTopBefore;
+    if (Number.isFinite(delta) && delta > 0) targetTop = previousTop + delta;
+  }
   if (typeof messages.scrollTo === "function") {
     messages.scrollTo({ top: targetTop, behavior: "instant" });
   } else {
     messages.scrollTop = targetTop;
   }
+  lastScrollTop = messages.scrollTop;
+}
+
+function clearHistoryError(): void {
+  historyError.hidden = true;
+  historyError.textContent = "";
+}
+
+function showHistoryError(error: unknown): void {
+  const detail = error instanceof Error ? error.message.trim() : "";
+  historyError.textContent = detail.length > 0 && detail !== t("chat.error")
+    ? detail
+    : t("chat.load_older_error");
+  historyError.hidden = false;
 }
 
 function updateHistoryLoadOlderState(): void {
   loadOlderButton.hidden = historyNextCursor === null;
   loadOlderButton.disabled = historyLoading;
   loadOlderButton.setAttribute("aria-busy", String(historyLoading));
+  messages.setAttribute("aria-busy", String(historyLoading));
+}
+
+function focusAfterOlderControlHidden(hadFocus: boolean): void {
+  if (!hadFocus || !loadOlderButton.hidden) return;
+  if (messages.getAttribute("tabindex") !== null) focusElement(messages);
+  else focusElement(promptInput);
 }
 
 async function loadEarlierMessages(): Promise<void> {
@@ -668,7 +857,9 @@ async function loadEarlierMessages(): Promise<void> {
   const cursor = historyNextCursor;
   if (chatId === null || cursor === null || historyLoading) return;
   const sequence = selectionSequence;
+  const controlHadFocus = typeof document.activeElement === "object" && document.activeElement === loadOlderButton;
   historyLoading = true;
+  clearHistoryError();
   updateHistoryLoadOlderState();
   try {
     const data = await api<ChatSnapshot>(
@@ -676,41 +867,63 @@ async function loadEarlierMessages(): Promise<void> {
     );
     if (sequence !== selectionSequence || currentChatId !== chatId) return;
     const history = data.history;
-    if (history === undefined || !Array.isArray(history.entries)) return;
+    if (history === undefined || !Array.isArray(history.entries)) {
+      throw new Error(t("chat.load_older_error"));
+    }
     prependHistoryEntries(history.entries);
     historyNextCursor = typeof history.nextCursor === "string" && history.nextCursor.length > 0
       ? history.nextCursor
       : null;
+    clearHistoryError();
   } catch (error) {
-    if (sequence === selectionSequence && currentChatId === chatId) showError(error);
+    if (sequence === selectionSequence && currentChatId === chatId) showHistoryError(error);
   } finally {
     if (sequence === selectionSequence) {
       historyLoading = false;
       updateHistoryLoadOlderState();
+      focusAfterOlderControlHidden(controlHadFocus);
     }
   }
 }
 
-function scrollToBottom(): void {
-  messages.scrollTop = messages.scrollHeight;
+function handleMessagesScroll(): void {
+  const currentTop = messages.scrollTop;
+  if (Math.abs(currentTop - lastScrollTop) <= 0.5) return;
+  const previousTop = lastScrollTop;
+  const scrolledUp = currentTop < previousTop;
+  lastScrollTop = currentTop;
+  if (isNearBottom()) {
+    hasUnseenContent = false;
+  }
+  updateJumpLatestState();
+  if (
+    scrolledUp
+    && currentTop <= LOAD_OLDER_THRESHOLD_PX
+    && historyNextCursor !== null
+    && !historyLoading
+  ) {
+    void loadEarlierMessages();
+  }
 }
 
 function appendMessage(message: ChatMessage): void {
+  const stick = isNearBottom();
   if (message.role === "assistant") {
     if (liveAssistant !== null) liveAssistant.remove();
     resetLiveState();
   }
   if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
   messages.append(renderMessage(message));
-  scrollToBottom();
+  applyNewContent(stick);
 }
 
 function renderLiveAssistant(): void {
   if (liveAssistant === null) return;
+  const stick = isNearBottom();
   const text = liveAssistant.querySelector<HTMLElement>(".message-text");
   if (text !== null) renderMarkdown(text, liveAssistantText);
   lastLiveRenderAt = Date.now();
-  scrollToBottom();
+  applyNewContent(stick);
 }
 
 function scheduleLiveRender(immediate: boolean): void {
@@ -729,12 +942,13 @@ function scheduleLiveRender(immediate: boolean): void {
 }
 
 function showError(error: unknown): void {
+  const stick = isNearBottom();
   const element = document.createElement("p");
   element.className = "form-error message-error";
   element.setAttribute("role", "alert");
   element.textContent = error instanceof Error ? error.message : t("chat.error");
   messages.append(element);
-  scrollToBottom();
+  applyNewContent(stick);
 }
 
 function setComposerError(message: string | null): void {
@@ -796,6 +1010,7 @@ function showNotice(text: string, level: NoticeLevel, noticeId?: string): void {
     renderedNoticeIds.add(noticeId);
   }
   if (text.trim().length === 0) return;
+  const stick = isNearBottom();
   if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
   const element = document.createElement("p");
   element.className = `notice notice-${level}`;
@@ -803,7 +1018,7 @@ function showNotice(text: string, level: NoticeLevel, noticeId?: string): void {
   if (noticeId !== undefined) element.dataset.noticeId = noticeId;
   element.textContent = text;
   messages.append(element);
-  scrollToBottom();
+  applyNewContent(stick);
 }
 
 function openExtensionDialog(): void {
@@ -1582,6 +1797,8 @@ function resetSelectedChat(options: { history?: "replace" | "none" } = {}): void
   historyNextCursor = null;
   historyLoading = false;
   renderedHistoryEntryIds = new Set<string>();
+  resetScrollState();
+  clearHistoryError();
   updateHistoryLoadOlderState();
   hideSlashMenu();
   chatTitle.textContent = t("chat.new");
@@ -1639,6 +1856,8 @@ async function selectChat(
   historyLoading = false;
   thinkingPanel = null;
   toolCards.clear();
+  resetScrollState();
+  clearHistoryError();
   commands = commandsCache.get(chatId) ?? [];
   hideSlashMenu();
   chatTitle.textContent = snapshot.summary.title;
@@ -1691,16 +1910,9 @@ async function createChat(): Promise<void> {
   promptInput.focus();
 }
 
-function ensureThinkingPanel(): HTMLElement {
+function ensureThinkingPanel(): HTMLDetailsElement {
   if (thinkingPanel !== null) return thinkingPanel;
-  const details = document.createElement("details");
-  details.className = "thinking-panel";
-  details.open = true;
-  const summary = document.createElement("summary");
-  summary.textContent = t("chat.thinking");
-  const body = document.createElement("div");
-  body.className = "thinking-text";
-  details.append(summary, body);
+  const details = createThinkingCard({ text: "" });
   if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
   messages.append(details);
   thinkingPanel = details;
@@ -1708,51 +1920,31 @@ function ensureThinkingPanel(): HTMLElement {
 }
 
 function handleToolEvent(event: Extract<ChatEvent, { type: "tool" }>): void {
+  const stick = isNearBottom();
   let card = toolCards.get(event.toolCallId);
   if (card === undefined) {
     if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
-    card = document.createElement("div");
-    card.className = "tool-card";
-    card.dataset.status = event.status;
-    const header = document.createElement("div");
-    header.className = "tool-header";
-    const status = document.createElement("span");
-    status.className = "tool-status";
-    status.textContent = t("chat.tool_running");
-    const name = document.createElement("strong");
-    name.textContent = event.name;
-    const args = document.createElement("code");
-    args.className = "tool-args";
-    args.textContent = event.args.length > 160 ? `${event.args.slice(0, 160)}…` : event.args;
-    header.append(status, name, args);
-    card.append(header);
-    messages.append(card);
-    toolCards.set(event.toolCallId, card);
+    const created = createToolCard({
+      toolCallId: event.toolCallId,
+      name: event.name,
+      args: event.args,
+      output: event.output ?? "",
+      status: event.status,
+      durationMs: event.durationMs,
+    });
+    messages.append(created);
+    toolCards.set(event.toolCallId, created);
+    card = created;
+  } else {
+    updateToolCardContent(card, {
+      name: event.name,
+      args: event.args,
+      output: event.output,
+      status: event.status,
+      durationMs: event.durationMs,
+    });
   }
-  card.dataset.status = event.status;
-  const statusEl = card.querySelector<HTMLElement>(".tool-status");
-  if (statusEl !== null) {
-    const label = event.status === "running"
-      ? t("chat.tool_running")
-      : event.status === "done" ? t("chat.tool_done") : t("chat.tool_error");
-    const duration = event.durationMs === undefined ? "" : ` · ${(event.durationMs / 1000).toFixed(1)}s`;
-    statusEl.textContent = `${label}${duration}`;
-  }
-  if (event.output !== undefined && event.output.length > 0) {
-    let details = card.querySelector<HTMLDetailsElement>("details.tool-output");
-    if (details === null) {
-      details = document.createElement("details");
-      details.className = "tool-output";
-      const summary = document.createElement("summary");
-      summary.textContent = t("chat.tool_output");
-      const pre = document.createElement("pre");
-      details.append(summary, pre);
-      card.append(details);
-    }
-    const pre = details.querySelector("pre");
-    if (pre !== null) pre.textContent = event.output.length > 1200 ? `${event.output.slice(0, 1200)}…` : event.output;
-  }
-  scrollToBottom();
+  applyNewContent(stick);
 }
 
 promptForm.addEventListener("submit", (event) => {
@@ -1857,6 +2049,14 @@ if (typeof document.addEventListener === "function") document.addEventListener("
 sessionFilter.addEventListener("input", () => { queueFilterChange(sessionFilter.value); });
 sessionLoadMore.addEventListener("click", () => { void loadMoreSessions().catch(markConnectionLost); });
 loadOlderButton.addEventListener("click", () => { void loadEarlierMessages(); });
+jumpLatestButton.addEventListener("click", () => {
+  const hadFocus = typeof document.activeElement === "object" && document.activeElement === jumpLatestButton;
+  hasUnseenContent = false;
+  scrollToBottom();
+  updateJumpLatestState();
+  if (hadFocus) focusElement(promptInput);
+});
+messages.addEventListener("scroll", handleMessagesScroll, { passive: true });
 cancelButton.addEventListener("click", () => {
   if (currentChatId === null) return;
   void api(`/api/sessions/${encodeURIComponent(currentChatId)}/cancel`, { method: "POST" })
@@ -1883,13 +2083,15 @@ events.onmessage = (message) => {
     setBusy(event.busy);
     if (!event.busy) refreshSessions();
   } else if (event.type === "thinking") {
+    const stick = isNearBottom();
     const details = ensureThinkingPanel();
     const text = details.querySelector<HTMLElement>(".thinking-text");
-    if (text !== null) text.textContent += event.text;
-    scrollToBottom();
+    if (text !== null) appendText(text, event.text);
+    applyNewContent(stick);
   } else if (event.type === "tool") {
     handleToolEvent(event);
   } else if (event.type === "delta") {
+    const stick = isNearBottom();
     let firstChunk = false;
     if (liveAssistant === null) {
       if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
@@ -1902,6 +2104,7 @@ events.onmessage = (message) => {
       firstChunk = true;
     }
     liveAssistantText += event.text;
+    applyNewContent(stick);
     scheduleLiveRender(firstChunk);
   } else if (event.type === "message") {
     appendMessage(event.message);

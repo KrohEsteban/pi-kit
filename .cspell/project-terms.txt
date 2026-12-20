@@ -295,3 +295,10 @@ focusables
 menú
 minmax
 viewports
+Argumentos
+argumentos
+tarjeta
+tarjetas
+actividad
+último
+Último

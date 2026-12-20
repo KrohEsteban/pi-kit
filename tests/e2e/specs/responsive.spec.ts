@@ -358,11 +358,14 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
   await expect(page.locator(".tool-card")).toHaveCount(1);
   await page.locator(".thinking-panel summary").click();
   await page.locator(".history-compaction summary").click();
-  await page.locator(".tool-output summary").click();
-  for (const selector of [".thinking-panel summary", ".history-compaction summary", ".tool-output summary"]) {
+  await page.locator(".tool-card > summary").click();
+  for (const selector of [".thinking-panel summary", ".history-compaction summary", ".tool-card > summary"]) {
     const summaryBox = await page.locator(selector).boundingBox();
     expect(summaryBox?.height ?? 0).toBeGreaterThanOrEqual(43.5);
   }
+  const toolCloseBox = await page.locator(".tool-card .activity-close").boundingBox();
+  expect(toolCloseBox?.height ?? 0).toBeGreaterThanOrEqual(43.5);
+  expect(toolCloseBox?.width ?? 0).toBeGreaterThanOrEqual(43.5);
 
   const metrics = await page.evaluate(() => {
     const messages = document.querySelector<HTMLElement>("#messages");
@@ -377,7 +380,7 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
       throw new Error("missing chat layout elements");
     }
     const rect = (element: HTMLElement) => element.getBoundingClientRect();
-    const cards = [...document.querySelectorAll<HTMLElement>(".thinking-text, .compaction-summary, .tool-output pre")];
+    const cards = [...document.querySelectorAll<HTMLElement>(".thinking-text, .compaction-summary, .tool-args, .tool-output pre")];
     return {
       overflowX: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - document.documentElement.clientWidth,
       documentScroll: document.scrollingElement?.scrollHeight ?? 0,
@@ -426,7 +429,7 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
   }
   expect(Math.abs(metrics.attach.bottom - metrics.textareaBottom)).toBeLessThanOrEqual(1);
   expect(Math.abs(metrics.send.bottom - metrics.textareaBottom)).toBeLessThanOrEqual(1);
-  expect(metrics.cards).toHaveLength(3);
+  expect(metrics.cards).toHaveLength(4);
   for (const card of metrics.cards) {
     expect(card.overflowY).not.toBe("auto");
     expect(card.overflowY).not.toBe("scroll");
@@ -446,7 +449,7 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
   await expect(page.locator(".thinking-panel")).toHaveCount(1);
   await page.locator(".thinking-panel summary").click();
   await page.locator(".history-compaction summary").click();
-  await page.locator(".tool-output summary").click();
+  await page.locator(".tool-card > summary").click();
 
   const metrics = await page.evaluate(() => {
     const sidebar = document.querySelector<HTMLElement>("#sidebar");
@@ -472,7 +475,7 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
     badge.hidden = false;
     badge.textContent = "3";
     const rect = (element: HTMLElement) => element.getBoundingClientRect();
-    const cards = [...document.querySelectorAll<HTMLElement>(".thinking-text, .compaction-summary, .tool-output pre")];
+    const cards = [...document.querySelectorAll<HTMLElement>(".thinking-text, .compaction-summary, .tool-args, .tool-output pre")];
     return {
       overflowX: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - document.documentElement.clientWidth,
       documentScroll: document.scrollingElement?.scrollHeight ?? 0,
@@ -548,7 +551,7 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
   }
   expect(Math.abs(metrics.attach.bottom - metrics.textareaBottom)).toBeLessThanOrEqual(1);
   expect(Math.abs(metrics.send.bottom - metrics.textareaBottom)).toBeLessThanOrEqual(1);
-  expect(metrics.cards).toHaveLength(3);
+  expect(metrics.cards).toHaveLength(4);
   for (const card of metrics.cards) {
     expect(card.overflowY).not.toBe("auto");
     expect(card.overflowY).not.toBe("scroll");

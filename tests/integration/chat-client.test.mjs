@@ -65,6 +65,9 @@ class FakeElement {
     this.disabled = false;
     this.scrollTop = 0;
     this.scrollHeight = 0;
+    this.clientHeight = 0;
+    this.scrollWidth = 0;
+    this.clientWidth = 0;
     this.text = "";
     this.open = false;
     this.maxLength = undefined;
@@ -146,6 +149,20 @@ class FakeElement {
     this.dispatchEvent("click");
   }
 
+  scrollTo(options = {}) {
+    if (typeof options === "number") {
+      this.scrollTop = options;
+      return;
+    }
+    if (options !== null && typeof options === "object" && typeof options.top === "number") {
+      this.scrollTop = options.top;
+    }
+  }
+
+  getBoundingClientRect() {
+    return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  }
+
   focus() {
     this.focusCount += 1;
     if (this._document !== undefined) this._document.activeElement = this;
@@ -216,6 +233,8 @@ const ELEMENT_TAGS = {
   "composer-error": "p",
   "connection-error": "p",
   "load-older": "button",
+  "history-error": "p",
+  "jump-latest": "button",
   "session-error": "p",
   "extension-ui-dialog": "dialog",
   sidebar: "aside",
@@ -242,8 +261,15 @@ async function mountChat(t, options = {}) {
   elements["connection-error"].hidden = true;
   elements["connection-error"].setAttribute("role", "alert");
   elements["connection-error"].classList.add("form-error");
+  elements["history-error"].hidden = true;
+  elements["history-error"].setAttribute("role", "alert");
+  elements["history-error"].classList.add("form-error");
   elements["load-older"].hidden = true;
   elements["load-older"].type = "button";
+  elements["jump-latest"].hidden = true;
+  elements["jump-latest"].type = "button";
+  elements["jump-latest"].setAttribute("aria-controls", "messages");
+  elements.messages.setAttribute("tabindex", "-1");
   elements["sidebar-toggle"].type = "button";
   elements["sidebar-toggle"].setAttribute("aria-controls", "sidebar");
   elements["sidebar-toggle"].setAttribute("aria-expanded", "false");
@@ -660,8 +686,13 @@ test("English chat client localizes avatars and tool output", { timeout: 20_000 
   await flush();
   const toolOutput = chat.elements.messages.querySelector(".tool-output");
   assert.ok(toolOutput);
-  assert.equal(toolOutput.querySelector("summary").textContent, "Output");
+  assert.equal(toolOutput.querySelector(".tool-section-label").textContent, "Output");
   assert.equal(toolOutput.querySelector("pre").textContent, "file.txt");
+  const card = chat.elements.messages.querySelector(".tool-card");
+  assert.equal(card.tagName, "details");
+  assert.equal(card.open, false, "live tool cards start closed");
+  assert.equal(card.querySelector(".tool-label").textContent, "Tool");
+  assert.equal(card.querySelector(".tool-args").textContent, "ls");
 });
 
 test("Spanish chat client localizes avatars and tool output", { timeout: 20_000 }, async (t) => {
@@ -703,8 +734,12 @@ test("Spanish chat client localizes avatars and tool output", { timeout: 20_000 
   await flush();
   const toolOutput = chat.elements.messages.querySelector(".tool-output");
   assert.ok(toolOutput);
-  assert.equal(toolOutput.querySelector("summary").textContent, "Resultado");
+  assert.equal(toolOutput.querySelector(".tool-section-label").textContent, "Resultado");
   assert.equal(toolOutput.querySelector("pre").textContent, "file.txt");
+  const card = chat.elements.messages.querySelector(".tool-card");
+  assert.equal(card.tagName, "details");
+  assert.equal(card.open, false, "live tool cards start closed");
+  assert.equal(card.querySelector(".tool-label").textContent, "Herramienta");
 });
 
 test("attachment validation errors render near the composer, not in messages", { timeout: 20_000 }, async (t) => {
@@ -2298,14 +2333,18 @@ test("structured paginated history renders thinking, tools, compaction, and fall
 
   const tool = chat.elements.messages.querySelector(".tool-card");
   assert.ok(tool);
+  assert.equal(tool.tagName, "details");
+  assert.equal(tool.open, false, "history tool cards are rendered closed");
   assert.equal(tool.dataset.status, "done");
   assert.equal(tool.querySelector(".tool-status")?.textContent, "Done");
   assert.equal(tool.querySelector(".tool-header")?.querySelector("strong")?.textContent, "read");
-  assert.equal(tool.querySelector(".tool-args")?.textContent, "{\"path\":\"README.md\"}");
+  assert.equal(tool.querySelector(".tool-label")?.textContent, "Tool");
+  assert.equal(tool.querySelector(".tool-args")?.textContent, "{\n  \"path\": \"README.md\"\n}");
   const toolOutput = tool.querySelector(".tool-output");
   assert.ok(toolOutput);
-  assert.equal(toolOutput.querySelector("summary")?.textContent, "Output");
+  assert.equal(toolOutput.querySelector(".tool-section-label")?.textContent, "Output");
   assert.equal(toolOutput.querySelector("pre")?.textContent, "file body");
+  assert.equal(toolOutput.hidden, false);
 
   const compaction = chat.elements.messages.querySelector(".history-compaction");
   assert.ok(compaction);
@@ -2459,6 +2498,601 @@ test("live tool events update structured history tool cards instead of duplicati
   cards = chat.elements.messages.querySelectorAll(".tool-card");
   assert.equal(cards.length, 1, "switching chats clears registered history tool cards");
   assert.equal(cards[0].querySelector(".tool-header")?.querySelector("strong")?.textContent, "bash");
+});
+
+test("activity cards start closed in live and history, preserve open state, and close with focus to the summary", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: true }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: true },
+          history: {
+            entries: [
+              { type: "thinking", id: "th-history", text: "history reasoning" },
+              {
+                type: "tool",
+                id: "tool-history",
+                toolCallId: "call-history",
+                name: "read",
+                args: "{\"path\":\"README.md\"}",
+                output: "",
+                status: "running",
+              },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+
+  const historyThinking = chat.elements.messages.querySelector(".thinking-panel");
+  const historyTool = chat.elements.messages.querySelector(".tool-card");
+  assert.equal(historyThinking.tagName, "details");
+  assert.equal(historyThinking.open, false);
+  assert.equal(historyTool.tagName, "details");
+  assert.equal(historyTool.open, false);
+  for (const card of [historyThinking, historyTool]) {
+    const close = card.querySelector(".activity-close");
+    assert.equal(close.tagName, "button");
+    assert.equal(close.type, "button");
+    assert.equal(close.textContent, "Close");
+    assert.equal(close.title, "Close activity card");
+    assert.equal(close.getAttribute("aria-label"), "Close activity card");
+  }
+  const historyToolOutput = historyTool.querySelector(".tool-output");
+  assert.equal(historyToolOutput.hidden, true, "empty tool output is hidden");
+
+  historyTool.open = true;
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "call-history",
+    name: "read",
+    status: "done",
+    args: "{\"path\":\"README.md\"}",
+    output: "file body",
+    durationMs: 1500,
+  });
+  await flush();
+  assert.equal(historyTool.open, true, "live updates preserve the chosen open state");
+  assert.equal(historyTool.dataset.status, "done");
+  assert.equal(historyTool.querySelector(".tool-status").textContent, "Done · 1.5s");
+  assert.equal(historyToolOutput.hidden, false);
+  assert.equal(historyToolOutput.querySelector("pre").textContent, "file body");
+
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "call-history",
+    name: "read",
+    status: "error",
+    args: "{\"path\":\"README.md\"}",
+    output: "permission denied",
+  });
+  await flush();
+  assert.equal(historyTool.open, true, "error transitions preserve the open state");
+  assert.equal(historyTool.dataset.status, "error");
+  assert.equal(historyTool.querySelector(".tool-status").textContent, "Failed");
+  assert.equal(historyToolOutput.querySelector("pre").textContent, "permission denied");
+
+  const historySummary = historyTool.querySelector("summary");
+  historyTool.querySelector(".activity-close").click();
+  assert.equal(historyTool.open, false);
+  assert.equal(chat.document.activeElement, historySummary);
+
+  events.emit({ type: "thinking", chatId: "chat-a", text: "live step 1" });
+  await flush();
+  const thinkingPanels = chat.elements.messages.querySelectorAll(".thinking-panel");
+  assert.equal(thinkingPanels.length, 2);
+  const liveThinking = thinkingPanels[1];
+  assert.equal(liveThinking.open, false, "live thinking starts closed");
+  assert.equal(liveThinking.querySelector(".thinking-text").textContent, "live step 1");
+  liveThinking.open = true;
+  events.emit({ type: "thinking", chatId: "chat-a", text: " then step 2" });
+  await flush();
+  assert.equal(liveThinking.open, true, "thinking deltas preserve the chosen open state");
+  assert.equal(liveThinking.querySelector(".thinking-text").textContent, "live step 1 then step 2");
+  const liveSummary = liveThinking.querySelector("summary");
+  liveThinking.querySelector(".activity-close").click();
+  assert.equal(liveThinking.open, false);
+  assert.equal(chat.document.activeElement, liveSummary);
+
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "call-live",
+    name: "bash",
+    status: "running",
+    args: "{\"command\":\"ls\"}",
+  });
+  await flush();
+  const liveTools = chat.elements.messages.querySelectorAll(".tool-card");
+  assert.equal(liveTools.length, 2);
+  const liveTool = liveTools[1];
+  assert.equal(liveTool.open, false, "new live tool cards start closed");
+  assert.equal(liveTool.dataset.toolCallId, "call-live");
+  assert.equal(liveTool.querySelector(".tool-args").textContent, "{\n  \"command\": \"ls\"\n}");
+  liveTool.open = true;
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "call-live",
+    name: "bash",
+    status: "done",
+    args: "{\"command\":\"ls\"}",
+    output: "README.md",
+    durationMs: 200,
+  });
+  await flush();
+  assert.equal(liveTool.open, true);
+  assert.equal(liveTool.dataset.status, "done");
+  assert.equal(liveTool.querySelector(".tool-status").textContent, "Done · 0.2s");
+});
+
+test("tool activity cards pretty-print or preserve args safely, truncate long fields, and surface error output", { timeout: 20_000 }, async (t) => {
+  const longArg = "a".repeat(720);
+  const longOutput = "o".repeat(2100);
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [
+              {
+                type: "tool",
+                id: "pretty",
+                toolCallId: "call-pretty",
+                name: "edit",
+                args: "{\"path\":\"a.txt\",\"line\":2}",
+                output: "",
+                status: "done",
+              },
+              {
+                type: "tool",
+                id: "raw",
+                toolCallId: "call-raw",
+                name: "bash",
+                args: "not { json",
+                output: "ok",
+                status: "done",
+              },
+              {
+                type: "tool",
+                id: "long",
+                toolCallId: "call-long",
+                name: "bash",
+                args: `{"value":"${longArg}"}`,
+                output: longOutput,
+                status: "error",
+              },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const cards = chat.elements.messages.querySelectorAll(".tool-card");
+  assert.equal(cards.length, 3);
+
+  const pretty = cards[0];
+  assert.equal(pretty.querySelector(".tool-args").textContent, "{\n  \"path\": \"a.txt\",\n  \"line\": 2\n}");
+  assert.equal(pretty.querySelector(".tool-output").hidden, true);
+
+  const raw = cards[1];
+  assert.equal(raw.querySelector(".tool-args").textContent, "not { json");
+
+  const long = cards[2];
+  const longArgs = long.querySelector(".tool-args").textContent;
+  assert.equal(longArgs.length, 601);
+  assert.ok(longArgs.endsWith("…"));
+  assert.equal(long.dataset.status, "error");
+  assert.equal(long.querySelector(".tool-status").textContent, "Failed");
+  const errorOutput = long.querySelector(".tool-output");
+  assert.equal(errorOutput.hidden, false);
+  assert.equal(errorOutput.querySelector(".tool-section-label").textContent, "Output");
+  const outputText = errorOutput.querySelector("pre").textContent;
+  assert.equal(outputText.length, 2001);
+  assert.ok(outputText.endsWith("…"));
+});
+
+test("upward scrolling near the top auto-loads earlier history once with aria-busy, dedupe, and focus fallback", { timeout: 20_000 }, async (t) => {
+  let releaseOlder;
+  const olderGate = new Promise((resolvePromise) => { releaseOlder = resolvePromise; });
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [{ type: "message", id: "m3", role: "assistant", text: "newest" }],
+            nextCursor: "cursor-1",
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a?limit=30&cursor=cursor-1") {
+        await olderGate;
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [
+              { type: "message", id: "m1", role: "user", text: "oldest" },
+              { type: "message", id: "m3", role: "assistant", text: "newest" },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const messages = chat.elements.messages;
+  messages.clientHeight = 400;
+  messages.scrollHeight = 1000;
+  messages.scrollTop = 1000;
+  await flush();
+  assert.equal(chat.fetchCalls.filter((call) => call.path.includes("cursor=")).length, 0, "initial render does not auto-load");
+  messages.dispatchEvent("scroll");
+  await flush();
+  assert.equal(chat.fetchCalls.filter((call) => call.path.includes("cursor=")).length, 0, "unchanged programmatic scroll does not auto-load");
+
+  const loadOlder = chat.elements["load-older"];
+  loadOlder.focus();
+  messages.scrollTop = 10;
+  messages.dispatchEvent("scroll");
+  await flush();
+  assert.equal(chat.fetchCalls.filter((call) => call.path.includes("cursor=cursor-1")).length, 1);
+  assert.equal(loadOlder.getAttribute("aria-busy"), "true");
+  assert.equal(messages.getAttribute("aria-busy"), "true");
+  assert.equal(loadOlder.disabled, true);
+
+  messages.scrollTop = 4;
+  messages.dispatchEvent("scroll");
+  await flush();
+  assert.equal(chat.fetchCalls.filter((call) => call.path.includes("cursor=cursor-1")).length, 1, "single-flight load ignores extra scroll events");
+
+  releaseOlder();
+  await flush();
+  assert.equal(messages.getAttribute("aria-busy"), "false");
+  assert.equal(loadOlder.getAttribute("aria-busy"), "false");
+  assert.equal(loadOlder.hidden, true);
+  const rendered = messages.querySelectorAll(".message").map((element) => element.querySelector(".message-text").textContent);
+  assert.deepEqual(rendered, ["oldest", "newest"], "older entries are prepended chronologically and duplicates are skipped");
+  assert.equal(chat.document.activeElement, messages, "hiding the focused control moves focus to #messages, never body");
+});
+
+test("history prepends preserve the scroll anchor without changing follow or jump state", { timeout: 20_000 }, async (t) => {
+  let releaseOlder;
+  const olderGate = new Promise((resolvePromise) => { releaseOlder = resolvePromise; });
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [{ type: "message", id: "m2", role: "assistant", text: "current" }],
+            nextCursor: "cursor-1",
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a?limit=30&cursor=cursor-1") {
+        await olderGate;
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [
+              { type: "message", id: "m0", role: "user", text: "older one" },
+              { type: "message", id: "m1", role: "assistant", text: "older two" },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const messages = chat.elements.messages;
+  messages.clientHeight = 40;
+  Object.defineProperty(messages, "scrollHeight", {
+    configurable: true,
+    get() { return messages.children.length * 100; },
+  });
+  chat.elements["load-older"].click();
+  await flush();
+  // Detached content shows the jump button before the older page resolves.
+  messages.scrollTop = 10;
+  messages.dispatchEvent("scroll");
+  const [events] = chat.eventSources;
+  events.emit({ type: "notice", chatId: "chat-a", message: "new while detached", level: "info" });
+  await flush();
+  const jump = chat.elements["jump-latest"];
+  assert.equal(jump.hidden, false);
+  assert.equal(messages.scrollTop, 10, "detached content does not move the viewport");
+
+  messages.scrollTop = 0;
+  messages.dispatchEvent("scroll");
+  await flush();
+  assert.equal(jump.hidden, false);
+  releaseOlder();
+  await flush();
+  assert.equal(messages.children.length, 4);
+  assert.equal(messages.scrollTop, 200, "prepending adjusts scrollTop by the added height");
+  assert.equal(jump.hidden, false, "prepending does not clear unseen content state");
+});
+
+test("load earlier failures surface near the control without jump state and clear on retry, resync, or select", { timeout: 20_000 }, async (t) => {
+  let releaseOlder;
+  const olderGate = new Promise((resolvePromise) => { releaseOlder = resolvePromise; });
+  let cursorAttempts = 0;
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [{ type: "message", id: "a-current", role: "assistant", text: "current A" }],
+            nextCursor: "older-a",
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a?limit=30&cursor=older-a") {
+        cursorAttempts += 1;
+        if (cursorAttempts === 1) {
+          return jsonResponse({ code: "internal_error", message: "older page failed" }, false, 500);
+        }
+        if (cursorAttempts === 2) {
+          return jsonResponse({ code: "internal_error" }, false, 500);
+        }
+        await olderGate;
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [
+              { type: "message", id: "a-older-1", role: "user", text: "older A 1" },
+              { type: "message", id: "a-older-2", role: "assistant", text: "older A 2" },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-b", title: "Chat B", busy: false },
+          history: {
+            entries: [{ type: "message", id: "b-current", role: "assistant", text: "current B" }],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+  const messages = chat.elements.messages;
+  const historyError = chat.elements["history-error"];
+  const loadOlder = chat.elements["load-older"];
+  const jump = chat.elements["jump-latest"];
+  messages.clientHeight = 400;
+  messages.scrollHeight = 1000;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(messages.scrollTop, 1000);
+
+  messages.scrollTop = 0;
+  messages.dispatchEvent("scroll");
+  await flush();
+  assert.equal(cursorAttempts, 1, "scrolling near the top auto-loads the earlier page");
+  assert.equal(historyError.hidden, false);
+  assert.equal(historyError.getAttribute("role"), "alert");
+  assert.equal(historyError.textContent, "older page failed");
+  assert.equal(messages.querySelector(".message-error"), null, "failed earlier loads do not append to messages");
+  assert.equal(messages.children.length, 1);
+  assert.equal(messages.scrollTop, 0, "failed earlier loads leave the viewport untouched");
+  assert.equal(jump.hidden, true, "failed earlier loads do not show jump-latest");
+  assert.equal(loadOlder.hidden, false);
+  assert.equal(loadOlder.disabled, false);
+  assert.equal(loadOlder.getAttribute("aria-busy"), "false");
+  assert.equal(messages.getAttribute("aria-busy"), "false");
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  assert.equal(historyError.hidden, true, "selecting another chat clears the history error");
+  assert.equal(historyError.textContent, "");
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  loadOlder.click();
+  await flush();
+  assert.equal(cursorAttempts, 2);
+  assert.equal(historyError.hidden, false);
+  assert.equal(historyError.textContent, "Could not load earlier messages. Try again.");
+  assert.equal(messages.querySelector(".message-error"), null);
+  assert.equal(jump.hidden, true);
+  assert.equal(loadOlder.hidden, false);
+  assert.equal(loadOlder.disabled, false);
+
+  const [events] = chat.eventSources;
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(historyError.hidden, true, "reconnect resync clears the history error");
+
+  const childrenBeforeRetry = messages.children.length;
+  loadOlder.click();
+  await flush();
+  assert.equal(cursorAttempts, 3);
+  assert.equal(historyError.hidden, true, "starting a new earlier load clears the previous error");
+  assert.equal(loadOlder.disabled, true);
+  releaseOlder();
+  await flush();
+  assert.equal(historyError.hidden, true);
+  assert.equal(messages.children.length, childrenBeforeRetry + 2);
+  assert.ok(messages.children[0].textContent.includes("older A 1"));
+  assert.ok(messages.children[1].textContent.includes("older A 2"));
+  assert.equal(loadOlder.hidden, true);
+  assert.equal(jump.hidden, true);
+});
+
+test("follow-tail pins content at the bottom, detached content shows jump-latest, and manual bottom or click resumes follow", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [{ type: "message", id: "m1", role: "assistant", text: "seed" }],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const messages = chat.elements.messages;
+  const jump = chat.elements["jump-latest"];
+  messages.clientHeight = 400;
+  messages.scrollHeight = 1000;
+  messages.scrollTop = 600;
+  messages.dispatchEvent("scroll");
+  await flush();
+  assert.equal(jump.hidden, true);
+
+  const [events] = chat.eventSources;
+  events.emit({ type: "delta", chatId: "chat-a", text: "streamed answer" });
+  await flush();
+  assert.equal(messages.scrollTop, 1000, "content arriving at the bottom keeps the viewport pinned");
+  assert.equal(jump.hidden, true);
+
+  messages.scrollTop = 100;
+  messages.dispatchEvent("scroll");
+  await flush();
+  assert.equal(jump.hidden, true, "scrolling up without unseen content keeps jump hidden");
+
+  events.emit({ type: "delta", chatId: "chat-a", text: " more" });
+  await delay(80);
+  await flush();
+  assert.equal(messages.scrollTop, 100, "detached streaming content leaves scrollTop untouched");
+  assert.equal(jump.hidden, false, "detached streaming content shows jump-latest immediately");
+
+  events.emit({ type: "tool", chatId: "chat-a", toolCallId: "call-1", name: "bash", status: "running", args: "{\"command\":\"ls\"}" });
+  await flush();
+  assert.equal(messages.scrollTop, 100);
+  assert.equal(jump.hidden, false);
+  assert.equal(jump.getAttribute("aria-controls"), "messages");
+
+  jump.focus();
+  jump.click();
+  assert.equal(messages.scrollTop, 1000);
+  assert.equal(jump.hidden, true);
+  assert.equal(chat.document.activeElement, chat.elements["prompt-input"], "hiding the focused jump button returns focus to the prompt");
+
+  messages.scrollTop = 120;
+  messages.dispatchEvent("scroll");
+  await flush();
+  events.emit({ type: "notice", chatId: "chat-a", message: "another notice", level: "info" });
+  await flush();
+  assert.equal(messages.scrollTop, 120);
+  assert.equal(jump.hidden, false);
+
+  messages.scrollTop = 600;
+  messages.dispatchEvent("scroll");
+  assert.equal(jump.hidden, true, "manual scroll to the bottom resumes follow and hides jump");
+  events.emit({ type: "notice", chatId: "chat-a", message: "after resume", level: "info" });
+  await flush();
+  assert.equal(messages.scrollTop, 1000, "follow-tail resumes after manual bottom scroll");
+  assert.equal(jump.hidden, true);
+});
+
+test("reconnect resync resets unseen content, jump-latest, and restores the newest page at the bottom", { timeout: 20_000 }, async (t) => {
+  let snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    history: {
+      entries: [{ type: "message", id: "m1", role: "user", text: "initial" }],
+      nextCursor: "cursor-1",
+    },
+    notices: [],
+  };
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const messages = chat.elements.messages;
+  messages.clientHeight = 400;
+  messages.scrollHeight = 1200;
+  messages.scrollTop = 200;
+  messages.dispatchEvent("scroll");
+  const [events] = chat.eventSources;
+  events.emit({ type: "delta", chatId: "chat-a", text: "unseen partial" });
+  await flush();
+  const jump = chat.elements["jump-latest"];
+  assert.equal(jump.hidden, false);
+
+  snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: true },
+    history: {
+      entries: [
+        { type: "message", id: "m1", role: "user", text: "initial" },
+        { type: "message", id: "m2", role: "assistant", text: "resynced newest" },
+      ],
+      nextCursor: null,
+    },
+    notices: [],
+  };
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.ok(messages.textContent.includes("resynced newest"));
+  assert.ok(!messages.textContent.includes("unseen partial"));
+  assert.equal(jump.hidden, true, "resync clears unseen content and hides jump");
+  assert.equal(messages.scrollTop, messages.scrollHeight, "resync restores the newest page at the bottom");
+  assert.equal(chat.elements["connection-error"].hidden, true);
+  assert.equal(chat.elements["cancel-run"].hidden, false, "busy state and SSE resync semantics are preserved");
 });
 
 test("load earlier responses are ignored after switching chats", { timeout: 20_000 }, async (t) => {

@@ -207,7 +207,21 @@ tool cards and outputs, compaction blocks, and sanitized assistant Markdown. A n
 cursor, prepends deduplicated entries while preserving scroll position, ignores stale responses
 after a chat switch, and hides when `nextCursor` is null. Responses without `history` still
 render legacy `messages`, so a new web build works against an older engine and an older web build
-works against the new engine's legacy endpoint. The `/` palette now loads
+works against the new engine's legacy endpoint. Chat scrolling is reverse infinite with a
+follow-tail state: selection, reset, and reconnect resync render the newest page at the bottom
+and hide the subtle `#jump-latest` pill; content arriving while near the bottom (`<= 8px`) pins
+the viewport without smooth scrolling, while detached content leaves `scrollTop` untouched and
+shows the jump pill until manual scroll or click resumes follow. Scrolling upward within `96px`
+of the top auto-loads the previous cursor page single-flight with `aria-busy` on `#load-older`
+and `#messages`, deduplicates by entry id, preserves the anchor viewport offset (oldest-first
+prepend), ignores stale selections, and focuses `#messages` if a focused control disappears at
+exhaustion; the manual button remains available. Thinking and tool activity cards share DOM-only
+`<details>`/`<summary>` helpers across history and live SSE, start closed, preserve their open
+state across status/output/thinking updates, pretty-print parseable JSON arguments (fallback raw,
+600-character cap) with 2000-character output wrapping, include localized labels/status/duration
+and a bottom-right close button that closes the card and restores focus to its summary. Catalog
+parity adds `chat.jump_latest`, `chat.tool_label`, `chat.tool_args`, `chat.activity_close`, and
+`chat.close_activity`. The `/` palette now loads
 `GET /v1/sessions/:id/commands` lazily on the first slash input for a chat instead of on
 selection; commands are cached per chat, in-flight requests deduplicate, failures are not cached
 so they retry, and resync/delete invalidate the cache.
@@ -350,9 +364,10 @@ tables scroll horizontally). The composer keeps a `1rem` desktop bottom inset an
 the textarea. Secondary pages rely on document scroll, stack controls full-width on mobile, align
 the login locale select and button at equal height through `.locale-controls`, and keep operations
 tables horizontally scrollable inside `.operations-table-wrap` (`min-width: 36rem`) without document
-overflow; mobile touch targets including session actions, attachment chips, and secondary buttons
-are at least 44px. Unit/integration contracts and the browser responsive spec cover the markup,
-state machine, CSS invariants, and rendered layouts.
+overflow; mobile touch targets including session actions, attachment chips, activity card
+summaries, close buttons, the jump-latest pill, and secondary buttons are at least 44px (activity
+and jump controls are compact on desktop). Unit/integration contracts and the browser responsive
+spec cover the markup, state machine, CSS invariants, and rendered layouts.
 
 ## Pi RPC client decision
 

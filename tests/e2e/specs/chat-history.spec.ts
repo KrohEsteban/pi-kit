@@ -91,13 +91,40 @@ test("opens structured paginated history without spawning Pi and loads earlier m
   await expect(page.locator("#chat-title")).toHaveText("History chat");
 
   await expect(page.locator("#messages .message-text").last()).toContainText("final history answer");
-  await expect(page.locator(".thinking-panel")).toHaveCount(1);
-  expect(await page.locator(".thinking-panel").evaluate((element) => (element as HTMLDetailsElement).open)).toBe(false);
-  await expect(page.locator(".thinking-panel .thinking-text")).toHaveText("history reasoning");
+  const thinking = page.locator(".thinking-panel");
+  await expect(thinking).toHaveCount(1);
+  expect(await thinking.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(false);
+  await thinking.locator("summary").click();
+  expect(await thinking.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
+  await expect(thinking.locator(".thinking-text")).toHaveText("history reasoning");
+  await thinking.locator(".activity-close").click();
+  expect(await thinking.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(false);
+  await expect(thinking.locator("summary")).toBeFocused();
+
   const toolCard = page.locator(".tool-card");
+  await expect(toolCard).toHaveCount(1);
+  expect(await toolCard.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(false);
   await expect(toolCard).toHaveAttribute("data-status", "done");
   await expect(toolCard.locator(".tool-status")).toHaveText("Done");
+  await expect(toolCard.locator(".tool-header strong")).toHaveText("read");
+  await expect(toolCard.locator(".tool-label")).toHaveText("Tool");
+  await expect(toolCard.locator(".tool-args")).toHaveText("{\n  \"path\": \"README.md\"\n}");
+  const toolMarker = () => toolCard.locator(".tool-header").evaluate((element) => {
+    const style = getComputedStyle(element, "::before");
+    return { content: style.content, transform: style.transform };
+  });
+  const closedMarker = await toolMarker();
+  expect(closedMarker.content).not.toBe("none");
+  expect(closedMarker.transform).not.toBe("none");
+  await toolCard.locator("summary").first().click();
+  await expect.poll(async () => (await toolMarker()).transform).not.toBe(closedMarker.transform);
+  expect(await toolCard.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
+  await expect(toolCard.locator(".tool-output .tool-section-label")).toHaveText("Output");
   await expect(toolCard.locator(".tool-output pre")).toHaveText("file body");
+  await toolCard.locator(".activity-close").click();
+  expect(await toolCard.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(false);
+  await expect(toolCard.locator("summary")).toBeFocused();
+
   const compaction = page.locator(".history-compaction");
   await expect(compaction).toHaveCount(1);
   expect(await compaction.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(false);
@@ -160,7 +187,7 @@ test("preserves the anchor message viewport offset when prepending older history
   const loadOlder = page.locator("#load-older");
   await expect(loadOlder).toBeVisible();
 
-  const anchorText = "scroll message 60";
+  const anchorText = "scroll message 45";
   // Measure the same .message article in both snapshots; .message-text sits below the
   // message header and would shift the measured viewport offset by the header height.
   const anchor = page.locator("#messages .message", { hasText: anchorText });
@@ -172,10 +199,11 @@ test("preserves the anchor message viewport offset when prepending older history
     const target = [...container.querySelectorAll<HTMLElement>(".message")]
       .find((element) => element.textContent?.includes(text));
     if (target === undefined) throw new Error("missing anchor message");
+    container.scrollTop = 10;
     const offset = target.getBoundingClientRect().top - container.getBoundingClientRect().top;
-    const targetTop = container.scrollTop + offset - container.clientHeight / 2;
-    container.scrollTo({ top: targetTop, behavior: "instant" });
-    return target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    // Scrolling near the top auto-loads the next older page without clicking the button.
+    container.dispatchEvent(new Event("scroll"));
+    return offset;
   }, anchorText);
   const viewportHeight = await page.locator("#messages").evaluate((element) => (element as HTMLElement).clientHeight);
   expect(offsetBefore).toBeGreaterThan(0);
@@ -187,35 +215,78 @@ test("preserves the anchor message viewport offset when prepending older history
     return element.getBoundingClientRect().top - container.getBoundingClientRect().top;
   });
 
-  const layoutMetrics = (text: string) => page.locator("#messages").evaluate((element, anchorText) => {
-    const container = element as HTMLElement;
-    const children = [...container.children] as HTMLElement[];
-    const index = children.findIndex((child) => child.textContent?.includes(anchorText));
-    const heights = children.map((child) => child.getBoundingClientRect().height);
-    return {
-      scrollTop: container.scrollTop,
-      scrollHeight: container.scrollHeight,
-      clientHeight: container.clientHeight,
-      count: children.length,
-      index,
-      aboveHeight: heights.slice(0, index).reduce((sum, value) => sum + value, 0),
-      totalHeight: heights.reduce((sum, value) => sum + value, 0),
-      first: children[0]?.textContent?.slice(-20),
-      anchor: children[index]?.textContent?.slice(-20),
-    };
-  }, text);
-  const beforeMetrics = await layoutMetrics(anchorText);
-  await loadOlder.click();
   await expect(page.locator("#messages .message-text").first()).toContainText("scroll message 15");
-  const afterOffset = await viewportOffset();
-  const afterMetrics = await layoutMetrics(anchorText);
-  expect(Math.abs(afterOffset - offsetBefore), JSON.stringify({ offsetBefore, afterOffset, beforeMetrics, afterMetrics })).toBeLessThanOrEqual(2);
+  const autoLoadedOffset = await viewportOffset();
+  expect(Math.abs(autoLoadedOffset - offsetBefore), JSON.stringify({ offsetBefore, autoLoadedOffset })).toBeLessThanOrEqual(2);
   await expect(loadOlder).toBeVisible();
+  const renderedAfterAuto = await page.locator("#messages .message").count();
+  expect(renderedAfterAuto).toBe(60);
   expect(app.piPidCount()).toBe(0);
 
+  // The manual fallback button still loads the final page and hides at exhaustion.
   await loadOlder.click();
   await expect(page.locator("#messages .message-text").first()).toContainText("scroll message 0");
   expect(Math.abs((await viewportOffset()) - offsetBefore)).toBeLessThanOrEqual(2);
   await expect(loadOlder).toBeHidden();
+  await expect(page.locator("#messages .message")).toHaveCount(75);
   expect(app.piPidCount()).toBe(0);
+});
+
+test("failed earlier history loads surface an alert near the control, keep jump-latest hidden, and retry", async ({ page, app }) => {
+  const chat = await app.createChat("Failed older page");
+  await app.writeHistory(chat.id, Array.from({ length: 45 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    text: `failed older message ${index}`,
+  })));
+  await signIn(page, app);
+  const row = page.locator(`#session-list .session-row[data-session-id="${chat.id}"]`);
+  await expect(row).toBeVisible();
+  await row.locator(".session-item").click();
+  await expect(page.locator("#chat-title")).toHaveText("Failed older page");
+  await expect(page.locator("#messages .message-text").last()).toContainText("failed older message 44");
+
+  const loadOlder = page.locator("#load-older");
+  const historyError = page.locator("#history-error");
+  await expect(loadOlder).toBeVisible();
+  await expect(historyError).toBeHidden();
+
+  let cursorRequests = 0;
+  const routePattern = new RegExp(`/api/sessions/${chat.id}\\?limit=30&cursor=`);
+  await page.route(routePattern, async (route) => {
+    cursorRequests += 1;
+    if (cursorRequests === 1) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ notices: [] }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.locator("#messages").evaluate((element) => {
+    const container = element as HTMLElement;
+    container.scrollTop = 0;
+    container.dispatchEvent(new Event("scroll"));
+  });
+  await expect(historyError).toBeVisible();
+  await expect(historyError).toHaveText("Could not load earlier messages. Try again.");
+  await expect(historyError).toHaveAttribute("role", "alert");
+  await expect(page.locator("#jump-latest")).toBeHidden();
+  await expect(page.locator("#messages .message-error")).toHaveCount(0);
+  await expect(page.locator("#messages .message-text").first()).toContainText("failed older message 15");
+  await expect(loadOlder).toBeVisible();
+  await expect(loadOlder).toBeEnabled();
+  await expect(loadOlder).toHaveAttribute("aria-busy", "false");
+  expect(await page.locator("#messages").evaluate((element) => (element as HTMLElement).scrollTop))
+    .toBeLessThanOrEqual(1);
+
+  await loadOlder.click();
+  await expect(historyError).toBeHidden();
+  await expect(page.locator("#messages .message-text").first()).toContainText("failed older message 0");
+  await expect(loadOlder).toBeHidden();
+  await expect(page.locator("#jump-latest")).toBeHidden();
+  expect(app.piPidCount()).toBe(0);
+  await page.unroute(routePattern);
 });
