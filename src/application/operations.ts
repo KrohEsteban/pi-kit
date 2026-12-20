@@ -5,6 +5,7 @@ import type { DreamService } from "./dream-service.js";
 import type { MemoryService } from "./memory-service.js";
 import type { BackupService } from "./backup-service.js";
 import type { SecretRotationService } from "./secret-rotation-service.js";
+import { secretRotationRequiresHostTerminalError } from "./secret-rotation-service.js";
 import type { HostUpdateService } from "./host-update-service.js";
 import type { UpdateOrigin } from "./update-origin.js";
 
@@ -69,7 +70,9 @@ export class Operations {
     return this.backupService.create(destination);
   }
 
-  public rotateSecrets() {
+  public async rotateSecrets() {
+    const origin = this.detectOrigin();
+    if (origin.kind === "in-tree") throw secretRotationRequiresHostTerminalError();
     return this.secretRotationService.rotate();
   }
 }

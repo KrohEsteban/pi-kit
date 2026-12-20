@@ -54,10 +54,75 @@ function setup(overrides = {}) {
     sessions,
     services,
     generateSecret: overrides.generateSecret ?? (() => generated[generateIndex++] ?? "fallback-secret"),
+    isInEngineScope: overrides.isInEngineScope ?? (() => false),
     ...(overrides.keys === undefined ? {} : { keys: overrides.keys }),
   });
   return { service, store, calls };
 }
+
+test("refuses rotation inside the engine scope before reading env or mutating", async () => {
+  const fixture = setup({ isInEngineScope: () => true });
+  await assert.rejects(
+    () => fixture.service.rotate(),
+    (error) => {
+      assert.equal(error.code, "secret_rotation_requires_host_terminal");
+      assert.equal(error.httpStatus, 409);
+      assert.match(error.message, /inside pi-kit-engine\.service/);
+      assert.match(error.message, /web chat|chat bash|engine cgroup/);
+      assert.match(error.message, /No secrets were changed and no sessions were revoked/);
+      assert.match(error.message, /external host terminal/);
+      assert.match(error.message, /terminal Pi session outside the engine cgroup/);
+      assert.match(error.message, /revokes all web sessions/);
+      assert.match(error.message, /current web session becomes invalid and redirects to \/login/);
+      assert.match(error.message, /grep '\^PI_KIT_WEB_TOKEN=' ~\/\.pi-kit\/\.env/);
+      assert.match(error.message, /never printed or returned/);
+      for (const secret of [
+        "old-engine-secret",
+        "old-web-secret",
+        "old-searxng-secret",
+        "new-engine-secret",
+        "new-web-secret",
+        "new-searxng-secret",
+      ]) {
+        assert.equal(error.message.includes(secret), false, `error must not contain ${secret}`);
+      }
+      return true;
+    },
+  );
+  assert.deepEqual(fixture.calls, []);
+  assert.equal(fixture.store.written, undefined);
+});
+
+test("default engine-scope detection refuses rotation when PI_KIT_ENGINE_PID is set", async () => {
+  const previous = process.env.PI_KIT_ENGINE_PID;
+  process.env.PI_KIT_ENGINE_PID = "424242";
+  try {
+    const calls = [];
+    const service = new SecretRotationService({
+      envFile: "/state/.env",
+      store: {
+        readEnv: () => {
+          calls.push("readEnv");
+          return new Map(KEYS.map((key) => [key, "old"]));
+        },
+        writeEnv: () => calls.push("writeEnv"),
+      },
+      sessions: { revokeAll: () => { calls.push("revokeAll"); return { sessionsRevoked: 0 }; } },
+      services: {
+        restartEngine: async () => { calls.push("restartEngine"); return { restarted: true }; },
+        recreateServices: async () => { calls.push("recreateServices"); return {}; },
+      },
+    });
+    await assert.rejects(
+      () => service.rotate(),
+      (error) => error.code === "secret_rotation_requires_host_terminal" && error.httpStatus === 409,
+    );
+    assert.deepEqual(calls, []);
+  } finally {
+    if (previous === undefined) delete process.env.PI_KIT_ENGINE_PID;
+    else process.env.PI_KIT_ENGINE_PID = previous;
+  }
+});
 
 test("rotates the three secrets atomically, revokes sessions, restarts services, and returns metadata only", async () => {
   const fixture = setup();
@@ -134,6 +199,7 @@ test("generates distinct 64-character hex secrets by default", async () => {
       restartEngine: async () => ({ restarted: true }),
       recreateServices: async () => ({}),
     },
+    isInEngineScope: () => false,
   });
   const result = await service.rotate();
   assert.deepEqual(result.rotated, KEYS);

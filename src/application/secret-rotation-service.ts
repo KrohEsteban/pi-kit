@@ -1,6 +1,20 @@
 import { randomBytes } from "node:crypto";
 import { ROTATED_SECRET_KEYS } from "../domain/web-auth.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import { hasEngineEnvMarker } from "./engine-scope.js";
+
+export const SECRET_ROTATION_REQUIRES_HOST_TERMINAL_CODE = "secret_rotation_requires_host_terminal";
+
+const SECRET_ROTATION_REQUIRES_HOST_TERMINAL_MESSAGE =
+  "Secret rotation is refused because this process runs inside pi-kit-engine.service (web chat, chat bash, or a process in the engine cgroup). No secrets were changed and no sessions were revoked. Run `pi-kit rotate-secrets` from an external host terminal or a terminal Pi session outside the engine cgroup. Rotation revokes all web sessions, so the current web session becomes invalid and redirects to /login; read the new PI_KIT_WEB_TOKEN only on the host with `grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env`. Secret values are never printed or returned.";
+
+export function secretRotationRequiresHostTerminalError(): AppError {
+  return new AppError(
+    SECRET_ROTATION_REQUIRES_HOST_TERMINAL_CODE,
+    SECRET_ROTATION_REQUIRES_HOST_TERMINAL_MESSAGE,
+    409,
+  );
+}
 
 export interface SecretStore {
   /** Returns the current env map, or null when the runtime env file does not exist. */
@@ -25,6 +39,7 @@ export interface SecretRotationServiceOptions {
   generateSecret?: () => string;
   keys?: readonly string[];
   servicesToRecreate?: string[];
+  isInEngineScope?: () => boolean;
 }
 
 export interface SecretRotationResult {
@@ -60,6 +75,7 @@ export class SecretRotationService {
   readonly #generateSecret: () => string;
   readonly #keys: readonly string[];
   readonly #servicesToRecreate: string[];
+  readonly #isInEngineScope: () => boolean;
 
   public constructor(options: SecretRotationServiceOptions) {
     this.#envFile = options.envFile;
@@ -69,9 +85,11 @@ export class SecretRotationService {
     this.#generateSecret = options.generateSecret ?? generateSecretValue;
     this.#keys = options.keys ?? ROTATED_SECRET_KEYS;
     this.#servicesToRecreate = options.servicesToRecreate ?? DEFAULT_SERVICES_TO_RECREATE;
+    this.#isInEngineScope = options.isInEngineScope ?? (() => hasEngineEnvMarker(process.env));
   }
 
   public async rotate(): Promise<SecretRotationResult> {
+    if (this.#isInEngineScope()) throw secretRotationRequiresHostTerminalError();
     const current = this.#store.readEnv();
     if (current === null) {
       throw new AppError(

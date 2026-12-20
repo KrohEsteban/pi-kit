@@ -69,6 +69,15 @@ export class SystemProcessLiveness implements ProcessLiveness {
     if (stat === null) return null;
     return stat.ppid;
   }
+
+  public readCgroup(pid: number): string | null {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+    try {
+      return readFileSync(join(this.#procRoot, String(pid), "cgroup"), "utf8");
+    } catch {
+      return null;
+    }
+  }
 }
 
 export function readEngineRecord(paths: RuntimePaths): EngineRecord | null {

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { CommandResult, ProcessRunner } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
+import { ENGINE_SERVICE_UNIT } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import {
   MAX_UPDATE_ERROR_CHARS,
@@ -47,7 +48,7 @@ export class SystemdManager {
     const unitDirectory = dirname(this.paths.serviceFile);
     mkdirSync(unitDirectory, { recursive: true });
     const units: [string, string][] = [
-      ["pi-kit-engine.service", this.paths.serviceFile],
+      [ENGINE_SERVICE_UNIT, this.paths.serviceFile],
       ["pi-kit-dream.service", join(unitDirectory, "pi-kit-dream.service")],
       ["pi-kit-dream.timer", join(unitDirectory, "pi-kit-dream.timer")],
     ];
@@ -57,12 +58,12 @@ export class SystemdManager {
     const hint = "Ensure a systemd user session is available; on hosts without systemd start the engine manually with \"pi-kit serve\"";
     for (const args of [
       ["--user", "daemon-reload"],
-      ["--user", "enable", "--now", "pi-kit-engine.service"],
+      ["--user", "enable", "--now", ENGINE_SERVICE_UNIT],
       ["--user", "enable", "--now", "pi-kit-dream.timer"],
     ]) {
       await this.#systemctl(args, 30_000, "systemd_install_failed", `systemctl ${args.join(" ")}`, hint);
     }
-    return { installed: true, service: "pi-kit-engine.service", timer: "pi-kit-dream.timer" };
+    return { installed: true, service: ENGINE_SERVICE_UNIT, timer: "pi-kit-dream.timer" };
   }
 
   public refreshLinks(): void {
@@ -77,7 +78,7 @@ export class SystemdManager {
     try {
       const result = await this.runner.run(
         "systemctl",
-        ["--user", "is-active", "pi-kit-engine.service"],
+        ["--user", "is-active", ENGINE_SERVICE_UNIT],
         30_000,
       );
       return result.code === 0 && result.stdout.trim() === "active";
@@ -94,10 +95,10 @@ export class SystemdManager {
   public async restartEngineOnly(signal?: AbortSignal): Promise<{ restarted: boolean }> {
     if (!(await this.engineActive())) return { restarted: false };
     await this.#systemctl(
-      ["--user", "restart", "pi-kit-engine.service"],
+      ["--user", "restart", ENGINE_SERVICE_UNIT],
       60_000,
       "systemd_restart_failed",
-      "systemctl --user restart pi-kit-engine.service",
+      `systemctl --user restart ${ENGINE_SERVICE_UNIT}`,
       undefined,
       signal,
     );
@@ -126,7 +127,7 @@ export class SystemdManager {
       "update-run",
       operationId,
     ];
-    const hint = "Ensure a systemd user session is available; run pi-kit service install, start pi-kit-engine.service, or run pi-kit restart from an external terminal";
+    const hint = `Ensure a systemd user session is available; run pi-kit service install, start ${ENGINE_SERVICE_UNIT}, or run pi-kit restart from an external terminal`;
     const prefix = "Failed to dispatch detached update transaction: ";
     const suffix = `. ${hint}`;
     const maxDetail = Math.max(1, MAX_UPDATE_ERROR_CHARS - prefix.length - suffix.length);

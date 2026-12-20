@@ -64,6 +64,30 @@ test("engine ancestry with a matching boot id classifies in-tree when the env ma
   assert.deepEqual(origin, { kind: "in-tree", chatId: "chat-9", sessionId: "chat-9" });
 });
 
+test("a caller inside the engine cgroup is in-tree without an environment marker or engine record", () => {
+  const origin = detectUpdateOrigin(deps({
+    env: { PI_KIT_CHAT_ID: "chat-cgroup" },
+    readSelfCgroup: () => "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pi-kit-engine.service\n",
+    readEngineRecord: () => null,
+  }));
+  assert.deepEqual(origin, { kind: "in-tree", chatId: "chat-cgroup", sessionId: "chat-cgroup" });
+});
+
+test("an external terminal in an unrelated cgroup remains terminal despite chat id", () => {
+  for (const cgroup of [
+    "0::/system.slice/pi-kit-engine.service.d\n",
+    "0::/system.slice/pi-kit-update-12345678-1234-1234-1234-123456789012.service\n",
+    "0::/docker/0123456789abcdef\n",
+    "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n",
+  ]) {
+    assert.deepEqual(detectUpdateOrigin(deps({
+      env: { PI_KIT_CHAT_ID: "chat-external" },
+      readSelfCgroup: () => cgroup,
+      readEngineRecord: () => null,
+    })), { kind: "terminal" }, cgroup);
+  }
+});
+
 test("ancestry ignores boot id mismatches, invalid records, cycles, and plain terminals", () => {
   const record = {
     version: 1,

@@ -8,6 +8,7 @@ import { NotificationService } from "../application/notification-service.js";
 import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
 import { Operations } from "../application/operations.js";
 import { SecretRotationService } from "../application/secret-rotation-service.js";
+import { isInEngineScope } from "../application/engine-scope.js";
 import { detectUpdateOrigin } from "../application/update-origin.js";
 import { UpdateTransaction, type UpdateTransactionResult } from "../application/update-transaction.js";
 import { isTerminalUpdateStatus } from "../domain/update.js";
@@ -83,6 +84,14 @@ export function createOperations(): Operations {
     notifications: createLazyNotificationPublisher(),
   });
   const backup = new BackupService(paths, runner);
+  const liveness = new SystemProcessLiveness();
+  const originDeps = {
+    env: process.env,
+    currentPid: process.pid,
+    liveness,
+    readEngineRecord: () => readEngineRecord(paths),
+    readSelfCgroup: () => liveness.readCgroup(process.pid),
+  };
   const secretRotation = new SecretRotationService({
     envFile: paths.envFile,
     store: {
@@ -104,8 +113,8 @@ export function createOperations(): Operations {
       restartEngine: () => systemd.restartEngine(),
       recreateServices: (names) => compose.recreateServices(names),
     },
+    isInEngineScope: () => isInEngineScope(originDeps),
   });
-  const liveness = new SystemProcessLiveness();
   let updateRepository: UpdateRepository | null = null;
   let chatRepository: ChatRepository | null = null;
   const openUpdates = (): UpdateRepository => {
@@ -124,12 +133,7 @@ export function createOperations(): Operations {
     liveness,
     broadcast: () => {},
   });
-  const detectOrigin = () => detectUpdateOrigin({
-    env: process.env,
-    currentPid: process.pid,
-    liveness,
-    readEngineRecord: () => readEngineRecord(paths),
-  });
+  const detectOrigin = () => detectUpdateOrigin(originDeps);
   return new Operations(
     compose,
     systemd,
