@@ -7,12 +7,12 @@
   "bin": {
     "pi-kit": "./bin/pi-kit.mjs"
   },
-  "main": "./dist/cli.js",
   "files": [
     ".docker/",
     "CHANGELOG.md",
     "astro.config.mjs",
     "bin/",
+    "doc/",
     "service/",
     "extensions/",
     "prompts/",

@@ -580,6 +580,8 @@ details.
 
 ## Docs
 
+The published npm package includes `doc/` in its `files` whitelist so these relative documentation links resolve.
+
 - [Architecture](doc/architecture.md) — processes, boundaries, and persistence
 - [Runbook](doc/runbook.md) — host setup, upgrades, tunnel, and service operation
 - [LICENSE](LICENSE) — MIT
