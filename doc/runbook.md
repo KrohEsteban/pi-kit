@@ -2,7 +2,7 @@
 
 ## New host
 
-1. Install Node.js 24 or newer, Pi, Docker Engine with Compose v2, Git, and GitHub CLI.
+1. Install Node.js 24 or newer (Pi itself requires Node.js 22.19 or newer), Pi (`curl -fsSL https://pi.dev/install.sh | sh` or `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`), Docker Engine with Compose v2, Git, and GitHub CLI.
 2. Authenticate Pi and configure a model provider:
 
    ```bash
@@ -16,11 +16,15 @@
    gh auth setup-git
    ```
 
-4. Install the package:
+4. Install the package unpinned so Pi tracks `main`:
 
    ```bash
-   pi install git:github.com/KrohEsteban/pi-kit@v0.1.0
+   pi install git:github.com/KrohEsteban/pi-kit
    ```
+
+   pi-kit is installed unpinned from `main` because there are no stable/unstable release channels or
+   pinned tags yet, and Pi does not advance a pinned git ref during `pi update`. Stay on unpinned
+   `main` until the tag/`latest` strategy is documented in [Releases](#releases).
 
 5. Run `/pi-kit start` inside Pi. It installs and enables the host engine and Dream systemd user
    units (`pi-kit-engine.service`, `pi-kit-dream.timer`), starts the engine, creates runtime state
@@ -37,10 +41,12 @@
    systemctl --user list-timers pi-kit-dream.timer
    ```
 
-   The package ships the eleven developer skills (`architecture`, `build-project`, `ci-cd`,
-   `code-review`, `conventions`, `create-pr`, `docker`, `project-layout`, `quality-gates`,
-   `security`, `testing`) under `skills/<name>/SKILL.md`; Pi discovers them with the package and
-   makes them available through skill discovery and `/skill:<name>`. If the host also has older
+   The package ships twelve packaged skills under `skills/<name>/SKILL.md`: the eleven generic
+   developer skills (`architecture`, `build-project`, `ci-cd`, `code-review`, `conventions`,
+   `create-pr`, `docker`, `project-layout`, `quality-gates`, `security`, `testing`) plus
+   `pi-kit-maintenance` for the safe host update/restart/verify/rollback procedure. Pi discovers
+   them with the package and makes them available through skill discovery and `/skill:<name>`.
+   If the host also has older
    workstation copies under `~/.agents/skills/`, Pi keeps the first discovered copy when skill
    names collide and warns; remove or override those workstation copies to make the packaged
    skills authoritative.
@@ -636,6 +642,14 @@ pruning (for example `@anthropic-ai/sdk` and `@aws-sdk/*` entries).
 
 ### Recovery
 
+Package updates, rollback, lockfile recovery, and secret rotation must run from an external host
+terminal (or a terminal Pi session outside the `pi-kit-engine.service` cgroup), never from web chat
+or an engine-managed process (same host-terminal rule as [Upgrades](#upgrades)). Restarting only is
+the exception: an external host terminal runs it synchronously, while web chat or an
+engine-managed process schedules a detached/asynchronous `/pi-kit restart` transaction whose
+outcome arrives later as a durable chat notice (#128). After a package update, prefer an external
+host terminal for the restart, and never run `pi update` from chat.
+
 1. Run `pi-kit doctor` and inspect the optional `package-lock` check.
 2. If only `package-lock.json` is modified, confirm with `git diff -- package-lock.json` that the
 diff is solely Pi peer/optional pruning, then run the exact path-limited restore command printed by
@@ -854,20 +868,97 @@ server-side behind an HttpOnly session cookie).
 
 ## Upgrades
 
+Run package updates from an external host terminal during low activity, never from web chat or an
+engine-managed process. The canonical two-command flow is:
+
 ```bash
-pi update --extensions
+# Update only the pi-kit package (or `pi update --extensions` for all installed packages):
+pi update git:github.com/KrohEsteban/pi-kit
+
+# Apply the code already on disk, rebuild web, and restart the engine and services:
+pi-kit restart --tunnel
 ```
 
-Then restart the services. From an external terminal, `pi-kit restart` keeps the synchronous
-order: it refreshes `~/.pi-kit/current` and the launcher, restarts `pi-kit-engine.service` when its
-unit is installed and active, and starts the Compose services from the current package (including
-rebuilding the web image). If the optional `package-lock` check in `pi-kit doctor` reports a
-modified lockfile after a Pi update, follow
-[Package-lock check and recovery](#package-lock-check-and-recovery).
+### Pi update variants
+
+- `pi update`, `pi update --self`, `pi update self`, and `pi update pi` update Pi core only, not
+  installed packages such as pi-kit.
+- `pi update --extensions` updates all installed packages (including pi-kit).
+- `pi update --all` updates Pi core and all installed packages; it conflicts with the other
+  selectors (`--self`, `--extensions`, `--models`, `--extension <source>`, and package sources)
+  and cannot be combined with them. The Pi CLI rejects combinations such as `--all --models` and
+  `--all --extension <source>`.
+- `pi update --extension <source>` is an alias for positional `pi update <source>`; it requires a
+  source argument and updates one installed package (`pi update git:github.com/KrohEsteban/pi-kit`).
+- `pi update --models` refreshes model catalogues only, and `--force` reinstalls Pi when the
+  selected update includes Pi core.
+- `pi install` is for initial installation and settings declaration (`~/.pi/agent/settings.json`),
+  with optional reconcile behavior; it is not the routine update path. Use `pi update` for
+  installed packages.
+
+### Unpinned main and future releases
+
+The host stays on an unpinned git package (`pi install git:github.com/KrohEsteban/pi-kit`), so Pi
+tracks upstream `main` HEAD. On `pi update`, an unpinned git package resolves upstream (the
+checked-out branch's upstream or `origin/HEAD`) and advances to the fetched commit. Pinned tags or
+commits are fixed configured git refs: `pi update` reconciles their checkout to that ref, so pinned
+tags/commits do not advance; versioned npm specs are skipped entirely by Pi's update path. Keep
+unpinned `main` for now; stable/unstable release channels or pinned tags do not exist yet. When
+versioning/tags exist later, document the chosen pin or `latest` strategy here and update the
+install/update commands and settings accordingly.
+
+### What pi update does in the managed checkout
+
+Pi owns the git package checkout at `~/.pi/agent/git/github.com/KrohEsteban/pi-kit` and manages its
+dependencies; do not edit that checkout, because Pi overwrites it. For an unpinned git package
+whose upstream commit changed, `pi update` runs in the managed checkout:
+
+- `git fetch --prune --no-tags origin +refs/heads/<branch>:refs/remotes/origin/<branch>` (or the
+  equivalent `origin/HEAD` fetch) to resolve the upstream commit;
+- `git reset --hard <ref>^{commit}`;
+- `git clean -fdx` to remove untracked and ignored files;
+- `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund` to refresh runtime dependencies.
+
+When the fetched commit equals the current `HEAD` (unchanged `HEAD`), a normal update does not
+reset, clean, or reinstall: Pi only repairs missing runtime `dependencies` when their
+`node_modules/` entries are absent, and it runs `git clean -fdx` plus the npm install again only
+when an interrupted update marker (`.<checkout>.pi-update-incomplete`) remains. `pi update` does
+not touch runtime state under `~/.pi-kit` (SQLite database, sessions, memory, `.env`,
+configuration, uploads, or run artifacts).
+
+`git pull --ff-only` in the managed checkout is a code-only fallback when Pi's update path cannot
+be used, but it does not refresh dependencies when the lockfile or dependencies changed; prefer
+`pi update git:github.com/KrohEsteban/pi-kit` as the primary path.
+
+### Do not update from chat
+
+Never run `pi update` from web chat, chat bash, or an engine-managed process. Pi does not
+mechanically refuse `pi update` there, but the engine's Pi RPC child has the user's home directory
+as its working directory while it loads package code and resources from the managed checkout, so
+the update's fetch/reset/clean can delete or replace files under the live process, interrupting
+the chat and engine services. Run updates from an external host terminal during low activity. A
+chat `/pi-kit restart` is not a code update: it schedules the detached transaction described below
+(#128). Likewise, never run `rotate-secrets` from web chat or an engine-managed process; it is
+refused with `secret_rotation_requires_host_terminal` (#131). Run rotation from an external host
+terminal or a terminal Pi session outside the `pi-kit-engine.service` cgroup (see
+[Secrets and rotation](#secrets-and-rotation)).
+
+### Restart semantics
+
+`pi-kit restart --tunnel` applies the code already on disk; it never fetches package code, never
+runs `pi update`, and has no automatic rollback. It is the required second step after `pi update`.
+
+From an external terminal it runs synchronously: it refreshes runtime config, the
+`~/.pi-kit/current` symlink, the launcher, and shared instructions; restarts the active
+`pi-kit-engine.service` unit when its unit is installed and active; then starts the Compose
+services from the current package with `up -d --build`, including the tunnel profile when
+requested. If the optional `package-lock` check in `pi-kit doctor` reports a modified lockfile
+after a Pi update, follow [Package-lock check and recovery](#package-lock-check-and-recovery).
 
 From inside a chat (`/pi-kit restart`, or a CLI `pi-kit restart` run inside an engine-managed chat
 process), the restart is a detached update transaction so killing the chat's engine cgroup cannot
-cut it off. The call returns promptly with `{"operationId":"...","scheduled":true,"tunnel":false}`
+cut it off. It applies only code already on disk and does not fetch package code or update it. The
+call returns promptly with `{"operationId":"...","scheduled":true,"tunnel":false}`
 and the outcome arrives later in the chat UI (snapshot notices and the SSE `notice` event, shown
 once per notice id) rather than in the Pi session transcript. Requirements and semantics:
 
@@ -917,6 +1008,51 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
   and a deleted chat records `notice_delivery=chat_missing` without recreating chat data. Outcomes
   stay in `chat_notices` and are not mirrored into the notification centre.
 
+### Rollback
+
+Record the current commit SHA before updating, then roll back from the host terminal if needed:
+
+```bash
+# Record before updating (or use the previous known-good commit):
+git -C ~/.pi/agent/git/github.com/KrohEsteban/pi-kit rev-parse HEAD
+git -C ~/.pi/agent/git/github.com/KrohEsteban/pi-kit checkout <sha>
+# When rolling back across dependency or lockfile changes, refresh runtime dependencies
+# before restarting; a restart does not reinstall dependencies:
+npm --prefix ~/.pi/agent/git/github.com/KrohEsteban/pi-kit install --omit=dev --legacy-peer-deps --no-audit --no-fund
+pi-kit restart --tunnel
+```
+
+Rolling back across dependency or lockfile changes without reinstalling can restart with mismatched
+`node_modules`; run the reinstall step before `pi-kit restart --tunnel` whenever dependencies
+changed. Verify with `pi-kit status`, `pi-kit doctor`, `/healthz`, and `/readyz`. The next
+`pi update git:github.com/KrohEsteban/pi-kit` reconciles the checkout back to `main`
+(fetch/reset/clean/reinstall when the commit differs).
+
+### Verification and package-lock caveat
+
+After updating and restarting, verify:
+
+```bash
+pi-kit status
+pi-kit doctor
+curl -fsS http://127.0.0.1:7777/healthz
+curl -i http://127.0.0.1:7777/readyz
+```
+
+`pi-kit doctor` reports the optional `update-operation` check for the latest in-chat transaction
+and the optional `package-lock` check. A modified `package-lock.json` after a Pi update is the known
+caveat tracked by #138: if only `package-lock.json` is dirty, use the path-limited restore printed
+by `pi-kit doctor` (`git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'`)
+rather than a blanket reset; never discard `package.json` or other tracked changes when they also
+differ. See [Package-lock check and recovery](#package-lock-check-and-recovery) for the full
+recovery procedure. Package updates, rollback, lockfile recovery, and secret rotation must run from
+an external host terminal (or a terminal Pi session outside the `pi-kit-engine.service` cgroup),
+never from web chat or an engine-managed process. Restarting only is the exception: an external host
+terminal runs it synchronously, while web chat or an engine-managed process schedules a
+detached/asynchronous `/pi-kit restart` transaction whose outcome arrives later as a durable chat
+notice (#128); an external host terminal is recommended after an update, and `pi update` must
+never run from chat.
+
 `~/.pi-kit/current` is a symbolic link to the installed package used by the `pi-kit` launcher
 and the systemd units, so CLI commands and services follow the installed version without copying
 source files.
@@ -930,7 +1066,8 @@ git tag -a v0.2.0 -m "v0.2.0"
 git push origin v0.2.0
 ```
 
-The `Release` workflow creates the GitHub release with generated notes. Install a version with:
+The `Release` workflow creates the GitHub release with generated notes. For example, after
+publishing a future tagged release such as `v0.2.0`, install that pinned version with:
 
 ```bash
 pi install git:github.com/KrohEsteban/pi-kit@v0.2.0
@@ -956,7 +1093,8 @@ image publishes no numeric release tag.
 
 Secrets live only in `~/.pi-kit/.env`, which is created with mode 600 and never committed. Rotate
 the engine token, web login token, and SearXNG secret together from an external host terminal or
-a terminal Pi session outside the `pi-kit-engine.service` cgroup:
+a terminal Pi session outside the `pi-kit-engine.service` cgroup (same host-terminal rule as
+package updates in [Upgrades](#upgrades); never run it from web chat or an engine-managed process):
 
 ```bash
 pi-kit rotate-secrets

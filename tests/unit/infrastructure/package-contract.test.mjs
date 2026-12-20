@@ -69,6 +69,7 @@ test("offline npm pack dry-run ships required files and resolves README links", 
     "extensions/index.ts",
     "roles/AGENTS.md",
     "skills/architecture/SKILL.md",
+    "skills/pi-kit-maintenance/SKILL.md",
     "doc/architecture.md",
     "doc/runbook.md",
   ]) {

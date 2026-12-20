@@ -631,10 +631,12 @@ invocations. Delegated agent invocations load the package extension explicitly w
 are active in real Pi processes. Chat RPC sessions pass `--extension extensions/index.ts` without
 disabling discovered resources, so the orchestrator tools and `/pi-kit` load even when the package
 is not registered in global Pi settings, while globally enabled prompts, skills, and extensions
-remain available. The package also ships eleven developer skills under `skills/<name>/SKILL.md`,
-exposed through `pi.skills` (`["./skills"]`) in `package.json` and included in the published
-`files` whitelist, so Pi discovers them as explicit package resources; `make lint-skills` validates
-their Agent Skills frontmatter as part of `make check`.
+remain available. The package also ships twelve packaged skills under `skills/<name>/SKILL.md`
+(eleven generic developer skills plus `pi-kit-maintenance` for the safe host
+update/restart/verify/rollback procedure), exposed through `pi.skills` (`["./skills"]`) in
+`package.json` and included in the published `files` whitelist, so Pi discovers them as explicit
+package resources; `make lint-skills` validates their Agent Skills frontmatter as part of
+`make check`.
 
 ## Dream consolidation
 
@@ -937,6 +939,28 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   engine working directory, and the archive top-level directory plus `run/` contents are unchanged.
 - `.github/workflows/release.yml` creates a GitHub release for `v*.*.*` tags.
 - Dream change history/restore (`/dream-log`, `/dream-restore`) remains a documented follow-up.
+
+## Package code updates and restart transactions
+
+Package code updates and restarts are separate operations. Pi owns the installed git package
+checkout; pi-kit itself does not fetch or replace package code. Updates run from an external host
+terminal with `pi update git:github.com/KrohEsteban/pi-kit` (or `pi update --extensions` for all
+packages): for an unpinned git package Pi fetches upstream HEAD and, when the commit changes, runs
+`git reset --hard`, `git clean -fdx`, and `npm install --omit=dev --legacy-peer-deps --no-audit
+--no-fund` in its managed checkout. Do not edit that checkout, and never run `pi update` from web
+chat or an engine-managed process because the reset/clean can replace files under a live process.
+Runtime state in `~/.pi-kit` is separate and is not touched by `pi update`; the
+dirty-`package-lock.json` caveat is documented in the runbook.
+
+Restart never fetches package code or runs `pi update`. From an external terminal,
+`pi-kit restart [--tunnel]` synchronously refreshes links/launcher/shared instructions, restarts
+the active engine unit, and runs Compose `up -d --build` (with the tunnel profile when requested).
+From web chat or another engine-managed process it schedules the detached in-chat update
+transaction described below (#128), which runs the ordered `refresh-links`, `compose-up`,
+`restart-engine`, `verify` steps in SQLite and reports outcomes as durable chat notices. Both
+paths apply code already on disk and have no automatic rollback. The same host-terminal rule
+applies to `rotate-secrets`, which refuses engine-scoped callers with
+`secret_rotation_requires_host_terminal` (#131).
 
 ## In-chat host update transactions
 
