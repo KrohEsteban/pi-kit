@@ -321,6 +321,39 @@ prompt fallback uses `chat.attachment_image_prompt` translated with the configur
 locale. Stored notification titles/bodies and technical BFF/engine API error messages remain
 English by the existing notification non-goal.
 
+## Mobile-first web layout and accessible chat drawer
+
+The web pages are styled mobile-first with a single `min-width: 768px` desktop breakpoint in
+`web/styles/app.css`. On mobile the chat sidebar is a fixed left drawer (`min(380px, 100vw - 40px)`)
+with a backdrop below it; on desktop it returns to a `286px` grid column in normal flow with the
+toggle, close button, and backdrop hidden. `web/scripts/chat.ts` drives the drawer state machine
+from `drawerOpen`: opening saves focus, sets `data-open="true"`, removes the sidebar's `inert` and
+`aria-hidden`, shows the backdrop, marks `#chat-panel` `inert`, updates the toggle's
+`aria-expanded`/localized label, and focuses `#sidebar-close`. Tab/Shift+Tab wrap within the
+sidebar's visible focusable controls; Escape closes the drawer only while open, when not already
+default-prevented, and while the extension UI dialog is closed, preserving slash-menu and dialog
+Escape behavior. Close-button, backdrop, and Escape close the drawer and restore focus; a successful
+mobile chat selection also closes the drawer and restores focus to `#sidebar-toggle` (a new-chat
+creation then focus the prompt), and viewport changes synchronize the states using
+`matchMedia("(max-width: 767px)")` with an `innerWidth < 768` fallback (desktop by default for fake
+DOM tests). Closed mobile sidebars are `inert` + `aria-hidden="true"`; desktop sidebars are neither.
+Markup and catalogs supply localized sidebar/menu/close labels (`chat.menu_open`,
+`chat.menu_close`, `chat.sidebar_close`, `chat.sidebar_label`), and the file input is `.sr-only`
+rather than `hidden` so keyboard focus reaches the attachment control.
+
+The layout uses `100dvh` shells (`body.chat-page` with hidden document overflow, `.app-shell` grid
+rows `minmax(0, 1fr)`, `.chat-panel` column flex), a single `#messages` scroll region with
+`overscroll-behavior: contain` and no `scroll-behavior: smooth`, and no internal max-height/overflow
+trap on thinking, compaction, or tool output blocks (they wrap long tokens; only code blocks and
+tables scroll horizontally). The composer keeps a `1rem` desktop bottom inset and
+`max(.75rem, env(safe-area-inset-bottom))` on mobile, with square attach/send/stop buttons aligned to
+the textarea. Secondary pages rely on document scroll, stack controls full-width on mobile, align
+the login locale select and button at equal height through `.locale-controls`, and keep operations
+tables horizontally scrollable inside `.operations-table-wrap` (`min-width: 36rem`) without document
+overflow; mobile touch targets including session actions, attachment chips, and secondary buttons
+are at least 44px. Unit/integration contracts and the browser responsive spec cover the markup,
+state machine, CSS invariants, and rendered layouts.
+
 ## Pi RPC client decision
 
 The engine keeps its own `PiRpcProcess` JSONL client instead of adopting the official `RpcClient`

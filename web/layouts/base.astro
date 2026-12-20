@@ -5,19 +5,20 @@ import "../styles/app.css";
 interface Props {
   locale: Locale;
   title: TranslationKey;
+  bodyClass?: string;
 }
 
-const { locale, title } = Astro.props;
+const { locale, title, bodyClass } = Astro.props;
 ---
 <!doctype html>
 <html lang={locale}>
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <title>{translate(locale, title)}</title>
   </head>
-  <body>
+  <body class={bodyClass}>
     <slot />
   </body>
 </html>

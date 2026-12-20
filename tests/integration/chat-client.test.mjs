@@ -122,6 +122,10 @@ class FakeElement {
     return this.attributes[name] ?? null;
   }
 
+  hasAttribute(name) {
+    return Object.hasOwn(this.attributes, name);
+  }
+
   addEventListener(type, listener) {
     const list = this.listeners.get(type) ?? [];
     list.push(listener);
@@ -129,8 +133,13 @@ class FakeElement {
   }
 
   dispatchEvent(type, event = {}) {
-    const prepared = { preventDefault() {}, ...event };
+    const prepared = {
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      ...event,
+    };
     for (const listener of this.listeners.get(type) ?? []) listener(prepared);
+    return prepared;
   }
 
   click() {
@@ -209,6 +218,11 @@ const ELEMENT_TAGS = {
   "load-older": "button",
   "session-error": "p",
   "extension-ui-dialog": "dialog",
+  sidebar: "aside",
+  "sidebar-backdrop": "div",
+  "sidebar-toggle": "button",
+  "sidebar-close": "button",
+  "chat-panel": "main",
 };
 
 async function mountChat(t, options = {}) {
@@ -230,6 +244,20 @@ async function mountChat(t, options = {}) {
   elements["connection-error"].classList.add("form-error");
   elements["load-older"].hidden = true;
   elements["load-older"].type = "button";
+  elements["sidebar-toggle"].type = "button";
+  elements["sidebar-toggle"].setAttribute("aria-controls", "sidebar");
+  elements["sidebar-toggle"].setAttribute("aria-expanded", "false");
+  elements["sidebar-close"].type = "button";
+  elements["sidebar-backdrop"].hidden = true;
+  elements["sidebar-backdrop"].setAttribute("aria-hidden", "true");
+  elements.sidebar.append(
+    elements["sidebar-close"],
+    elements["new-chat"],
+    elements["session-filter"],
+    elements["session-list"],
+    elements["session-load-more"],
+    elements["session-error"],
+  );
   elements["session-error"].hidden = true;
   elements["session-error"].setAttribute("role", "alert");
   elements["session-error"].classList.add("form-error");
@@ -237,9 +265,29 @@ async function mountChat(t, options = {}) {
   elements["slash-menu"].hidden = true;
   elements["extension-ui-dialog"].setAttribute("aria-labelledby", "extension-ui-title");
 
+  const documentListeners = new Map();
+  const documentElement = new FakeElement("html");
+  documentElement.lang = options.locale === "es" ? "es" : "en";
+  const bodyElement = new FakeElement("body");
   const document = {
-    documentElement: { lang: options.locale === "es" ? "es" : "en" },
+    documentElement,
+    body: bodyElement,
     activeElement: null,
+    listeners: documentListeners,
+    addEventListener(type, listener) {
+      const list = documentListeners.get(type) ?? [];
+      list.push(listener);
+      documentListeners.set(type, list);
+    },
+    dispatchEvent(type, event = {}) {
+      const prepared = {
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        ...event,
+      };
+      for (const listener of documentListeners.get(type) ?? []) listener(prepared);
+      return prepared;
+    },
     querySelector(selector) {
       if (!selector.startsWith("#")) throw new Error(`Unsupported document selector: ${selector}`);
       return elements[selector.slice(1)] ?? null;
@@ -267,6 +315,8 @@ async function mountChat(t, options = {}) {
     },
   };
 
+  documentElement._document = document;
+  bodyElement._document = document;
   for (const element of Object.values(elements)) element._document = document;
   const fetchCalls = [];
   const fetchStub = async (path, init = {}) => {
@@ -315,6 +365,15 @@ async function mountChat(t, options = {}) {
     get() { return new URL(this.href).search; },
   });
   const windowListeners = new Map();
+  let mediaMatches = options.mobile === true;
+  const mediaListeners = new Set();
+  const mediaQuery = {
+    media: "(max-width: 767px)",
+    get matches() { return mediaMatches; },
+    addEventListener(type, listener) {
+      if (type === "change") mediaListeners.add(listener);
+    },
+  };
   const windowStub = {
     confirm(message) {
       confirmCalls.push(message);
@@ -338,7 +397,13 @@ async function mountChat(t, options = {}) {
       },
     },
   };
-
+  if (options.matchMedia === true) {
+    windowStub.matchMedia = (query) => {
+      if (query !== "(max-width: 767px)") throw new Error(`Unexpected media query: ${query}`);
+      return mediaQuery;
+    };
+  }
+  if (typeof options.innerWidth === "number") windowStub.innerWidth = options.innerWidth;
   const previous = {
     document: globalThis.document,
     EventSource: globalThis.EventSource,
@@ -363,6 +428,11 @@ async function mountChat(t, options = {}) {
   const dispatchWindowEvent = (type, event = {}) => {
     for (const listener of windowListeners.get(type) ?? []) listener(event);
   };
+  const setMediaMatches = (value) => {
+    mediaMatches = Boolean(value);
+    for (const listener of mediaListeners) listener({ matches: mediaMatches, media: mediaQuery.media });
+  };
+  const setInnerWidth = (value) => { windowStub.innerWidth = value; };
   return {
     document,
     elements,
@@ -372,7 +442,11 @@ async function mountChat(t, options = {}) {
     historyCalls,
     locationStub,
     windowStub,
+    mediaQuery,
+    setMediaMatches,
+    setInnerWidth,
     dispatchWindowEvent,
+    dispatchDocumentEvent: document.dispatchEvent,
   };
 }
 
@@ -458,6 +532,10 @@ test("attachment-only prompts submit and clear the composer", { timeout: 20_000 
   chat.elements["file-input"].dispatchEvent("change");
   await flush();
   assert.equal(chat.elements.attachments.children.length, 1);
+  const attachmentChip = chat.elements.attachments.children[0];
+  const attachmentName = attachmentChip.children.find((child) => child.classList.contains("attachment-name"));
+  assert.ok(attachmentName !== undefined, "attachment filename has layout class");
+  assert.equal(attachmentName.textContent, "note.txt");
   assert.equal(chat.elements["prompt-input"].value, "");
 
   chat.elements["prompt-form"].requestSubmit();
@@ -2440,4 +2518,253 @@ test("load earlier responses are ignored after switching chats", { timeout: 20_0
   assert.ok(chat.elements.messages.textContent.includes("current B"));
   assert.ok(!chat.elements.messages.textContent.includes("stale older A"));
   assert.equal(chat.elements["load-older"].hidden, true);
+});
+
+test("mobile drawer sets inert state, traps focus, closes on Escape/backdrop, and restores focus", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    mobile: true,
+    matchMedia: true,
+  });
+  const { elements } = chat;
+  assert.equal(elements.sidebar.inert, true);
+  assert.equal(elements.sidebar.getAttribute("inert"), "");
+  assert.equal(elements.sidebar.getAttribute("aria-hidden"), "true");
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(elements["sidebar-backdrop"].hidden, true);
+  assert.equal(elements["sidebar-backdrop"].getAttribute("aria-hidden"), "true");
+  assert.equal(elements["chat-panel"].inert, false);
+  assert.equal(elements["sidebar-toggle"].getAttribute("aria-expanded"), "false");
+  assert.equal(elements["sidebar-toggle"].getAttribute("aria-controls"), "sidebar");
+  assert.equal(elements["sidebar-toggle"].title, "Open chat menu");
+  assert.equal(elements["sidebar-toggle"].getAttribute("aria-label"), "Open chat menu");
+
+  elements["sidebar-toggle"].focus();
+  elements["sidebar-toggle"].click();
+  assert.equal(elements.sidebar.dataset.open, "true");
+  assert.equal(elements.sidebar.inert, false);
+  assert.equal(elements.sidebar.hasAttribute("inert"), false);
+  assert.equal(elements.sidebar.hasAttribute("aria-hidden"), false);
+  assert.equal(elements["sidebar-backdrop"].hidden, false);
+  assert.equal(elements["sidebar-backdrop"].getAttribute("aria-hidden"), "false");
+  assert.equal(elements["chat-panel"].inert, true);
+  assert.equal(elements["chat-panel"].getAttribute("inert"), "");
+  assert.equal(elements["sidebar-toggle"].getAttribute("aria-expanded"), "true");
+  assert.equal(elements["sidebar-toggle"].title, "Close chat menu");
+  assert.equal(elements["sidebar-toggle"].getAttribute("aria-label"), "Close chat menu");
+  assert.equal(chat.document.activeElement, elements["sidebar-close"]);
+
+  const shiftTab = chat.dispatchDocumentEvent("keydown", { key: "Tab", shiftKey: true });
+  assert.equal(shiftTab.defaultPrevented, true);
+  assert.equal(chat.document.activeElement, elements["session-filter"]);
+  const tabWrap = chat.dispatchDocumentEvent("keydown", { key: "Tab" });
+  assert.equal(tabWrap.defaultPrevented, true);
+  assert.equal(chat.document.activeElement, elements["sidebar-close"]);
+  elements["new-chat"].focus();
+  const middleTab = chat.dispatchDocumentEvent("keydown", { key: "Tab" });
+  assert.equal(middleTab.defaultPrevented, false);
+
+  const prevented = chat.dispatchDocumentEvent("keydown", { key: "Escape", defaultPrevented: true });
+  assert.equal(prevented.defaultPrevented, true);
+  assert.equal(elements.sidebar.dataset.open, "true", "prevented Escape leaves the drawer open");
+
+  elements["extension-ui-dialog"].open = true;
+  chat.dispatchDocumentEvent("keydown", { key: "Escape" });
+  assert.equal(elements.sidebar.dataset.open, "true", "extension dialog Escape does not close the drawer");
+  elements["extension-ui-dialog"].open = false;
+
+  const escape = chat.dispatchDocumentEvent("keydown", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(elements.sidebar.inert, true);
+  assert.equal(elements.sidebar.getAttribute("aria-hidden"), "true");
+  assert.equal(elements["chat-panel"].inert, false);
+  assert.equal(elements["chat-panel"].hasAttribute("inert"), false);
+  assert.equal(elements["sidebar-backdrop"].hidden, true);
+  assert.equal(elements["sidebar-toggle"].getAttribute("aria-expanded"), "false");
+  assert.equal(elements["sidebar-toggle"].title, "Open chat menu");
+  assert.equal(chat.document.activeElement, elements["sidebar-toggle"]);
+
+  elements["sidebar-toggle"].click();
+  elements["sidebar-backdrop"].click();
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(chat.document.activeElement, elements["sidebar-toggle"]);
+
+  elements["sidebar-toggle"].click();
+  elements["sidebar-close"].click();
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(chat.document.activeElement, elements["sidebar-toggle"]);
+});
+
+test("mobile drawer falls back to sidebar toggle when active element cannot restore focus", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    mobile: true,
+    matchMedia: true,
+  });
+  const { elements, document } = chat;
+
+  document.body.focus();
+  elements["sidebar-toggle"].click();
+  assert.equal(elements.sidebar.dataset.open, "true");
+  assert.equal(document.activeElement, elements["sidebar-close"]);
+  chat.dispatchDocumentEvent("keydown", { key: "Escape" });
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(document.activeElement, elements["sidebar-toggle"], "body active element restores to toggle");
+
+  document.documentElement.focus();
+  elements["sidebar-toggle"].click();
+  assert.equal(elements.sidebar.dataset.open, "true");
+  elements["sidebar-close"].click();
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(document.activeElement, elements["sidebar-toggle"], "documentElement active element restores to toggle");
+
+  const detached = document.createElement("button");
+  detached.isConnected = false;
+  detached.focus();
+  elements["sidebar-toggle"].click();
+  assert.equal(elements.sidebar.dataset.open, "true");
+  elements["sidebar-backdrop"].click();
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(document.activeElement, elements["sidebar-toggle"], "detached active element restores to toggle");
+});
+
+test("mobile chat selection closes the drawer and restores toggle focus while new chat keeps prompt focus", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    mobile: true,
+    matchMedia: true,
+    fetch: async (path, init) => {
+      if (path === "/api/sessions" && init.method === "POST") {
+        return jsonResponse({ session: { id: "chat-new", title: "New chat", busy: false } });
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions });
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: { id: "chat-new", title: "New chat", busy: false }, messages: [] });
+      }
+      return undefined;
+    },
+  });
+  const { elements } = chat;
+  elements["sidebar-toggle"].focus();
+  elements["sidebar-toggle"].click();
+  assert.equal(elements.sidebar.dataset.open, "true");
+  elements["session-list"].querySelector(".session-item").click();
+  await flush();
+  assert.equal(elements["chat-title"].textContent, "Chat A");
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(elements.sidebar.inert, true);
+  assert.equal(elements["chat-panel"].inert, false);
+  assert.equal(elements["sidebar-backdrop"].hidden, true);
+  assert.equal(chat.document.activeElement, elements["sidebar-toggle"]);
+
+  elements["sidebar-toggle"].click();
+  assert.equal(elements.sidebar.dataset.open, "true");
+  elements["new-chat"].click();
+  await flush(20);
+  assert.equal(elements["chat-title"].textContent, "New chat");
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(elements.sidebar.inert, true);
+  assert.equal(chat.document.activeElement, elements["prompt-input"], "new chat prompt focus wins");
+});
+
+test("desktop keeps the sidebar in flow and viewport changes sync the drawer", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    mobile: false,
+    matchMedia: true,
+  });
+  const { elements } = chat;
+  assert.equal(elements.sidebar.inert, false);
+  assert.equal(elements.sidebar.hasAttribute("inert"), false);
+  assert.equal(elements.sidebar.hasAttribute("aria-hidden"), false);
+  assert.equal(elements["sidebar-backdrop"].hidden, true);
+  assert.equal(elements["chat-panel"].inert, false);
+  assert.equal(elements["sidebar-toggle"].getAttribute("aria-expanded"), "false");
+
+  elements["sidebar-toggle"].click();
+  assert.equal(elements.sidebar.dataset.open, undefined, "desktop toggle is a no-op");
+  assert.equal(elements["sidebar-backdrop"].hidden, true);
+  assert.equal(elements["chat-panel"].inert, false);
+
+  chat.setMediaMatches(true);
+  assert.equal(elements.sidebar.inert, true);
+  assert.equal(elements.sidebar.getAttribute("aria-hidden"), "true");
+  assert.equal(elements["chat-panel"].inert, false);
+  elements["sidebar-toggle"].click();
+  assert.equal(elements.sidebar.dataset.open, "true");
+  assert.equal(elements["chat-panel"].inert, true);
+
+  chat.setMediaMatches(false);
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(elements.sidebar.inert, false);
+  assert.equal(elements.sidebar.hasAttribute("aria-hidden"), false);
+  assert.equal(elements["sidebar-backdrop"].hidden, true);
+  assert.equal(elements["chat-panel"].inert, false);
+  assert.equal(elements["sidebar-toggle"].getAttribute("aria-expanded"), "false");
+  assert.equal(chat.document.activeElement, elements["prompt-input"], "drawer resize returns focus to a visible control");
+
+  chat.setMediaMatches(true);
+  elements["sidebar-toggle"].focus();
+  elements["sidebar-toggle"].click();
+  assert.equal(elements.sidebar.dataset.open, "true");
+  chat.document.activeElement = document.body;
+  chat.setMediaMatches(false);
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(chat.document.activeElement, elements["prompt-input"], "blurred drawer focus returns to a visible control");
+
+  for (const focusTarget of [elements["session-filter"], elements["new-chat"]]) {
+    focusTarget.focus();
+    chat.setMediaMatches(true);
+    assert.equal(elements.sidebar.inert, true);
+    assert.equal(elements.sidebar.getAttribute("aria-hidden"), "true");
+    assert.equal(chat.document.activeElement, elements["sidebar-toggle"], "desktop-to-mobile resize moves sidebar focus to toggle");
+    chat.setMediaMatches(false);
+    assert.equal(elements.sidebar.inert, false);
+    elements["prompt-input"].focus();
+  }
+
+  elements["prompt-input"].focus();
+  chat.setMediaMatches(true);
+  assert.equal(chat.document.activeElement, elements["prompt-input"], "desktop-to-mobile resize keeps focus outside the sidebar");
+});
+
+test("mobile detection falls back to innerWidth resize events and localizes drawer labels", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "es",
+    innerWidth: 390,
+  });
+  const { elements } = chat;
+  assert.equal(elements.sidebar.inert, true);
+  assert.equal(elements["sidebar-toggle"].title, "Abrir menú de conversaciones");
+  elements["sidebar-toggle"].focus();
+  elements["sidebar-toggle"].click();
+  assert.equal(elements.sidebar.dataset.open, "true");
+  assert.equal(elements["sidebar-toggle"].getAttribute("aria-label"), "Cerrar menú de conversaciones");
+
+  chat.setInnerWidth(1280);
+  chat.dispatchWindowEvent("resize");
+  assert.equal(elements.sidebar.dataset.open, undefined);
+  assert.equal(elements.sidebar.inert, false);
+  assert.equal(elements.sidebar.hasAttribute("aria-hidden"), false);
+  assert.equal(elements["chat-panel"].inert, false);
+  assert.equal(elements["sidebar-toggle"].title, "Abrir menú de conversaciones");
+  assert.equal(chat.document.activeElement, elements["prompt-input"], "innerWidth resize returns focus to a visible control");
+
+  chat.setInnerWidth(767);
+  chat.dispatchWindowEvent("resize");
+  assert.equal(elements.sidebar.inert, true);
+  assert.equal(elements.sidebar.getAttribute("aria-hidden"), "true");
+  chat.setInnerWidth(768);
+  chat.dispatchWindowEvent("resize");
+  assert.equal(elements.sidebar.inert, false);
 });

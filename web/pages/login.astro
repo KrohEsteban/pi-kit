@@ -33,11 +33,13 @@ const rateLimited = error === "rate";
       </form>
       <form method="post" action="/api/locale" class="locale-form">
         <label for="locale-login">{translate(locale, "language.label")}</label>
-        <select id="locale-login" name="locale">
-          <option value="es" selected={locale === "es"}>{translate(locale, "language.spanish")}</option>
-          <option value="en" selected={locale === "en"}>{translate(locale, "language.english")}</option>
-        </select>
-        <button type="submit" class="quiet">{translate(locale, "language.label")}</button>
+        <div class="locale-controls">
+          <select id="locale-login" name="locale">
+            <option value="es" selected={locale === "es"}>{translate(locale, "language.spanish")}</option>
+            <option value="en" selected={locale === "en"}>{translate(locale, "language.english")}</option>
+          </select>
+          <button type="submit" class="quiet">{translate(locale, "language.label")}</button>
+        </div>
       </form>
     </section>
   </main>

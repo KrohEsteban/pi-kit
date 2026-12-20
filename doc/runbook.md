@@ -100,8 +100,13 @@ browser fixture blocks and fails any request outside the test web origin, listen
 for uncaught `pageerror` events, and fails on browser console `error` messages; tests use DOM
 assertions, network/file release gates, and a local SSE-cutting proxy instead of fixed sleeps.
 Coverage includes structured paginated chat history opened and loaded without spawning Pi,
-real-viewport scroll-position preservation while prepending older pages, and command palette lazy
-loading.
+real-viewport scroll-position preservation while prepending older pages, command palette lazy
+loading, and responsive mobile-first checks at 390x844 and 1280x720. The responsive spec verifies
+drawer open/close, focus trap, Escape/backdrop, mobile selection/new-chat focus, dynamic viewport
+resize, desktop in-flow sidebar and hidden toggle/backdrop, single internal messages scroll,
+composer safe-area/desktop insets and square controls, wrap-safe thinking/tool/compaction blocks,
+login locale-control equal heights at 320/390, and notifications/operations overflow at
+320/390/768/1280 with seeded data.
 
 Playwright writes its HTML report to `tests/e2e/playwright-report/` and failure traces,
 screenshots, and stack browser logs to `tests/e2e/test-results/` (both ignored by Git and uploaded
@@ -123,6 +128,23 @@ Docker `HEALTHCHECK` asserts the same status and JSON contract. `/readyz` is rea
 {"ok":false,"engine":"down"}` when it is not. A `healthy` container with a `503` from `/readyz`
 means the engine is down, not the web container; check the engine service and its own `/healthz`
 before restarting the web container. Monitoring should poll `/readyz`, not `/healthz`.
+
+## Mobile and responsive web UI
+
+At widths below `768px` the chat sidebar is an off-canvas drawer opened by the chat header's
+hamburger (`#sidebar-toggle`) and closed by `#sidebar-close`, the backdrop, Escape, or selecting an
+existing chat; focus moves to the close button on open, stays trapped in the drawer while Tab/
+Shift+Tab cycles, and returns to the toggle on close (new chat still focuses the prompt). The closed
+mobile drawer is `inert` and `aria-hidden`, while the desktop sidebar is an in-flow 286px column with
+the toggle and backdrop hidden. The chat page locks document scroll to a single internal
+`#messages` scroll and uses a `100dvh` shell; the composer follows `1rem` desktop and
+`max(.75rem, env(safe-area-inset-bottom))` mobile bottom insets. Thinking, compaction, and tool
+outputs wrap instead of scrolling internally, while code blocks and operations tables scroll inside
+their own wrappers. The input is `.sr-only` so keyboard focus reaches the attach control, and
+mobile targets (session actions, attachment chips, secondary buttons) are at least 44px. Login
+locale controls keep equal heights, and `/notifications` and `/operations` avoid document
+horizontal overflow from 320px upward. These behaviors are covered by unit/integration contracts
+and the Playwright responsive spec.
 
 ## Web language
 
