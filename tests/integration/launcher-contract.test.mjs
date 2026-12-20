@@ -8,6 +8,7 @@ import { buildRoleRunRequest } from "../../dist/application/role-spec.js";
 import { buildPiChildArgs } from "../../dist/infrastructure/pi-child-runner.js";
 import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
 import { ORCHESTRATOR_TOOLS, chatRpcSpec } from "../../dist/infrastructure/pi-rpc-process.js";
+import { assertSharedAgentsInstructions } from "../helpers/agents-doc.mjs";
 
 const ROLES = loadRoleRegistry(process.cwd());
 
@@ -275,12 +276,7 @@ test("documented orchestrator tool list and AGENTS.md instructions match the cha
   ]) {
     assert.ok(instructions.includes(`\`${tool}\``), `AGENTS.md must mention ${tool}`);
   }
-  assert.match(instructions, /explicit operator approval/);
-  assert.match(instructions, /review\.question/);
-  assert.match(instructions, /explicit\s+operator confirmation/);
-  assert.match(instructions, /gh pr create/);
-  assert.match(instructions, /never force-push/);
-  assert.doesNotMatch(instructions, /`deliver`/);
+  assertSharedAgentsInstructions(instructions);
   assert.equal(existsSync(resolve("roles/orchestrator.md")), false);
   assert.equal(existsSync(resolve("skills/pi-kit-orchestrator")), false);
 
