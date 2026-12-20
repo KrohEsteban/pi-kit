@@ -16,6 +16,7 @@ import {
 import {
   decodeChatHistoryCursor,
   historyEntriesFromMessages,
+  mergeChatHistoryNotices,
   paginateChatHistory,
   validateChatHistoryLimit,
   type ChatHistoryQuery,
@@ -217,13 +218,15 @@ export class ChatService {
     const entries = result.kind === "ok"
       ? result.entries
       : historyEntriesFromMessages(await this.backend.getMessages(chatId));
+    const mergedEntries = mergeChatHistoryNotices(entries, notices);
     const validatedQuery: ChatHistoryQuery = {
       limit,
       ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
     };
+    const page = paginateChatHistory(chatId, mergedEntries, validatedQuery);
     return {
       summary,
-      history: paginateChatHistory(chatId, entries, validatedQuery),
+      history: { ...page, noticesMerged: true },
       notices,
     };
   }

@@ -32,12 +32,14 @@ interface ChatHistoryMessageEntry {
   id: string;
   role: "user" | "assistant";
   text: string;
+  createdAt?: string;
 }
 
 interface ChatHistoryThinkingEntry {
   type: "thinking";
   id: string;
   text: string;
+  createdAt?: string;
 }
 
 interface ChatHistoryToolEntry {
@@ -48,30 +50,44 @@ interface ChatHistoryToolEntry {
   args: string;
   output: string;
   status: ToolStatus;
+  createdAt?: string;
 }
 
 interface ChatHistoryCompactionEntry {
   type: "compaction";
   id: string;
   summary: string;
+  createdAt?: string;
+}
+
+interface ChatHistoryNoticeEntry {
+  type: "notice";
+  id: string;
+  createdAt: string;
+  level: NoticeLevel;
+  title: string;
+  body: string;
+  operationId: string | null;
 }
 
 type ChatHistoryEntry =
   | ChatHistoryMessageEntry
   | ChatHistoryThinkingEntry
   | ChatHistoryToolEntry
-  | ChatHistoryCompactionEntry;
+  | ChatHistoryCompactionEntry
+  | ChatHistoryNoticeEntry;
 
 interface ChatHistoryPage {
   entries: ChatHistoryEntry[];
   nextCursor: string | null;
+  noticesMerged?: boolean;
 }
 
 interface ChatSnapshot {
   summary: ChatSummary;
   messages?: ChatMessage[];
   history?: ChatHistoryPage;
-  notices: ChatNotice[];
+  notices?: ChatNotice[];
 }
 
 interface ChatNotice {
@@ -712,6 +728,16 @@ function updateToolCardContent(card: HTMLDetailsElement, content: {
 }
 
 function renderHistoryEntry(entry: ChatHistoryEntry): HTMLElement | null {
+  if (entry.type === "notice") {
+    const element = createNoticeElement({
+      level: entry.level,
+      title: entry.title,
+      body: entry.body,
+      noticeId: entry.id,
+    });
+    element.dataset.entryId = entry.id;
+    return element;
+  }
   if (entry.type === "message") {
     if (entry.role !== "user" && entry.role !== "assistant") return null;
     const article = renderMessage({ id: entry.id, role: entry.role, text: entry.text });
@@ -748,10 +774,20 @@ function renderHistoryEntry(entry: ChatHistoryEntry): HTMLElement | null {
   return null;
 }
 
+function reserveHistoryEntryRender(entry: ChatHistoryEntry): boolean {
+  if (renderedHistoryEntryIds.has(entry.id)) return false;
+  if (entry.type === "notice" && renderedNoticeIds.has(entry.id)) {
+    renderedHistoryEntryIds.add(entry.id);
+    return false;
+  }
+  renderedHistoryEntryIds.add(entry.id);
+  if (entry.type === "notice") renderedNoticeIds.add(entry.id);
+  return true;
+}
+
 function renderStructuredHistory(entries: ChatHistoryEntry[]): void {
   for (const entry of entries) {
-    if (renderedHistoryEntryIds.has(entry.id)) continue;
-    renderedHistoryEntryIds.add(entry.id);
+    if (!reserveHistoryEntryRender(entry)) continue;
     const element = renderHistoryEntry(entry);
     if (element !== null) messages.append(element);
   }
@@ -801,8 +837,7 @@ function prependHistoryEntries(entries: ChatHistoryEntry[]): void {
     : null;
   const nodes: HTMLElement[] = [];
   for (const entry of entries) {
-    if (renderedHistoryEntryIds.has(entry.id)) continue;
-    renderedHistoryEntryIds.add(entry.id);
+    if (!reserveHistoryEntryRender(entry)) continue;
     const element = renderHistoryEntry(entry);
     if (element !== null) nodes.push(element);
   }
@@ -1004,19 +1039,46 @@ async function resyncAfterReconnect(): Promise<void> {
   }
 }
 
-function showNotice(text: string, level: NoticeLevel, noticeId?: string): void {
-  if (noticeId !== undefined) {
-    if (renderedNoticeIds.has(noticeId)) return;
-    renderedNoticeIds.add(noticeId);
+function createNoticeElement(options: {
+  level: NoticeLevel;
+  title?: string;
+  body?: string;
+  message?: string;
+  noticeId?: string;
+}): HTMLElement {
+  const element = document.createElement("p");
+  element.className = `notice notice-${options.level}`;
+  element.setAttribute("role", options.level === "error" ? "alert" : "status");
+  if (options.noticeId !== undefined) element.dataset.noticeId = options.noticeId;
+  const title = options.title ?? "";
+  const body = options.body ?? options.message ?? "";
+  if (title.length > 0) {
+    const titleElement = document.createElement("strong");
+    titleElement.className = "notice-title";
+    titleElement.textContent = title;
+    element.append(titleElement);
   }
+  if (body.length > 0) {
+    if (title.length > 0) element.append(document.createTextNode("\n"));
+    const bodyElement = document.createElement("span");
+    bodyElement.className = "notice-body";
+    bodyElement.textContent = body;
+    element.append(bodyElement);
+  }
+  return element;
+}
+
+function showNotice(text: string, level: NoticeLevel, noticeId?: string): void {
+  if (noticeId !== undefined && renderedNoticeIds.has(noticeId)) return;
   if (text.trim().length === 0) return;
+  if (noticeId !== undefined) renderedNoticeIds.add(noticeId);
   const stick = isNearBottom();
   if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
-  const element = document.createElement("p");
-  element.className = `notice notice-${level}`;
-  element.setAttribute("role", level === "error" ? "alert" : "status");
-  if (noticeId !== undefined) element.dataset.noticeId = noticeId;
-  element.textContent = text;
+  const element = createNoticeElement({
+    level,
+    message: text,
+    ...(noticeId === undefined ? {} : { noticeId }),
+  });
   messages.append(element);
   applyNewContent(stick);
 }
@@ -1797,6 +1859,7 @@ function resetSelectedChat(options: { history?: "replace" | "none" } = {}): void
   historyNextCursor = null;
   historyLoading = false;
   renderedHistoryEntryIds = new Set<string>();
+  renderedNoticeIds = new Set<string>();
   resetScrollState();
   clearHistoryError();
   updateHistoryLoadOlderState();
@@ -1863,8 +1926,10 @@ async function selectChat(
   chatTitle.textContent = snapshot.summary.title;
   messages.replaceChildren();
   const historyPage = snapshot.history;
+  let noticesMerged = false;
   if (historyPage !== undefined && Array.isArray(historyPage.entries)) {
     renderStructuredHistory(historyPage.entries);
+    noticesMerged = historyPage.noticesMerged === true;
     historyNextCursor = typeof historyPage.nextCursor === "string" && historyPage.nextCursor.length > 0
       ? historyPage.nextCursor
       : null;
@@ -1879,8 +1944,10 @@ async function selectChat(
     }
   }
   updateHistoryLoadOlderState();
-  for (const notice of snapshot.notices ?? []) {
-    showNotice(`${notice.title}\n${notice.body}`, notice.level, notice.id);
+  if (!noticesMerged) {
+    for (const notice of snapshot.notices ?? []) {
+      showNotice(`${notice.title}\n${notice.body}`, notice.level, notice.id);
+    }
   }
   setBusy(snapshot.summary.busy);
   if (historyMode !== "none") writeChatUrl(chatId, historyMode);

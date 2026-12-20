@@ -145,6 +145,128 @@ test("opens structured paginated history without spawning Pi and loads earlier m
   expect(app.piPidCount()).toBe(0);
 });
 
+test("renders seeded notices once chronologically across reload, switch, resync, and older pages without spawning Pi", async ({ page, app }) => {
+  const chatA = await app.createChat("Notices chat");
+  const chatB = await app.createChat("Other notices chat");
+  const at = (second: number, millisecond = 0): string => (
+    new Date(Date.UTC(2026, 11, 14, 12, 0, second, millisecond)).toISOString()
+  );
+  const messageSeeds = Array.from({ length: 36 }, (_, index) => ({
+    role: index % 2 === 0 ? "user" : "assistant",
+    text: `notice timeline message ${index}`,
+    timestamp: at(index + 1),
+  }));
+  await app.writeHistory(chatA.id, messageSeeds);
+  await app.writeHistory(chatB.id, [
+    { role: "user", text: "chat B message", timestamp: at(2) },
+  ]);
+  app.seedNotices(chatA.id, [
+    {
+      id: "notice-early",
+      createdAt: at(6, 500),
+      level: "info",
+      title: "Early notice",
+      body: "Before message 6",
+      operationId: "op-early",
+    },
+    {
+      id: "notice-late",
+      createdAt: at(32, 500),
+      level: "warning",
+      title: "Late notice",
+      body: "Between message 31 and 32",
+      operationId: "op-late",
+    },
+  ]);
+  app.seedNotices(chatB.id, [
+    {
+      id: "notice-b",
+      createdAt: at(1),
+      level: "info",
+      title: "Chat B notice",
+      body: "Only for B",
+      operationId: "op-b",
+    },
+  ]);
+
+  const noticeIds = async (): Promise<Array<string | null>> => page.locator("#messages .notice").evaluateAll((elements) => (
+    elements.map((element) => element.getAttribute("data-notice-id"))
+  ));
+  const renderedTimeline = async (): Promise<string[]> => page.locator("#messages > *").evaluateAll((elements) => (
+    elements.map((element) => {
+      if (element.classList.contains("notice")) return `notice:${element.getAttribute("data-notice-id")}`;
+      const text = element.querySelector(".message-text")?.textContent ?? "";
+      const match = /notice timeline message (\d+)/.exec(text);
+      if (match !== null) return `message:${match[1]}`;
+      return `other:${element.className}`;
+    })
+  ));
+
+  await signIn(page, app);
+  expect(app.piPidCount()).toBe(0);
+  const rowA = page.locator(`#session-list .session-row[data-session-id="${chatA.id}"]`);
+  await expect(rowA).toBeVisible();
+  await rowA.locator(".session-item").click();
+  await expect(page.locator("#chat-title")).toHaveText("Notices chat");
+  await expect(page.locator("#messages .message-text").last()).toContainText("notice timeline message 35");
+  await expect(page.locator("#messages .notice")).toHaveCount(1);
+  expect(await noticeIds()).toEqual(["notice-late"]);
+  const initialOrder = await renderedTimeline();
+  expect(initialOrder.indexOf("notice:notice-late")).toBeGreaterThan(initialOrder.indexOf("message:31"));
+  expect(initialOrder.indexOf("notice:notice-late")).toBeLessThan(initialOrder.indexOf("message:32"));
+  expect(app.piPidCount()).toBe(0);
+
+  await page.reload();
+  await expect(page.locator("#chat-title")).toHaveText("Notices chat");
+  await expect(page.locator("#messages .message-text").last()).toContainText("notice timeline message 35");
+  await expect(page.locator("#messages .notice")).toHaveCount(1);
+  expect(await noticeIds()).toEqual(["notice-late"]);
+  const reloadedOrder = await renderedTimeline();
+  expect(reloadedOrder.indexOf("notice:notice-late")).toBeGreaterThan(reloadedOrder.indexOf("message:31"));
+  expect(reloadedOrder.indexOf("notice:notice-late")).toBeLessThan(reloadedOrder.indexOf("message:32"));
+  expect(app.piPidCount()).toBe(0);
+
+  const rowB = page.locator(`#session-list .session-row[data-session-id="${chatB.id}"]`);
+  await rowB.locator(".session-item").click();
+  await expect(page.locator("#chat-title")).toHaveText("Other notices chat");
+  await expect(page.locator("#messages .notice")).toHaveCount(1);
+  expect(await noticeIds()).toEqual(["notice-b"]);
+  await rowA.locator(".session-item").click();
+  await expect(page.locator("#chat-title")).toHaveText("Notices chat");
+  await expect(page.locator("#messages .notice")).toHaveCount(1);
+  expect(await noticeIds()).toEqual(["notice-late"]);
+
+  await app.writeHistory(chatA.id, [
+    ...messageSeeds,
+    { role: "assistant", text: "resynced after reconnect", timestamp: at(37) },
+  ]);
+  await expect.poll(() => app.activeEventStreams()).toBeGreaterThan(0);
+  expect(app.cutEvents()).toBeGreaterThan(0);
+  await expect(page.locator("#connection-error")).toBeVisible();
+  await expect(page.locator("#connection-error")).toBeHidden();
+  await expect(page.locator("#messages .message-text").last()).toContainText("resynced after reconnect");
+  await expect(page.locator("#messages .notice")).toHaveCount(1);
+  expect(await noticeIds()).toEqual(["notice-late"]);
+  const resyncedOrder = await renderedTimeline();
+  expect(resyncedOrder.indexOf("notice:notice-late")).toBeGreaterThan(resyncedOrder.indexOf("message:31"));
+  expect(resyncedOrder.indexOf("notice:notice-late")).toBeLessThan(resyncedOrder.indexOf("message:32"));
+  expect(app.piPidCount()).toBe(0);
+
+  const loadOlder = page.locator("#load-older");
+  await expect(loadOlder).toBeVisible();
+  await loadOlder.click();
+  await expect(page.locator("#messages .message-text").first()).toContainText("notice timeline message 0");
+  await expect(page.locator("#messages .notice")).toHaveCount(2);
+  expect(await noticeIds()).toEqual(["notice-early", "notice-late"]);
+  const olderOrder = await renderedTimeline();
+  expect(olderOrder.indexOf("notice:notice-early")).toBeGreaterThan(olderOrder.indexOf("message:5"));
+  expect(olderOrder.indexOf("notice:notice-early")).toBeLessThan(olderOrder.indexOf("message:6"));
+  expect(olderOrder.indexOf("notice:notice-late")).toBeGreaterThan(olderOrder.indexOf("message:31"));
+  expect(olderOrder.indexOf("notice:notice-late")).toBeLessThan(olderOrder.indexOf("message:32"));
+  await expect(loadOlder).toBeHidden();
+  expect(app.piPidCount()).toBe(0);
+});
+
 test("preserves the anchor message viewport offset when prepending older history pages", async ({ page, app }) => {
   const chat = await app.createChat("Scroll history chat");
   const directory = join(app.home, "sessions");

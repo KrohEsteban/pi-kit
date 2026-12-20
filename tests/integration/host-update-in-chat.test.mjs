@@ -643,6 +643,25 @@ test("engine reconciles interrupted work, delivers snapshot/SSE notices once, re
   assert.equal(initialSnapshot.notices[0].title, "Host update succeeded");
   assert.equal(initialSnapshot.notices[0].level, "info");
   assert.match(initialSnapshot.notices[0].body, /refresh-links: succeeded - Refreshed links/);
+  assert.equal(initialSnapshot.history, undefined, "legacy snapshots keep the unchanged no-query shape");
+
+  const structuredResponse = await fetch(`${engine.baseUrl}/v1/sessions/${existingChatId}?limit=30`, {
+    headers: engine.headers,
+  });
+  assert.equal(structuredResponse.status, 200);
+  const structuredSnapshot = await structuredResponse.json();
+  assert.equal(structuredSnapshot.messages, undefined);
+  assert.equal(structuredSnapshot.history.noticesMerged, true);
+  assert.deepEqual(structuredSnapshot.notices, initialSnapshot.notices);
+  assert.deepEqual(structuredSnapshot.history.entries, [{
+    type: "notice",
+    id: initialSnapshot.notices[0].id,
+    createdAt: initialSnapshot.notices[0].createdAt,
+    level: initialSnapshot.notices[0].level,
+    title: initialSnapshot.notices[0].title,
+    body: initialSnapshot.notices[0].body,
+    operationId: initialSnapshot.notices[0].operationId,
+  }]);
 
   const events = await openEvents(engine.baseUrl, engine.headers);
   t.after(() => events.close());
@@ -680,6 +699,24 @@ test("engine reconciles interrupted work, delivers snapshot/SSE notices once, re
   assert.equal(afterSnapshot.notices.length, 2);
   assert.equal(afterSnapshot.notices.filter((notice) => notice.id === liveNoticeEvent.noticeId).length, 1);
   assert.equal(afterSnapshot.notices.find((notice) => notice.id === liveNoticeEvent.noticeId).operationId, liveOperationId);
+
+  const afterStructured = await (await fetch(`${engine.baseUrl}/v1/sessions/${existingChatId}?limit=30`, {
+    headers: engine.headers,
+  })).json();
+  assert.equal(afterStructured.history.noticesMerged, true);
+  assert.deepEqual(afterStructured.notices, afterSnapshot.notices);
+  assert.deepEqual(
+    afterStructured.history.entries.map((entry) => entry.id),
+    afterSnapshot.notices.map((notice) => notice.id),
+    "structured history merges durable notices into the timeline in chronological order",
+  );
+  assert.ok(
+    afterStructured.history.entries.every((entry, index) => (
+      entry.type === "notice"
+      && entry.createdAt === afterSnapshot.notices[index].createdAt
+      && entry.operationId === afterSnapshot.notices[index].operationId
+    )),
+  );
 
   await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_400));
   const repeatSnapshot = await (await fetch(`${engine.baseUrl}/v1/sessions/${existingChatId}`, {
@@ -773,6 +810,22 @@ test("deliberate SIGTERM cancels the transaction, skips later steps, and deliver
   assert.equal(snapshot.notices[0].level, "warning");
   assert.match(snapshot.notices[0].body, /update_cancelled/);
   assert.ok(!/succeeded/i.test(snapshot.notices[0].title));
+  assert.equal(snapshot.history, undefined);
+
+  const structured = await (await fetch(`${engine.baseUrl}/v1/sessions/${chatId}?limit=30`, {
+    headers: engine.headers,
+  })).json();
+  assert.equal(structured.history.noticesMerged, true);
+  assert.deepEqual(structured.notices, snapshot.notices);
+  assert.deepEqual(structured.history.entries, [{
+    type: "notice",
+    id: snapshot.notices[0].id,
+    createdAt: snapshot.notices[0].createdAt,
+    level: snapshot.notices[0].level,
+    title: snapshot.notices[0].title,
+    body: snapshot.notices[0].body,
+    operationId: snapshot.notices[0].operationId,
+  }]);
 });
 
 test("external terminal restart keeps the synchronous call order and creates no update record", { timeout: 30_000 }, async (t) => {

@@ -187,9 +187,9 @@ test("v3 parser follows the active branch, maps structured entries, and omits ig
   const result = history.read("chat-a");
   assert.equal(result.kind, "ok");
   assert.deepEqual(result.entries, [
-    { type: "message", id: "u1:0", role: "user", text: "look at this\n[image]" },
-    { type: "thinking", id: "a1:0", text: "first thought" },
-    { type: "message", id: "a1:2", role: "assistant", text: "answer part" },
+    { type: "message", id: "u1:0", role: "user", text: "look at this\n[image]", createdAt: "2026-12-14T12:00:01.000Z" },
+    { type: "thinking", id: "a1:0", text: "first thought", createdAt: "2026-12-14T12:00:02.000Z" },
+    { type: "message", id: "a1:2", role: "assistant", text: "answer part", createdAt: "2026-12-14T12:00:02.000Z" },
     {
       type: "tool",
       id: "a1:3",
@@ -198,6 +198,7 @@ test("v3 parser follows the active branch, maps structured entries, and omits ig
       args: "{\"path\":\"README.md\"}",
       output: "file body",
       status: "done",
+      createdAt: "2026-12-14T12:00:02.000Z",
     },
     {
       type: "tool",
@@ -207,6 +208,7 @@ test("v3 parser follows the active branch, maps structured entries, and omits ig
       args: "{\"command\":\"sleep 1\"}",
       output: "",
       status: "running",
+      createdAt: "2026-12-14T12:00:02.000Z",
     },
     {
       type: "tool",
@@ -216,10 +218,11 @@ test("v3 parser follows the active branch, maps structured entries, and omits ig
       args: "{\"path\":\"x\"}",
       output: "denied",
       status: "error",
+      createdAt: "2026-12-14T12:00:02.000Z",
     },
-    { type: "message", id: "u2:0", role: "user", text: "continue" },
-    { type: "compaction", id: "comp:compaction", summary: "earlier work" },
-    { type: "message", id: "a2:0", role: "assistant", text: "after compaction" },
+    { type: "message", id: "u2:0", role: "user", text: "continue", createdAt: "2026-12-14T12:00:15.000Z" },
+    { type: "compaction", id: "comp:compaction", summary: "earlier work", createdAt: "2026-12-14T12:00:16.000Z" },
+    { type: "message", id: "a2:0", role: "assistant", text: "after compaction", createdAt: "2026-12-14T12:00:17.000Z" },
   ]);
   assert.deepEqual(result.legacyMessages, [
     { id: "message-1", role: "user", text: "look at this\n[image]" },
@@ -232,6 +235,85 @@ test("v3 parser follows the active branch, maps structured entries, and omits ig
   ]);
   assert.ok(!JSON.stringify(result.entries).includes("abandoned answer"));
   assert.ok(!JSON.stringify(result.entries).includes("secret thought"));
+});
+
+test("record timestamps map to createdAt with inheritance and undated fallback", (t) => {
+  const { sessionsDirectory, history } = fixture(t);
+  const t1 = "2026-12-14T12:00:01.000Z";
+  const t3 = "2026-12-14T12:00:03.000Z";
+  const t4 = "2026-12-14T12:00:04.000Z";
+  writeSession(sessionsDirectory, "chat-timestamps.jsonl", [
+    header("chat-timestamps"),
+    {
+      type: "message",
+      id: "u0",
+      parentId: null,
+      message: { role: "user", content: "undated root" },
+    },
+    {
+      type: "message",
+      id: "u1",
+      parentId: "u0",
+      timestamp: t1,
+      message: { role: "user", content: "timed" },
+    },
+    {
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: "not-a-timestamp",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "reasoning" },
+          { type: "text", text: "answer" },
+          { type: "toolCall", id: "call-1", name: "read", arguments: { path: "README.md" } },
+        ],
+      },
+    },
+    {
+      type: "message",
+      id: "r1",
+      parentId: "a1",
+      timestamp: t3,
+      message: {
+        role: "toolResult",
+        toolCallId: "call-1",
+        toolName: "read",
+        content: [{ type: "text", text: "body" }],
+        isError: false,
+      },
+    },
+    { type: "compaction", id: "comp", parentId: "r1", timestamp: t4, summary: "summary" },
+    {
+      type: "message",
+      id: "u2",
+      parentId: "comp",
+      timestamp: "",
+      message: { role: "user", content: "inherits" },
+    },
+  ]);
+
+  const result = history.read("chat-timestamps");
+  assert.equal(result.kind, "ok");
+  assert.deepEqual(result.entries, [
+    { type: "message", id: "u0:0", role: "user", text: "undated root" },
+    { type: "message", id: "u1:0", role: "user", text: "timed", createdAt: t1 },
+    { type: "thinking", id: "a1:0", text: "reasoning", createdAt: t1 },
+    { type: "message", id: "a1:1", role: "assistant", text: "answer", createdAt: t1 },
+    {
+      type: "tool",
+      id: "a1:2",
+      toolCallId: "call-1",
+      name: "read",
+      args: "{\"path\":\"README.md\"}",
+      output: "body",
+      status: "done",
+      createdAt: t1,
+    },
+    { type: "compaction", id: "comp:compaction", summary: "summary", createdAt: t4 },
+    { type: "message", id: "u2:0", role: "user", text: "inherits", createdAt: t4 },
+  ]);
 });
 
 test("v1 linear sessions treat a missing version as 1 and synthesize line-based ids", (t) => {

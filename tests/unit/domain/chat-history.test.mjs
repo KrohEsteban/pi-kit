@@ -13,6 +13,7 @@ import {
   decodeChatHistoryCursor,
   encodeChatHistoryCursor,
   historyEntriesFromMessages,
+  mergeChatHistoryNotices,
   paginateChatHistory,
   validateChatHistoryLimit,
 } from "../../../dist/domain/chat-history.js";
@@ -117,6 +118,106 @@ test("chat history pagination returns chronological windows linked by older curs
   assert.throws(
     () => paginateChatHistory("chat-a", all, { limit: 0 }),
     (error) => error.code === "invalid_chat_history_limit",
+  );
+});
+
+test("mergeChatHistoryNotices converts notices and orders a deterministic timeline", () => {
+  const historyEntries = [
+    { type: "message", id: "h-undated", role: "user", text: "undated" },
+    { type: "message", id: "h-t1", role: "user", text: "one", createdAt: "2026-12-14T12:00:01.000Z" },
+    { type: "message", id: "h-bad", role: "assistant", text: "invalid", createdAt: "not-a-date" },
+    { type: "thinking", id: "h-t2-a", text: "equal a", createdAt: "2026-12-14T12:00:02.000Z" },
+    { type: "thinking", id: "h-t2-b", text: "equal b", createdAt: "2026-12-14T12:00:02.000Z" },
+  ];
+  const notices = [
+    {
+      id: "n-t1",
+      chatId: "chat-a",
+      createdAt: "2026-12-14T12:00:01.000Z",
+      level: "info",
+      title: "At one",
+      body: "notice body 1",
+      operationId: "op-1",
+    },
+    {
+      id: "n-t2",
+      chatId: "chat-a",
+      createdAt: "2026-12-14T12:00:02.000Z",
+      level: "warning",
+      title: "At two",
+      body: "notice body 2",
+      operationId: null,
+    },
+    {
+      id: "n-bad",
+      chatId: "chat-a",
+      createdAt: "also-bad",
+      level: "error",
+      title: "Invalid",
+      body: "undated notice",
+      operationId: "op-bad",
+    },
+  ];
+  const historyBefore = structuredClone(historyEntries);
+  const noticesBefore = structuredClone(notices);
+
+  const merged = mergeChatHistoryNotices(historyEntries, notices);
+  assert.deepEqual(merged.map((entry) => entry.id), [
+    "h-undated",
+    "h-bad",
+    "n-bad",
+    "h-t1",
+    "n-t1",
+    "h-t2-a",
+    "h-t2-b",
+    "n-t2",
+  ]);
+  assert.deepEqual(merged.find((entry) => entry.id === "n-t1"), {
+    type: "notice",
+    id: "n-t1",
+    createdAt: "2026-12-14T12:00:01.000Z",
+    level: "info",
+    title: "At one",
+    body: "notice body 1",
+    operationId: "op-1",
+  });
+  assert.deepEqual(historyEntries, historyBefore, "history input must not be mutated");
+  assert.deepEqual(notices, noticesBefore, "notices input must not be mutated");
+});
+
+test("merged notice entries participate in cursor pagination and stale validation", () => {
+  const entries = [
+    { type: "message", id: "e1", role: "user", text: "one", createdAt: "2026-12-14T12:00:01.000Z" },
+    { type: "message", id: "e2", role: "assistant", text: "two", createdAt: "2026-12-14T12:00:03.000Z" },
+  ];
+  const notices = [{
+    id: "notice-mid",
+    chatId: "chat-a",
+    createdAt: "2026-12-14T12:00:02.000Z",
+    level: "info",
+    title: "Middle",
+    body: "body",
+    operationId: "op-1",
+  }];
+  const merged = mergeChatHistoryNotices(entries, notices);
+  assert.deepEqual(merged.map((entry) => entry.id), ["e1", "notice-mid", "e2"]);
+
+  const first = paginateChatHistory("chat-a", merged, { limit: 1 });
+  assert.deepEqual(first.entries.map((entry) => entry.id), ["e2"]);
+  assert.equal(typeof first.nextCursor, "string");
+  const second = paginateChatHistory("chat-a", merged, { limit: 1, cursor: first.nextCursor });
+  assert.deepEqual(second.entries.map((entry) => entry.id), ["notice-mid"]);
+  assert.equal(typeof second.nextCursor, "string");
+  const third = paginateChatHistory("chat-a", merged, { limit: 1, cursor: second.nextCursor });
+  assert.deepEqual(third.entries.map((entry) => entry.id), ["e1"]);
+  assert.equal(third.nextCursor, null);
+
+  const all = [...first.entries, ...second.entries, ...third.entries].map((entry) => entry.id);
+  assert.equal(new Set(all).size, 3);
+  const stale = encodeChatHistoryCursor({ v: 1, chatId: "chat-a", before: "missing" });
+  assert.throws(
+    () => paginateChatHistory("chat-a", merged, { limit: 1, cursor: stale }),
+    (error) => error.code === "invalid_chat_history_cursor",
   );
 });
 

@@ -114,10 +114,18 @@ The previous silent 200-row list cap is removed.
 Chat history is restored from Pi's session JSONL files through the authenticated engine
 `GET /v1/sessions/:id?limit=<1..100>&cursor=<opaque>` query (the `GET /api/sessions/:id` BFF
 forwards the exact query string). The default page size is 30 and the maximum is 100; paged
-responses return `{ summary, history: { entries, nextCursor }, notices }` with typed `message`,
-`thinking`, `tool`, and `compaction` entries in chronological order and bounded text/args/output
-fields. `nextCursor` is an opaque base64url JSON `{v:1,chatId,before}` value bound to the chat
-and the first entry of the page; following it returns the previous window. Invalid query values
+responses return `{ summary, history: { entries, nextCursor, noticesMerged: true }, notices }`
+with typed `message`, `thinking`, `tool`, `compaction`, and `notice` entries in chronological order
+and bounded text/args/output fields. History entries carry `createdAt` when their session JSONL
+record has a valid timestamp (blocks inherit the previous valid record timestamp), and durable
+chat notices are merged into the timeline by `createdAt` with deterministic ordering: undated or
+invalid entries sort before dated ones, equal timestamps keep history entries before notices, and
+source order is preserved within each input. The repository returns the newest 50 notices
+(`MAX_CHAT_NOTICES_PER_SNAPSHOT`) chronologically by selecting `created_at DESC, rowid DESC` and
+reversing, so both the merged timeline and the retained top-level `notices` array expose the same
+newest-50 window in chronological order. `nextCursor` remains an opaque base64url JSON
+`{v:1,chatId,before}` value bound to the chat and the first entry of the merged page; following it
+returns the previous window. Invalid query values
 return typed `400 invalid_chat_history_limit` or `invalid_chat_history_cursor` (including foreign
 or stale cursors); limit, cursor-payload, and foreign-chat checks run before reading the session
 file, while stale-entry membership is checked against the resolved history, so a corrupt-file
@@ -133,9 +141,18 @@ only for that fallback). A request that omits the history query keeps the legacy
 `GET /v1/sessions/:id` `{ summary, messages, notices }` response: a valid session file supplies its
 legacy `messages` directly without spawning Pi, and only a reader fallback reads backend messages.
 This keeps older web clients and older engines compatible during rollout: the web UI renders
-structured `history` pages with collapsible thinking, tool cards, and compaction blocks, prepends
-older pages through the native **Load earlier messages** button, and still renders legacy
-`messages` snapshots.
+structured `history` pages with collapsible thinking, tool cards, compaction blocks, typed notice
+entries, and sanitized Markdown; it ignores top-level `notices` when `noticesMerged: true`, falls
+back to top-level notices once when a structured response lacks the flag (new web + old engine),
+still renders legacy no-query `messages` snapshots, and prepends older pages through the native
+**Load earlier messages** button or upward scroll. Old web clients continue to ignore unknown
+notice entries and render the retained top-level notices (old web + new engine), while the legacy
+no-query response keeps its unchanged `{ summary, messages, notices }` shape with newest-50
+chronological notices. Notice DOM elements carry `data-notice-id` and are deduplicated across
+initial history, SSE `notice` events, top-level fallback, reconnect resync, chat switches, and
+older pages via `renderedNoticeIds`/`renderedHistoryEntryIds`, with both sets reset on selection
+and reset. Delivering a host-update notice is idempotent per `(operation_id, chat_id)`, and
+deleting a chat removes its notice rows in the same SQLite transaction.
 
 Chat history uses reverse infinite scroll with a follow-tail policy: opening or resyncing a chat
 renders the newest page at the bottom, keeps the viewport pinned while new streaming thinking,
@@ -143,7 +160,8 @@ tool events, text, notices, or errors arrive near the bottom, and otherwise leav
 position untouched while showing a subtle **Jump to latest message** pill (`#jump-latest`) that
 clears as soon as you scroll back to the bottom. Scrolling near the top (`<= 96px`) with an older
 cursor automatically loads the previous page single-flight with `aria-busy` on the control and
-`#messages`, deduplicates by entry id, preserves the anchor viewport offset while prepending, and
+`#messages`, deduplicates entries and notices by id, preserves the anchor viewport offset while
+prepending, and
 ignores stale responses after a chat switch; the native **Load earlier messages** button remains
 as an accessible manual fallback, hides at exhaustion, and moves focus to `#messages` (never
 `body`) when it disappears while focused. Thinking and tool activity cards are native

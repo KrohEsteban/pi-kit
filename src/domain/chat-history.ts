@@ -17,12 +17,14 @@ export interface ChatHistoryMessageEntry {
   id: string;
   role: "user" | "assistant";
   text: string;
+  createdAt?: string;
 }
 
 export interface ChatHistoryThinkingEntry {
   type: "thinking";
   id: string;
   text: string;
+  createdAt?: string;
 }
 
 export interface ChatHistoryToolEntry {
@@ -33,23 +35,37 @@ export interface ChatHistoryToolEntry {
   args: string;
   output: string;
   status: ChatHistoryToolStatus;
+  createdAt?: string;
 }
 
 export interface ChatHistoryCompactionEntry {
   type: "compaction";
   id: string;
   summary: string;
+  createdAt?: string;
+}
+
+export interface ChatHistoryNoticeEntry {
+  type: "notice";
+  id: string;
+  createdAt: string;
+  level: ChatNotice["level"];
+  title: string;
+  body: string;
+  operationId: string | null;
 }
 
 export type ChatHistoryEntry =
   | ChatHistoryMessageEntry
   | ChatHistoryThinkingEntry
   | ChatHistoryToolEntry
-  | ChatHistoryCompactionEntry;
+  | ChatHistoryCompactionEntry
+  | ChatHistoryNoticeEntry;
 
 export interface ChatHistoryPage {
   entries: ChatHistoryEntry[];
   nextCursor: string | null;
+  noticesMerged?: boolean;
 }
 
 export interface ChatHistorySnapshot {
@@ -162,6 +178,67 @@ export function paginateChatHistory(
     ? encodeChatHistoryCursor({ v: 1, chatId, before: first.id })
     : null;
   return { entries: pageEntries, nextCursor };
+}
+
+function parsedTimestamp(value: string | undefined): number | null {
+  if (value === undefined || value.length === 0) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Converts durable notices to timeline entries and merges them with history entries in
+ * ascending chronological order without mutating either input. Undated or invalid entries
+ * sort before dated ones; equal timestamps keep history entries before notices and preserve
+ * source order within each input.
+ */
+export function mergeChatHistoryNotices(
+  entries: ChatHistoryEntry[],
+  notices: ChatNotice[],
+): ChatHistoryEntry[] {
+  const merged: Array<{
+    source: "history" | "notice";
+    index: number;
+    timestamp: number | null;
+    entry: ChatHistoryEntry;
+  }> = [];
+  for (const [index, entry] of entries.entries()) {
+    merged.push({
+      source: "history",
+      index,
+      timestamp: parsedTimestamp(entry.createdAt),
+      entry,
+    });
+  }
+  for (const [index, notice] of notices.entries()) {
+    const entry: ChatHistoryNoticeEntry = {
+      type: "notice",
+      id: notice.id,
+      createdAt: notice.createdAt,
+      level: notice.level,
+      title: notice.title,
+      body: notice.body,
+      operationId: notice.operationId,
+    };
+    merged.push({
+      source: "notice",
+      index,
+      timestamp: parsedTimestamp(notice.createdAt),
+      entry,
+    });
+  }
+  merged.sort((left, right) => {
+    if (left.timestamp !== null && right.timestamp !== null) {
+      if (left.timestamp !== right.timestamp) return left.timestamp - right.timestamp;
+    } else if (left.timestamp === null && right.timestamp !== null) {
+      return -1;
+    } else if (left.timestamp !== null && right.timestamp === null) {
+      return 1;
+    }
+    if (left.source !== right.source) return left.source === "history" ? -1 : 1;
+    return left.index - right.index;
+  });
+  return merged.map((item) => item.entry);
 }
 
 export function historyEntriesFromMessages(messages: ChatMessage[]): ChatHistoryEntry[] {
