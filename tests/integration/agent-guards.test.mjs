@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -9,7 +9,15 @@ import { resolveGuardedPath, validateAgentWrite } from "../../dist/application/a
 import { resolveSupervisionConfig } from "../../dist/application/pi-child.js";
 import { buildRoleRunRequest } from "../../dist/application/role-spec.js";
 import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
-import { readFileSync } from "node:fs";
+import {
+  SAFE_FORCE_PUSH_DOCS,
+  SHARED_DELIVERY_DOCS,
+  assertNoUnqualifiedForcePushBans,
+  assertSafeForcePushReworkRule,
+  assertSharedAgentsInstructions,
+  hasQualifiedForcePushBan,
+  hasUnqualifiedForcePushBan,
+} from "../helpers/agents-doc.mjs";
 
 const ROLES = loadRoleRegistry(process.cwd());
 
@@ -377,18 +385,7 @@ test("extension selects role guards from definition guard profiles and keeps pla
 
 test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   const instructions = readFileSync(resolve("roles/AGENTS.md"), "utf8");
-  assert.match(instructions, /pi-kit orchestrator/);
-  assert.match(instructions, /developer/);
-  assert.match(instructions, /reviewer/);
-  assert.match(instructions, /explicit operator approval/);
-  assert.match(instructions, /structured review result/);
-  assert.match(instructions, /review\.question/);
-  assert.match(instructions, /explicit\s+operator confirmation/);
-  assert.match(instructions, /gh pr create/);
-  assert.match(instructions, /never force-push/);
-  assert.doesNotMatch(instructions, /`deliver`/);
-  assert.match(instructions, /memory_search/);
-  assert.match(instructions, /\/pi-kit status/);
+  assertSharedAgentsInstructions(instructions);
 
   const developer = readFileSync(resolve("roles/developer.md"), "utf8");
   assert.match(developer, /Do not commit, push, merge, rebase, switch branches, clean, or call `gh`/);
@@ -403,4 +400,102 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(reviewer, /## Out-of-scope findings/);
   assert.match(reviewer, /out-of-scope findings/i);
   assert.match(reviewer, /read-only/i);
+});
+
+test("roles/AGENTS.md and skills/create-pr/SKILL.md define the safe amend and lease rework rule", () => {
+  for (const relativePath of SAFE_FORCE_PUSH_DOCS) {
+    const content = readFileSync(resolve(relativePath), "utf8");
+    assertSafeForcePushReworkRule(content, { label: relativePath });
+  }
+});
+
+test("safe force-push rework rule accepts equivalent qualified wording and rejects unsafe wording", () => {
+  const accepted = [
+    [
+      "git commit --amend",
+      "git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>",
+      "Never force-push a shared branch or any base/default branch, and never use a plain `--force`.",
+    ].join("\n"),
+    [
+      "git commit --amend",
+      "git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>",
+      "Never force-push any shared, base, or default branch. Never use a plain force push.",
+    ].join("\n"),
+  ];
+  for (const sample of accepted) {
+    assert.equal(hasQualifiedForcePushBan(sample), true, `must find qualified ban: ${JSON.stringify(sample)}`);
+    assert.doesNotThrow(() => assertSafeForcePushReworkRule(sample, { label: "sample" }));
+  }
+
+  const base = [
+    "git commit --amend",
+    "git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>",
+    "Never force-push a shared branch or any base/default branch, and never use a plain `--force`.",
+  ].join("\n");
+  const rejected = [
+    ["missing amend", base.replace("git commit --amend", "git commit")],
+    ["missing explicit lease", base.replace("--force-with-lease=<branch>:<sha>", "--force-with-lease")],
+    ["missing force-if-includes", base.replace(" --force-if-includes", "")],
+    [
+      "unqualified force-push ban",
+      base.replace(
+        "Never force-push a shared branch or any base/default branch",
+        "Never force-push any branch",
+      ),
+    ],
+    [
+      "repository is not a branch target",
+      base.replace(
+        "Never force-push a shared branch or any base/default branch",
+        "Never force-push a branch on the main repository",
+      ),
+    ],
+    ["missing plain force ban", base.replace(", and never use a plain `--force`", "")],
+  ];
+  for (const [label, sample] of rejected) {
+    assert.throws(
+      () => assertSafeForcePushReworkRule(sample, { label }),
+      `safe rework rule must reject: ${label}`,
+    );
+  }
+});
+
+test("shared delivery docs contain no unqualified force-push bans", () => {
+  // Scope: every shared delivery doc must avoid an unqualified force-push ban.
+  // The safe rework wording itself is asserted for the defining docs in the test above.
+  for (const relativePath of SHARED_DELIVERY_DOCS) {
+    const content = readFileSync(resolve(relativePath), "utf8");
+    assertNoUnqualifiedForcePushBans(content, relativePath);
+  }
+});
+
+test("unqualified force-push ban detection covers alternate wording and allows qualified rules", () => {
+  for (const sample of [
+    "Never force-push a branch.",
+    "Never force push any branch.",
+    "Do not force-push a branch.",
+    "Don't force-push branches.",
+    "Never use force push.",
+    "You must not use force-push here.",
+    "Never force-push a branch on the main repository.",
+    "Never force-push a branch,\n even when review comments require rework.",
+  ]) {
+    assert.equal(hasUnqualifiedForcePushBan(sample), true, `must flag unqualified ban: ${JSON.stringify(sample)}`);
+  }
+  for (const sample of [
+    "Never force-push a shared branch.",
+    "Never force-push any shared branch.",
+    "Never force-push a shared branch or any base/default branch, and never use a plain `--force`.",
+    "Never force-push any shared, base, or default branch.",
+    "Never force-push a protected or shared branch.",
+    "Never force-push shared branches.",
+    "Do not force-push the base/default branch.",
+    "Do not force-push shared or base branches.",
+    "Never use a plain force push.",
+    "Never use a plain `--force`.",
+    "Branch updates amend the single PR commit and force-with-lease only the PR's own branch, never a shared or base branch.",
+    "Never\n  force-push a shared branch.",
+  ]) {
+    assert.equal(hasUnqualifiedForcePushBan(sample), false, `must allow qualified wording: ${JSON.stringify(sample)}`);
+  }
 });

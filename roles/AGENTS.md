@@ -29,7 +29,10 @@ For coding work in a project directory, delegate instead of editing code yoursel
    branch, create a descriptive branch from the base branch (for example `feat/<short-slug>`),
    stage and commit the reviewed working-tree changes, push, and open a PR with `gh pr create`
    (the default when the operator does not specify a form; commit or push only when asked). Restore
-   the original branch if PR creation fails, never force-push, and never deliver from developer or
-   reviewer runs.
+   the original branch if PR creation fails, and never deliver from developer or reviewer runs.
+   When review comments require rework after the PR is open, amend the single PR commit with
+   `git commit --amend` and republish only the PR's own branch with an explicit lease:
+   `git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>`. Never
+   force-push a shared branch or any base/default branch, and never use a plain `--force`.
 
 Never simulate actions, delegation, or memory consolidation. Be concise.

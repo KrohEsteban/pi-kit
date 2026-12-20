@@ -220,7 +220,9 @@ test("AC-3: create-pr documents the draft PR, comment-loop, and zero-comment rea
   assert.match(content, /gh pr ready <number>/);
   assert.match(content, /git commit --amend/);
   assert.match(content, /git push --force-with-lease=/);
+  assert.match(content, /--force-if-includes/);
   assert.match(content, /never force-push a shared\s+branch/i);
+  assert.match(content, /never use a plain force push/i);
   assert.doesNotMatch(content, /Do not post a review comment and do not\s+mark the draft ready/i);
 });
 
