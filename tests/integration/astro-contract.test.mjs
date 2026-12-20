@@ -283,6 +283,76 @@ test("protection checks await engine-backed session validation and login errors 
   assert.match(catalogs.es["auth.rate_limited"], /Demasiados intentos/);
 });
 
+test("mobile-first chat layout, drawer accessibility, and safe-area contracts are wired", () => {
+  const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
+  const base = readFileSync(resolve("web/layouts/base.astro"), "utf8");
+  const login = readFileSync(resolve("web/pages/login.astro"), "utf8");
+  const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+
+  assert.match(page, /bodyClass="chat-page"/);
+  assert.match(page, /id="sidebar-backdrop"[^>]*hidden[^>]*aria-hidden="true"/);
+  assert.match(page, /<aside id="sidebar"[^>]*aria-label=\{translate\(locale, "chat\.sidebar_label"\)\}/);
+  assert.match(page, /class="sidebar-header-actions"/);
+  assert.match(page, /class="brand-text"/);
+  assert.match(page, /id="sidebar-close"[^>]*translate\(locale, "chat\.sidebar_close"\)/);
+  assert.match(page, /id="sidebar-toggle"[^>]*aria-controls="sidebar"[^>]*aria-expanded="false"[^>]*chat\.menu_open/);
+  assert.match(page, /id="chat-panel"/);
+  assert.match(page, /id="file-input"[^>]*class="sr-only"[^>]*type="file"/);
+  assert.doesNotMatch(page, /id="file-input"[^>]*hidden/);
+  assert.doesNotMatch(page, /innerHTML/);
+
+  assert.match(base, /viewport-fit=cover/);
+  assert.match(base, /bodyClass\?: string/);
+  assert.match(base, /<body class=\{bodyClass\}>/);
+  assert.match(login, /class="locale-controls"/);
+  assert.match(login, /<select id="locale-login"[^>]*>\s*<option/s);
+
+  assert.match(css, /body\.chat-page \{[^}]*height: 100dvh;[^}]*overflow: hidden;/s);
+  assert.match(css, /@media \(min-width: 768px\)/);
+  assert.doesNotMatch(css, /max-width:\s*800px/);
+  assert.match(css, /grid-template-rows: minmax\(0, 1fr\)/);
+  assert.match(css, /min\(380px, calc\(100vw - 40px\)\)/);
+  assert.match(css, /env\(safe-area-inset-bottom\)/);
+  assert.match(css, /overscroll-behavior: contain/);
+  assert.match(css, /\.history-region \{[^}]*min-height: 0;[^}]*overflow: hidden;/s);
+  assert.match(css, /\.messages \{[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overflow-y: auto;/s);
+  assert.doesNotMatch(css, /scroll-behavior:\s*smooth/);
+  assert.doesNotMatch(css, /max-height:\s*220px/);
+  assert.match(css, /\.thinking-text \{[^}]*overflow-wrap: anywhere;/s);
+  assert.match(css, /\.history-compaction \.compaction-summary \{[^}]*overflow-wrap: anywhere;/s);
+  assert.match(css, /\.tool-output pre \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/s);
+  assert.match(css, /\.operations-table-wrap \{[^}]*overflow-x: auto;/s);
+  assert.match(css, /\.operations-table \{[^}]*min-width: 36rem;/s);
+  assert.match(css, /\.locale-controls select \{[^}]*height: 2\.75rem;/s);
+  assert.match(css, /\.locale-controls button \{[^}]*height: 2\.75rem;/s);
+  assert.match(css, /\.attach-button:focus-within/);
+  assert.match(css, /\.brand-text \{[^}]*min-width: 0;/s);
+  assert.match(css, /\.operations-field \{[^}]*flex: 0 0 auto;/s);
+  assert.match(css, /\.notification-nav, \.operations-nav \{[^}]*display: flex;/s);
+  assert.doesNotMatch(css, /\.nav-link \{[^}]*display: inline-block;/s);
+  assert.match(css, /\.attachment-chip \{[^}]*max-width: 100%;/s);
+  assert.match(css, /\.attachment-chip \{[^}]*min-width: 0;/s);
+  assert.match(css, /\.attachment-name \{[^}]*min-width: 0;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*overflow-wrap: anywhere;/s);
+  assert.match(script, /name\.className = "attachment-name"/);
+
+  assert.match(script, /matchMedia\("\(max-width: 767px\)"\)/);
+  assert.match(script, /window\.innerWidth/);
+  assert.match(script, /< 768/);
+  assert.match(script, /aria-controls/);
+  assert.match(script, /aria-expanded/);
+  assert.match(script, /sidebarClose\.focus|focusElement\(sidebarClose\)/);
+  assert.match(script, /sidebar\.inert/);
+  assert.match(script, /chatPanel\.inert/);
+  assert.match(script, /event\.defaultPrevented/);
+  assert.match(script, /event\.key === "Escape"/);
+  assert.match(script, /event\.key === "Tab"/);
+  assert.match(script, /event\.shiftKey/);
+  assert.match(script, /closeDrawer\(true, sidebarToggle\)/);
+  assert.match(script, /addEventListener\("resize", syncViewportState\)/);
+  assert.doesNotMatch(script, /innerHTML/);
+});
+
 test("task pages, endpoints, and navigation are removed", () => {
   assert.equal(existsSync(resolve("web/pages/tasks.astro")), false);
   assert.equal(existsSync(resolve("web/pages/api/tasks")), false);

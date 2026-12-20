@@ -64,9 +64,17 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
     "chat.extension_ui_submit",
     "chat.extension_ui_cancel",
     "chat.extension_ui_error",
+    "chat.menu_open",
+    "chat.menu_close",
+    "chat.sidebar_close",
+    "chat.sidebar_label",
   ]) {
     assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
     assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
+  }
+  for (const key of ["chat.menu_open", "chat.menu_close", "chat.sidebar_close", "chat.sidebar_label"]) {
+    assert.ok(catalogs.en[key].trim().length > 0, `${key} EN must not be empty`);
+    assert.ok(catalogs.es[key].trim().length > 0, `${key} ES must not be empty`);
   }
   assert.equal(translate("es", "chat.attachment_image_prompt"), "Imagen adjunta");
   assert.equal(translate("en", "chat.attachment_image_prompt"), "Attached image");
@@ -111,6 +119,9 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
     "Action required",
     "Choose an option",
     "Could not send the response",
+    "Open chat menu",
+    "Close chat menu",
+    "Close sidebar",
   ];
   for (const path of scripts) {
     const source = read(path);
@@ -136,6 +147,18 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
   assert.match(chat, /t\("chat\.extension_ui_submit"\)/);
   assert.match(chat, /t\("chat\.extension_ui_cancel"\)/);
   assert.match(chat, /t\("chat\.extension_ui_error"\)/);
+  assert.match(chat, /t\("chat\.menu_open"\)|t\(open \? "chat\.menu_close" : "chat\.menu_open"\)/);
+  assert.match(chat, /"chat\.menu_close" : "chat\.menu_open"/);
+  assert.match(chat, /sidebar-backdrop/);
+  assert.match(chat, /sidebar-toggle/);
+  assert.match(chat, /sidebar-close/);
+  assert.match(chat, /matchMedia/);
+  assert.match(chat, /innerWidth/);
+  assert.match(chat, /inert/);
+  assert.match(chat, /aria-expanded/);
+  assert.match(chat, /aria-hidden/);
+  assert.match(chat, /Tab/);
+  assert.match(chat, /Escape/);
   assert.match(chat, /showModal/);
   assert.match(chat, /\.close/);
   assert.match(chat, /ui-events/);

@@ -71,6 +71,22 @@ Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProv
 `defaultModel`) before chatting. You talk only to the orchestrator in this chat; it delegates
 coding work to the developer and reviewer agents as described below.
 
+The web UI is mobile-first at the 768px breakpoint. On narrow viewports the conversation sidebar is an
+accessible off-canvas drawer opened from the chat header: the closed drawer is `inert` and hidden
+from assistive technology, opening moves focus to the close button, traps Tab/Shift+Tab inside the
+drawer, dims the chat behind a backdrop, and marks the chat panel `inert`; Escape, the close button,
+or the backdrop closes it and restores focus to the toggle. Selecting an existing chat on mobile
+closes the drawer and restores toggle focus (creating a new chat still focuses the prompt), resizing
+to desktop returns the sidebar to its 286px flow column, and the desktop toggle and backdrop stay
+hidden. The chat shell fills `100dvh` with a single internal `#messages` scroll, no document scroll,
+and no nested card scrolling for thinking, compaction, or tool outputs; the composer honours
+`max(.75rem, env(safe-area-inset-bottom))` on mobile and a `1rem` bottom inset on desktop, with
+square 44px mobile / 36px desktop attach/send/stop controls aligned to the textarea. Mobile
+touch targets, login locale select/button alignment, and full-width notifications/operations
+controls keep pages free of horizontal document overflow from 320px upward; wide operations tables
+scroll inside their wrapper. The composer input is visually hidden rather than `hidden`, keeping the
+attach control keyboard-focusable.
+
 Chats in the sidebar can be renamed inline and deleted after a title-bearing confirmation. Titles
 are trimmed, non-empty, at most 200 characters, and must not contain control characters; renaming
 is allowed during an active run and updates `updated_at` so the chat moves to the top of the list.

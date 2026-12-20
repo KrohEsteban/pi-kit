@@ -155,6 +155,11 @@ const composerError = requiredElement<HTMLElement>("#composer-error");
 const connectionError = requiredElement<HTMLElement>("#connection-error");
 const loadOlderButton = requiredElement<HTMLButtonElement>("#load-older");
 const extensionUiDialog = requiredElement<HTMLDialogElement>("#extension-ui-dialog");
+const sidebar = requiredElement<HTMLElement>("#sidebar");
+const sidebarBackdrop = requiredElement<HTMLElement>("#sidebar-backdrop");
+const sidebarToggle = requiredElement<HTMLButtonElement>("#sidebar-toggle");
+const sidebarClose = requiredElement<HTMLButtonElement>("#sidebar-close");
+const chatPanel = requiredElement<HTMLElement>("#chat-panel");
 const notificationBadge = document.querySelector<HTMLElement>("#notification-badge");
 const notificationBadgeLabel = document.querySelector<HTMLElement>("#notification-badge-label");
 
@@ -201,6 +206,214 @@ let extensionUiControls: Array<{ disabled: boolean }> = [];
 const extensionUiQueue: ExtensionUiRequest[] = [];
 const extensionUiSeen = new Set<string>();
 let renderedNoticeIds = new Set<string>();
+let drawerOpen = false;
+let drawerReturnFocus: HTMLElement | null = null;
+
+function prefersMobileLayout(): boolean {
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia === "function") {
+    try {
+      const query = window.matchMedia("(max-width: 767px)");
+      if (query !== null && typeof query === "object" && typeof query.matches === "boolean") {
+        return query.matches;
+      }
+    } catch {
+      // Fall through to width detection below.
+    }
+  }
+  return typeof window.innerWidth === "number" && window.innerWidth < 768;
+}
+
+function focusElement(element: HTMLElement | null): void {
+  if (element === null || typeof element.focus !== "function") return;
+  try {
+    element.focus();
+  } catch {
+    // Focus movement is best effort.
+  }
+}
+
+function canRestoreFocus(element: HTMLElement | null | undefined): element is HTMLElement {
+  if (element === null || element === undefined) return false;
+  if (typeof element !== "object" || typeof element.focus !== "function") return false;
+  if (element === document.body || element === document.documentElement) return false;
+  if (typeof element.isConnected === "boolean" && !element.isConnected) return false;
+  if (typeof document.contains === "function" && !document.contains(element)) return false;
+  return true;
+}
+
+function isExtensionDialogOpen(): boolean {
+  return extensionUiDialog.open === true || extensionUiDialog.getAttribute("open") !== null;
+}
+
+function setSidebarToggleState(open: boolean): void {
+  sidebarToggle.setAttribute("aria-controls", "sidebar");
+  sidebarToggle.setAttribute("aria-expanded", String(open));
+  const label = t(open ? "chat.menu_close" : "chat.menu_open");
+  sidebarToggle.title = label;
+  sidebarToggle.setAttribute("aria-label", label);
+}
+
+function applySidebarOpenState(): void {
+  sidebar.dataset.open = "true";
+  sidebar.removeAttribute("inert");
+  sidebar.inert = false;
+  sidebar.removeAttribute("aria-hidden");
+  sidebarBackdrop.hidden = false;
+  sidebarBackdrop.setAttribute("aria-hidden", "false");
+  chatPanel.setAttribute("inert", "");
+  chatPanel.inert = true;
+  setSidebarToggleState(true);
+}
+
+function applySidebarClosedState(mobile: boolean): void {
+  delete sidebar.dataset.open;
+  if (mobile) {
+    sidebar.setAttribute("inert", "");
+    sidebar.inert = true;
+    sidebar.setAttribute("aria-hidden", "true");
+  } else {
+    sidebar.removeAttribute("inert");
+    sidebar.inert = false;
+    sidebar.removeAttribute("aria-hidden");
+  }
+  sidebarBackdrop.hidden = true;
+  sidebarBackdrop.setAttribute("aria-hidden", "true");
+  chatPanel.removeAttribute("inert");
+  chatPanel.inert = false;
+  setSidebarToggleState(false);
+}
+
+function openDrawer(): void {
+  if (!prefersMobileLayout()) return;
+  if (drawerOpen) return;
+  const active = typeof document.activeElement === "object"
+    ? document.activeElement as HTMLElement | null
+    : null;
+  drawerReturnFocus = canRestoreFocus(active) ? active : sidebarToggle;
+  drawerOpen = true;
+  applySidebarOpenState();
+  focusElement(sidebarClose);
+}
+
+function closeDrawer(restoreFocus = true, focusTarget?: HTMLElement): void {
+  const wasOpen = drawerOpen;
+  const returnFocus = focusTarget ?? drawerReturnFocus;
+  drawerOpen = false;
+  drawerReturnFocus = null;
+  applySidebarClosedState(prefersMobileLayout());
+  if (restoreFocus && wasOpen) {
+    const target = canRestoreFocus(returnFocus) ? returnFocus : sidebarToggle;
+    focusElement(target);
+  }
+}
+
+function collectSidebarFocusables(): HTMLElement[] {
+  const focusables: HTMLElement[] = [];
+  const focusableTags = new Set(["button", "input", "select", "textarea", "a"]);
+  const visit = (node: HTMLElement, hiddenAncestor: boolean): void => {
+    const hidden = hiddenAncestor
+      || node.hidden === true
+      || node.getAttribute("hidden") !== null
+      || node.getAttribute("aria-hidden") === "true"
+      || (node as HTMLElement & { disabled?: boolean }).disabled === true;
+    const tag = typeof node.tagName === "string" ? node.tagName.toLowerCase() : "";
+    if (focusableTags.has(tag) && !hidden && node.getAttribute("tabindex") !== "-1") {
+      focusables.push(node);
+    }
+    for (const child of Array.from(node.children ?? []) as HTMLElement[]) {
+      if (typeof child.tagName === "string") visit(child, hidden);
+    }
+  };
+  for (const child of Array.from(sidebar.children ?? []) as HTMLElement[]) {
+    if (typeof child.tagName === "string") visit(child, false);
+  }
+  return focusables;
+}
+
+function isInsideSidebar(element: HTMLElement | null): boolean {
+  let node: HTMLElement | null = element;
+  while (node !== null && node !== undefined) {
+    if (node === sidebar) return true;
+    node = (node.parentNode as HTMLElement | null) ?? null;
+  }
+  return false;
+}
+
+function trapDrawerFocus(event: KeyboardEvent): void {
+  const focusables = collectSidebarFocusables();
+  if (focusables.length === 0) {
+    event.preventDefault();
+    focusElement(sidebarClose);
+    return;
+  }
+  const active = typeof document.activeElement === "object"
+    ? document.activeElement as HTMLElement | null
+    : null;
+  const currentIndex = active === null ? -1 : focusables.indexOf(active);
+  if (active !== null && currentIndex === -1 && !isInsideSidebar(active)) {
+    event.preventDefault();
+    focusElement(event.shiftKey ? focusables[focusables.length - 1] ?? sidebarClose : focusables[0] ?? sidebarClose);
+    return;
+  }
+  if (event.shiftKey) {
+    if (currentIndex <= 0) {
+      event.preventDefault();
+      focusElement(focusables[focusables.length - 1] ?? sidebarClose);
+    }
+  } else if (currentIndex === -1 || currentIndex === focusables.length - 1) {
+    event.preventDefault();
+    focusElement(focusables[0] ?? sidebarClose);
+  }
+}
+
+function handleDocumentKeydown(event: KeyboardEvent): void {
+  if (isExtensionDialogOpen()) return;
+  if (!drawerOpen) return;
+  if (event.key === "Escape") {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    closeDrawer(true);
+    return;
+  }
+  if (event.key === "Tab") trapDrawerFocus(event);
+}
+
+function focusAfterDrawerResize(): void {
+  const activeRow = currentChatId === null ? null : findSessionRow(currentChatId);
+  const sessionItem = activeRow?.querySelector<HTMLElement>(".session-item") ?? null;
+  focusElement(canRestoreFocus(sessionItem) ? sessionItem : promptInput);
+}
+
+function syncViewportState(): void {
+  if (!prefersMobileLayout()) {
+    const wasOpen = drawerOpen;
+    const active = typeof document.activeElement === "object"
+      ? document.activeElement as HTMLElement | null
+      : null;
+    const focusNeedsRestore = wasOpen && (
+      isInsideSidebar(active)
+      || active === null
+      || active === document.body
+      || active === document.documentElement
+    );
+    drawerOpen = false;
+    drawerReturnFocus = null;
+    applySidebarClosedState(false);
+    if (focusNeedsRestore) focusAfterDrawerResize();
+    return;
+  }
+  if (drawerOpen) {
+    applySidebarOpenState();
+    return;
+  }
+  const active = typeof document.activeElement === "object"
+    ? document.activeElement as HTMLElement | null
+    : null;
+  const focusNeedsRestore = isInsideSidebar(active);
+  applySidebarClosedState(true);
+  if (focusNeedsRestore) focusElement(sidebarToggle);
+}
 
 function t(key: TranslationKey): string {
   return catalogs[locale][key];
@@ -1069,6 +1282,7 @@ function renderAttachments(): void {
     const chip = document.createElement("span");
     chip.className = "attachment-chip";
     const name = document.createElement("span");
+    name.className = "attachment-name";
     name.textContent = attachment.name;
     const remove = document.createElement("button");
     remove.type = "button";
@@ -1453,6 +1667,7 @@ async function selectChat(
   if (historyMode !== "none") writeChatUrl(chatId, historyMode);
   renderSessions();
   openExtensionUiStream(chatId);
+  if (drawerOpen && prefersMobileLayout()) closeDrawer(true, sidebarToggle);
 }
 
 async function restoreSelectionFromLocation(): Promise<void> {
@@ -1627,6 +1842,18 @@ for (const target of [promptForm, messages]) {
 }
 
 newChatButton.addEventListener("click", () => { void createChat().catch(showError); });
+sidebarToggle.addEventListener("click", () => {
+  if (!prefersMobileLayout()) return;
+  if (drawerOpen) closeDrawer(true);
+  else openDrawer();
+});
+sidebarClose.addEventListener("click", () => {
+  if (drawerOpen) closeDrawer(true);
+});
+sidebarBackdrop.addEventListener("click", () => {
+  if (drawerOpen) closeDrawer(true);
+});
+if (typeof document.addEventListener === "function") document.addEventListener("keydown", handleDocumentKeydown);
 sessionFilter.addEventListener("input", () => { queueFilterChange(sessionFilter.value); });
 sessionLoadMore.addEventListener("click", () => { void loadMoreSessions().catch(markConnectionLost); });
 loadOlderButton.addEventListener("click", () => { void loadEarlierMessages(); });
@@ -1689,12 +1916,28 @@ events.onmessage = (message) => {
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("focus", () => { void loadNotificationBadge(); });
   window.addEventListener("popstate", () => { void restoreSelectionFromLocation(); });
+  window.addEventListener("resize", syncViewportState);
+  if (typeof window.matchMedia === "function") {
+    try {
+      const mediaQuery = window.matchMedia("(max-width: 767px)");
+      if (mediaQuery !== null && typeof mediaQuery === "object") {
+        if (typeof mediaQuery.addEventListener === "function") {
+          mediaQuery.addEventListener("change", syncViewportState);
+        } else if (typeof (mediaQuery as MediaQueryList & { addListener?: (listener: () => void) => void }).addListener === "function") {
+          (mediaQuery as MediaQueryList & { addListener: (listener: () => void) => void }).addListener(syncViewportState);
+        }
+      }
+    } catch {
+      // Viewport resize events still keep the drawer state in sync.
+    }
+  }
 }
 if (typeof document.addEventListener === "function") {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") void loadNotificationBadge();
   });
 }
+syncViewportState();
 
 async function initialize(): Promise<void> {
   await loadSessions();

@@ -283,3 +283,15 @@ resynced
 userinfo
 anteriores
 Compactación
+dvh
+inert
+matchMedia
+overscroll
+safe-area
+sr-only
+Cerrar
+Focusables
+focusables
+menú
+minmax
+viewports

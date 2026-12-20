@@ -7,20 +7,26 @@ import { translate } from "../i18n/catalogs";
 if (!(await isAuthenticated(Astro.request))) return Astro.redirect("/login");
 const locale = await getLocale(Astro.request);
 ---
-<Base locale={locale} title="app.title">
+<Base locale={locale} title="app.title" bodyClass="chat-page">
   <div class="app-shell">
-    <aside class="sidebar">
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden aria-hidden="true"></div>
+    <aside id="sidebar" class="sidebar" aria-label={translate(locale, "chat.sidebar_label")}>
       <header class="sidebar-header">
         <div class="brand">
           <span class="brand-logo">π</span>
-          <div>
+          <div class="brand-text">
             <p class="brand-name">{translate(locale, "app.title")}</p>
             <p class="brand-sub">{translate(locale, "app.subtitle")}</p>
           </div>
         </div>
-        <button id="new-chat" class="icon-button subtle" type="button" title={translate(locale, "chat.new_label")} aria-label={translate(locale, "chat.new_label")}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-        </button>
+        <div class="sidebar-header-actions">
+          <button id="new-chat" class="icon-button subtle" type="button" title={translate(locale, "chat.new_label")} aria-label={translate(locale, "chat.new_label")}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          </button>
+          <button id="sidebar-close" class="icon-button subtle" type="button" title={translate(locale, "chat.sidebar_close")} aria-label={translate(locale, "chat.sidebar_close")}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
       </header>
       <a class="nav-link notification-nav" href="/notifications">
         <span>{translate(locale, "nav.notifications")}</span>
@@ -64,14 +70,19 @@ const locale = await getLocale(Astro.request);
       </footer>
     </aside>
 
-    <main class="chat-panel">
+    <main id="chat-panel" class="chat-panel">
       <header class="chat-header">
-        <div class="chat-heading">
-          <h2 id="chat-title">{translate(locale, "chat.new")}</h2>
-          <p id="chat-status" class="status" data-busy="false">
-            <span class="status-dot"></span>
-            <span id="chat-status-text">{translate(locale, "chat.ready")}</span>
-          </p>
+        <div class="chat-header-start">
+          <button id="sidebar-toggle" class="icon-button subtle" type="button" aria-controls="sidebar" aria-expanded="false" title={translate(locale, "chat.menu_open")} aria-label={translate(locale, "chat.menu_open")}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </button>
+          <div class="chat-heading">
+            <h2 id="chat-title">{translate(locale, "chat.new")}</h2>
+            <p id="chat-status" class="status" data-busy="false">
+              <span class="status-dot"></span>
+              <span id="chat-status-text">{translate(locale, "chat.ready")}</span>
+            </p>
+          </div>
         </div>
       </header>
       <p id="connection-error" class="form-error connection-error" role="alert" hidden></p>
@@ -92,7 +103,7 @@ const locale = await getLocale(Astro.request);
         <p id="composer-error" class="form-error composer-error" role="alert" hidden></p>
         <form id="prompt-form" class="composer">
           <label class="icon-button attach-button" title={translate(locale, "chat.attach")} aria-label={translate(locale, "chat.attach")}>
-            <input id="file-input" type="file" multiple hidden />
+            <input id="file-input" class="sr-only" type="file" multiple />
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5 12.5 21a5 5 0 0 1-7-7L14 5.5a3.5 3.5 0 0 1 5 5L10.5 19a2 2 0 0 1-3-3L15 8.5" /></svg>
           </label>
           <label class="sr-only" for="prompt-input">{translate(locale, "chat.input")}</label>
