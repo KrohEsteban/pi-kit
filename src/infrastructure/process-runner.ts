@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { sanitizeHostEnvironment } from "../application/host-environment.js";
 import type { CommandResult, ProcessRunner, RunOptions } from "../application/ports.js";
 import { appendCaptured, scheduleKillEscalation, TERMINATE_GRACE_MS } from "./subprocess.js";
 
@@ -13,8 +14,8 @@ export class SystemProcessRunner implements ProcessRunner {
       const child = spawn(command, args, {
         cwd: options.cwd,
         env: options.inheritEnv === false
-          ? { ...(options.env ?? {}) }
-          : { ...process.env, ...(options.env ?? {}) },
+          ? sanitizeHostEnvironment({}, options.env ?? {})
+          : sanitizeHostEnvironment(process.env, options.env ?? {}),
         shell: false,
         stdio: ["pipe", "pipe", "pipe"],
       });

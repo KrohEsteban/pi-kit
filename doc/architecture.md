@@ -1249,17 +1249,34 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
 
 ## Isolation
 
-- Every Pi child process (chat RPC, delegated developer/reviewer, and Dream) is spawned through
-  `piChildEnvironment`, which removes `PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, `SEARXNG_SECRET`,
-  `CLOUDFLARED_TOKEN`, and `PI_KIT_DELEGATION_TOKEN` from the environment while keeping
-  `PI_KIT_HOME`, SearXNG settings, mode flags, `PATH`, `HOME`, model provider credentials, and the
-  remaining operator environment. The chat child then receives only its own per-chat delegation
-  token; the local operator credential (`run/delegation.json`, mode 600) stays readable on disk for
-  same-user terminal sessions. The detached update transaction transient unit receives only
-  `HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`, and `PATH`, not engine/web/delegation tokens; the
-  `pi update` child and `execve` new CLI use the same four-variable sanitized environment. Agents
-  still run as the same OS user and can read `~/.pi-kit/.env` and `run/delegation.json` from disk,
-  so this prevents accidental inheritance and is not a sandbox.
+- Pi child processes (chat RPC, delegated developer/reviewer, and Dream) are spawned through
+  `piChildEnvironment`, which delegates to the shared `sanitizeHostEnvironment` in
+  `src/application/host-environment.ts`. `ENGINE_SECRET_KEYS` is the single key list for
+  `PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, `SEARXNG_SECRET`, `CLOUDFLARED_TOKEN`, and
+  `PI_KIT_DELEGATION_TOKEN`; the sanitizer merges inherited and explicit entries, removes every key
+  in that list (including explicitly injected secrets), and leaves `PI_KIT_HOME`, SearXNG settings,
+  mode flags, `PATH`, `HOME`, model provider credentials, and the remaining operator environment
+  intact. The chat child then receives only its own per-chat delegation token; the local operator
+  credential (`run/delegation.json`, mode 600) stays readable on disk for same-user terminal
+  sessions. The detached update transaction transient unit receives only `HOME`, `PI_KIT_HOME`,
+  `PI_CODING_AGENT_DIR`, and `PATH`, not engine/web/delegation tokens; the `pi update` child and
+  `execve` new CLI reuse the same key list through the four-variable `sanitizedUpdateEnv`
+  allowlist.
+- Host command subprocesses spawned through `SystemProcessRunner` (doctor command checks, read-only
+  `package-lock` git probes, Compose `docker compose`, systemd `systemctl`/`systemd-run`, backup
+  `tar`, the update readiness `compose ps` probe, and delegated base-SHA git probes) always pass
+  through `sanitizeHostEnvironment` for both inherited environments and `inheritEnv: false`
+  explicit-only environments, and their descendants inherit the sanitized result. The host-command
+  policy is a denylist boundary that strips only engine secret keys plus any explicit secret
+  override while preserving functional variables (`PATH`, `HOME`, `TMPDIR`/XDG, Docker
+  host/context, proxy and CA/TLS variables, locale, provider/operator settings, and test `FAKE_*`
+  flags) and explicit non-secret overrides. Because Compose shell environment takes precedence over
+  `--env-file` interpolation, stripping inherited engine secrets also prevents stale shell values
+  from shadowing the current `~/.pi-kit/.env` values.
+- Threat model: the Pi-child and host-command environment boundaries are defense-in-depth against
+  accidental inheritance by child tools, scripts, plugins, telemetry, or crash handlers. They are
+  not an OS sandbox: agents and host commands still run as the same OS user and can read
+  `~/.pi-kit/.env` and `run/delegation.json` from disk.
 - The engine is the only process with access to Pi credentials and the projects.
 - The web container runs read-only, without Linux capabilities, as the `node` user.
 - SearXNG publishes only loopback by default.

@@ -531,13 +531,23 @@ engine unit (warning when the unit is inactive), and recreates the `web` and `se
 with `up -d --force-recreate --no-deps`. Results contain only key names and counts; secret values
 are never printed or returned. Read the new `PI_KIT_WEB_TOKEN` only on the host with
 `grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env`. If a restart fails, `.env` remains rotated and sessions
-remain revoked; retry with `pi-kit restart`. Pi child processes (chat, delegated developer/reviewer, and
-Dream) are spawned with an environment that strips the engine, web, SearXNG, Cloudflare, and
-delegation tokens while keeping `PI_KIT_HOME`, SearXNG settings, mode flags, `PATH`, `HOME`, and
-model provider credentials. The chat child receives only its own per-chat delegation token; the
-local operator delegation credential stays on disk at `run/delegation.json` (mode 600). Because
-agents run as the same OS user, `~/.pi-kit/.env` and `run/delegation.json` remain readable from
-disk: this prevents accidental inheritance, not a sandbox. `service/pi-kit-engine.service` is a template; the service
+remain revoked; retry with `pi-kit restart`. Every Pi child process (chat, delegated developer/reviewer, and Dream) and every host command
+subprocess shares one environment sanitizer (`src/application/host-environment.ts`) built on the
+five-key `ENGINE_SECRET_KEYS` list (`PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, `SEARXNG_SECRET`,
+`CLOUDFLARED_TOKEN`, `PI_KIT_DELEGATION_TOKEN`). Pi children keep `PI_KIT_HOME`, SearXNG settings,
+mode flags, `PATH`, `HOME`, and model provider credentials but never inherit those engine secrets;
+the chat child receives only its own per-chat delegation token, while the local operator
+delegation credential stays on disk at `run/delegation.json` (mode 600). Host commands spawned by
+the engine through `SystemProcessRunner` (doctor checks, package-lock git probes, Docker Compose,
+systemd/systemd-run, backup tar, update-readiness compose ps, and delegated base-SHA git probes)
+also drop all five keys from inherited and explicit environments while preserving functional
+variables such as Docker context, proxy/CA/TLS settings, locale, operator settings, and test
+`FAKE_*` flags; stripping inherited secrets prevents stale shell values from overriding the
+current `~/.pi-kit/.env` during Compose `--env-file` interpolation. The detached package update
+child and activated CLI keep the separate four-variable allowlist (`PATH`, `HOME`, `PI_KIT_HOME`,
+`PI_CODING_AGENT_DIR`). This is an accidental-inheritance boundary, not an OS sandbox: agents and
+host commands run as the same OS user, so `~/.pi-kit/.env` and `run/delegation.json` remain
+readable from disk. `service/pi-kit-engine.service` is a template; the service
 installer renders it into `~/.config/systemd/user/pi-kit-engine.service`.
 
 Web UI language follows an explicit `pi_kit_locale` cookie (`es` or `en`) first, then `locale` from

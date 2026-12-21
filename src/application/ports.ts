@@ -65,8 +65,15 @@ export interface CommandResult {
 
 export interface RunOptions {
   cwd?: string;
+  /**
+   * Explicit environment entries merged over the inherited host environment when `inheritEnv`
+   * is not false. Engine secret keys are always stripped from the resulting child environment.
+   */
   env?: Record<string, string>;
-  /** When false, the child receives only `env` instead of merging it over `process.env`. */
+  /**
+   * When false, the child receives only `env` instead of merging it over `process.env`; engine
+   * secret keys are always stripped from the resulting child environment either way.
+   */
   inheritEnv?: boolean;
   stdin?: string;
   signal?: AbortSignal;
