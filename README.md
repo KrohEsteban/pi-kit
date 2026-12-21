@@ -73,9 +73,14 @@ events. An authenticated
 `/operations` page exposes memory status plus the Dream trigger, doctor checks, and backup
 creation; Dream and backup run asynchronously with progress over the existing SSE stream and
 durable completion notifications. Type `/` to
-open the live command palette: Pi's extension, prompt, and skill commands are discovered lazily from the
-engine on first `/` input per chat, cached in memory with in-flight deduplication and retry after
-failure, and not hardcoded in the web client; selecting a chat does not fetch commands or spawn Pi.
+open the live command palette: all matching Pi extension, prompt, and skill commands are discovered
+lazily from the engine on first `/` input per chat, cached in memory with in-flight deduplication
+and retry after failure, and not hardcoded in the web client; selecting a chat does not fetch
+commands or spawn Pi. The palette lists every match without a fixed cap inside a bounded scrollable
+menu (`max-height: min(320px, 50dvh)` with contained overscroll), keeps focus in the textarea while
+ArrowUp/ArrowDown wrap the `aria-selected` option with `scrollIntoView`, and fills `/name`
+followed by a space on Enter/Tab/click/tap without submitting; Escape only hides it. TUI built-in commands are out of
+scope: only commands returned by Pi's `get_commands` are shown.
 Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
 `defaultModel`) before chatting. You talk only to the orchestrator in this chat; it delegates

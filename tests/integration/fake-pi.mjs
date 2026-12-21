@@ -683,6 +683,17 @@ function handleChatCommand(command) {
         { name: "pi-kit", description: "Operate the pi-kit runtime", source: "extension", sourceInfo: {} },
         { name: "pi-kit-status", description: "Show the runtime status", source: "prompt", sourceInfo: {} },
         { name: "skill:architecture", description: "Architecture rules for any stack", source: "skill", sourceInfo: {} },
+        { name: "skill:build-project", description: "Build a project skeleton", source: "skill", sourceInfo: {} },
+        { name: "skill:ci-cd", description: "Continuous integration and delivery conventions", source: "skill", sourceInfo: {} },
+        { name: "skill:code-review", description: "Review code and pull requests", source: "skill", sourceInfo: {} },
+        { name: "skill:conventions", description: "Universal coding conventions", source: "skill", sourceInfo: {} },
+        { name: "skill:create-pr", description: "Deliver a change as a draft pull request", source: "skill", sourceInfo: {} },
+        { name: "skill:docker", description: "Container-first engineering", source: "skill", sourceInfo: {} },
+        { name: "skill:pi-kit-maintenance", description: "Install, update, and maintain pi-kit", source: "skill", sourceInfo: {} },
+        { name: "skill:project-layout", description: "Canonical repository layout", source: "skill", sourceInfo: {} },
+        { name: "skill:quality-gates", description: "Automated checks and quality gates", source: "skill", sourceInfo: {} },
+        { name: "skill:security", description: "Security baseline for projects", source: "skill", sourceInfo: {} },
+        { name: "skill:testing", description: "Testing strategy for any stack", source: "skill", sourceInfo: {} },
       ],
     });
   } else if (command.type === "prompt" && command.message.startsWith("/pi-kit")) {

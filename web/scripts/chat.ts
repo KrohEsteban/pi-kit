@@ -211,6 +211,7 @@ const commandsInFlight = new Map<string, Promise<PiCommand[] | null>>();
 const commandsGeneration = new Map<string, number>();
 let commandsGenerationCounter = 0;
 let slashItems: PiCommand[] = [];
+let slashOptionElements: HTMLButtonElement[] = [];
 let slashIndex = 0;
 let creatingForCommands: Promise<void> | null = null;
 let historyNextCursor: string | null = null;
@@ -1405,6 +1406,7 @@ extensionUiDialog.addEventListener("keydown", (event) => {
 function hideSlashMenu(): void {
   slashMenu.hidden = true;
   slashMenu.replaceChildren();
+  slashOptionElements = [];
   slashItems = [];
   slashIndex = 0;
 }
@@ -1442,23 +1444,25 @@ function updateSlashMenu(): void {
   slashItems = commands
     .filter((command) => command.name.toLowerCase().includes(query)
       || command.description.toLowerCase().includes(query))
-    .sort((a, b) => slashRank(a, query) - slashRank(b, query) || a.name.localeCompare(b.name, locale))
-    .slice(0, 12);
+    .sort((a, b) => slashRank(a, query) - slashRank(b, query) || a.name.localeCompare(b.name, locale));
   if (slashItems.length === 0) {
     hideSlashMenu();
     return;
   }
-  slashIndex = Math.min(slashIndex, slashItems.length - 1);
+  slashIndex = Math.max(0, Math.min(slashIndex, slashItems.length - 1));
   renderSlashMenu();
 }
 
 function renderSlashMenu(): void {
   slashMenu.replaceChildren();
+  slashOptionElements = [];
   slashMenu.hidden = false;
   slashItems.forEach((command, index) => {
     const item = document.createElement("button");
     item.type = "button";
     item.className = "slash-item";
+    item.tabIndex = -1;
+    item.setAttribute("tabindex", "-1");
     item.dataset.selected = String(index === slashIndex);
     item.setAttribute("role", "option");
     item.setAttribute("aria-selected", String(index === slashIndex));
@@ -1474,8 +1478,25 @@ function renderSlashMenu(): void {
     item.append(name, description, source);
     item.addEventListener("mousedown", (event) => { event.preventDefault(); });
     item.addEventListener("click", () => { chooseSlashCommand(command); });
+    slashOptionElements.push(item);
     slashMenu.append(item);
   });
+  slashMenu.scrollTop = 0;
+}
+
+function updateSlashSelection(index: number, options: { scroll: boolean }): void {
+  if (slashItems.length === 0 || slashOptionElements.length === 0) return;
+  slashIndex = Math.max(0, Math.min(index, slashItems.length - 1));
+  slashOptionElements.forEach((option, optionIndex) => {
+    const selected = optionIndex === slashIndex;
+    option.dataset.selected = String(selected);
+    option.setAttribute("aria-selected", String(selected));
+  });
+  if (!options.scroll) return;
+  const selected = slashOptionElements[slashIndex];
+  if (selected !== undefined && typeof selected.scrollIntoView === "function") {
+    selected.scrollIntoView({ block: "nearest" });
+  }
 }
 
 function chooseSlashCommand(command: PiCommand): void {
@@ -2057,10 +2078,10 @@ promptInput.addEventListener("keydown", (event) => {
   const menuOpen = !slashMenu.hidden && slashItems.length > 0;
   if (menuOpen && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
     event.preventDefault();
-    slashIndex = event.key === "ArrowDown"
+    const nextIndex = event.key === "ArrowDown"
       ? (slashIndex + 1) % slashItems.length
       : (slashIndex - 1 + slashItems.length) % slashItems.length;
-    renderSlashMenu();
+    updateSlashSelection(nextIndex, { scroll: true });
     return;
   }
   if (menuOpen && (event.key === "Enter" || event.key === "Tab")) {
