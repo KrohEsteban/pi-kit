@@ -182,7 +182,8 @@ happens inside the project's `cli` service. Every project defines one.
   version, except under the documented rolling exception) and keep a real image
   scan for OS/library CVEs in the pipeline regardless.
 - When a vulnerability has no fix, record it in an ignore file with justification
-  and an expiry date, and revisit it.
+  and an expiry date using an explicitly approved exception in `conventions`, and
+  revisit it at expiry.
 
 ## Fixing build/package failures
 
@@ -200,3 +201,6 @@ happens inside the project's `cli` service. Every project defines one.
 - Never bake secrets into images or commit `.env`.
 - Never report success without a passing healthcheck.
 - Keep the runtime image as small and as patched as the toolchain image.
+- Fix image, dependency and scan failures at their root cause: never
+  inline-ignore lint, suppress a scanner finding or work around a broken build
+  with a symptom patch; exceptions follow `conventions`.

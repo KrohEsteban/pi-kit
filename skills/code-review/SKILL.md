@@ -78,12 +78,19 @@ Within them:
   error paths, concurrency.
 - **Architecture**: layering respected, dependency direction, boundaries, no
   logic in the wrong layer, no leaky abstractions (see `architecture`).
+- **Root cause**: fixes the primary cause, not a symptom patch, caller special
+  case or defensive fallback; no linter, analyzer, type check or test is
+  suppressed, skipped, disabled, deleted, weakened or loosened to pass a gate;
+  per `conventions`, every workaround carries explicit operator approval, a
+  documented root cause, a tracked removal item and an expiry, every suppression
+  carries explicit operator approval, a recorded justification and an expiry
+  recorded at the suppression; flag missing, expired or permanent exceptions.
 - **Security**: auth/authorization, input validation, secrets, injection,
   exposure (see `security`).
 - **Performance**: obvious N+1, unbounded loops/queries, unnecessary work on hot
   paths, missing pagination.
-- **Conventions**: naming, formatting, i18n, no suppressions, no dead code, no new
-  dependency without approval; commit and PR title use `[TYPE] Imperative
+- **Conventions**: naming, formatting, i18n, no unapproved suppressions, no dead
+  code, no new dependency without approval; commit and PR title use `[TYPE] Imperative
   summary` (see `conventions`, `ci-cd`, `create-pr`).
 - **Checks**: a new target is in `make` and in CI in the same change, the gate's
   job list matches its `needs`, and a removed check also removes its leaf and
@@ -104,6 +111,11 @@ Within them:
 | --- | --- |
 | blocking | bugs, security risks, unmet acceptance criteria or failing checks — must be resolved before merge |
 | non-blocking | grouped advisory finding: clarity, design, optional follow-up — never promoted to blocking and never a reason to loop |
+
+A workaround or suppression is blocking when it hides a failure, bypasses a
+required check or fail-closed control, or lacks an approved expiring exception;
+a mere preference for a different design remains advisory and is never promoted
+to blocking.
 
 Findings outside the approved plan or task scope are out-of-scope, not blocking.
 Never promote a nit to blocking, never bury a risk in non-blocking, and never

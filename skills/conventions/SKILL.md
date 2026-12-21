@@ -70,11 +70,27 @@ the existing code contradicts a rule here, raise it — do not silently mix styl
 - Immutable where practical; avoid shared mutable state.
 - No magic numbers or strings — name them.
 
+## Root cause over symptoms
+
+- Fix the primary cause in the layer that owns it. No symptom patches,
+  caller-specific special cases, failure-hiding defensive fallbacks, or
+  workarounds that leave the cause in place.
+- An unavoidable temporary workaround requires explicit operator approval, a
+  documented root cause, a tracked removal item and an expiry. Record where the
+  workaround lives and remove it at expiry; a workaround is never silent or
+  permanent.
+- Never suppress, disable, skip, weaken, loosen or delete linters, static
+  analyzers, type checks or tests to pass a gate: deleting or skipping a check is
+  not a fix. A genuine false positive, or a finding with no available fix, may be
+  suppressed only with explicit operator approval, a recorded justification and
+  an expiry, all recorded at the suppression; re-evaluate and remove it at
+  expiry.
+- A workaround or suppression never weakens a fail-closed security or gate rule;
+  domain-specific exception rules still apply (see `security` and
+  `quality-gates`).
+
 ## Code quality
 
-- **Never suppress** linters, static analyzers or tests (`@SuppressWarnings`,
-  `// eslint-disable`, `# noqa`, `//nolint`, skipping a test). Fix the root cause.
-  A suppression requires explicit approval and an expiry.
 - Fail loud: no silent catches, no ignored return values, no fake defaults that
   hide failure.
 - Lowest cyclomatic complexity: guard clauses, early returns, small functions.

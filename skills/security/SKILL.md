@@ -41,8 +41,10 @@ independent of stack.
   a Docker socket with Trivy (`--severity HIGH,CRITICAL --ignore-unfixed
   --exit-code 1`); the Dockerfile policy is `hadolint --failure-threshold error`.
   The scheduled run reports all HIGH/CRITICAL findings, including unfixed ones,
-  without failing. A fixable finding needs a documented exception with an expiry
-  before it is suppressed.
+  without failing. A fixable finding must be fixed and is never suppressed; only
+  a genuine false positive or a finding with no available fix may be suppressed,
+  through an explicitly approved, expiring exception recorded in `conventions`,
+  with the justification recorded at the suppression.
 - **Remediation playbook:**
   1. Identify the vulnerable package, installed version and fixed version.
   2. Classify the dependency: direct, transitive, managed by a platform/BOM,
@@ -56,8 +58,10 @@ independent of stack.
 - For language-specific remediation specifics (dependency manifests, lockfiles,
   override sections, container package constraints), follow the ecosystem's
   package manager and see `docker` for OS packages.
-- If no fix exists: record a documented suppression with justification and an
-  **expiry date**, and reprocess when it expires. Never suppress silently.
+- If no fix exists: record an explicitly approved, expiring exception per
+  `conventions` with justification and an **expiry date** at the suppression,
+  re-evaluate it at expiry and remove it then. A suppression is never silent or
+  permanent.
 
 ## Licenses
 
@@ -117,5 +121,6 @@ independent of stack.
 ## Rules
 
 - Security decisions are explicit and documented; no security theater.
-- A finding you cannot fix becomes a tracked, expiring exception — never ignored.
+- A finding you cannot fix becomes an explicitly approved, tracked, expiring
+  exception — never ignored or permanent.
 - When in doubt, stop and ask the owner before weakening a control.

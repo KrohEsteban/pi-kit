@@ -78,7 +78,10 @@ suite catches real regressions without becoming slow or flaky.
 - Every new endpoint/use-case includes at least one unit test and, if it touches
   persistence or another service, one integration test.
 - Tests are code: they follow `conventions`, are reviewed, and are never
-  disabled or skipped to make CI pass.
+  disabled, skipped, deleted or loosened to pass a gate. Fix the root cause;
+  only a genuine false positive, or a finding with no available fix, may use an
+  explicitly approved, expiring exception in `conventions`, with justification
+  recorded at the suppression and re-evaluation at expiry.
 - Dependencies are installed from the lockfile (`make deps`); unit/contract
   tests run through `make test` inside the toolchain container and are part of
   `make check`. Service-dependent tests run through `make test-integration`.

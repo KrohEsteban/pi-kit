@@ -402,6 +402,112 @@ test("AC-3: code-review is read-only and matches the reviewer verdict and sectio
   }
 });
 
+test("issue #181: skills enforce root-cause fixes and approved expiring exceptions over suppression", () => {
+  const conventions = readSkill("conventions");
+  const safetyIndex = conventions.indexOf("## Safety patterns");
+  const rootCauseIndex = conventions.indexOf("## Root cause over symptoms");
+  const codeQualityIndex = conventions.indexOf("## Code quality");
+  assert.ok(
+    safetyIndex !== -1 && rootCauseIndex > safetyIndex && codeQualityIndex > rootCauseIndex,
+    "conventions must place the canonical root-cause section between Safety patterns and Code quality",
+  );
+  const codeQuality = conventions.slice(codeQualityIndex, conventions.indexOf("## Dependencies"));
+  assert.doesNotMatch(codeQuality, /Never suppress/, "the old Code quality suppression bullet must be removed");
+  const flatConventions = conventions.replace(/\s+/g, " ");
+  assert.match(flatConventions, /primary cause in the layer that owns it/i);
+  assert.match(flatConventions, /symptom patches/i);
+  assert.match(flatConventions, /caller-specific special cases/i);
+  assert.match(flatConventions, /failure-hiding defensive fallbacks/i);
+  assert.match(flatConventions, /unavoidable temporary workaround requires explicit operator approval/i);
+  assert.match(flatConventions, /documented root cause/i);
+  assert.match(flatConventions, /tracked removal item and an expiry/i);
+  assert.match(flatConventions, /never silent or permanent/i);
+  assert.match(
+    flatConventions,
+    /Never suppress, disable, skip, weaken, loosen or delete linters, static analyzers, type checks or tests to pass a gate/i,
+  );
+  assert.match(flatConventions, /deleting or skipping a check is not a fix/i);
+  assert.match(flatConventions, /genuine false positive, or a finding with no available fix/i);
+  assert.match(
+    flatConventions,
+    /explicit operator approval, a recorded justification and an expiry, all recorded at the suppression/i,
+  );
+  assert.match(flatConventions, /re-evaluate and remove it at expiry/i);
+  assert.match(flatConventions, /never weakens a fail-closed security or gate rule/i);
+  assert.match(flatConventions, /domain-specific exception rules still apply/i);
+
+  const flatArchitecture = readSkill("architecture").replace(/\s+/g, " ");
+  assert.match(flatArchitecture, /Fix the primary cause in the layer that owns it/i);
+  assert.match(flatArchitecture, /no caller-side special case, cross-layer compensation or defensive fallback masking a broken contract/i);
+  assert.match(flatArchitecture, /Temporary workarounds follow `conventions`/i);
+
+  const codeReview = readSkill("code-review");
+  const architectureChecklistIndex = codeReview.indexOf("- **Architecture**");
+  const rootCauseChecklistIndex = codeReview.indexOf("- **Root cause**");
+  const securityChecklistIndex = codeReview.indexOf("- **Security**");
+  assert.ok(
+    architectureChecklistIndex !== -1 &&
+      rootCauseChecklistIndex > architectureChecklistIndex &&
+      securityChecklistIndex > rootCauseChecklistIndex,
+    "code-review must place the Root cause checklist item after Architecture",
+  );
+  const flatCodeReview = codeReview.replace(/\s+/g, " ");
+  assert.match(flatCodeReview, /fixes the primary cause, not a symptom patch, caller special case or defensive fallback/i);
+  assert.match(
+    flatCodeReview,
+    /no linter, analyzer, type check or test is suppressed, skipped, disabled, deleted, weakened or loosened to pass a gate/i,
+  );
+  assert.match(flatCodeReview, /every workaround carries explicit operator approval, a documented root cause, a tracked removal item and an expiry/i);
+  assert.match(
+    flatCodeReview,
+    /every suppression carries explicit operator approval, a recorded justification and an expiry recorded at the suppression/i,
+  );
+  assert.match(flatCodeReview, /per `conventions`/i);
+  assert.match(flatCodeReview, /flag missing, expired or permanent exceptions/i);
+  assert.match(flatCodeReview, /blocking when it hides a failure, bypasses a required check or fail-closed control, or lacks an approved expiring exception/i);
+  assert.match(flatCodeReview, /mere preference for a different design remains advisory and is never promoted to blocking/i);
+
+  const flatQualityGates = readSkill("quality-gates").replace(/\s+/g, " ");
+  assert.match(
+    flatQualityGates,
+    /Fix findings at their root cause: never suppress, disable, skip or weaken a finding or check, or delete a check, to pass a gate/i,
+  );
+  assert.match(flatQualityGates, /genuine false positive or an unavoidable finding may use an explicitly approved, expiring exception recorded in `conventions`/i);
+  assert.match(
+    flatQualityGates,
+    /Never suppress a finding, skip a test, or weaken or delete a check to pass the gate; fix the root cause or record an approved, expiring exception in `conventions`/i,
+  );
+
+  const flatTesting = readSkill("testing").replace(/\s+/g, " ");
+  assert.match(flatTesting, /Tests are code: they follow `conventions`, are reviewed, and are never disabled, skipped, deleted or loosened to pass a gate/i);
+  assert.match(
+    flatTesting,
+    /Fix the root cause; only a genuine false positive, or a finding with no available fix, may use an explicitly approved, expiring exception in `conventions`, with justification recorded at the suppression and re-evaluation at expiry/i,
+  );
+
+  const flatSecurity = readSkill("security").replace(/\s+/g, " ");
+  assert.match(flatSecurity, /Fail on fixable critical\/high findings/i);
+  assert.match(flatSecurity, /scheduled run reports all HIGH\/CRITICAL findings/i);
+  assert.match(
+    flatSecurity,
+    /A fixable finding must be fixed and is never suppressed; only a genuine false positive or a finding with no available fix may be suppressed, through an explicitly approved, expiring exception recorded in `conventions`, with the justification recorded at the suppression/i,
+  );
+  assert.match(flatSecurity, /If no fix exists: record an explicitly approved, expiring exception per `conventions` with justification and an \*\*expiry date\*\* at the suppression/i);
+  assert.match(flatSecurity, /re-evaluate it at expiry and remove it then/i);
+  assert.match(flatSecurity, /A suppression is never silent or permanent/i);
+  assert.match(flatSecurity, /A finding you cannot fix becomes an explicitly approved, tracked, expiring exception — never ignored or permanent/i);
+
+  const flatDocker = readSkill("docker").replace(/\s+/g, " ");
+  assert.match(
+    flatDocker,
+    /When a vulnerability has no fix, record it in an ignore file with justification and an expiry date using an explicitly approved exception in `conventions`, and revisit it at expiry/i,
+  );
+  assert.match(
+    flatDocker,
+    /Fix image, dependency and scan failures at their root cause: never inline-ignore lint, suppress a scanner finding or work around a broken build with a symptom patch; exceptions follow `conventions`/i,
+  );
+});
+
 test("generic workflow skills keep policy-relative wording and no hardcoded numeric cap", () => {
   for (const name of ["create-pr", "code-review", "ci-cd", "build-project"]) {
     const content = readSkill(name);

@@ -144,6 +144,9 @@ brokers, object storage, mail, auth provider, payment, clock, filesystem.
 
 - Simplicity first: the smallest change that solves the problem, in the right
   layer.
+- Fix the primary cause in the layer that owns it: no caller-side special case,
+  cross-layer compensation or defensive fallback masking a broken contract.
+  Temporary workarounds follow `conventions`.
 - Prefer dynamic/derived mapping over hand-maintained parallel structures.
 - Delete dead code and commented-out blocks; the VCS remembers.
 - Mark intentional gaps with `@todo` plus a `@see` reference, and resolve them.
