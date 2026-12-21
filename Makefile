@@ -8,11 +8,11 @@ COMPOSE := docker compose -f .docker/compose.yaml
 
 MARKDOWN_PATHS ?= $(shell git ls-files '*.md')
 YAML_PATHS ?= $(shell git ls-files '*.yml' '*.yaml' '*.yml.dist')
-JSON_PATHS ?= $(shell git ls-files '*.json' '*.jsonc')
+JSON_PATHS ?= $(shell git ls-files '*.json' '*.jsonc' '*.webmanifest')
 DOCKERFILE_PATHS ?= $(shell git ls-files '*Dockerfile*')
 SHELL_PATHS ?= $(shell git ls-files '*.sh' '*.bash')
 JS_PATHS ?= $(shell git ls-files '*.js' '*.mjs' '*.jsx' '*.ts' '*.tsx')
-SPELL_PATHS ?= $(shell git ls-files '*.md' '*.ts' '*.js' '*.mjs' '*.yml' '*.yaml' '*.json')
+SPELL_PATHS ?= $(shell git ls-files '*.md' '*.ts' '*.js' '*.mjs' '*.yml' '*.yaml' '*.json' '*.webmanifest')
 CSPELL_CONFIG ?= .cspell/cspell.json
 
 help: ## Show this help.
@@ -122,7 +122,7 @@ text-check:
 	list="$$(mktemp)"; \
 	trap 'rm -f "$$list"' EXIT; \
 	git ls-files -- \
-		'*.md' '*.yml' '*.yaml' '*.yml.dist' '*.json' '*.jsonc' '*.ts' '*.mjs' '*.js' \
+		'*.md' '*.yml' '*.yaml' '*.yml.dist' '*.json' '*.jsonc' '*.webmanifest' '*.ts' '*.mjs' '*.js' \
 		'*.css' '*.astro' '*.sh' '*.service' '*.env.dist' 'Makefile' '*Dockerfile' \
 		'LICENSE' '.editorconfig' '.gitignore' '.gitattributes' '.dockerignore' \
 		| grep -vxF 'package-lock.json' > "$$list"; \

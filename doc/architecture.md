@@ -423,6 +423,40 @@ summaries, close buttons, the jump-latest pill, and secondary buttons are at lea
 and jump controls are compact on desktop). Unit/integration contracts and the browser responsive
 spec cover the markup, state machine, CSS invariants, and rendered layouts.
 
+## PWA shell and static installation assets
+
+The installable shell is a static public-asset layer over the existing server-rendered Astro app,
+not a second application runtime. `web/public/manifest.webmanifest` is copied unchanged by Astro's
+`publicDir` (`./web/public`) into the standalone Node build and served at `/manifest.webmanifest`
+with `application/manifest+json`; the 192/512 `any`, 512 `maskable`, and 180 `apple-touch-icon`
+opaque RGB PNGs live under `/icons/` and are generated deterministically by
+`scripts/generate-pwa-icons.mjs` using only Node built-ins (`node:fs`, `node:path`,
+`node:url`, and `node:zlib`, with no external dependencies); the maskable glyph stays inside the
+central 80% safe circle, and no rounded-alpha icon is used for iOS. Every
+page shares `web/layouts/base.astro` metadata (theme color, manifest link, apple-touch-icon, and
+mobile/apple web-app tags) plus the `viewport-fit=cover` viewport, while `web/styles/app.css` applies
+`max(existing, env(safe-area-inset-*))` padding to the sidebar, chat header, composer, login,
+notifications, and operations shells so standalone status bars and home indicators do not overlap
+controls without changing desktop geometry. The Astro CSP configuration adds same-origin
+`manifest-src 'self'` and `img-src 'self'` directives to the existing generated CSP while keeping
+`security.csp`, `staticHeaders`, and `publicDir` enabled.
+
+The authentication boundary does not change. The manifest, icons, login document, and head metadata
+are unauthenticated GET assets; `/`, `/notifications`, `/operations`, and all BFF/SSE routes remain
+server-protected by awaited engine-backed session validation, the browser still holds only the
+`HttpOnly`, `SameSite=Strict` session cookie, and the web container still never receives
+`PI_KIT_WEB_TOKEN` or engine credentials. There is intentionally no service worker, offline cache,
+background sync, push subscription, TWA wrapper, or app-store packaging: standalone display changes
+only the browser chrome, and each launch or request reaches the web server and validates the session
+against the engine. This avoids caching authenticated HTML/API/SSE responses, bypassing CSP, or
+serving stale auth state while offline. Any future service worker must remain same-origin, be
+registered explicitly with strict CSP/worker-src constraints, precache only an allowlisted versioned
+public shell (never `/`, `/login`, `/notifications`, `/operations`, `/api/*`, `/v1/*`, SSE, cookies,
+or authenticated JSON), avoid external origins and runtime code injection, clean old caches on
+activation, and keep push/background-sync work as a separately approved change. The web Dockerfile
+build stage already copies `web` (including `public`), so the manifest and icons ship in the runtime
+`dist/web` output without new containers or dependencies.
+
 ## Pi RPC client decision
 
 The engine keeps its own `PiRpcProcess` JSONL client instead of adopting the official `RpcClient`

@@ -36,8 +36,9 @@
     "dev": "npm run build && node dist/cli.js serve",
     "lint": "npm run typecheck && npm run build:web",
     "typecheck": "tsc --noEmit",
+    "pwa:icons": "node scripts/generate-pwa-icons.mjs",
     "test": "npm run build:engine && node --test --experimental-test-coverage --test-coverage-include='dist/application/**/*.js' --test-coverage-include='dist/domain/chat-history.js' --test-coverage-include='dist/infrastructure/pi-message-mapper.js' --test-coverage-include='dist/infrastructure/pi-session-history.js' --test-coverage-include='dist/infrastructure/runtime-config.js' --test-coverage-include='dist/infrastructure/chat-repository.js' --test-coverage-include='dist/infrastructure/memory-store.js' --test-coverage-lines=55 --test-coverage-branches=45 --test-coverage-functions=55 'tests/unit/**/*.test.mjs'",
-    "test:integration": "npm run build:engine && node --test 'tests/integration/**/*.test.mjs'",
+    "test:integration": "npm run build && node --test 'tests/integration/**/*.test.mjs'",
     "test:e2e": "playwright test --config tests/e2e/playwright.config.ts"
   },
   "dependencies": {

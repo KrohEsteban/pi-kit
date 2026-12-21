@@ -171,6 +171,96 @@ locale controls keep equal heights, and `/notifications` and `/operations` avoid
 horizontal overflow from 320px upward. These behaviors are covered by unit/integration contracts
 and the Playwright responsive spec.
 
+## PWA installation and offline policy
+
+The web UI exposes a stable same-origin `/manifest.webmanifest` and `/icons/` assets (192/512 `any`,
+512 `maskable` with the glyph inside the central 80% safe circle, and an opaque 180
+`apple-touch-icon`) plus shared head metadata (`theme-color #141414`, manifest link, apple-touch-icon,
+mobile-web-app-capable, and apple-mobile-web-app tags). Permissions are intentionally minimal:
+there is no service worker, offline cache, background sync, push subscription, Trusted Web Activity,
+app-store package, or new auth flow. Every launch, deep link (`/?chat=<id>`), reload, and API/SSE
+request reaches the running web container and validates the existing `HttpOnly`, `SameSite=Strict`
+session cookie against the engine. Standalone layout uses `max(existing, env(safe-area-inset-*))`
+padding on the sidebar, chat header, composer, login, notifications, and operations shells; the
+composer keeps its existing bottom inset, and desktop breakpoints keep their original geometry.
+
+The manifest and icons are baked into the web image from `web/public`, so applying a code, manifest,
+icon, or stylesheet change uses the normal web rebuild/restart path from an external host terminal:
+`pi-kit restart` (or `pi-kit restart --tunnel` when the tunnel profile is enabled). There is no app
+server to start and no service-worker cache to version; a browser may still cache static assets with
+ordinary HTTP caching, so remove and re-add a home-screen icon if an updated icon or manifest looks
+stale. To regenerate the committed deterministic PNGs locally, run `npm run pwa:icons` (pure Node
+built-ins; no dependencies) and rebuild/restart the web container.
+
+### HTTPS, LAN HTTP, Cloudflare Tunnel, and Access
+
+Installability and standalone behavior depend on the browser's secure-context rules. Use HTTPS for
+phones, for example a Cloudflare Tunnel hostname; desktop and same-device `http://localhost`
+(`http://127.0.0.1:7777`) are secure contexts too. A phone opening `http://<host-LAN-IP>:7777` over
+plain LAN HTTP may be limited to a bookmark/shortcut without full standalone install or reliable
+cookie behavior, and `Secure` cookies are only available when TLS is terminated correctly. Behind
+Cloudflare Tunnel, keep `PI_KIT_WEB_TRUST_PROXY=1` for login throttling and set
+`PI_KIT_WEB_SECURE_COOKIES=1` only when TLS is terminated before the web container without
+`x-forwarded-proto: https`. Do not expose the engine port to the LAN or public internet.
+
+Cloudflare Access remains an external operator configuration in front of the web hostname; pi-kit
+adds no Access settings or bypass. If Access protects the hostname, the browser, the installed
+Android app, and the installed iOS home-screen app each complete the Access login in their own
+storage context before reaching the pi-kit login page, and Access session expiry applies in
+addition to the pi-kit session cookie. Because there is no offline cache, losing the tunnel,
+Access, engine, or web container produces a normal network/error page rather than cached chat data.
+
+### Android Chrome manual checklist
+
+1. On a phone with a reachable HTTPS URL (or localhost for local testing), open the hostname in
+   Chrome and complete Cloudflare Access if enabled, then sign in with the pi-kit web token.
+2. Use Chrome's menu and choose **Install app** or **Add to Home screen**. The label and result
+   vary by Chrome version, Android launcher, Play Services, and site install state: supported
+   devices may create a WebAPK (`standalone`, theme color, maskable icon), while other
+   configurations create a home-screen shortcut that opens Chrome.
+3. Launch the new icon and confirm it opens the UI (standalone when installed as a WebAPK),
+   shows the dark `#141414` chrome/icon, does not display document horizontal overflow, and keeps
+   the chat header and composer clear of the status bar and gesture/navigation inset. The layout
+   remains browser-variant; test on the target device rather than assuming identical chrome.
+4. Verify a fresh launch still has the login session until logout or secret rotation, create or open
+   a chat, follow the `/?chat=<id>` deep link, reload, and confirm the selected title persists.
+5. Open the mobile drawer and sign out; the app should return to `/login`, and relogin should work.
+   Re-check that a cold launch without network shows a connection error rather than cached chats
+   (offline mode is intentionally unsupported) and that uninstalling/clearing Chrome data removes
+   the install and session.
+
+### iOS Safari Add to Home Screen checklist
+
+1. Open the HTTPS URL in Safari (not a private tab if you expect persistent login), complete
+   Cloudflare Access if enabled, and sign in to pi-kit.
+2. Tap **Share** -> **Add to Home Screen**, confirm the `pi-kit` name/icon, and add it.
+3. Launch from the home-screen icon and confirm the app opens standalone with the
+   `black-translucent` status-bar appearance, safe-area padding clears the notch/home indicator, the
+   login screen appears if needed, and there is no horizontal overflow. The 180px opaque
+   `apple-touch-icon` is used without rounded-alpha artifacts.
+4. **iOS home-screen web apps have isolated storage from Safari.** Even if Safari was already
+   signed in, the first launch from the icon normally requires a fresh pi-kit login (and a separate
+   Cloudflare Access login if configured); that session then persists inside the installed app
+   until logout, expiry, or secret rotation. Verify create/open chat, the `/?chat=<id>` deep link,
+   reload/relaunch persistence, and that signing out returns to the login page and relogin works.
+5. Confirm that with the network/server unavailable the app reports a normal connection failure
+   rather than cached messages, and remove/re-add the icon if an updated icon or manifest is cached.
+   Icon rendering, launch labels, and home-screen storage behavior vary across iOS versions, so
+   record the observed result on the target device.
+
+### No service worker decision and future constraints
+
+No service worker is registered and no offline fallback, cache storage, background sync, or push
+capability is shipped. This keeps the security boundary simple: authenticated pages, API/SSE
+responses, and cookies are never stored in a cache, the CSP does not need to widen to worker scripts,
+and the existing server-side session check remains authoritative on every request. If a service
+worker is proposed later, it must stay same-origin and statically allowlisted, be covered by strict
+CSP `worker-src 'self'` and existing security headers, precache only explicitly versioned public
+shell assets (never `/`, `/login`, `/notifications`, `/operations`, `/api/*`, `/v1/*`, SSE, or
+authenticated HTML/JSON), avoid external origins and dynamic code execution, clean obsolete caches
+on activation, never bypass the engine-backed session validation, and treat push/background sync as
+a separate approved change.
+
 ## Web language
 
 Edit `~/.pi-kit/config.json` and set `"locale"` to `"en"` or `"es"` (missing or invalid values fall

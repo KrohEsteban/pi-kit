@@ -319,3 +319,13 @@ reconciles
 rollback
 rollbacks
 textareas
+serviceworker
+relogin
+ihdr
+IHDR
+idat
+IDAT
+iend
+IEND
+paeth
+Paeth
