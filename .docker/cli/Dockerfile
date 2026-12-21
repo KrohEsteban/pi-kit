@@ -1,7 +1,7 @@
 FROM docker.io/rhysd/actionlint:1.7.12 AS actionlint
 FROM ghcr.io/gitleaks/gitleaks:v8.30.1 AS gitleaks
 
-FROM node:26.15.0-alpine3.24 AS base
+FROM node:26.15.1-alpine3.24 AS base
 
 LABEL org.opencontainers.image.title="pi-kit cli" \
       org.opencontainers.image.description="Development and verification toolchain for pi-kit" \
