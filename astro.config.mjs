@@ -15,6 +15,11 @@ export default defineConfig({
     port: 7777,
   },
   security: {
-    csp: true,
+    csp: {
+      directives: [
+        "manifest-src 'self'",
+        "img-src 'self'",
+      ],
+    },
   },
 });

@@ -111,6 +111,32 @@ newline, with slash-menu selection always taking precedence. The **Jump to lates
 restores prompt focus when it disappears. The composer input is visually hidden rather than
 `hidden`, keeping the attach control keyboard-focusable.
 
+## PWA installation
+
+The web UI ships an installable PWA shell without adding a service worker or offline cache.
+`web/public/manifest.webmanifest` is served from the stable same-origin `/manifest.webmanifest` path
+with id/start URL/scope `/`, `pi-kit` name and short name, `standalone` display, `#141414` theme and
+background colors, and 192px/512px `any` plus 512px `maskable` icons; a 180px opaque
+`apple-touch-icon.png` is also served under `/icons/`. All four opaque RGB PNGs are generated
+deterministically from pure Node built-ins by `scripts/generate-pwa-icons.mjs` (`npm run pwa:icons`),
+with the maskable glyph kept inside the central 80% safe circle. `web/layouts/base.astro` adds the
+shared theme-color, manifest, apple-touch-icon, and mobile/apple web-app metadata to every page, and
+the CSP allows same-origin `manifest-src` and `img-src`. Standalone layouts respect top, bottom,
+left, and right `env(safe-area-inset-*)` values with `max(...)` padding while keeping desktop
+geometry and 44px mobile targets unchanged.
+
+On Android Chrome or iOS Safari, open the HTTPS web UI (for example through the optional Cloudflare
+Tunnel), sign in, and use the browser's **Add to Home screen** / **Install app** action. The installed
+app opens in standalone mode with the dark chrome and still requires a reachable web server and a
+valid login session: there is no service worker, offline fallback, background sync, or push support,
+so every launch and API request talks to the running web container and validates the `HttpOnly`,
+`SameSite=Strict` session cookie against the engine. The web/engine build is baked into the web
+Docker image, so apply code or icon changes with `pi-kit restart` (or `pi-kit restart --tunnel`).
+Cloudflare Access, if enabled, remains an operator-managed layer in front of the app. See the
+[PWA runbook](doc/runbook.md#pwa-installation-and-offline-policy) for HTTPS/localhost versus LAN HTTP
+expectations, rebuild steps, manual Android/iOS checklists, and the security rules for any future
+service worker.
+
 Chats in the sidebar can be renamed inline and deleted after a title-bearing confirmation. Titles
 are trimmed, non-empty, at most 200 characters, and must not contain control characters; renaming
 is allowed during an active run and updates `updated_at` so the chat moves to the top of the list.
