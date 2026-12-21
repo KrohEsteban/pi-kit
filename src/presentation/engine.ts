@@ -20,7 +20,11 @@ import type { ChatHistoryQuery } from "../domain/chat-history.js";
 import type { OperationEvent } from "../domain/operation.js";
 import { JOB_POLL_INTERVAL_MS } from "../domain/job.js";
 import { UPDATE_DELIVERY_POLL_INTERVAL_MS } from "../domain/update.js";
-import type { NotificationLevel, NotificationQuery } from "../domain/notification.js";
+import type {
+  NotificationLevel,
+  NotificationQuery,
+  NotificationReadAllQuery,
+} from "../domain/notification.js";
 import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
@@ -268,7 +272,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   const updateRepository = new UpdateRepository(paths.databaseFile);
   const childRunner = new RpcPiChildRunner(processRunner);
   const doctorService = new DoctorService(packageRoot, paths, processRunner);
-  const backupService = new BackupService(paths, processRunner);
+  const backupService = new BackupService(paths, processRunner, undefined, undefined, notifications);
   const dreamService = new DreamService(memory, memoryStore, paths, childRunner, packageRoot, {
     progressIntervalMs: delegationRuntimeConfig.progressIntervalMs,
     supervision: supervisionInputFromDelegationConfig(delegationRuntimeConfig),
@@ -316,6 +320,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     liveness: processLiveness,
     broadcast,
     log: (record) => { console.error(JSON.stringify(record)); },
+    notifications,
   });
   const closeUiStreams = (chatId: string): void => {
     const subscribers = uiStreams.get(chatId);
@@ -329,7 +334,6 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     for (const chatId of [...uiStreams.keys()]) closeUiStreams(chatId);
   };
   const operations = new OperationService(dreamService, backupService, {
-    notifications,
     onEvent: (event) => broadcast(event),
   });
   const disposeRuntime = async (): Promise<void> => {
@@ -498,20 +502,33 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         const unread = parseUnreadQuery(url.searchParams.get("unread"));
         const levelRaw = url.searchParams.get("level");
         const limit = parseLimitQuery(url.searchParams.get("limit"));
+        const cursor = url.searchParams.get("cursor");
         const query: NotificationQuery = {};
         if (unread !== undefined) query.unread = unread;
         if (levelRaw !== null) query.level = levelRaw as NotificationLevel;
         if (limit !== undefined) query.limit = limit;
+        if (cursor !== null) query.cursor = cursor;
         return json(response, 200, notifications.list(query));
       }
       if (url.pathname === "/v1/notifications/read-all" && request.method === "POST") {
-        const updated = notifications.markAllRead();
-        return json(response, 200, { updated, unreadCount: 0 });
+        const unread = parseUnreadQuery(url.searchParams.get("unread"));
+        const levelRaw = url.searchParams.get("level");
+        const query: NotificationReadAllQuery = {};
+        if (unread !== undefined) query.unread = unread;
+        if (levelRaw !== null) query.level = levelRaw as NotificationLevel;
+        const updated = notifications.markAllRead(query);
+        return json(response, 200, {
+          updated,
+          unreadCount: notifications.unreadCount(),
+        });
       }
       const notificationRead = /^\/v1\/notifications\/([^/]+)\/read$/.exec(url.pathname);
       if (notificationRead?.[1] !== undefined && request.method === "POST") {
         const id = decodeNotificationId(notificationRead[1]);
-        return json(response, 200, { notification: notifications.markRead(id) });
+        return json(response, 200, {
+          notification: notifications.markRead(id),
+          unreadCount: notifications.unreadCount(),
+        });
       }
       if (url.pathname === "/v1/sessions" && request.method === "GET") {
         const query: ChatListQuery = {};

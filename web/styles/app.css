@@ -280,8 +280,15 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 .notifications-controls label { display: grid; gap: .35rem; color: var(--muted); font-size: .8rem; }
 .notifications-controls select { width: 100%; min-width: 0; padding: .45rem .55rem; }
 .notifications-controls .quiet { width: 100%; }
-.notification-list { display: grid; gap: .7rem; }
+.notifications-controls .notifications-toggle { display: flex; align-items: center; gap: .55rem; width: 100%; min-height: 2.75rem; padding: .2rem 0; color: var(--muted); font-size: .82rem; cursor: pointer; }
+.notifications-controls .notifications-toggle input[type="checkbox"] { flex: 0 0 auto; width: 1.25rem; height: 1.25rem; min-height: 0; margin: 0; accent-color: var(--accent-strong); }
+.notifications-summary { display: grid; gap: .35rem; min-width: 0; }
+.notifications-unread-count { margin: 0; color: #fff; font-size: .88rem; font-weight: 650; }
+.notifications-scope-hint { margin: 0; color: var(--muted); font-size: .76rem; line-height: 1.4; overflow-wrap: anywhere; }
+.notification-list { display: grid; gap: .7rem; min-width: 0; }
+.notification-list > .notification-state { margin: 0; padding: .85rem .95rem; border: 1px dashed var(--border); border-radius: .75rem; background: var(--panel); color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; }
 .notification-card { display: grid; gap: .45rem; min-width: 0; padding: .85rem .95rem; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: .75rem; background: var(--panel); }
+.notification-card:focus { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
 .notification-card[data-level="warning"] { border-left-color: var(--warning); }
 .notification-card[data-level="error"] { border-left-color: var(--danger); }
 .notification-card[data-read="true"] { opacity: .68; }
@@ -295,6 +302,8 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 .notification-actions { display: flex; flex-direction: column; align-items: stretch; gap: .5rem; }
 .notification-actions .quiet { width: 100%; padding: .4rem .6rem; }
 .notification-ref { display: inline-flex; align-items: center; min-height: 2.75rem; padding: .25rem .1rem; color: var(--accent-soft); font-size: .8rem; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.notifications-load-more { width: 100%; border: 1px solid var(--border); background: var(--panel); padding: .65rem .8rem; }
+.notifications-load-more:hover, .notifications-load-more:focus-visible { background: var(--panel-hover); color: #fff; }
 button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
 
 /* ── Operations ──────────────────────────────────────────── */
@@ -397,8 +406,11 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
   .notifications-header { flex-direction: row; align-items: center; justify-content: space-between; }
   .notifications-controls { flex-direction: row; flex-wrap: wrap; align-items: center; width: auto; gap: .55rem; }
   .notifications-controls label { display: flex; align-items: center; gap: .4rem; }
+  .notifications-controls .notifications-toggle { width: auto; min-height: 0; padding: 0 .25rem; }
   .notifications-controls select { width: auto; }
   .notifications-controls .quiet { width: auto; }
+  .notifications-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+  .notifications-load-more { width: auto; align-self: center; min-width: 12rem; }
   .notification-actions { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; }
   .notification-actions .quiet { width: auto; }
   .notification-ref { display: inline; min-height: 0; padding: 0; }

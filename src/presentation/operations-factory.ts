@@ -79,13 +79,14 @@ export function createOperations(): Operations {
   const childRunner = new RpcPiChildRunner(runner);
   const delegationConfig = readDelegationRuntimeConfig(paths);
   const liveness = new SystemProcessLiveness();
+  const notifications = createLazyNotificationPublisher();
   const dream = new DreamService(memory, store, paths, childRunner, packageRoot, {
     progressIntervalMs: delegationConfig.progressIntervalMs,
     supervision: supervisionInputFromDelegationConfig(delegationConfig),
-    notifications: createLazyNotificationPublisher(),
+    notifications,
     liveness,
   });
-  const backup = new BackupService(paths, runner);
+  const backup = new BackupService(paths, runner, undefined, undefined, notifications);
   const originDeps = {
     env: process.env,
     currentPid: process.pid,
@@ -144,6 +145,7 @@ export function createOperations(): Operations {
     dispatcher: systemd,
     liveness,
     broadcast: () => {},
+    notifications,
   });
   const detectOrigin = () => detectUpdateOrigin(originDeps);
   return new Operations(
@@ -157,6 +159,7 @@ export function createOperations(): Operations {
     hostUpdate,
     detectOrigin,
     closeResources,
+    notifications,
   );
 }
 

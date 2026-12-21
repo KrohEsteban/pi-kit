@@ -46,6 +46,7 @@ test("maps succeeded jobs to info notifications with a safe chat ref", () => {
   assert.equal(record.title, "Job succeeded: Morning report");
   assert.equal(record.ref, "/?chat=chat-1");
   assert.equal(classifyNotificationRef(record.ref), "internal");
+  assert.equal(publisher.published[0].dedupeKey, "job:run-1:outcome");
   assert.match(record.body, /Run: run-1/);
   assert.match(record.body, /Job: Morning report \(job-1\)/);
   assert.match(record.body, /Chat: chat-1/);
@@ -71,6 +72,7 @@ test("maps failed and catch-up jobs with error details and encoding", () => {
   assert.equal(failed.title, "Job failed: Morning report");
   assert.equal(failed.ref, "/?chat=chat%2F1");
   assert.equal(classifyNotificationRef(failed.ref), "internal");
+  assert.equal(publisher.published[0].dedupeKey, "job:run-1:outcome");
   assert.match(failed.body, /Catch-up policy: run_once; skipped 4 missed occurrence\(s\)/);
   assert.match(failed.body, /Error: chat_busy: This chat already has an active run/);
 

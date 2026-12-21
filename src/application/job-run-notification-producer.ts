@@ -59,6 +59,7 @@ export class JobRunNotificationProducer implements NotificationProducer<JobRunEv
       title,
       body,
       ref: `/?chat=${encodeURIComponent(event.chatId)}`,
+      dedupeKey: `job:${event.runId}:outcome`,
     });
   }
 }

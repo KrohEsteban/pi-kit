@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { ChatRepository } from "../../dist/infrastructure/chat-repository.js";
+import { NotificationRepository } from "../../dist/infrastructure/notification-repository.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
 import { UpdateRepository } from "../../dist/infrastructure/update-repository.js";
 
@@ -520,6 +521,16 @@ test("unavailable systemd-run reports update_dispatch_unavailable with no host m
   assert.equal(latest.operation.activeKey, null);
   assert.ok(latest.steps.every((step) => step.status === "skipped"));
 
+  const notifications = new NotificationRepository(context.paths.databaseFile);
+  t.after(() => notifications.close());
+  const published = notifications.list({ limit: 10 });
+  assert.equal(published.length, 1);
+  assert.equal(published[0].source, "update");
+  assert.equal(published[0].level, "error");
+  assert.equal(published[0].title, "Host update failed");
+  assert.equal(published[0].ref, "/operations");
+  assert.match(published[0].body, /update_dispatch_unavailable/);
+
   const retried = runCli(context, ["restart"], inChatEnv({ FAKE_SYSTEMD_RUN_EXEC: "0" }));
   assert.equal(retried.status, 0, retried.stderr || retried.stdout);
   assert.equal(JSON.parse(retried.stdout).scheduled, true);
@@ -633,6 +644,30 @@ test("engine reconciles interrupted work, delivers snapshot/SSE notices once, re
   assert.ok(liveUpdates.listSteps(deadOperationId).every((step) => step.status === "skipped"));
   assert.equal(liveUpdates.findById(missingOperationId).noticeDelivery, "chat_missing");
 
+  const initialNotificationPage = await waitFor(async () => {
+    const page = await (await fetch(`${engine.baseUrl}/v1/notifications`, {
+      headers: engine.headers,
+    })).json();
+    return page.notifications.length === 3 ? page : null;
+  }, "initial update notification mirror");
+  const deliveredNotification = initialNotificationPage.notifications.find((notification) => (
+    notification.body.includes(deliveredOperationId)
+  ));
+  assert.equal(deliveredNotification.title, "Host update succeeded");
+  assert.equal(deliveredNotification.level, "info");
+  assert.equal(deliveredNotification.ref, `/?chat=${existingChatId}`);
+  const missingNotification = initialNotificationPage.notifications.find((notification) => (
+    notification.body.includes(missingOperationId)
+  ));
+  assert.equal(missingNotification.title, "Host update succeeded");
+  assert.equal(missingNotification.ref, "/operations");
+  const deadNotification = initialNotificationPage.notifications.find((notification) => (
+    notification.body.includes(deadOperationId)
+  ));
+  assert.equal(deadNotification.title, "Host update interrupted");
+  assert.equal(deadNotification.level, "warning");
+  assert.equal(deadNotification.ref, "/operations");
+
   const snapshotResponse = await fetch(`${engine.baseUrl}/v1/sessions/${existingChatId}`, {
     headers: engine.headers,
   });
@@ -692,6 +727,17 @@ test("engine reconciles interrupted work, delivers snapshot/SSE notices once, re
   }, "live SSE notice", 10_000);
   assert.equal(liveNoticeEvent.level, "info");
   await waitFor(() => liveUpdates.findById(liveOperationId).noticeDelivery === "delivered", "delivery mark");
+  const liveNotificationPage = await waitFor(async () => {
+    const page = await (await fetch(`${engine.baseUrl}/v1/notifications`, {
+      headers: engine.headers,
+    })).json();
+    return page.notifications.length === 4 ? page : null;
+  }, "live update notification mirror");
+  const liveNotifications = liveNotificationPage.notifications.filter((notification) => (
+    notification.body.includes(liveOperationId)
+  ));
+  assert.equal(liveNotifications.length, 1);
+  assert.equal(liveNotifications[0].ref, `/?chat=${existingChatId}`);
   const afterResponse = await fetch(`${engine.baseUrl}/v1/sessions/${existingChatId}`, {
     headers: engine.headers,
   });
@@ -723,6 +769,14 @@ test("engine reconciles interrupted work, delivers snapshot/SSE notices once, re
     headers: engine.headers,
   })).json();
   assert.equal(repeatSnapshot.notices.length, 2, "repeated delivery ticks must not duplicate notices");
+  const repeatNotifications = await (await fetch(`${engine.baseUrl}/v1/notifications`, {
+    headers: engine.headers,
+  })).json();
+  assert.equal(repeatNotifications.notifications.length, 4, "repeated delivery ticks must not duplicate notifications");
+  assert.equal(
+    repeatNotifications.notifications.filter((notification) => notification.body.includes(liveOperationId)).length,
+    1,
+  );
   const matchingSse = parseSseEvents(events.state.text).filter((record) => (
     record.type === "notice" && record.noticeId === liveNoticeEvent.noticeId
   ));
@@ -802,6 +856,17 @@ test("deliberate SIGTERM cancels the transaction, skips later steps, and deliver
 
   const engine = await startEngine(context, 26_100 + Math.floor(Math.random() * 1_000));
   await waitFor(() => after.findById(operationId).noticeDelivery === "delivered", "cancelled notice delivery");
+  const cancelledNotifications = await waitFor(async () => {
+    const page = await (await fetch(`${engine.baseUrl}/v1/notifications`, {
+      headers: engine.headers,
+    })).json();
+    return page.notifications.length === 1 ? page : null;
+  }, "cancelled update notification mirror");
+  assert.equal(cancelledNotifications.notifications[0].source, "update");
+  assert.equal(cancelledNotifications.notifications[0].title, "Host update cancelled");
+  assert.equal(cancelledNotifications.notifications[0].level, "warning");
+  assert.equal(cancelledNotifications.notifications[0].ref, `/?chat=${chatId}`);
+  assert.match(cancelledNotifications.notifications[0].body, /update_cancelled/);
   const snapshot = await (await fetch(`${engine.baseUrl}/v1/sessions/${chatId}`, {
     headers: engine.headers,
   })).json();
@@ -842,7 +907,18 @@ test("external terminal restart keeps the synchronous call order and creates no 
   const compose = host.findIndex((line) => line.startsWith("docker ") && line.includes(" up -d --build"));
   assert.ok(isActive >= 0 && restart > isActive && compose > restart, host.join("\n"));
   assert.equal(systemdRunCalls(context).length, 0);
-  assert.equal(existsSync(context.paths.databaseFile), false, "external restart must not create update state");
+  const updates = new UpdateRepository(context.paths.databaseFile);
+  t.after(() => updates.close());
+  assert.equal(updates.latestOperation(), null, "external restart must not create update state");
+  const notifications = new NotificationRepository(context.paths.databaseFile);
+  t.after(() => notifications.close());
+  const published = notifications.list({ limit: 10 });
+  assert.equal(published.length, 1);
+  assert.equal(published[0].source, "update");
+  assert.equal(published[0].level, "info");
+  assert.equal(published[0].title, "Host update succeeded");
+  assert.equal(published[0].ref, "/operations");
+  assert.match(published[0].body, /Engine: restarted/);
 });
 
 test("running internal update-run id is rejected before config or host construction with no mutations", async (t) => {
@@ -1043,7 +1119,12 @@ test("a stale recycled engine record does not make an external terminal restart 
   assert.deepEqual(payload.engine, { restarted: true });
   assert.equal(systemdRunCalls(context).length, 0);
   assert.ok(lines(context.hostLog).includes("systemctl --user restart pi-kit-engine.service"));
-  assert.equal(existsSync(context.paths.databaseFile), false, "terminal restart must not create update state");
+  const updates = new UpdateRepository(context.paths.databaseFile);
+  t.after(() => updates.close());
+  assert.equal(updates.latestOperation(), null, "terminal restart must not create update state");
+  const notifications = new NotificationRepository(context.paths.databaseFile);
+  t.after(() => notifications.close());
+  assert.equal(notifications.list({ limit: 10 }).length, 1);
 });
 
 test("engine shutdown after an update tick logs no spurious update_tick_failed", { timeout: 30_000 }, async (t) => {

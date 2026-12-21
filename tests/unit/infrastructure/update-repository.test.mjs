@@ -35,7 +35,7 @@ test("fresh update databases migrate to version 6 with the update and notice tab
   const { repository, path } = openRepository(t);
   const database = new DatabaseSync(path);
   t.after(() => database.close());
-  assert.equal(database.prepare("PRAGMA user_version").get().user_version, 6);
+  assert.equal(database.prepare("PRAGMA user_version").get().user_version, 7);
   const tables = database.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
   ).all().map((row) => row.name);
@@ -121,7 +121,7 @@ test("v4 databases preserve chats, notifications, jobs, runs, sessions, and logi
   t.after(() => repository.close());
   const migrated = new DatabaseSync(path);
   t.after(() => migrated.close());
-  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 6);
+  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 7);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 1);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM notifications").get().count, 1);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM jobs").get().count, 1);
@@ -262,6 +262,7 @@ test("pending delivery queries return terminal operations oldest first, respect 
   assert.deepEqual(
     repository.listPendingDelivery(10).map((row) => row.id),
     [
+      "44444444-4444-4444-8444-444444444444",
       "11111111-1111-4111-8111-111111111111",
       "22222222-2222-4222-8222-222222222222",
       "33333333-3333-4333-8333-333333333333",
@@ -269,7 +270,7 @@ test("pending delivery queries return terminal operations oldest first, respect 
   );
   assert.equal(repository.listPendingDelivery(2).length, 2);
   repository.markNoticeDelivery("22222222-2222-4222-8222-222222222222", "delivered");
-  assert.equal(repository.listPendingDelivery(10)[0].id, "11111111-1111-4111-8111-111111111111");
+  assert.equal(repository.listPendingDelivery(10)[0].id, "44444444-4444-4444-8444-444444444444");
   repository.markNoticeDelivery("11111111-1111-4111-8111-111111111111", "chat_missing");
   assert.equal(repository.findById("11111111-1111-4111-8111-111111111111").noticeDelivery, "chat_missing");
 });

@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import type { NotificationPublisher } from "../domain/notification.js";
 import { snapshotSqliteDatabase } from "../infrastructure/sqlite-database.js";
+import { BackupNotificationProducer } from "./backup-notification-producer.js";
 import type { ProcessRunner } from "./ports.js";
 
 const MAX_BACKUP_DESTINATION_CHARS = 4096;
@@ -15,11 +18,14 @@ function isAborted(signal: AbortSignal | undefined): boolean {
 
 export interface BackupCreateOptions {
   signal?: AbortSignal;
+  runId?: string;
 }
 
 export type BackupStagingCleanup = (path: string) => void;
 
 export class BackupService {
+  readonly #producer = new BackupNotificationProducer();
+
   public constructor(
     private readonly paths: RuntimePaths,
     private readonly runner: ProcessRunner,
@@ -27,6 +33,7 @@ export class BackupService {
     private readonly cleanupStaging: BackupStagingCleanup = (path) => {
       rmSync(path, { recursive: true, force: true });
     },
+    private readonly notifications?: NotificationPublisher,
   ) {}
 
   public destinationPath(destination?: string): string {
@@ -58,6 +65,19 @@ export class BackupService {
     return target;
   }
 
+  #publish(event: Parameters<BackupNotificationProducer["publish"]>[0]): void {
+    if (this.notifications === undefined) return;
+    try {
+      this.#producer.publish(event, this.notifications);
+    } catch (error) {
+      console.error(JSON.stringify({
+        level: "error",
+        code: "notification_publish_failed",
+        message: errorMessage(error),
+      }));
+    }
+  }
+
   public async create(
     destination?: string,
     options: BackupCreateOptions = {},
@@ -66,85 +86,106 @@ export class BackupService {
     if (isAborted(options.signal)) {
       throw new Error("Command aborted");
     }
-    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    const runId = options.runId ?? randomUUID();
     const home = this.paths.home;
-    const stagingRoot = mkdtempSync(join(tmpdir(), "pi-kit-backup-"));
-    chmodSync(stagingRoot, 0o700);
+    let result: { path: string; bytes: number };
     try {
-      const resolvedStaging = resolve(stagingRoot);
-      if (resolvedStaging === home || resolvedStaging.startsWith(`${home}${sep}`)) {
-        throw new AppError("backup_failed", "Backup staging directory must be outside PI_KIT_HOME", 500);
-      }
-      const stagedName = basename(home);
-      const stagedHome = join(stagingRoot, stagedName);
-      const snapshotPath = join(stagingRoot, "pi-kit.sqlite");
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      const stagingRoot = mkdtempSync(join(tmpdir(), "pi-kit-backup-"));
+      chmodSync(stagingRoot, 0o700);
       try {
-        let snapshotTaken = false;
-        if (existsSync(this.paths.databaseFile)) {
-          snapshotSqliteDatabase(this.paths.databaseFile, snapshotPath);
-          snapshotTaken = true;
+        const resolvedStaging = resolve(stagingRoot);
+        if (resolvedStaging === home || resolvedStaging.startsWith(`${home}${sep}`)) {
+          throw new AppError("backup_failed", "Backup staging directory must be outside PI_KIT_HOME", 500);
         }
-        const databaseRelative = relative(home, this.paths.databaseFile);
-        const excluded = new Set([
-          databaseRelative,
-          `${databaseRelative}-wal`,
-          `${databaseRelative}-shm`,
-          `${databaseRelative}-journal`,
-        ]);
-        cpSync(home, stagedHome, {
-          recursive: true,
-          preserveTimestamps: true,
-          verbatimSymlinks: true,
-          filter: (source) => {
-            if (isAborted(options.signal)) {
-              throw new Error("Command aborted");
-            }
-            const resolvedSource = resolve(source);
-            if (resolvedSource === resolvedStaging || resolvedSource.startsWith(`${resolvedStaging}${sep}`)) {
-              return false;
-            }
-            const sourceRelative = relative(home, source);
-            if (excluded.has(sourceRelative)) return false;
-            if (sourceRelative !== "" && basename(source).endsWith(".tmp")) return false;
-            return true;
-          },
-        });
-        if (snapshotTaken) {
-          const stagedTasks = join(stagedHome, "tasks");
-          mkdirSync(stagedTasks, { recursive: true, mode: 0o700 });
-          chmodSync(stagedTasks, 0o700);
-          const stagedDatabase = join(stagedTasks, basename(this.paths.databaseFile));
-          renameSync(snapshotPath, stagedDatabase);
-          chmodSync(stagedDatabase, 0o600);
+        const stagedName = basename(home);
+        const stagedHome = join(stagingRoot, stagedName);
+        const snapshotPath = join(stagingRoot, "pi-kit.sqlite");
+        try {
+          let snapshotTaken = false;
+          if (existsSync(this.paths.databaseFile)) {
+            snapshotSqliteDatabase(this.paths.databaseFile, snapshotPath);
+            snapshotTaken = true;
+          }
+          const databaseRelative = relative(home, this.paths.databaseFile);
+          const excluded = new Set([
+            databaseRelative,
+            `${databaseRelative}-wal`,
+            `${databaseRelative}-shm`,
+            `${databaseRelative}-journal`,
+          ]);
+          cpSync(home, stagedHome, {
+            recursive: true,
+            preserveTimestamps: true,
+            verbatimSymlinks: true,
+            filter: (source) => {
+              if (isAborted(options.signal)) {
+                throw new Error("Command aborted");
+              }
+              const resolvedSource = resolve(source);
+              if (resolvedSource === resolvedStaging || resolvedSource.startsWith(`${resolvedStaging}${sep}`)) {
+                return false;
+              }
+              const sourceRelative = relative(home, source);
+              if (excluded.has(sourceRelative)) return false;
+              if (sourceRelative !== "" && basename(source).endsWith(".tmp")) return false;
+              return true;
+            },
+          });
+          if (snapshotTaken) {
+            const stagedTasks = join(stagedHome, "tasks");
+            mkdirSync(stagedTasks, { recursive: true, mode: 0o700 });
+            chmodSync(stagedTasks, 0o700);
+            const stagedDatabase = join(stagedTasks, basename(this.paths.databaseFile));
+            renameSync(snapshotPath, stagedDatabase);
+            chmodSync(stagedDatabase, 0o600);
+          }
+        } catch (error) {
+          if (isAborted(options.signal) || errorMessage(error) === "Command aborted") throw error;
+          throw new AppError("backup_failed", `Failed to stage backup: ${errorMessage(error)}`, 500);
         }
-      } catch (error) {
-        if (isAborted(options.signal) || errorMessage(error) === "Command aborted") throw error;
-        throw new AppError("backup_failed", `Failed to stage backup: ${errorMessage(error)}`, 500);
+        const pull = await this.runner.run(
+          "tar",
+          ["-czf", target, "-C", stagingRoot, stagedName],
+          BACKUP_TIMEOUT_MS,
+          options.signal === undefined ? {} : { signal: options.signal },
+        );
+        if (pull.code !== 0) {
+          throw new AppError("backup_failed", pull.stderr.trim() || pull.stdout.trim() || "tar failed", 500);
+        }
+        if (!existsSync(target)) {
+          throw new AppError("backup_failed", `Backup file was not created: ${target}`, 500);
+        }
+        chmodSync(target, 0o600);
+        result = { path: target, bytes: statSync(target).size };
+      } finally {
+        try {
+          this.cleanupStaging(stagingRoot);
+        } catch (error) {
+          console.error(JSON.stringify({
+            level: "error",
+            code: "backup_staging_cleanup_failed",
+            message: errorMessage(error),
+          }));
+        }
       }
-      const result = await this.runner.run(
-        "tar",
-        ["-czf", target, "-C", stagingRoot, stagedName],
-        BACKUP_TIMEOUT_MS,
-        options.signal === undefined ? {} : { signal: options.signal },
-      );
-      if (result.code !== 0) {
-        throw new AppError("backup_failed", result.stderr.trim() || result.stdout.trim() || "tar failed", 500);
-      }
-      if (!existsSync(target)) {
-        throw new AppError("backup_failed", `Backup file was not created: ${target}`, 500);
-      }
-      chmodSync(target, 0o600);
-      return { path: target, bytes: statSync(target).size };
-    } finally {
-      try {
-        this.cleanupStaging(stagingRoot);
-      } catch (error) {
-        console.error(JSON.stringify({
-          level: "error",
-          code: "backup_staging_cleanup_failed",
-          message: errorMessage(error),
-        }));
-      }
+    } catch (error) {
+      this.#publish({
+        runId,
+        status: "failed",
+        path: null,
+        bytes: null,
+        error: errorMessage(error),
+      });
+      throw error;
     }
+    this.#publish({
+      runId,
+      status: "completed",
+      path: result.path,
+      bytes: result.bytes,
+      error: null,
+    });
+    return result;
   }
 }

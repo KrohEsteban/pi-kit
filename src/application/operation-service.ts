@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { AppError, errorMessage } from "../domain/errors.js";
-import type { NotificationPublisher } from "../domain/notification.js";
 import {
   MAX_OPERATION_SNAPSHOTS,
   type BackupOperationResult,
@@ -12,14 +11,11 @@ import {
   type OperationSnapshot,
 } from "../domain/operation.js";
 import type { BackupService } from "./backup-service.js";
-import { BackupNotificationProducer } from "./backup-notification-producer.js";
 import type { DreamService } from "./dream-service.js";
-import { DreamCompletionProducer } from "./dream-notification-producer.js";
 import type { DreamLease } from "./dream-lock.js";
 
 export interface OperationServiceOptions {
   now?: () => Date;
-  notifications?: NotificationPublisher;
   onEvent?: (event: OperationEvent) => void;
 }
 
@@ -57,10 +53,7 @@ export class OperationService {
   readonly #snapshots = new Map<string, OperationSnapshot>();
   readonly #active = new Map<OperationKind, ActiveOperation>();
   readonly #now: () => Date;
-  readonly #notifications: NotificationPublisher | undefined;
   readonly #onEvent: ((event: OperationEvent) => void) | undefined;
-  readonly #dreamCompletion = new DreamCompletionProducer();
-  readonly #backupNotifications = new BackupNotificationProducer();
 
   public constructor(
     private readonly dream: DreamService,
@@ -68,7 +61,6 @@ export class OperationService {
     options: OperationServiceOptions = {},
   ) {
     this.#now = options.now ?? (() => new Date());
-    this.#notifications = options.notifications;
     this.#onEvent = options.onEvent;
   }
 
@@ -199,19 +191,6 @@ export class OperationService {
     return next;
   }
 
-  #publish(publish: (publisher: NotificationPublisher) => void): void {
-    if (this.#notifications === undefined) return;
-    try {
-      publish(this.#notifications);
-    } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        code: "notification_publish_failed",
-        message: errorMessage(error),
-      }));
-    }
-  }
-
   async #executeDream(id: string, signal: AbortSignal, lease: DreamLease): Promise<void> {
     try {
       const result = await this.dream.runWithLease(lease, (progress) => {
@@ -235,13 +214,6 @@ export class OperationService {
         result: mapped,
         error: null,
       });
-      this.#publish((publisher) => {
-        this.#dreamCompletion.publish({
-          ran: mapped.ran,
-          processed: mapped.processed,
-          cursor: mapped.cursor,
-        }, publisher);
-      });
     } catch (error) {
       this.#update(id, {
         status: "failed",
@@ -257,7 +229,7 @@ export class OperationService {
 
   async #executeBackup(id: string, target: string, signal: AbortSignal): Promise<void> {
     try {
-      const result = await this.backup.create(target, { signal });
+      const result = await this.backup.create(target, { signal, runId: id });
       const mapped: BackupOperationResult = { path: result.path, bytes: result.bytes };
       this.#update(id, {
         status: "completed",
@@ -265,14 +237,6 @@ export class OperationService {
         progress: null,
         result: mapped,
         error: null,
-      });
-      this.#publish((publisher) => {
-        this.#backupNotifications.publish({
-          status: "completed",
-          path: mapped.path,
-          bytes: mapped.bytes,
-          error: null,
-        }, publisher);
       });
     } catch (error) {
       const failure = toOperationError(error, "backup_failed");
@@ -282,14 +246,6 @@ export class OperationService {
         progress: null,
         result: null,
         error: failure,
-      });
-      this.#publish((publisher) => {
-        this.#backupNotifications.publish({
-          status: "failed",
-          path: null,
-          bytes: null,
-          error: failure.message,
-        }, publisher);
       });
     }
   }

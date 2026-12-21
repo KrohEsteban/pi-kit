@@ -473,7 +473,7 @@ test("rejects malformed history and invalid cursors", async (t) => {
   await assert.rejects(() => dream.run(), /not valid JSON/);
 });
 
-test("records one Dream failure notification per typed failure and none for success, no-op, progress, or warnings", async (t) => {
+test("publishes exactly one bounded outcome notification per Dream run from success through failure", async (t) => {
   const published = [];
   const notifications = {
     publish(input) {
@@ -504,9 +504,23 @@ test("records one Dream failure notification per typed failure and none for succ
   const progress = [];
   assert.equal((await dream.run((event) => progress.push(event))).ran, true);
   assert.equal(progress.length, 1);
-  assert.deepEqual(published, [], "success, progress, and supervisor warnings record no durable notification");
+  assert.equal(published.length, 1);
+  assert.equal(published[0].level, "info");
+  assert.equal(published[0].source, "dream");
+  assert.equal(published[0].title, "Dream completed");
+  assert.equal(published[0].ref, "/operations");
+  assert.equal(published[0].dedupeKey, `dream:${runner.calls[0].meta.id}:outcome`);
+  assert.match(published[0].body, /Ran: true/);
+  assert.match(published[0].body, /Processed: 1/);
+  assert.match(published[0].body, /Cursor: 1/);
+
   assert.deepEqual(await dream.run(), { ran: false, processed: 0, cursor: 1 });
-  assert.deepEqual(published, [], "a no-op Dream run records no notification");
+  assert.equal(published.length, 2);
+  assert.equal(published[1].title, "Dream did not run");
+  assert.equal(published[1].level, "info");
+  assert.equal(published[1].ref, "/operations");
+  assert.match(published[1].dedupeKey, /^dream:.+:outcome$/);
+  assert.match(published[1].body, /Ran: false/);
 
   memory.appendHistory("chat-1", "assistant", "second");
   runner.outcome = {
@@ -521,12 +535,14 @@ test("records one Dream failure notification per typed failure and none for succ
     () => dream.run(),
     (error) => error.code === "dream_failed" && /boom/.test(error.message),
   );
-  assert.equal(published.length, 1);
-  assert.equal(published[0].level, "error");
-  assert.equal(published[0].source, "dream");
-  assert.equal(published[0].title, "Dream run failed");
-  assert.match(published[0].body, /boom/);
-  assert.match(published[0].body, new RegExp(`agent-runs/${runner.calls.at(-1).meta.id}`));
+  assert.equal(published.length, 3);
+  assert.equal(published[2].level, "error");
+  assert.equal(published[2].source, "dream");
+  assert.equal(published[2].title, "Dream run failed");
+  assert.equal(published[2].ref, "/operations");
+  assert.equal(published[2].dedupeKey, `dream:${runner.calls.at(-1).meta.id}:outcome`);
+  assert.match(published[2].body, /boom/);
+  assert.match(published[2].body, new RegExp(`agent-runs/${runner.calls.at(-1).meta.id}`));
 
   runner.outcome = {
     status: "timed_out",
@@ -537,8 +553,11 @@ test("records one Dream failure notification per typed failure and none for succ
     failureReason: "timeout",
   };
   await assert.rejects(() => dream.run(), (error) => error.code === "dream_timeout");
-  assert.equal(published.length, 2);
-  assert.equal(published[1].title, "Dream run timed out");
+  assert.equal(published.length, 4);
+  assert.equal(published[3].title, "Dream run timed out");
+  assert.equal(published[3].level, "error");
+  assert.equal(published[3].ref, "/operations");
+  assert.equal(published[3].dedupeKey, `dream:${runner.calls.at(-1).meta.id}:outcome`);
 
   runner.outcome = {
     status: "failed",
@@ -553,12 +572,14 @@ test("records one Dream failure notification per typed failure and none for succ
     ],
   };
   await assert.rejects(() => dream.run(), (error) => error.code === "dream_stalled");
-  assert.equal(published.length, 3);
-  assert.equal(published[2].title, "Dream run stalled");
-  assert.match(published[2].body, /dream stalled/);
+  assert.equal(published.length, 5);
+  assert.equal(published[4].title, "Dream run stalled");
+  assert.match(published[4].body, /dream stalled/);
+  assert.equal(published[4].ref, "/operations");
+  assert.equal(published[4].dedupeKey, `dream:${runner.calls.at(-1).meta.id}:outcome`);
 });
 
-test("does not publish a notification for cancelled Dream outcomes", async (t) => {
+test("publishes a warning notification for cancelled Dream outcomes", async (t) => {
   const published = [];
   const notifications = {
     publish(input) {
@@ -586,10 +607,58 @@ test("does not publish a notification for cancelled Dream outcomes", async (t) =
     () => dream.run(),
     (error) => error.code === "dream_failed" && /cancelled/.test(error.message),
   );
-  assert.deepEqual(published, [], "cancelled Dream outcomes record no durable notification");
+  assert.equal(published.length, 1);
+  assert.equal(published[0].level, "warning");
+  assert.equal(published[0].title, "Dream run cancelled");
+  assert.equal(published[0].ref, "/operations");
+  assert.equal(published[0].dedupeKey, `dream:${runner.calls.at(-1).meta.id}:outcome`);
+  assert.match(published[0].body, /Delegated run cancelled/);
 });
 
-test("logs notification publish failures and preserves the original typed Dream error", async (t) => {
+test("publishes a sanitized failure notification for post-run errors", async (t) => {
+  const published = [];
+  const notifications = {
+    publish(input) {
+      published.push(input);
+      return {
+        ...input,
+        id: `note-${published.length}`,
+        createdAt: NOW().toISOString(),
+        ref: input.ref ?? null,
+        readAt: null,
+      };
+    },
+  };
+  const { paths, memory, runner } = fixture(t, { notifications });
+  memory.appendHistory("chat-1", "user", "first");
+  let refreshes = 0;
+  const brokenMemory = {
+    refreshContext() {
+      refreshes += 1;
+      if (refreshes >= 2) throw new Error("context refresh failed TOKEN=secret-value");
+    },
+    seed() {},
+  };
+  const broken = new DreamService(
+    brokenMemory,
+    new MemoryStore(),
+    paths,
+    runner,
+    process.cwd(),
+    { timeoutMs: 15 * 60_000, now: NOW, notifications },
+  );
+  await assert.rejects(() => broken.run(), /context refresh failed/);
+  assert.equal(published.length, 1);
+  assert.equal(published[0].level, "error");
+  assert.equal(published[0].title, "Dream run failed");
+  assert.equal(published[0].ref, "/operations");
+  assert.equal(published[0].dedupeKey, `dream:${runner.calls.at(-1).meta.id}:outcome`);
+  assert.match(published[0].body, /context refresh failed/);
+  assert.match(published[0].body, /agent-runs\//);
+  assert.ok(!published[0].body.includes("secret-value"));
+});
+
+test("logs notification publish failures and preserves Dream results and typed errors", async (t) => {
   const notifications = {
     publish() {
       throw new Error("notification store offline");
@@ -597,6 +666,17 @@ test("logs notification publish failures and preserves the original typed Dream 
   };
   const { memory, runner, dream } = fixture(t, { notifications });
   memory.appendHistory("chat-1", "user", "first");
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => { logs.push(args.map(String).join(" ")); };
+  t.after(() => { console.error = originalError; });
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  assert.equal(result.output, "dream summary");
+  assert.ok(logs.some((line) => line.includes("notification_publish_failed")));
+  assert.ok(logs.some((line) => line.includes("notification store offline")));
+
+  memory.appendHistory("chat-1", "assistant", "second");
   runner.outcome = {
     status: "failed",
     output: "",
@@ -605,16 +685,11 @@ test("logs notification publish failures and preserves the original typed Dream 
     error: "boom",
     failureReason: "exit",
   };
-  const logs = [];
-  const originalError = console.error;
-  console.error = (...args) => { logs.push(args.map(String).join(" ")); };
-  t.after(() => { console.error = originalError; });
   await assert.rejects(
     () => dream.run(),
     (error) => error.code === "dream_failed" && /boom/.test(error.message),
   );
-  assert.ok(logs.some((line) => line.includes("notification_publish_failed")));
-  assert.ok(logs.some((line) => line.includes("notification store offline")));
+  assert.equal(logs.filter((line) => line.includes("notification_publish_failed")).length, 2);
 });
 
 test("allows only memory targets during Dream writes", () => {

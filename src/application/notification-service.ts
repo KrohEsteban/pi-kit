@@ -7,11 +7,15 @@ import {
   MAX_NOTIFICATION_REF_CHARS,
   MAX_NOTIFICATION_TITLE_CHARS,
   NOTIFICATION_LEVELS,
+  decodeNotificationCursor,
+  encodeNotificationCursor,
+  validateNotificationDedupeKey,
   type NotificationDraft,
   type NotificationLevel,
   type NotificationPage,
   type NotificationPublisher,
   type NotificationQuery,
+  type NotificationReadAllQuery,
   type NotificationRecord,
 } from "../domain/notification.js";
 import { classifyNotificationRef } from "../domain/notification-ref.js";
@@ -39,6 +43,24 @@ function validateRef(raw: unknown): string | null {
     throw invalid("ref must be a same-origin relative path or an http(s) URL");
   }
   return ref;
+}
+
+function validateUnread(raw: unknown): void {
+  if (raw !== undefined && typeof raw !== "boolean") {
+    throw new AppError("invalid_notification_query", "unread must be a boolean", 400);
+  }
+}
+
+function validateLevel(raw: unknown): NotificationLevel | undefined {
+  if (raw === undefined) return undefined;
+  if (!isLevel(raw)) {
+    throw new AppError(
+      "invalid_notification_level",
+      `level must be one of ${NOTIFICATION_LEVELS.join(", ")}`,
+      400,
+    );
+  }
+  return raw;
 }
 
 export class NotificationService implements NotificationPublisher {
@@ -71,6 +93,7 @@ export class NotificationService implements NotificationPublisher {
       throw invalid(`body must be at most ${MAX_NOTIFICATION_BODY_CHARS} characters`);
     }
     const ref = validateRef(draft.ref);
+    const dedupeKey = validateNotificationDedupeKey(draft.dedupeKey);
     const record: NotificationRecord = {
       id: randomUUID(),
       createdAt: this.#now().toISOString(),
@@ -81,25 +104,12 @@ export class NotificationService implements NotificationPublisher {
       ref,
       readAt: null,
     };
-    this.#repository.insert(record);
-    return record;
+    return this.#repository.insert(record, dedupeKey);
   }
 
   public list(query: NotificationQuery = {}): NotificationPage {
-    if (query.unread !== undefined && typeof query.unread !== "boolean") {
-      throw new AppError("invalid_notification_query", "unread must be a boolean", 400);
-    }
-    let level: NotificationLevel | undefined;
-    if (query.level !== undefined) {
-      if (!isLevel(query.level)) {
-        throw new AppError(
-          "invalid_notification_level",
-          `level must be one of ${NOTIFICATION_LEVELS.join(", ")}`,
-          400,
-        );
-      }
-      level = query.level;
-    }
+    validateUnread(query.unread);
+    const level = validateLevel(query.level);
     let limit = DEFAULT_NOTIFICATION_LIST_LIMIT;
     if (query.limit !== undefined) {
       if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > MAX_NOTIFICATION_LIST_LIMIT) {
@@ -111,12 +121,32 @@ export class NotificationService implements NotificationPublisher {
       }
       limit = query.limit;
     }
-    const notifications = this.#repository.list({
+    decodeNotificationCursor(query.cursor);
+    const page = this.#repository.listPage({
       ...(query.unread === undefined ? {} : { unread: query.unread }),
       ...(level === undefined ? {} : { level }),
       limit,
+      ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
     });
-    return { notifications, unreadCount: this.#repository.countUnread() };
+    const last = page.notifications.at(-1);
+    const nextCursor = page.hasMore && last !== undefined
+      ? encodeNotificationCursor({ v: 1, createdAt: last.createdAt, id: last.id })
+      : null;
+    return {
+      notifications: page.notifications,
+      unreadCount: this.#repository.countUnread(),
+      nextCursor,
+    };
+  }
+
+  public get(id: string): NotificationRecord {
+    const record = this.#repository.find(id);
+    if (record === null) throw new AppError("notification_not_found", "Notification not found", 404);
+    return record;
+  }
+
+  public unreadCount(): number {
+    return this.#repository.countUnread();
   }
 
   public markRead(id: string): NotificationRecord {
@@ -125,8 +155,13 @@ export class NotificationService implements NotificationPublisher {
     return record;
   }
 
-  public markAllRead(): number {
-    return this.#repository.markAllRead(this.#now().toISOString());
+  public markAllRead(query: NotificationReadAllQuery = {}): number {
+    validateUnread(query.unread);
+    const level = validateLevel(query.level);
+    return this.#repository.markAllRead(this.#now().toISOString(), {
+      ...(query.unread === undefined ? {} : { unread: query.unread }),
+      ...(level === undefined ? {} : { level }),
+    });
   }
 
   public close(): void {

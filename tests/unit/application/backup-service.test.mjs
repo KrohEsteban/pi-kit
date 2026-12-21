@@ -35,6 +35,7 @@ function fixture(t, options = {}) {
     runner,
     () => new Date("2026-12-14T12:00:00.000Z"),
     options.cleanupStaging,
+    options.notifications,
   );
   t.after(() => {
     if (previousHome === undefined) delete process.env.HOME;
@@ -333,4 +334,98 @@ test("logs staging cleanup failures without masking the primary error", async (t
   assert.equal(entry.level, "error");
   assert.equal(entry.code, "backup_staging_cleanup_failed");
   assert.equal(entry.message, "staging cleanup failed");
+});
+
+function fakePublisher({ fail = false } = {}) {
+  const published = [];
+  return {
+    published,
+    publish(input) {
+      if (fail) throw new Error("notification store offline");
+      published.push(input);
+      return {
+        ...input,
+        id: `note-${published.length}`,
+        createdAt: "2026-12-14T12:00:00.000Z",
+        ref: input.ref ?? null,
+        readAt: null,
+      };
+    },
+  };
+}
+
+test("publishes exactly one backup outcome notification with deterministic runId dedupe keys", async (t) => {
+  const notifications = fakePublisher();
+  const { root, runner, service } = fixture(t, { notifications });
+  const target = join(root, "backups", "notified.tar.gz");
+  const result = await service.create(target, { runId: "run-success" });
+  assert.equal(notifications.published.length, 1);
+  const completed = notifications.published[0];
+  assert.equal(completed.level, "info");
+  assert.equal(completed.source, "backup");
+  assert.equal(completed.title, "Backup completed");
+  assert.equal(completed.ref, "/operations");
+  assert.equal(completed.dedupeKey, "backup:run-success:outcome");
+  assert.match(completed.body, new RegExp(`Path: ${target}`));
+  assert.match(completed.body, new RegExp(`Bytes: ${result.bytes}`));
+  assert.match(completed.body, /credentials and runtime secrets/);
+
+  runner.result = { code: 2, stdout: "", stderr: "tar failed TOKEN=secret-value" };
+  await assert.rejects(
+    () => service.create(join(root, "backups", "failed.tar.gz"), { runId: "run-failed" }),
+    (error) => error.code === "backup_failed" && /tar failed/.test(error.message),
+  );
+  assert.equal(notifications.published.length, 2);
+  const failed = notifications.published[1];
+  assert.equal(failed.level, "error");
+  assert.equal(failed.source, "backup");
+  assert.equal(failed.title, "Backup failed");
+  assert.equal(failed.ref, "/operations");
+  assert.equal(failed.dedupeKey, "backup:run-failed:outcome");
+  assert.match(failed.body, /tar failed/);
+  assert.ok(!failed.body.includes("secret-value"));
+  assert.match(failed.body, /credentials and runtime secrets/);
+});
+
+test("does not publish for rejected backup validation or pre-aborted runs", async (t) => {
+  const notifications = fakePublisher();
+  const { home, root, service } = fixture(t, { notifications });
+  await assert.rejects(
+    () => service.create(join(home, "inside.tar.gz"), { runId: "run-invalid" }),
+    (error) => error.code === "invalid_backup_path",
+  );
+  assert.throws(
+    () => service.destinationPath(join(home, "inside.tar.gz")),
+    (error) => error.code === "invalid_backup_path",
+  );
+  const aborted = new AbortController();
+  aborted.abort();
+  await assert.rejects(
+    () => service.create(join(root, "aborted.tar.gz"), { signal: aborted.signal, runId: "run-aborted" }),
+    /Command aborted/,
+  );
+  assert.equal(notifications.published.length, 0);
+});
+
+test("logs notification publish failures without masking backup success or failure", async (t) => {
+  const notifications = fakePublisher({ fail: true });
+  const { root, runner, service } = fixture(t, { notifications });
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => { logs.push(args.map(String).join(" ")); };
+  t.after(() => { console.error = originalError; });
+
+  const target = join(root, "backups", "success.tar.gz");
+  const result = await service.create(target, { runId: "run-success" });
+  assert.equal(result.path, target);
+  assert.ok(result.bytes > 0);
+
+  runner.result = { code: 2, stdout: "", stderr: "tar failed" };
+  await assert.rejects(
+    () => service.create(join(root, "backups", "failure.tar.gz"), { runId: "run-failure" }),
+    (error) => error.code === "backup_failed" && /tar failed/.test(error.message),
+  );
+  const publishLogs = logs.filter((line) => line.includes("notification_publish_failed"));
+  assert.equal(publishLogs.length, 2);
+  assert.ok(publishLogs.every((line) => line.includes("notification store offline")));
 });

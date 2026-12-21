@@ -385,7 +385,7 @@ test("engine Dream failures produce a failed operation and exactly one error not
   assert.equal(notification.source, "dream");
   assert.equal(notification.level, "error");
   assert.equal(notification.title, "Dream run failed");
-  assert.equal(notification.ref, null);
+  assert.equal(notification.ref, "/operations");
   assert.match(notification.body, /fake dream failure/);
   assert.match(notification.body, /agent-runs\//);
 
@@ -556,4 +556,49 @@ test("engine backup restores a consistent SQLite snapshot while chats are writte
     expectedRows,
   );
   assert.equal(restoredSessions.sessions.some((session) => session.id === duringChat.id), false);
+});
+
+test("engine backup failures produce exactly one error notification", { timeout: 45_000 }, async (t) => {
+  const context = createContext(t);
+  writeExecutable(
+    join(context.directory, "tar"),
+    "#!/bin/sh\necho 'tar disk full TOKEN=secret-value' >&2\nexit 2\n",
+  );
+  seedMemory(context, true);
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}` };
+  const jsonHeaders = { ...headers, "content-type": "application/json" };
+  const events = await openEvents(context, headers);
+  t.after(() => events.close());
+
+  const destination = join(context.directory, "backups", "failed.tar.gz");
+  const response = await fetch(`${context.baseUrl}/v1/backup`, {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ destination }),
+  });
+  assert.equal(response.status, 202);
+  const accepted = await response.json();
+  await waitFor(
+    () => events.findOperation(accepted.operation.id, "failed"),
+    "SSE backup failure",
+  );
+  const failed = events.findOperation(accepted.operation.id, "failed").operation;
+  assert.equal(failed.error.code, "backup_failed");
+
+  const page = await waitFor(async () => {
+    const list = await (await fetch(`${context.baseUrl}/v1/notifications`, { headers })).json();
+    return list.notifications.length === 1 ? list : null;
+  }, "backup failure notification");
+  const [notification] = page.notifications;
+  assert.equal(notification.source, "backup");
+  assert.equal(notification.level, "error");
+  assert.equal(notification.title, "Backup failed");
+  assert.equal(notification.ref, "/operations");
+  assert.match(notification.body, /tar disk full/);
+  assert.match(notification.body, /credentials and runtime secrets/);
+  assert.ok(!notification.body.includes("secret-value"));
+
+  const repeated = await (await fetch(`${context.baseUrl}/v1/notifications`, { headers })).json();
+  assert.equal(repeated.notifications.length, 1, "backup failure must publish exactly one row");
 });

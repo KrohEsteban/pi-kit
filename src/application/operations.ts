@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { errorMessage } from "../domain/errors.js";
+import type { NotificationPublisher } from "../domain/notification.js";
+import { boundDiagnostic } from "../domain/update.js";
 import type { ComposeManager } from "../infrastructure/compose-manager.js";
 import type { SystemdManager } from "../infrastructure/systemd-manager.js";
 import type { DoctorService } from "./doctor-service.js";
@@ -8,8 +12,14 @@ import type { SecretRotationService } from "./secret-rotation-service.js";
 import { secretRotationRequiresHostTerminalError } from "./secret-rotation-service.js";
 import type { HostUpdateService } from "./host-update-service.js";
 import type { UpdateOrigin } from "./update-origin.js";
+import {
+  ExternalUpdateNotificationProducer,
+  type ExternalUpdateRestartEvent,
+} from "./update-notification-producer.js";
 
 export class Operations {
+  readonly #externalUpdateProducer = new ExternalUpdateNotificationProducer();
+
   public constructor(
     private readonly compose: ComposeManager,
     private readonly systemd: SystemdManager,
@@ -21,6 +31,7 @@ export class Operations {
     private readonly hostUpdate: HostUpdateService,
     private readonly detectOrigin: () => UpdateOrigin,
     private readonly closeResources?: () => void,
+    private readonly notifications?: NotificationPublisher,
   ) {}
 
   public close(): void {
@@ -58,9 +69,43 @@ export class Operations {
         sessionId: origin.sessionId,
       });
     }
-    const engine = await this.systemd.restartEngine();
-    const compose = await this.compose.start(tunnel);
-    return { ...compose, engine };
+    const invocationId = randomUUID();
+    let engineRestarted = false;
+    try {
+      const engine = await this.systemd.restartEngine();
+      engineRestarted = engine.restarted;
+      const compose = await this.compose.start(tunnel);
+      this.#publishExternal({
+        invocationId,
+        status: "succeeded",
+        engineRestarted,
+        tunnel,
+        error: null,
+      });
+      return { ...compose, engine };
+    } catch (error) {
+      this.#publishExternal({
+        invocationId,
+        status: "failed",
+        engineRestarted,
+        tunnel,
+        error: errorMessage(error),
+      });
+      throw error;
+    }
+  }
+
+  #publishExternal(event: ExternalUpdateRestartEvent): void {
+    if (this.notifications === undefined) return;
+    try {
+      this.#externalUpdateProducer.publish(event, this.notifications);
+    } catch (error) {
+      console.error(JSON.stringify({
+        level: "error",
+        code: "notification_publish_failed",
+        message: boundDiagnostic(errorMessage(error), 500),
+      }));
+    }
   }
 
   public serviceInstall() {

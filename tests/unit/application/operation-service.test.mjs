@@ -139,7 +139,7 @@ async function waitFor(check, description) {
   throw new Error(`Timed out waiting for ${description}`);
 }
 
-test("starts one async Dream, streams progress, and publishes completion and no-op notifications", async () => {
+test("starts one async Dream, streams progress, and owns no outcome notifications", async () => {
   const { dream, publisher, events, service, advance } = setup();
   const start = service.startDream();
   assert.equal(start.kind, "dream");
@@ -184,24 +184,14 @@ test("starts one async Dream, streams progress, and publishes completion and no-
   assert.equal(completed.error, null);
   assert.equal(events.at(-1).operation.status, "completed");
   assert.equal(events.at(-1).operation.result.ran, true);
-  assert.equal(publisher.published.length, 1);
-  const notification = publisher.published[0];
-  assert.equal(notification.level, "info");
-  assert.equal(notification.source, "dream");
-  assert.equal(notification.title, "Dream completed");
-  assert.equal(notification.ref, "/operations");
-  assert.match(notification.body, /Processed: 2/);
-  assert.match(notification.body, /Cursor: 2/);
+  assert.equal(publisher.published.length, 0, "DreamService owns outcome publication");
 
   const noop = service.startDream();
   advance();
   dream.pending.resolve({ ran: false, processed: 0, cursor: 2, output: "" });
   await waitFor(() => service.get(noop.id).status === "completed", "no-op dream completion");
   assert.deepEqual(service.get(noop.id).result, { ran: false, processed: 0, cursor: 2 });
-  assert.equal(publisher.published.length, 2);
-  assert.equal(publisher.published[1].title, "Dream did not run");
-  assert.equal(publisher.published[1].level, "info");
-  assert.equal(publisher.published[1].ref, "/operations");
+  assert.equal(publisher.published.length, 0);
 });
 
 test("maps Dream failures to failed snapshots without publishing a duplicate notification", async () => {
@@ -239,6 +229,7 @@ test("validates backup destinations before accepting the operation and notifies 
   assert.equal(start.status, "running");
   assert.equal(backup.createCalls.length, 1);
   assert.equal(backup.createCalls[0].target, "/safe/backup.tar.gz");
+  assert.equal(backup.createCalls[0].options.runId, start.id);
   assert.throws(
     () => service.startBackup("/safe/other.tar.gz"),
     (error) => error instanceof AppError && error.code === "backup_running" && error.httpStatus === 409,
@@ -248,26 +239,14 @@ test("validates backup destinations before accepting the operation and notifies 
   backup.pending.resolve({ path: "/safe/backup.tar.gz", bytes: 123 });
   await waitFor(() => service.get(start.id).status === "completed", "backup completion");
   assert.deepEqual(service.get(start.id).result, { path: "/safe/backup.tar.gz", bytes: 123 });
-  assert.equal(publisher.published.length, 1);
-  const completed = publisher.published[0];
-  assert.equal(completed.level, "info");
-  assert.equal(completed.source, "backup");
-  assert.equal(completed.title, "Backup completed");
-  assert.equal(completed.ref, "/operations");
-  assert.match(completed.body, /\/safe\/backup\.tar\.gz/);
-  assert.match(completed.body, /Bytes: 123/);
-  assert.match(completed.body, /credentials and runtime secrets/);
+  assert.equal(publisher.published.length, 0, "BackupService owns outcome publication");
 
   const failing = service.startBackup("/safe/failing.tar.gz");
+  assert.equal(backup.createCalls.at(-1).options.runId, failing.id);
   backup.pending.reject(new AppError("backup_failed", "disk full", 500));
   await waitFor(() => service.get(failing.id).status === "failed", "backup failure");
   assert.deepEqual(service.get(failing.id).error, { code: "backup_failed", message: "disk full" });
-  assert.equal(publisher.published.length, 2);
-  const failed = publisher.published[1];
-  assert.equal(failed.level, "error");
-  assert.equal(failed.source, "backup");
-  assert.equal(failed.title, "Backup failed");
-  assert.match(failed.body, /disk full/);
+  assert.equal(publisher.published.length, 0);
   assert.equal(events.at(-1).operation.status, "failed");
 });
 
@@ -293,9 +272,7 @@ test("keeps an active operation snapshot when older snapshots are evicted", asyn
     "dream completion after eviction pressure",
   );
   assert.deepEqual(service.get(activeDream.id).result, { ran: true, processed: 3, cursor: 5 });
-  assert.ok(
-    publisher.published.some((notification) => notification.source === "dream" && notification.title === "Dream completed"),
-  );
+  assert.equal(publisher.published.length, 0);
 });
 
 test("dispose aborts active operations and waits for settlement", async () => {

@@ -57,6 +57,7 @@ function fixture(t, options = {}) {
     log: (record) => logs.push(record),
     scheduledGraceMs: 30_000,
     deliveryBatchLimit: 20,
+    ...(options.notifications === undefined ? {} : { notifications: options.notifications }),
   });
   t.after(() => {
     updates?.close();
@@ -368,4 +369,129 @@ test("cancelled operations deliver a warning notice that never claims success", 
   assert.match(notice.body, /update_cancelled/);
   assert.equal(context.broadcasts[0].level, "warning");
   assert.match(context.broadcasts[0].message, /Host update cancelled/);
+});
+
+function fakePublisher({ fail = false } = {}) {
+  const published = [];
+  const publisher = {
+    published,
+    fail,
+    publish(input) {
+      if (publisher.fail) throw new Error("notification store offline");
+      published.push(input);
+      return {
+        ...input,
+        id: `note-${published.length}`,
+        createdAt: "2026-12-14T12:00:00.000Z",
+        ref: input.ref ?? null,
+        readAt: null,
+      };
+    },
+  };
+  return publisher;
+}
+
+test("deliverOutcomes mirrors every terminal status once with dedupe keys while keeping one chat notice", async (t) => {
+  const statuses = [
+    ["succeeded", "info", "Host update succeeded"],
+    ["failed", "error", "Host update failed"],
+    ["interrupted", "warning", "Host update interrupted"],
+    ["cancelled", "warning", "Host update cancelled"],
+  ];
+  for (const [status, level, title] of statuses) {
+    const notifications = fakePublisher();
+    const context = fixture(t, { notifications });
+    seedChat(context);
+    seedTerminalOperation(context, {
+      status,
+      errorCode: status === "succeeded" ? null : `update_${status}`,
+      errorMessage: status === "succeeded" ? null : `${status} detail`,
+    });
+    await context.service.deliverOutcomes();
+    assert.equal(notifications.published.length, 1, status);
+    const notification = notifications.published[0];
+    assert.equal(notification.level, level, status);
+    assert.equal(notification.source, "update", status);
+    assert.equal(notification.title, title, status);
+    assert.equal(notification.ref, "/?chat=chat-1", status);
+    assert.equal(notification.dedupeKey, "update:11111111-1111-4111-8111-111111111111:outcome");
+    assert.match(notification.body, new RegExp(`Status: ${status}`));
+    assert.equal(context.openChats().listNotices("chat-1", 10).length, 1, status);
+
+    await context.service.deliverOutcomes();
+    assert.equal(notifications.published.length, 1, `${status} replay must not republish`);
+    assert.equal(context.openChats().listNotices("chat-1", 10).length, 1, status);
+  }
+});
+
+test("deliverOutcomes mirrors deleted-chat and null-chat operations with /operations ref and no chat notices", async (t) => {
+  const deletedPublisher = fakePublisher();
+  const deleted = fixture(t, { notifications: deletedPublisher });
+  seedTerminalOperation(deleted, { chatId: "deleted-chat" });
+  await deleted.service.deliverOutcomes();
+  assert.equal(deletedPublisher.published.length, 1);
+  assert.equal(deletedPublisher.published[0].ref, "/operations");
+  assert.equal(deleted.openUpdates().findById("11111111-1111-4111-8111-111111111111").noticeDelivery, "chat_missing");
+  assert.equal(deleted.openChats().listNotices("deleted-chat", 10).length, 0);
+  await deleted.service.deliverOutcomes();
+  assert.equal(deletedPublisher.published.length, 1);
+
+  const nullPublisher = fakePublisher();
+  const nullChat = fixture(t, { notifications: nullPublisher });
+  seedTerminalOperation(nullChat, { chatId: null });
+  await nullChat.service.deliverOutcomes();
+  assert.equal(nullPublisher.published.length, 1);
+  assert.equal(nullPublisher.published[0].ref, "/operations");
+  assert.match(nullPublisher.published[0].body, /Operation: 11111111-1111-4111-8111-111111111111/);
+  assert.equal(nullChat.openUpdates().findById("11111111-1111-4111-8111-111111111111").noticeDelivery, "delivered");
+  await nullChat.service.deliverOutcomes();
+  assert.equal(nullPublisher.published.length, 1);
+});
+
+test("deliverOutcomes logs mirror failures and leaves delivery pending for retry", async (t) => {
+  const notifications = fakePublisher({ fail: true });
+  const context = fixture(t, { notifications });
+  seedChat(context);
+  seedTerminalOperation(context);
+  await context.service.deliverOutcomes();
+  assert.equal(notifications.published.length, 0);
+  assert.equal(context.openUpdates().findById("11111111-1111-4111-8111-111111111111").noticeDelivery, null);
+  assert.equal(context.openChats().listNotices("chat-1", 10).length, 0);
+  assert.ok(context.logs.some((record) => (
+    record.event === "notification_publish_failed"
+    && record.operationId === "11111111-1111-4111-8111-111111111111"
+  )));
+
+  notifications.fail = false;
+  await context.service.deliverOutcomes();
+  assert.equal(notifications.published.length, 1);
+  assert.equal(context.openUpdates().findById("11111111-1111-4111-8111-111111111111").noticeDelivery, "delivered");
+  assert.equal(context.openChats().listNotices("chat-1", 10).length, 1);
+});
+
+test("dispatch failures mirror a failed update notification at schedule time", async (t) => {
+  const notifications = fakePublisher();
+  const context = fixture(t, { notifications });
+  seedChat(context);
+  context.state.detachError = new Error("systemd bus unavailable TOKEN=secret-value");
+  await assert.rejects(
+    () => context.service.schedule({ tunnel: false, chatId: "chat-1", sessionId: "chat-1" }),
+    (error) => error instanceof AppError && error.code === "update_dispatch_unavailable",
+  );
+  const operation = context.openUpdates().latestOperation().operation;
+  assert.equal(operation.status, "failed");
+  assert.equal(notifications.published.length, 1);
+  const notification = notifications.published[0];
+  assert.equal(notification.level, "error");
+  assert.equal(notification.source, "update");
+  assert.equal(notification.title, "Host update failed");
+  assert.equal(notification.ref, "/?chat=chat-1");
+  assert.equal(notification.dedupeKey, `update:${operation.id}:outcome`);
+  assert.match(notification.body, /update_dispatch_unavailable/);
+  assert.ok(!notification.body.includes("secret-value"));
+  assert.equal(operation.noticeDelivery, "delivered");
+  assert.equal(context.openChats().listNotices("chat-1", 10).length, 1);
+
+  await context.service.deliverOutcomes();
+  assert.equal(notifications.published.length, 1, "later delivery must not republish the dispatch failure");
 });

@@ -14,7 +14,11 @@ import {
   dreamLockUnavailableError,
   type DreamLockRecoveryResult,
 } from "./dream-lock.js";
-import { DreamFailureProducer, type DreamFailureCode } from "./dream-notification-producer.js";
+import {
+  DreamCompletionProducer,
+  DreamFailureProducer,
+  type DreamFailureCode,
+} from "./dream-notification-producer.js";
 import type { MemoryService } from "./memory-service.js";
 import type { ProcessLiveness } from "./ports.js";
 import {
@@ -46,7 +50,6 @@ export interface DreamServiceOptions {
   lockManager?: DreamLockManager;
 }
 
-const DREAM_FAILURE_CODES = new Set<DreamFailureCode>(["dream_failed", "dream_timeout", "dream_stalled"]);
 
 interface DreamRunMeta {
   id: string;
@@ -86,6 +89,7 @@ export class DreamService {
   #lockManager: DreamLockManager | undefined;
   #closed = false;
   readonly #failureProducer = new DreamFailureProducer();
+  readonly #completionProducer = new DreamCompletionProducer();
 
   public constructor(
     private readonly memory: MemoryService,
@@ -157,15 +161,14 @@ export class DreamService {
     }
   }
 
-  #publishFailure(error: unknown, runId: string, startedAt: string): void {
-    if (this.#notifications === undefined || !(error instanceof AppError)) return;
-    const code = error.code;
-    if (!DREAM_FAILURE_CODES.has(code as DreamFailureCode)) return;
+  #publishOutcome(
+    guard: { published: boolean },
+    publish: (publisher: NonNullable<DreamServiceOptions["notifications"]>) => void,
+  ): void {
+    if (guard.published || this.#notifications === undefined) return;
+    guard.published = true;
     try {
-      this.#failureProducer.publish(
-        { runId, code: code as DreamFailureCode, message: error.message, startedAt },
-        this.#notifications,
-      );
+      publish(this.#notifications);
     } catch (notifyError) {
       console.error(JSON.stringify({
         level: "error",
@@ -173,6 +176,24 @@ export class DreamService {
         message: errorMessage(notifyError),
       }));
     }
+  }
+
+  #publishFailureOutcome(
+    guard: { published: boolean },
+    event: { runId: string; code: DreamFailureCode; message: string; startedAt: string },
+  ): void {
+    this.#publishOutcome(guard, (publisher) => {
+      this.#failureProducer.publish(event, publisher);
+    });
+  }
+
+  #publishCompletionOutcome(
+    guard: { published: boolean },
+    event: { runId: string; ran: boolean; processed: number; cursor: number },
+  ): void {
+    this.#publishOutcome(guard, (publisher) => {
+      this.#completionProducer.publish(event, publisher);
+    });
   }
 
   public pendingCount(): number {
@@ -201,142 +222,178 @@ export class DreamService {
     onProgress?: (progress: PiChildProgress) => void,
     options: { signal?: AbortSignal } = {},
   ): Promise<DreamResult> {
-    const records = this.store.historyRecords(this.paths);
-    const cursor = this.store.readDreamCursor(this.paths);
-    if (cursor > records.length) {
-      throw new AppError("invalid_dream_cursor", "Dream cursor is ahead of history", 500);
-    }
-    const pending = records.slice(cursor);
-    const proposals = this.store.listStagingProposals(this.paths);
-    if (pending.length === 0 && proposals.length === 0) return { ran: false, processed: 0, cursor };
-
-    this.memory.seed();
-    this.memory.refreshContext();
-
     const runId = lease.runId;
-    const runDirectory = join(this.paths.agentRunsDirectory, runId);
-    mkdirSync(this.paths.agentRunsDirectory, { recursive: true, mode: 0o700 });
-    mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
-    chmodSync(runDirectory, 0o700);
-    const runRelative = `agent-runs/${runId}`;
-    const sliceRelative = pending.length > 0 ? `${runRelative}/slice.jsonl` : null;
-    const reportRelative = `${runRelative}/report.md`;
-    if (pending.length > 0) {
-      writeRunFile(
-        runDirectory,
-        "slice.jsonl",
-        `${pending.map((record) => JSON.stringify(record)).join("\n")}\n`,
-      );
-    }
-
-    const instructions: string[] = [];
-    if (pending.length > 0 && sliceRelative !== null) {
-      instructions.push(`Consolidate ${pending.length} pending memory history entries from ${sliceRelative}.`);
-    }
-    if (proposals.length > 0) {
-      instructions.push(`Review these staged memory proposals and consolidate or discard them: ${proposals.join(", ")}.`);
-    }
-    instructions.push(
-      "Update memory/MEMORY.md and memory/wiki/ only; return a concise plain-text report of what you added, updated, and discarded (the engine stores your final output as report.md).",
-      "Never modify SOUL.md, USER.md, AGENTS.md, .env, config.json, sessions, memory/staging, or agent-runs.",
-    );
-    const prompt = instructions.join(" ");
+    const outcomeGuard = { published: false };
     const startedAt = this.#now().toISOString();
-    const meta: DreamRunMeta = {
-      id: runId,
-      status: "running",
-      startedAt,
-      finishedAt: null,
-      processed: pending.length,
-      proposals: proposals.length,
-      cursorBefore: cursor,
-      cursorAfter: null,
-      exitCode: null,
-      error: null,
-      slice: sliceRelative,
-      sliceRemoved: false,
-      report: reportRelative,
-    };
-
-    const newCursor = pending.length > 0 ? records.length : cursor;
-    const request = buildRoleRunRequest(this.#role, {
-      runId,
-      prompt,
-      artifactDirectory: runDirectory,
-      cwd: this.paths.home,
-      meta: meta as unknown as Record<string, unknown>,
-      packageRoot: this.packageRoot,
-      runtimeHome: this.paths.home,
-      baseEnv: process.env,
-      supervision: this.#supervision,
-      timeoutMs: this.#timeoutMs,
-      ...(this.#progressIntervalMs === undefined ? {} : { progressIntervalMs: this.#progressIntervalMs }),
-      ...(onProgress === undefined ? {} : { onProgress }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-      onSpawn: (pid: number) => {
-        try {
-          lease.recordChild(pid);
-        } catch (error) {
-          console.error(JSON.stringify({
-            level: "error",
-            code: "dream_lock_child_record_failed",
-            message: errorMessage(error),
-          }));
-        }
-      },
-      now: this.#now,
-      postRun: () => {
-        this.memory.refreshContext();
-        if (pending.length > 0) {
-          this.store.writeDreamCursor(this.paths, newCursor);
-          meta.cursorAfter = newCursor;
-        }
-        if (proposals.length > 0) {
-          const stamp = this.#now().toISOString().replace(/[:.]/g, "-");
-          this.store.archiveStaging(this.paths, proposals, stamp);
-        }
-        if (sliceRelative !== null) {
-          rmSync(join(runDirectory, "slice.jsonl"), { force: true });
-          meta.sliceRemoved = true;
-        }
-      },
-    });
-
-    let outcome;
     try {
-      outcome = await this.childRunner.run(request);
-    } catch (error) {
-      meta.status = "failed";
-      meta.finishedAt = this.#now().toISOString();
-      meta.error = errorMessage(error);
-      try {
-        writeRunFile(runDirectory, "meta.json", `${JSON.stringify(meta, null, 2)}\n`);
-      } catch {
-        // Preserve the original failure when the failed-state meta cannot be written.
+      const records = this.store.historyRecords(this.paths);
+      const cursor = this.store.readDreamCursor(this.paths);
+      if (cursor > records.length) {
+        throw new AppError("invalid_dream_cursor", "Dream cursor is ahead of history", 500);
       }
-      this.#publishFailure(error, runId, startedAt);
+      const pending = records.slice(cursor);
+      const proposals = this.store.listStagingProposals(this.paths);
+      if (pending.length === 0 && proposals.length === 0) {
+        const result: DreamResult = { ran: false, processed: 0, cursor };
+        this.#publishCompletionOutcome(outcomeGuard, {
+          runId,
+          ran: false,
+          processed: result.processed,
+          cursor: result.cursor,
+        });
+        return result;
+      }
+
+      this.memory.seed();
+      this.memory.refreshContext();
+
+      const runDirectory = join(this.paths.agentRunsDirectory, runId);
+      mkdirSync(this.paths.agentRunsDirectory, { recursive: true, mode: 0o700 });
+      mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
+      chmodSync(runDirectory, 0o700);
+      const runRelative = `agent-runs/${runId}`;
+      const sliceRelative = pending.length > 0 ? `${runRelative}/slice.jsonl` : null;
+      const reportRelative = `${runRelative}/report.md`;
+      if (pending.length > 0) {
+        writeRunFile(
+          runDirectory,
+          "slice.jsonl",
+          `${pending.map((record) => JSON.stringify(record)).join("\n")}\n`,
+        );
+      }
+
+      const instructions: string[] = [];
+      if (pending.length > 0 && sliceRelative !== null) {
+        instructions.push(`Consolidate ${pending.length} pending memory history entries from ${sliceRelative}.`);
+      }
+      if (proposals.length > 0) {
+        instructions.push(`Review these staged memory proposals and consolidate or discard them: ${proposals.join(", ")}.`);
+      }
+      instructions.push(
+        "Update memory/MEMORY.md and memory/wiki/ only; return a concise plain-text report of what you added, updated, and discarded (the engine stores your final output as report.md).",
+        "Never modify SOUL.md, USER.md, AGENTS.md, .env, config.json, sessions, memory/staging, or agent-runs.",
+      );
+      const prompt = instructions.join(" ");
+      const meta: DreamRunMeta = {
+        id: runId,
+        status: "running",
+        startedAt,
+        finishedAt: null,
+        processed: pending.length,
+        proposals: proposals.length,
+        cursorBefore: cursor,
+        cursorAfter: null,
+        exitCode: null,
+        error: null,
+        slice: sliceRelative,
+        sliceRemoved: false,
+        report: reportRelative,
+      };
+
+      const newCursor = pending.length > 0 ? records.length : cursor;
+      const request = buildRoleRunRequest(this.#role, {
+        runId,
+        prompt,
+        artifactDirectory: runDirectory,
+        cwd: this.paths.home,
+        meta: meta as unknown as Record<string, unknown>,
+        packageRoot: this.packageRoot,
+        runtimeHome: this.paths.home,
+        baseEnv: process.env,
+        supervision: this.#supervision,
+        timeoutMs: this.#timeoutMs,
+        ...(this.#progressIntervalMs === undefined ? {} : { progressIntervalMs: this.#progressIntervalMs }),
+        ...(onProgress === undefined ? {} : { onProgress }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+        onSpawn: (pid: number) => {
+          try {
+            lease.recordChild(pid);
+          } catch (error) {
+            console.error(JSON.stringify({
+              level: "error",
+              code: "dream_lock_child_record_failed",
+              message: errorMessage(error),
+            }));
+          }
+        },
+        now: this.#now,
+        postRun: () => {
+          this.memory.refreshContext();
+          if (pending.length > 0) {
+            this.store.writeDreamCursor(this.paths, newCursor);
+            meta.cursorAfter = newCursor;
+          }
+          if (proposals.length > 0) {
+            const stamp = this.#now().toISOString().replace(/[:.]/g, "-");
+            this.store.archiveStaging(this.paths, proposals, stamp);
+          }
+          if (sliceRelative !== null) {
+            rmSync(join(runDirectory, "slice.jsonl"), { force: true });
+            meta.sliceRemoved = true;
+          }
+        },
+      });
+
+      let outcome;
+      try {
+        outcome = await this.childRunner.run(request);
+      } catch (error) {
+        meta.status = "failed";
+        meta.finishedAt = this.#now().toISOString();
+        meta.error = errorMessage(error);
+        try {
+          writeRunFile(runDirectory, "meta.json", `${JSON.stringify(meta, null, 2)}\n`);
+        } catch {
+          // Preserve the original failure when the failed-state meta cannot be written.
+        }
+        throw error;
+      }
+
+      if (outcome.status === "cancelled" || outcome.failureReason === "cancelled") {
+        const message = outcome.error ?? (outcome.stderr.trim() || "Dream process cancelled");
+        this.#publishFailureOutcome(outcomeGuard, {
+          runId,
+          code: "dream_cancelled",
+          message,
+          startedAt,
+        });
+        throw new AppError("dream_failed", message, 500);
+      }
+      if (outcome.status !== "completed") {
+        const message = outcome.error ?? (outcome.stderr.trim() || "Dream process failed");
+        const failure = outcome.status === "timed_out"
+          ? new AppError("dream_timeout", message, 500)
+          : outcome.failureReason === "stalled"
+            ? new AppError("dream_stalled", message, 500)
+            : new AppError("dream_failed", message, 500);
+        throw failure;
+      }
+      const result: DreamResult = {
+        ran: true,
+        processed: pending.length,
+        cursor: newCursor,
+        output: outcome.output,
+      };
+      this.#publishCompletionOutcome(outcomeGuard, {
+        runId,
+        ran: result.ran,
+        processed: result.processed,
+        cursor: result.cursor,
+      });
+      return result;
+    } catch (error) {
+      if (!outcomeGuard.published) {
+        const code: DreamFailureCode = error instanceof AppError
+          && (error.code === "dream_failed"
+            || error.code === "dream_timeout"
+            || error.code === "dream_stalled"
+            || error.code === "dream_cancelled")
+          ? error.code
+          : "dream_failed";
+        const message = errorMessage(error).trim() || "Dream run failed";
+        this.#publishFailureOutcome(outcomeGuard, { runId, code, message, startedAt });
+      }
       throw error;
     }
-
-    if (outcome.status === "cancelled" || outcome.failureReason === "cancelled") {
-      const message = outcome.error ?? (outcome.stderr.trim() || "Dream process cancelled");
-      throw new AppError("dream_failed", message, 500);
-    }
-    if (outcome.status !== "completed") {
-      const message = outcome.error ?? (outcome.stderr.trim() || "Dream process failed");
-      const failure = outcome.status === "timed_out"
-        ? new AppError("dream_timeout", message, 500)
-        : outcome.failureReason === "stalled"
-          ? new AppError("dream_stalled", message, 500)
-          : new AppError("dream_failed", message, 500);
-      this.#publishFailure(failure, runId, startedAt);
-      throw failure;
-    }
-    return {
-      ran: true,
-      processed: pending.length,
-      cursor: newCursor,
-      output: outcome.output,
-    };
   }
 }
