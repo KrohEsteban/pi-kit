@@ -68,12 +68,14 @@ ready for the operator to review and merge.
    gh pr edit <number> --title "<commit subject>" --body-file <body.md>
    ```
 
-   The title equals the commit subject verbatim. The body follows the project's
-   pull-request template when one exists (`.github/pull_request_template.md`);
-   otherwise use a short board above the fold (`What`, `Why`, `Impact`,
-   `Verification`, `Open points`, 15 lines maximum) and everything long inside a
-   collapsed `Details` block. Regenerate it from the final diff — an
-   `Open points` entry this change already solved must not survive.
+   The title equals the commit subject verbatim. The body shape has one source: when
+   `.github/pull_request_template.md` exists it is authoritative — fill its
+   sections from the final diff, and treat any pending section such as `To do` as
+   equivalent to `Open points`. Otherwise use a short board above the fold
+   (`What`, `Why`, `Impact`, `Verification`, `Open points`, 15 lines maximum) and
+   everything long inside a collapsed `Details` block. Regenerate the body from
+   the final diff so an `Open points` entry or pending template item this change
+   already solved does not survive; empty any pending items before merge.
 6. The reviewer reviews the change read-only from the supplied base ref and
    working-tree diff, and returns findings to the orchestrator. The orchestrator
    posts the reviewer's findings as one atomic pull request comment.

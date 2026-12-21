@@ -40,7 +40,7 @@ the existing code contradicts a rule here, raise it — do not silently mix styl
 | --- | --- |
 | variables, functions, methods | `camelCase` |
 | types, classes, components | `PascalCase` |
-| constants | project convention; Go uses `CamelCase` (`RoleAdmin`) |
+| constants | project convention; for example Go uses `CamelCase` (`RoleAdmin`) |
 | configuration keys, database columns | `snake_case` |
 | files and directories | lowercase with dashes/underscores |
 
@@ -56,7 +56,8 @@ the existing code contradicts a rule here, raise it — do not silently mix styl
 
 - Let the formatter own whitespace: run it, do not hand-format.
 - Line endings LF; exactly one trailing newline at end of file; no trailing
-  whitespace; no tabs except in `Makefile` and Go files (`gofmt`).
+  whitespace; no tabs except where a stack's formatter requires them (for
+  example `Makefile` and Go files formatted by `gofmt`).
 - Respect the project's max line length.
 - Sort non-semantic collections naturally (case-insensitive) so diffs are stable.
 
@@ -115,5 +116,6 @@ the existing code contradicts a rule here, raise it — do not silently mix styl
 - Consistency across the codebase is worth more than any single stylistic
   preference.
 - If you cannot tell how something should be done, look at how it is already done.
-- Go identifiers use the standard initialism casing (`ID`, `URL`, `HTTP`, `API`),
-  an explicit exception to any "no unexpanded acronyms" rule.
+- Stack-specific casing exceptions stay explicit examples: for example Go
+  identifiers use standard initialism casing (`ID`, `URL`, `HTTP`, `API`), an
+  exception to any "no unexpanded acronyms" rule.

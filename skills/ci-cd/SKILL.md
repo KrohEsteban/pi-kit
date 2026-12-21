@@ -33,8 +33,9 @@ safely.
   placeholder so the required context never stays pending.
 - When a pipeline has more than one QA job, a single aggregate gate (named
   `Quality Assurance`) depends on the others and fails if any failed, was
-  cancelled or was unexpectedly skipped; that gate is the one required status
-  check.
+  cancelled or was unexpectedly skipped; that gate is the only required QA
+  status check. A separate `Guard` pull-request policy check may also be required
+  where branch protection enforces it and is not part of the QA aggregate.
 - Keep the pipeline in the repository's `.github/workflows/ci.yml`. It calls the
   `make` targets from the `Makefile` and does not depend on a provider
   repository or a reusable workflow pinned to a moving branch reference.
@@ -51,8 +52,10 @@ Required on the default branch:
 - No direct pushes, administrators included: every change lands through a pull
   request.
 - One commit per pull request.
-- Required status checks: the aggregate `Quality Assurance` gate and the
-  `Guard` workflow, where the hosting plan can enforce them.
+- Required status checks: the aggregate `Quality Assurance` gate is the only
+  required QA status check; a separate `Guard` pull-request policy workflow may
+  also be required where branch protection enforces it and is not part of the QA
+  aggregate.
 - The user reviews before merge.
 - History stays linear: prefer rebase or squash over a merge commit.
 - Branch name pattern: `<type>/<short-slug>`, checked by the PR guard workflow
@@ -85,16 +88,15 @@ Required on the default branch:
   grammar, one commit, base equal to the default branch, the branch pattern and
   that the branch contains the current base tip. Dependabot pull requests are
   exempt.
-- Pull request description has **Summary** (what changes and why),
-  **Verification** (what was run and its result) and, when something is still
-  pending, **To do** with checkbox items: another pull request that must merge
-  first, a rebase after it, a follow-up. Omit the list when nothing is pending.
+- Pull request body shape follows the `create-pr` skill, including its
+  zero-comment review and merge rules for pending items.
 - Target branch: the repository's default branch.
 - The branch must be up to date with its base before merge; rebase, do not merge
   back the base.
-- Merge only after the checks are green, the user has reviewed and **To do** is
-  empty; then delete the branch. The pull request already arrives as one commit,
-  so the merge method does not change the shape of the history.
+- Merge only after the checks are green, the `create-pr` zero-comment review
+  loop is complete, the pull request is ready for operator review, and the
+  operator approves; then delete the branch. The pull request already arrives as
+  one commit, so the merge method does not change the shape of the history.
 
 ## Releases
 

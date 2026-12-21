@@ -10,11 +10,14 @@ import { resolveSupervisionConfig } from "../../dist/application/pi-child.js";
 import { buildRoleRunRequest } from "../../dist/application/role-spec.js";
 import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
 import {
+  DELEGATION_CONTRACT_DOCS,
   SAFE_FORCE_PUSH_DOCS,
   SHARED_DELIVERY_DOCS,
+  assertDraftPrFirstContract,
   assertNoUnqualifiedForcePushBans,
   assertSafeForcePushReworkRule,
   assertSharedAgentsInstructions,
+  assertDynamicSkillUsageRule,
   hasQualifiedForcePushBan,
   hasUnqualifiedForcePushBan,
 } from "../helpers/agents-doc.mjs";
@@ -388,11 +391,13 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assertSharedAgentsInstructions(instructions);
 
   const developer = readFileSync(resolve("roles/developer.md"), "utf8");
+  assertDynamicSkillUsageRule(developer, { label: "roles/developer.md" });
   assert.match(developer, /Do not commit, push, merge, rebase, switch branches, clean, or call `gh`/);
   assert.match(developer, /plan mode/i);
   assert.match(developer, /approved plan/i);
 
   const reviewer = readFileSync(resolve("roles/reviewer.md"), "utf8");
+  assertDynamicSkillUsageRule(reviewer, { label: "roles/reviewer.md" });
   assert.match(reviewer, /VERDICT: APPROVE/);
   assert.match(reviewer, /VERDICT: REQUEST CHANGES/);
   assert.match(reviewer, /## Blocking findings/);
@@ -457,6 +462,13 @@ test("safe force-push rework rule accepts equivalent qualified wording and rejec
       () => assertSafeForcePushReworkRule(sample, { label }),
       `safe rework rule must reject: ${label}`,
     );
+  }
+});
+
+test("docs and extension guidelines match the draft-PR-first comment-loop contract", () => {
+  for (const relativePath of DELEGATION_CONTRACT_DOCS) {
+    const content = readFileSync(resolve(relativePath), "utf8");
+    assertDraftPrFirstContract(content, { label: relativePath });
   }
 });
 

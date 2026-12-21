@@ -522,44 +522,50 @@ pass `--no-context-files`, so they never receive the orchestrator file.
 The operator talks only to the orchestrator in the main chat. The orchestrator has the full Pi
 toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
 `web_fetch`, `developer`, `reviewer`, `notifications_list`, and `notify`. It acts directly when the
-operator asks and asks the operator before decisions; for coding work it delegates synchronously
-within the same chat turn:
+operator asks and asks the operator before decisions; only the operator approves the plan,
+confirms opening the draft pull request, and decides when to merge. For coding work it delegates
+synchronously within the same chat turn:
 
 1. `developer` in `mode=plan` runs a clean read-only Pi invocation (`read,grep,find,ls,web_search,web_fetch`)
-   with `roles/developer.md`. The orchestrator presents the plan and waits for operator approval or
-   feedback. A revision repeats plan mode with the feedback.
+   with `roles/developer.md`. The orchestrator presents the plan and waits for explicit operator
+   approval or feedback. A revision repeats plan mode with the feedback.
 2. On explicit operator approval, `developer` in `mode=build` runs with
    `read,write,edit,grep,find,ls,bash,web_search,web_fetch`, `PI_KIT_DEVELOPER_MODE=1` and
    `PI_KIT_DELEGATION_CWD=<directory>`. The guard blocks writes outside that directory or inside
    `PI_KIT_HOME` and blocks delivery commands (`git commit/push/merge/rebase/reset/checkout/switch/
    clean`, aliases/unknown git subcommands), `gh`, and shell indirection.
-3. `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`) with
+3. After the build finishes, the orchestrator shows the result and waits for explicit operator
+   confirmation. Only after that confirmation it acts as the git and `gh` hands following the
+   shared `roles/AGENTS.md` recipe and the `create-pr` skill: check status and current branch,
+   create a descriptive feature branch from the base branch (for example `feat/<short-slug>`),
+   stage and commit the built working-tree changes, push, and open a draft PR with
+   `gh pr create --draft` (the default when the operator does not specify another delivery form;
+   commit or push only when asked). The original branch is restored if PR creation fails.
+   `developer` and `reviewer` never commit, push, post PR comments, or open PRs.
+4. `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`) with
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its `bash` guard allows only read-only git
-   commands. It reviews the working-tree diff against the base SHA captured at the start of the
-   delegated task and the operator-approved plan. The first non-empty line must be a verdict
-   (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`/`REQUEST_CHANGES`, or `VERDICT: COMMENT`,
+   commands. It is called once on the opened draft PR diff against the base SHA captured at the
+   start of the delegated task and the operator-approved plan. The first non-empty line must be a
+   verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`/`REQUEST_CHANGES`, or `VERDICT: COMMENT`,
    normalized for case and markdown emphasis), followed by separate Blocking, Non-blocking, and
    Out-of-scope findings sections.
-4. The reviewer delegation call is the engine-driven bounded loop and returns a structured
-   `review` object. In-scope blocking findings from `REQUEST CHANGES` automatically call
-   `developer` in build mode with those findings and re-run `reviewer`, up to `review_rework_rounds`
-   (default 3 rework rounds in `config.json`). `APPROVE` ends the loop; non-blocking findings are
-   returned for the operator; out-of-scope findings never trigger automatic rework. `COMMENT`, a
-   missing or invalid verdict, out-of-scope findings, verdict/finding disagreement, or an exhausted
-   limit stop the loop and return an explicit `review.question`; the orchestrator asks that question
-   in chat instead of retrying or failing silently. Only the operator approves the plan and
-   delivery.
-5. Delivery happens only after explicit operator confirmation and is performed by the
-   orchestrator's `bash` (`git`/`gh`) following the shared `roles/AGENTS.md` recipe and the
-   `create-pr` skill: check status and branch, create a descriptive feature branch, stage and
-   commit the reviewed changes, push, and open a draft PR with `gh pr create --draft` (the default
-   when the operator does not specify a form; commit or push only when asked). The original branch
-   is restored if PR creation fails. `developer` and `reviewer` never commit, push, post PR
-   comments, or open PRs. The orchestrator relays the reviewer's read-only findings as PR comments
-   and sends every comment back to the developer to fix in the working tree, repeating review
-   until a round has zero comments; only then does it mark the PR ready with `gh pr ready` and stop
-   for operator merge. Branch updates amend the single PR commit and use `git push
-   --force-with-lease` on the PR's own branch only, never a shared or base branch.
+5. The reviewer delegation call returns a structured `review` object; its engine loop may
+   internally auto-rework in-scope blocking findings by calling `developer` in build mode with
+   those findings and re-running `reviewer`, up to `review_rework_rounds` (default 3 rework rounds
+   in `config.json`). `APPROVE` ends the engine loop; non-blocking findings are returned;
+   out-of-scope findings never trigger automatic rework. `COMMENT`, a missing or invalid verdict,
+   out-of-scope findings, verdict/finding disagreement, or an exhausted limit stop the loop and
+   return an explicit `review.question`; the orchestrator asks that question in chat instead of
+   retrying or failing silently. The orchestrator relays every reviewer finding/comment as a pull
+   request comment and sends every comment, blocking or non-blocking, back to `developer` in build
+   mode to fix in the working tree, updates the draft PR branch, and re-runs `reviewer` until a
+   review round has zero comments.
+6. Only after zero comments remain and required checks are green, the orchestrator marks the PR
+   ready with `gh pr ready` and stops for operator review and merge; merge only when the operator
+   asks and `Open points` (or pending template items) is empty. Branch updates amend the single PR
+   commit with `git commit --amend` and use `git push --force-with-lease=<branch>:<sha>
+   --force-if-includes origin <branch>` on the PR's own branch only, never a shared or base branch,
+   and never a plain `--force`.
 
 ### Role definitions
 
@@ -703,7 +709,13 @@ remain available. The package also ships twelve packaged skills under `skills/<n
 update/restart/verify/rollback procedure), exposed through `pi.skills` (`["./skills"]`) in
 `package.json` and included in the published `files` whitelist, so Pi discovers them as explicit
 package resources; `make lint-skills` validates their Agent Skills frontmatter as part of
-`make check`.
+`make check`. Pi keeps the first discovered skill when names collide. `pi-kit doctor` includes an
+optional, read-only `packaged-skills` diagnostic that discovers package skills dynamically under
+`skills/*/SKILL.md` and scans Pi's default user auto roots (`<agentDirectory>/skills` then
+`~/.agents/skills`) for same-name host skills, reporting the winning host path and the shadowed
+package path without changing files or precedence; extra host-only skills are allowed and
+ignored. The diagnostic is limited to those default user roots: project-local skills and custom
+settings roots remain covered by Pi's startup collision warning, which is authoritative.
 
 ## Dream consolidation
 
@@ -996,7 +1008,12 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   `package-lock.json` with a POSIX-quoted path-limited restore command, and warns to review and
   preserve intentional `package.json`/dependency changes (never blanket checkout/reset) when
   other tracked files also differ; optional failure does not change required-only overall `ok`
-  or CLI exit status.
+  or CLI exit status. The optional read-only `packaged-skills` diagnostic discovers package skills
+  under `skills/*/SKILL.md` and scans Pi's default user auto roots (`<agentDirectory>/skills` then
+  `~/.agents/skills`) for same-name host skills, reporting the winning and package paths without
+  mutating files or precedence; extra host-only skills are ignored, and project-local skills or
+  custom settings roots remain covered by Pi's startup collision warning. Optional failure does
+  not change required-only overall `ok` or CLI exit status.
 - `BackupService` (`pi-kit backup [path]`) snapshots SQLite online with `VACUUM INTO` into a private
   mode-700 staging directory outside `PI_KIT_HOME`, copies the rest of the state into a filtered
   staging tree excluding the live database, its `-wal`/`-shm`/`-journal` sidecars, and `*.tmp`

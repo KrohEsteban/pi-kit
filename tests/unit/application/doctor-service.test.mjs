@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -33,11 +33,17 @@ class FakeRunner {
 
 function fixture(t, options = {}) {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-doctor-test-"));
+  const packageRoot = join(home, "package");
+  mkdirSync(join(packageRoot, "skills", "demo-skill"), { recursive: true });
+  writeFileSync(
+    join(packageRoot, "skills", "demo-skill", "SKILL.md"),
+    "---\nname: demo-skill\ndescription: Demo packaged skill.\n---\n",
+  );
   const paths = resolveRuntimePaths({ PI_KIT_HOME: join(home, "state"), HOME: home });
   const runner = new FakeRunner();
-  const doctor = new DoctorService(process.cwd(), paths, runner, options);
+  const doctor = new DoctorService(packageRoot, paths, runner, options);
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  return { home, paths, runner, doctor };
+  return { home, packageRoot, paths, runner, doctor };
 }
 
 test("doctor reports prerequisites without creating runtime state", async (t) => {
@@ -55,7 +61,30 @@ test("doctor reports prerequisites without creating runtime state", async (t) =>
   assert.equal(credential.required, false);
   assert.equal(credential.ok, false);
   assert.match(credential.detail, /pi-kit start/);
+  const packagedSkills = checks.find((check) => check.name === "packaged-skills");
+  assert.equal(packagedSkills.required, false);
+  assert.equal(packagedSkills.ok, true);
+  assert.equal(packagedSkills.detail, "no shadowed packaged skills (1 checked)");
   assert.ok(paths.home !== "");
+});
+
+test("doctor reports packaged-skill shadowing as optional without changing overall ok", async (t) => {
+  const { home, doctor } = fixture(t);
+  mkdirSync(join(home, ".agents", "skills", "demo-skill"), { recursive: true });
+  writeFileSync(
+    join(home, ".agents", "skills", "demo-skill", "SKILL.md"),
+    "---\nname: demo-skill\ndescription: Host override.\n---\n",
+  );
+  const check = (await doctor.check()).find((item) => item.name === "packaged-skills");
+  assert.equal(check.required, false);
+  assert.equal(check.ok, false);
+  assert.match(check.detail, /packaged skill 'demo-skill' is shadowed/);
+  assert.match(check.detail, /no files were changed/);
+  const report = await doctor.report({ force: true });
+  assert.equal(report.ok, true, "optional packaged-skills failure does not change required-only ok");
+  const reportCheck = report.checks.find((item) => item.name === "packaged-skills");
+  assert.equal(reportCheck.ok, false);
+  assert.equal(reportCheck.required, false);
 });
 
 test("doctor report bounds commands, computes overall ok from required checks, and caches briefly", async (t) => {

@@ -31,7 +31,7 @@ source, tests, docs and CI.
 │   ├── secrets/           # local-only *.dist placeholders; deploy replaces
 │   └── <service>/         # db init scripts, service config
 ├── src/                   # application source (layered; see `architecture`)
-├── tests/                 # optional mirrored tests (Go keeps them beside src)
+├── tests/                 # optional mirrored tests (some stacks keep them beside src)
 ├── doc/                   # architecture, api, workflows, operations
 ├── .github/workflows/     # or .gitlab/ — CI pipelines (see `ci-cd`)
 ├── .cspell/               # spellcheck config + term dictionaries
@@ -65,10 +65,10 @@ add them when the project has those services.
 
 ### `src/` and tests
 
-`src/` holds the application, organized in layers (see `architecture`). Go keeps
-`_test.go` beside the source; other stacks mirror the source tree under `tests/`
-(see `testing`).
-never keep a second `test/` at the root.
+`src/` holds the application, organized in layers (see `architecture`). Tests
+follow the stack convention: for example, Go keeps `_test.go` beside the source,
+while other stacks mirror the source tree under `tests/` (see `testing`).
+Never keep a second `test/` at the root.
 
 ### `doc/`
 

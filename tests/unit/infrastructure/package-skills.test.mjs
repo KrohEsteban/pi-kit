@@ -209,6 +209,15 @@ test("AC-2: shipped skills are generic and carry no host or workspace-specific i
   assert.doesNotMatch(readSkill("testing"), /55%|PostgreSQL/);
   assert.doesNotMatch(readSkill("quality-gates"), /overrides it with the Go tests|Go coverage floor|`static`, `integration`, `security` and `race`/);
   assert.doesNotMatch(readSkill("ci-cd"), /This repository has no consumer pipelines|\bmaster\b/);
+  for (const name of DEVELOPER_SKILLS) {
+    const content = readSkill(name);
+    assert.doesNotMatch(content, /PostgreSQL|55%|\bmaster\b/, `${name} contains a stale stack or branch leftover`);
+  }
+  assert.match(readSkill("testing"), /for example,\s+Go projects place `_test\.go` files next to the code/i);
+  assert.match(readSkill("project-layout"), /for example, Go keeps `_test\.go` beside the source/i);
+  assert.match(readSkill("conventions"), /for example Go uses `CamelCase`/i);
+  assert.match(readSkill("build-project"), /place tests where the stack convention\s+puts them/i);
+  assert.match(readSkill("build-project"), /mirrored under `tests\/` or beside the source/i);
 });
 
 test("validator allows the canonical package source while still rejecting host-specific markers", () => {
@@ -272,6 +281,7 @@ test("pi-kit-maintenance carries the canonical host update, restart, verificatio
   assert.match(content, /\/readyz/);
   assert.match(content, /package-lock/);
   assert.match(content, /#138/);
+  assert.match(content, /packaged-skills/);
   const rollback = content.slice(content.indexOf("## Rollback"));
   const rollbackInstall =
     "npm --prefix ~/.pi/agent/git/github.com/KrohEsteban/pi-kit install --omit=dev --legacy-peer-deps --no-audit --no-fund";
@@ -306,6 +316,32 @@ test("AC-3: create-pr documents the draft PR, comment-loop, and zero-comment rea
   assert.match(content, /never force-push a shared\s+branch/i);
   assert.match(content, /never use a plain force push/i);
   assert.doesNotMatch(content, /Do not post a review comment and do not\s+mark the draft ready/i);
+  assert.match(content, /\.github\/pull_request_template\.md` exists it is authoritative/);
+  assert.match(content, /pending\s+section such as `To do` as\s+equivalent to `Open points`/);
+  assert.match(content, /Regenerate the body from\s+the final diff/);
+  assert.match(content, /empty any pending items before merge/i);
+  assert.match(content, /`What`, `Why`, `Impact`,\s*`Verification`, `Open points`/);
+});
+
+test("ci-cd and quality-gates align on create-pr and the required QA and Guard checks", () => {
+  const ciCd = readSkill("ci-cd");
+  const qualityGates = readSkill("quality-gates");
+  const createPr = readSkill("create-pr");
+
+  assert.match(createPr, /\.github\/pull_request_template\.md` exists it is authoritative/);
+  assert.doesNotMatch(ciCd, /Pull request description has \*\*Summary\*\*/);
+  assert.doesNotMatch(ciCd, /Merge only after the checks are green, the user has reviewed and \*\*To do\*\*/);
+  assert.match(ciCd, /Pull request body shape follows the `create-pr` skill/);
+  assert.doesNotMatch(ciCd, /\.github\/pull_request_template\.md/);
+  assert.doesNotMatch(ciCd, /short board|`What`, `Why`, `Impact`, `Verification`, `Open points`/);
+  assert.match(ciCd, /`create-pr` zero-comment review\s+loop/);
+  assert.match(ciCd, /operator approves/);
+  for (const content of [ciCd, qualityGates]) {
+    assert.match(content, /`Quality Assurance`[\s\S]*only required QA\s+status\s+check/);
+    assert.match(content, /`Guard`[\s\S]*not part of the QA aggregate/);
+    assert.doesNotMatch(content, /that gate is the one required status\s+check/);
+    assert.doesNotMatch(content, /the aggregate `Quality Assurance` gate and the\s+`Guard` workflow/);
+  }
 });
 
 test("AC-3: code-review is read-only and matches the reviewer verdict and section format", () => {
