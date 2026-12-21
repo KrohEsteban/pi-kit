@@ -1,4 +1,4 @@
-FROM node:26.15.0-alpine3.24 AS base
+FROM node:26.15.1-alpine3.24 AS base
 
 LABEL org.opencontainers.image.title="pi-kit web" \
       org.opencontainers.image.description="Astro web interface for pi-kit" \
