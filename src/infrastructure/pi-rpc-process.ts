@@ -19,7 +19,7 @@ import { piChildEnvironment } from "../application/pi-environment.js";
 import { AppError } from "../domain/errors.js";
 import { DEFAULT_LOCALE, translate, type Locale, type TranslationKey } from "../i18n/catalogs.js";
 import { readConfiguredLocale } from "./runtime-config.js";
-import { mapAgentMessage, type AgentMessage } from "./pi-message-mapper.js";
+import { mapAgentMessage, mapLiveAgentMessage, type AgentMessage } from "./pi-message-mapper.js";
 import { TERMINATE_GRACE_MS } from "./subprocess.js";
 
 interface RpcResponse {
@@ -390,7 +390,7 @@ export class PiRpcProcess {
           message: agentMessage.errorMessage ?? "The model returned an error",
         });
       }
-      const message = mapAgentMessage(agentMessage, `live-${this.#messageSequence++}`);
+      const message = mapLiveAgentMessage(agentMessage, `live-${this.#messageSequence++}`);
       if (message !== null) this.emit({ type: "message", chatId: this.chatId, message });
     }
   }

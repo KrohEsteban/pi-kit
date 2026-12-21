@@ -249,6 +249,34 @@ function prefersMobileLayout(): boolean {
   return typeof window.innerWidth === "number" && window.innerWidth < 768;
 }
 
+function matchesMediaQuery(query: string): boolean | null {
+  if (typeof window === "undefined") return null;
+  if (typeof window.matchMedia !== "function") return null;
+  try {
+    const result = window.matchMedia(query);
+    if (result !== null && typeof result === "object" && typeof result.matches === "boolean") {
+      return result.matches;
+    }
+  } catch {
+    // Fall through to width and hardware probes.
+  }
+  return null;
+}
+
+function prefersMobileEnter(): boolean {
+  if (typeof window === "undefined") return false;
+  if (matchesMediaQuery("(pointer: coarse)") === true) return true;
+  const narrow = matchesMediaQuery("(max-width: 767px)");
+  if (narrow !== null) return narrow;
+  if (typeof window.innerWidth === "number" && Number.isFinite(window.innerWidth)) {
+    return window.innerWidth < 768;
+  }
+  const touchPoints = typeof navigator !== "undefined" && typeof navigator.maxTouchPoints === "number"
+    ? navigator.maxTouchPoints
+    : 0;
+  return touchPoints > 0;
+}
+
 function focusElement(element: HTMLElement | null): void {
   if (element === null || typeof element.focus !== "function") return;
   try {
@@ -558,6 +586,17 @@ function iconSvg(pathData: string): SVGSVGElement {
   return svg;
 }
 
+function isLiveVisibleMessage(message: ChatMessage): boolean {
+  if (message.role !== "user" && message.role !== "assistant") return false;
+  const text = message.text.trim();
+  if (text.length === 0) return false;
+  if (message.role === "assistant") {
+    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+    if (lines.length > 0 && lines.every((line) => /^\[tool:[^\]]*\]$/.test(line))) return false;
+  }
+  return true;
+}
+
 function renderMessage(message: ChatMessage): HTMLElement {
   const article = document.createElement("article");
   article.className = `message message-${message.role}`;
@@ -717,7 +756,7 @@ function updateToolCardContent(card: HTMLDetailsElement, content: {
   const status = card.querySelector<HTMLElement>(".tool-status");
   if (status !== null) status.textContent = toolStatusText(content.status, content.durationMs);
   const argsPre = card.querySelector<HTMLElement>(".tool-args");
-  if (argsPre !== null) argsPre.textContent = formatToolArgs(content.args);
+  if (argsPre !== null && content.args.trim().length > 0) argsPre.textContent = formatToolArgs(content.args);
   if (content.output !== undefined) {
     const outputSection = card.querySelector<HTMLElement>(".tool-output");
     if (outputSection !== null) {
@@ -2095,9 +2134,13 @@ promptInput.addEventListener("keydown", (event) => {
     hideSlashMenu();
     return;
   }
-  if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    promptForm.requestSubmit();
+  if (event.isComposing === true || event.keyCode === 229) return;
+  if (event.key === "Enter") {
+    if (prefersMobileEnter()) return;
+    if (!event.shiftKey) {
+      event.preventDefault();
+      promptForm.requestSubmit();
+    }
   }
 });
 promptInput.addEventListener("input", () => {
@@ -2140,8 +2183,8 @@ loadOlderButton.addEventListener("click", () => { void loadEarlierMessages(); })
 jumpLatestButton.addEventListener("click", () => {
   const hadFocus = typeof document.activeElement === "object" && document.activeElement === jumpLatestButton;
   hasUnseenContent = false;
-  scrollToBottom();
   updateJumpLatestState();
+  scrollToBottom();
   if (hadFocus) focusElement(promptInput);
 });
 messages.addEventListener("scroll", handleMessagesScroll, { passive: true });
@@ -2195,7 +2238,7 @@ events.onmessage = (message) => {
     applyNewContent(stick);
     scheduleLiveRender(firstChunk);
   } else if (event.type === "message") {
-    appendMessage(event.message);
+    if (isLiveVisibleMessage(event.message)) appendMessage(event.message);
   } else if (event.type === "notice") {
     showNotice(event.message, event.level, event.noticeId);
   } else if (event.type === "error") {

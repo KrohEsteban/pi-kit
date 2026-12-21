@@ -191,3 +191,112 @@ export function resyncScript(promptText: string): ChatScriptStep[] {
     { waitForAbort: true },
   ];
 }
+
+export const STRUCTURED_TRANSCRIPT_FINAL_TEXT = [
+  "## Result",
+  "",
+  "| Column A | Column B | Column C | Column D | Column E |",
+  "| --- | --- | --- | --- | --- |",
+  "| alpha value | beta value | `gamma_code` | delta value | epsilon value |",
+  "| one | two | three | four | five |",
+  "",
+  "Done after tools.",
+].join("\n");
+
+export function structuredTranscriptScript(promptText: string): ChatScriptStep[] {
+  return [
+    emit({ type: "agent_start" }),
+    userMessage(promptText),
+    emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", delta: "Analyzing the request" },
+    }),
+    emit({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "Analyzing the request" },
+          { type: "toolCall", id: "call-1", name: "read", arguments: { path: "README.md" } },
+        ],
+      },
+    }),
+    emit({
+      type: "tool_execution_start",
+      toolCallId: "call-1",
+      toolName: "read",
+      args: { path: "README.md" },
+    }),
+    emit({
+      type: "tool_execution_update",
+      toolCallId: "call-1",
+      toolName: "read",
+      args: { path: "README.md" },
+      partialResult: { content: [{ type: "text", text: "reading README" }] },
+    }),
+    emit({
+      type: "tool_execution_end",
+      toolCallId: "call-1",
+      toolName: "read",
+      result: { content: [{ type: "text", text: "README content" }] },
+      isError: false,
+      durationMs: 1200,
+    }),
+    emit({
+      type: "message_end",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-1",
+        content: [{ type: "text", text: "README content" }],
+        isError: false,
+      },
+    }),
+    emit({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-2", name: "bash", arguments: { command: "false" } }],
+      },
+    }),
+    emit({
+      type: "tool_execution_start",
+      toolCallId: "call-2",
+      toolName: "bash",
+      args: { command: "false" },
+    }),
+    emit({
+      type: "tool_execution_end",
+      toolCallId: "call-2",
+      toolName: "bash",
+      result: { content: [{ type: "text", text: "permission denied" }] },
+      isError: true,
+      durationMs: 700,
+    }),
+    emit({
+      type: "message_end",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-2",
+        content: [{ type: "text", text: "permission denied" }],
+        isError: true,
+      },
+    }),
+    emit({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [],
+        stopReason: "error",
+        errorMessage: "provider failed",
+      },
+    }),
+    emit({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: STRUCTURED_TRANSCRIPT_FINAL_TEXT }],
+      },
+    }),
+    emit({ type: "agent_settled", aborted: false }),
+  ];
+}

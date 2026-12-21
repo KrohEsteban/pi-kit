@@ -375,6 +375,49 @@ test("mobile-first chat layout, drawer accessibility, and safe-area contracts ar
   assert.doesNotMatch(script, /innerHTML/);
 });
 
+test("live transcript filtering, mobile tables, composer focus, and jump-latest contracts are wired", () => {
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+  const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+
+  assert.doesNotMatch(css, /#5b4a8a/i);
+  assert.doesNotMatch(css, /\.composer:focus-within\s*\{[^}]*border-color/s);
+  assert.match(css, /\.composer textarea\s*\{[^}]*outline:\s*0;/s);
+  assert.match(css, /\.composer textarea:focus-visible\s*\{[^}]*outline:\s*none;/s);
+  assert.match(css, /button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible \{[^}]*outline: 2px solid var\(--accent-soft\)/s);
+  assert.match(css, /\.attach-button:focus-within\s*\{[^}]*outline:/s);
+
+  assert.match(css, /\.table-wrap \{[^}]*overflow-x: auto;[^}]*max-width: 100%;[^}]*-webkit-overflow-scrolling: touch;/s);
+  assert.match(css, /\.message-text\.markdown table \{[^}]*width: 100%;/s);
+  assert.match(css, /\.message-text\.markdown th, \.message-text\.markdown td \{[^}]*min-width: 8rem;[^}]*max-width: 18rem;[^}]*padding: \.4rem \.55rem;[^}]*border: 1px solid var\(--border\);[^}]*text-align: left;[^}]*vertical-align: top;[^}]*overflow-wrap: break-word;[^}]*word-break: normal;[^}]*hyphens: none;/s);
+  assert.doesNotMatch(css, /^\.message-text\.markdown td \{/m);
+  assert.match(css, /\.message-text\.markdown table code \{[^}]*white-space: nowrap;[^}]*overflow: visible;/s);
+
+  const jumpRule = /\.jump-latest \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.ok(jumpRule.length > 0, "jump-latest base rule is present");
+  assert.doesNotMatch(jumpRule, /position:\s*absolute/);
+  assert.doesNotMatch(jumpRule, /z-index/);
+  assert.doesNotMatch(jumpRule, /\bbottom\s*:/);
+  assert.doesNotMatch(jumpRule, /\btransform\s*:/);
+  assert.match(jumpRule, /align-self: center/);
+  assert.match(jumpRule, /max-width: calc\(100% - 1\.5rem\)/);
+  assert.match(jumpRule, /min-height: 2\.75rem/);
+  assert.match(css, /@media \(min-width: 768px\)[\s\S]*\.jump-latest \{[^}]*min-height: 2rem;/);
+
+  assert.match(script, /isLiveVisibleMessage/);
+  assert.match(script, /message\.role !== "user" && message\.role !== "assistant"/);
+  assert.match(script, /\[tool:/);
+  assert.match(script, /event\.type === "message"[\s\S]*isLiveVisibleMessage\(event\.message\)/);
+  assert.match(script, /for \(const message of legacyMessages\) appendMessage\(message\)/);
+  assert.match(script, /content\.args\.trim\(\)\.length > 0/);
+  assert.match(script, /\(pointer: coarse\)/);
+  assert.match(script, /matchesMediaQuery/);
+  assert.match(script, /prefersMobileEnter/);
+  assert.match(script, /event\.isComposing === true \|\| event\.keyCode === 229/);
+  assert.match(script, /navigator\.maxTouchPoints/);
+  assert.match(script, /hasUnseenContent = false;\s*updateJumpLatestState\(\);\s*scrollToBottom\(\);/s);
+  assert.doesNotMatch(script, /innerHTML/);
+});
+
 test("Compose environment template stays aligned with compose.yaml", () => {
   const envTemplate = readFileSync(resolve(".docker/.env.dist"), "utf8");
   const compose = readFileSync(resolve(".docker/compose.yaml"), "utf8");

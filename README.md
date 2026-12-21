@@ -61,7 +61,7 @@ file attachments (up to 10 files, 10 MiB each, 25 MiB total), streams assistant 
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
-`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`). The web UI also includes an authenticated
+`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`). Live SSE and `memory/history.jsonl` carry only user messages and final assistant text: the live mapper ignores `toolResult`, tool-role, thinking-only, tool-call-only, and unknown-role messages, never emits `[tool: ...]` placeholders, and keeps tool output in structured history and collapsible tool cards; the web client also defensively drops live tool-role and placeholder-only assistant messages while still rendering legacy snapshot tool bubbles. The web UI also includes an authenticated
 `/notifications` centre with an unread badge in the chat sidebar, level filters, mark-one/mark-all
 read actions, safe relative or http(s) reference links, and reload/focus refresh. Interactive extension prompts (`select`, `confirm`, `input`, `editor`) open an accessible native
 dialog for the active chat with ES/EN labels, keyboard submit/cancel/Esc, focus restore, and a
@@ -99,8 +99,17 @@ and no nested card scrolling for thinking, compaction, or tool outputs; the comp
 square 44px mobile / 36px desktop attach/send/stop controls aligned to the textarea. Mobile
 touch targets, login locale select/button alignment, and full-width notifications/operations
 controls keep pages free of horizontal document overflow from 320px upward; wide operations tables
-scroll inside their wrapper. The composer input is visually hidden rather than `hidden`, keeping the
-attach control keyboard-focusable.
+scroll inside their wrapper, and Markdown tables scroll inside `.table-wrap` with touch momentum,
+8rem minimum columns, break-word wrapping, and an 18rem cap on header and body cells so tables stay readable without
+overflowing the page at 320/390/768/1280. Composer focus keeps the normal border, background, and
+caret and removes only the composer textarea outline; other buttons, selects, inputs, textareas,
+and the attach control keep their focus rings. On mobile or coarse-pointer devices Enter inserts a
+newline (IME composition and keyCode 229 are ignored when the slash menu is closed) and grows the
+textarea while the send button still submits; on desktop Enter sends and Shift+Enter inserts a
+newline, with slash-menu selection always taking precedence. The **Jump to latest message** control renders in flow below the messages
+(no absolute overlay) above the composer, clears unseen state before scrolling to the bottom, and
+restores prompt focus when it disappears. The composer input is visually hidden rather than
+`hidden`, keeping the attach control keyboard-focusable.
 
 Chats in the sidebar can be renamed inline and deleted after a title-bearing confirmation. Titles
 are trimmed, non-empty, at most 200 characters, and must not contain control characters; renaming
@@ -173,7 +182,9 @@ Chat history uses reverse infinite scroll with a follow-tail policy: opening or 
 renders the newest page at the bottom, keeps the viewport pinned while new streaming thinking,
 tool events, text, notices, or errors arrive near the bottom, and otherwise leaves the scroll
 position untouched while showing a subtle **Jump to latest message** pill (`#jump-latest`) that
-clears as soon as you scroll back to the bottom. Scrolling near the top (`<= 96px`) with an older
+renders in flow below `#messages` above the composer (never as an absolute overlay), clears as
+soon as you scroll back to the bottom, and on click hides before scrolling and restores prompt
+focus. Scrolling near the top (`<= 96px`) with an older
 cursor automatically loads the previous page single-flight with `aria-busy` on the control and
 `#messages`, deduplicates entries and notices by id, preserves the anchor viewport offset while
 prepending, and
@@ -181,7 +192,8 @@ ignores stale responses after a chat switch; the native **Load earlier messages*
 as an accessible manual fallback, hides at exhaustion, and moves focus to `#messages` (never
 `body`) when it disappears while focused. Thinking and tool activity cards are native
 `<details>`/`<summary>` elements shared by history and live SSE: both start closed, keep their
-chosen open state across running/done/error and thinking deltas, pretty-print parseable JSON tool
+chosen open state across running/done/error and thinking deltas, preserve existing start/history
+arguments when later live updates carry empty args, pretty-print parseable JSON tool
 arguments (truncated at 600 characters) with safe raw fallback, wrap and truncate tool output at
 2000 characters, surface localized status/duration and error output, and include a bottom-right
 close button that closes the card and returns focus to its summary. Catalogs gain ES/EN

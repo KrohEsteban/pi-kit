@@ -10,6 +10,7 @@ import {
   MAX_CHAT_HISTORY_TEXT_CHARS,
   MAX_CHAT_HISTORY_THINKING_CHARS,
 } from "../../../dist/domain/chat-history.js";
+import { mapLiveAgentMessage } from "../../../dist/infrastructure/pi-message-mapper.js";
 import { PiSessionHistory } from "../../../dist/infrastructure/pi-session-history.js";
 
 function fixture(t) {
@@ -235,6 +236,95 @@ test("v3 parser follows the active branch, maps structured entries, and omits ig
   ]);
   assert.ok(!JSON.stringify(result.entries).includes("abandoned answer"));
   assert.ok(!JSON.stringify(result.entries).includes("secret thought"));
+});
+
+test("structured history matches live logical messages and keeps legacy tool mapping", (t) => {
+  const { sessionsDirectory, history } = fixture(t);
+  const sessionMessages = [
+    {
+      role: "user",
+      content: [{ type: "text", text: "run the tools" }],
+    },
+    {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "planning" },
+        { type: "text", text: "working" },
+        { type: "toolCall", id: "call-ok", name: "read", arguments: { path: "README.md" } },
+      ],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "call-ok",
+      content: [{ type: "text", text: "ok body" }],
+      isError: false,
+    },
+    {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "call-error", name: "bash", arguments: { command: "false" } },
+      ],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "call-error",
+      content: [{ type: "text", text: "failed body" }],
+      isError: true,
+    },
+    {
+      role: "assistant",
+      content: [{ type: "text", text: "final answer" }],
+    },
+  ];
+  writeSession(sessionsDirectory, "chat-parity.jsonl", [
+    header("chat-parity"),
+    ...sessionMessages.map((message, index) => ({
+      type: "message",
+      id: `entry-${index}`,
+      parentId: index === 0 ? null : `entry-${index - 1}`,
+      timestamp: new Date(Date.UTC(2026, 11, 14, 12, 0, index)).toISOString(),
+      message,
+    })),
+  ]);
+
+  const result = history.read("chat-parity");
+  assert.equal(result.kind, "ok");
+  assert.deepEqual(
+    result.entries.map((entry) => entry.type === "tool"
+      ? `tool:${entry.toolCallId}:${entry.status}`
+      : entry.type === "message"
+        ? `message:${entry.role}:${entry.text}`
+        : entry.type),
+    [
+      "message:user:run the tools",
+      "thinking",
+      "message:assistant:working",
+      "tool:call-ok:done",
+      "tool:call-error:error",
+      "message:assistant:final answer",
+    ],
+  );
+  assert.ok(result.entries.every((entry) => entry.type !== "toolResult"));
+
+  const liveMessages = sessionMessages.flatMap((message, index) => {
+    const mapped = mapLiveAgentMessage(message, `live-${index}`);
+    return mapped === null ? [] : [mapped];
+  });
+  assert.deepEqual(
+    result.entries
+      .filter((entry) => entry.type === "message")
+      .map((entry) => ({ role: entry.role, text: entry.text })),
+    liveMessages.map((message) => ({ role: message.role, text: message.text })),
+  );
+
+  assert.deepEqual(result.legacyMessages, [
+    { id: "message-0", role: "user", text: "run the tools" },
+    { id: "message-1", role: "assistant", text: "working\n[tool: read]" },
+    { id: "message-2", role: "tool", text: "ok body" },
+    { id: "message-3", role: "assistant", text: "[tool: bash]" },
+    { id: "message-4", role: "tool", text: "failed body" },
+    { id: "message-5", role: "assistant", text: "final answer" },
+  ]);
 });
 
 test("record timestamps map to createdAt with inheritance and undated fallback", (t) => {
