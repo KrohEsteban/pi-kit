@@ -66,11 +66,17 @@ test("sanitizedUpdateEnv contains only explicit runtime variables with no engine
     PI_CODING_AGENT_DIR: "/home/u/.pi/agent",
   });
   const env = sanitizedUpdateEnv(paths, {
-    PATH: "/usr/bin:/bin",
+    PATH: "  /usr/bin:/bin  ",
     HOME: "/wrong",
+    PI_KIT_HOME: "/wrong",
+    PI_CODING_AGENT_DIR: "/wrong",
     PI_KIT_ENGINE_TOKEN: "secret",
     PI_KIT_WEB_TOKEN: "web-secret",
+    SEARXNG_SECRET: "search-secret",
+    CLOUDFLARED_TOKEN: "cloudflare-secret",
     PI_KIT_DELEGATION_TOKEN: "delegation-secret",
+    HTTP_PROXY: "http://proxy.test:8080",
+    FAKE_PI_ENV_LOG: "/tmp/pi-env.jsonl",
   });
   assert.deepEqual(env, {
     PATH: "/usr/bin:/bin",
@@ -78,7 +84,7 @@ test("sanitizedUpdateEnv contains only explicit runtime variables with no engine
     PI_KIT_HOME: "/state",
     PI_CODING_AGENT_DIR: "/home/u/.pi/agent",
   });
-  assert.ok(!Object.keys(env).some((key) => key.includes("TOKEN")));
+  assert.ok(!Object.keys(env).some((key) => key.includes("TOKEN") || key.includes("SECRET")));
 });
 
 test("runPackageUpdate invokes canonical pi update non-interactively with sanitized env and cwd PI_KIT_HOME", async (t) => {
