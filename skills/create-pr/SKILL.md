@@ -1,6 +1,6 @@
 ---
 name: create-pr
-description: Delivers a change as a draft pull request with exactly one commit of its own — branch from the task's base, squash, rebase, verify, open the draft PR, loop every review comment back to the developer until zero remain, and only then mark it ready for operator review. Use when delivering work or opening or updating a pull request after explicit operator confirmation.
+description: Delivers a change as a draft pull request with exactly one commit of its own — branch from the task's base, squash, rebase, verify, open the draft PR, loop blocking review findings back to the developer under the configured soft review-round cap, and only then mark it ready for operator review. Use when delivering work or opening or updating a pull request after explicit operator confirmation.
 ---
 
 # Create a Pull Request
@@ -8,28 +8,34 @@ description: Delivers a change as a draft pull request with exactly one commit o
 ## What I do
 
 Deliver one logical change as exactly one commit of its own in one pull request,
-run the review-comment loop to zero comments, and only then mark the pull request
-ready for the operator to review and merge.
+run the blocking-finding review loop according to the repository or task policy,
+and only then mark the pull request ready for the operator to review and merge.
 
 ## When to use me
 
 - delivering work as a pull request after explicit operator confirmation
 - opening or updating a draft pull request
-- relaying review findings and subsequent fixes on a pull request.
+- relaying review findings and subsequent fixes on a pull request
+- the repository/task policy or the operator opts in to the strict pull-request
+  and review loop.
 
 ## Authority and roles
 
 - Delivery happens only after **explicit operator confirmation**. Never deliver
   on your own initiative.
+- The lightweight workflow is the default; the strict pull-request and review
+  loop is opt-in per repository/task policy or explicit operator request. Use a
+  pull request when that policy or the operator opts in; otherwise follow the
+  chosen lightweight delivery.
 - The orchestrator is the only agent that acts as git and `gh` hands: it creates
   branches, commits, pushes, updates the pull request branch, posts pull request
   comments, and marks the pull request ready. `developer` and `reviewer` never
   commit, push, post comments, or call `gh`.
-- The reviewer is strictly read-only: it never edits files and never runs git
-  write commands or `gh`. Its findings are returned to the orchestrator, which
-  posts them.
-- Default to a pull request when the operator does not specify another delivery
-  form. If the operator asks for `commit` or `push` only, stop at that step.
+- The reviewer is strictly read-only and independent: it never edits files and
+  never runs git write commands or `gh`. Its inputs are the issue or request, the
+  approved plan, and the diff without implementer narrative; its findings are
+  returned to the orchestrator, which posts them.
+- If the operator asks for `commit` or `push` only, stop at that step.
 - The operator is the only approver and the only one who merges; never request
   approvals from anyone else, never add reviewers, and never merge on your own
   initiative.
@@ -76,18 +82,27 @@ ready for the operator to review and merge.
    everything long inside a collapsed `Details` block. Regenerate the body from
    the final diff so an `Open points` entry or pending template item this change
    already solved does not survive; empty any pending items before merge.
-6. The reviewer reviews the change read-only from the supplied base ref and
-   working-tree diff, and returns findings to the orchestrator. The orchestrator
-   posts the reviewer's findings as one atomic pull request comment.
-7. Every reviewer comment, blocking or non-blocking, goes back to the developer
-   to fix in the working tree. The developer never commits, pushes, or comments
-   directly; the orchestrator posts the developer's response as a pull request
-   comment and updates the pull request branch.
-8. Re-run the review after each update. Repeat the comment loop until a review
-   round has **zero comments**.
-9. Only after zero comments remain: confirm required checks are green, mark the
-   draft ready (`gh pr ready <number>`), and stop for the operator to review and
-   merge. Merge only when the operator asks and **Open points** is empty.
+6. The reviewer reviews the change read-only from the supplied base ref, issue or
+   request, approved plan, and working-tree diff without implementer narrative,
+   and returns findings to the orchestrator. The orchestrator posts the
+   reviewer's findings as one atomic pull request comment.
+7. Blocking findings are bugs, security risks, unmet acceptance criteria, or
+   failing checks; they go back to the developer to fix in the working tree.
+   Keep non-blocking advisory findings grouped into one summary and report them;
+   never promote advisory findings to blocking, and do not chase zero comments. The
+   developer never commits, pushes, or comments directly; the orchestrator posts
+   the developer's response as a pull request comment and updates the pull
+   request branch.
+8. Re-run the review after each update. Continue the loop while blocking findings
+   remain, subject to the project/operator-configured soft review-round cap. At
+   the cap, escalate to the operator with status and options (continue, revise
+   scope or plan, stop); never cut the flow mid-way, and never automatically mark
+   the pull request ready or merge. Required checks and review target the same
+   commit SHA that is later marked ready.
+9. Only after blocking findings are resolved and required checks are green on
+   that same commit SHA: mark the draft ready (`gh pr ready <number>`), and stop
+   for the operator to review and merge. Merge only when the operator asks and
+   **Open points** is empty.
 10. Confirm `git log --oneline <base>..HEAD` shows exactly one commit of its own
     (plus the parent's commits when the task is stacked) and that the changed
     files match the description.
@@ -116,4 +131,6 @@ ready for the operator to review and merge.
   asks for it.
 - If a check fails, fix the root cause. Do not open the pull request with a
   failing check and a note promising to fix it later.
-- Never mark a draft pull request ready while any reviewer comment remains.
+- Never mark a draft pull request ready while a blocking finding remains or a
+  required check is not green on the same commit SHA.
+- Do not chase zero comments or promote advisory findings to blocking.

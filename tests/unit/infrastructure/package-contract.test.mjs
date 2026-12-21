@@ -72,6 +72,7 @@ test("offline npm pack dry-run ships required files and resolves README links", 
     "skills/pi-kit-maintenance/SKILL.md",
     "doc/architecture.md",
     "doc/runbook.md",
+    "doc/workflow-contract.md",
   ]) {
     assert.ok(packed.has(required), `packed tarball must include ${required}`);
   }

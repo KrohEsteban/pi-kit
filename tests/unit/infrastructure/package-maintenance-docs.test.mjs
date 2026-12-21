@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { assertDraftPrFirstContract } from "../../helpers/agents-doc.mjs";
+import { assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertWorkflowContractDoc } from "../../helpers/agents-doc.mjs";
 
 const readme = readFileSync(resolve("README.md"), "utf8");
 const runbook = readFileSync(resolve("doc/runbook.md"), "utf8");
 const architecture = readFileSync(resolve("doc/architecture.md"), "utf8");
+const workflowContract = readFileSync(resolve("doc/workflow-contract.md"), "utf8");
 const changelog = readFileSync(resolve("CHANGELOG.md"), "utf8");
 const maintenanceSkill = readFileSync(resolve("skills/pi-kit-maintenance/SKILL.md"), "utf8");
 
@@ -420,17 +421,66 @@ test("README, runbook, architecture, and maintenance skill agree on detached upd
   assert.match(maintenanceSkill, /direct `pi update` stays external-terminal only/);
 });
 
-test("README, architecture, runbook, roles, and extension describe the draft-PR-first comment loop", () => {
+test("README, architecture, runbook, roles, and workflow contract describe the opt-in strict PR contract", () => {
   const documents = [
     ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
     ["README.md", section(readme, "## Orchestrator delegation")],
     ["doc/architecture.md", section(architecture, "## Orchestrator delegation")],
     ["doc/runbook.md", section(runbook, "## Orchestrator delegation")],
-    ["src/pi/extension.ts", readFileSync(resolve("src/pi/extension.ts"), "utf8")],
   ];
   for (const [label, content] of documents) {
     assertDraftPrFirstContract(content, { label });
+    assertNoNineReviewCap(content, { label });
   }
+  assertWorkflowContractDoc(workflowContract);
+  assertCurrentRuntimeGuidance(readFileSync(resolve("src/pi/extension.ts"), "utf8"));
+});
+
+test("README files and docs link the workflow contract and keep cap 10 separate from runtime default 3", () => {
+  const docs = section(readme, "## Docs");
+  assert.match(docs, /\[Workflow contract\]\(doc\/workflow-contract\.md\)/);
+  assert.match(readme, /doc\/workflow-contract\.md/);
+  assert.match(readme, /lightweight workflow is the default/i);
+  assert.match(readme, /strict pull-request and review loop is opt-in/i);
+  assert.match(readme, /soft review-round cap of 10 completed rounds/i);
+  assert.match(readme, /at the cap escalate to the operator with status and options/i);
+  assert.match(readme, /`review_rework_rounds` \(default 3 rework rounds/);
+  assert.match(readme, /default 3 remains the actual runtime auto-rework limit/i);
+  assert.match(runbook, /\[workflow contract\]\(workflow-contract\.md\)/i);
+  assert.match(architecture, /\[workflow contract\]\(workflow-contract\.md\)/i);
+  assert.match(runbook, /soft review-round cap of\s+10 completed rounds/i);
+  assert.match(architecture, /soft review-round cap of\s+10 completed rounds/i);
+  assert.match(runbook, /review_rework_rounds`? in `config\.json` \(default 3/i);
+  assert.match(architecture, /review_rework_rounds`? \(default 3 rework rounds/);
+  assert.match(runbook, /follow-ups that are not yet implemented/i);
+  assert.match(architecture, /follow-ups that are not yet implemented/i);
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/runbook.md", runbook],
+    ["doc/architecture.md", architecture],
+    ["doc/workflow-contract.md", workflowContract],
+  ]) {
+    assertNoNineReviewCap(content, { label });
+  }
+});
+
+test("CHANGELOG records issue #179 workflow contract, cap rationale, and unchanged runtime", () => {
+  const unreleased = section(changelog, "## [Unreleased]");
+  assert.match(unreleased, /\(issue #179\)/);
+  assert.match(unreleased, /doc\/workflow-contract\.md/);
+  assert.match(unreleased, /lightweight default/i);
+  assert.match(unreleased, /opt-in/i);
+  assert.match(unreleased, /soft review-round cap of 10 completed rounds/i);
+  assert.match(unreleased, /historical max 7 across 36 merged PRs/i);
+  assert.match(unreleased, /median\/mode 2/i);
+  assert.match(unreleased, /mean 2\.33/i);
+  assert.match(unreleased, /\+3 margin rounded to 10/i);
+  assert.match(unreleased, /escalation to the operator at the cap/i);
+  assert.match(unreleased, /never cutting the flow mid-way or automatically marking a PR ready or merging/i);
+  assert.match(unreleased, /same commit SHA/i);
+  assert.match(unreleased, /current runtime `review_rework_rounds` default 3 remains unchanged/i);
+  assert.match(unreleased, /no runtime, CLI\/API, schema, dependency, lockfile, or roles\.json changes/i);
+  assertNoNineReviewCap(unreleased, { label: "CHANGELOG.md" });
 });
 
 test("CHANGELOG and maintenance skill record issue #146 with canonical commands and no stale install", () => {

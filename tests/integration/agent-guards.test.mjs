@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -10,13 +10,22 @@ import { resolveSupervisionConfig } from "../../dist/application/pi-child.js";
 import { buildRoleRunRequest } from "../../dist/application/role-spec.js";
 import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
 import {
+  CURRENT_RUNTIME_GUIDANCE_DOCS,
   DELEGATION_CONTRACT_DOCS,
+  GENERIC_WORKFLOW_SKILLS,
+  POLICY_WORKFLOW_SKILLS,
   SAFE_FORCE_PUSH_DOCS,
   SHARED_DELIVERY_DOCS,
+  WORKFLOW_CONTRACT_DOCS,
+  assertCurrentRuntimeGuidance,
   assertDraftPrFirstContract,
+  assertGenericSkillPolicyWording,
+  assertNoHardcodedNumericReviewCap,
+  assertNoNineReviewCap,
   assertNoUnqualifiedForcePushBans,
   assertSafeForcePushReworkRule,
   assertSharedAgentsInstructions,
+  assertWorkflowContractDoc,
   assertDynamicSkillUsageRule,
   hasQualifiedForcePushBan,
   hasUnqualifiedForcePushBan,
@@ -395,9 +404,22 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(developer, /Do not commit, push, merge, rebase, switch branches, clean, or call `gh`/);
   assert.match(developer, /plan mode/i);
   assert.match(developer, /approved plan/i);
+  assert.match(developer, /opt-in/i);
+  assert.match(developer, /strict pull-request/i);
+  assert.match(developer, /single-session plan\/build workflow/i);
+  assert.match(developer, /separate clean invocations/i);
 
   const reviewer = readFileSync(resolve("roles/reviewer.md"), "utf8");
   assertDynamicSkillUsageRule(reviewer, { label: "roles/reviewer.md" });
+  assert.match(reviewer, /fresh, independent, and read-only/i);
+  assert.match(reviewer, /issue or request/i);
+  assert.match(reviewer, /approved plan/i);
+  assert.match(reviewer, /without implementer narrative/i);
+  assert.match(reviewer, /blocking findings are bugs, security risks, unmet acceptance criteria, or failing checks/i);
+  assert.match(reviewer, /advisory and grouped/i);
+  assert.match(reviewer, /never promoted to blocking/i);
+  assert.match(reviewer, /do not require chasing zero comments/i);
+  assert.match(reviewer, /same commit SHA/i);
   assert.match(reviewer, /VERDICT: APPROVE/);
   assert.match(reviewer, /VERDICT: REQUEST CHANGES/);
   assert.match(reviewer, /## Blocking findings/);
@@ -465,10 +487,28 @@ test("safe force-push rework rule accepts equivalent qualified wording and rejec
   }
 });
 
-test("docs and extension guidelines match the draft-PR-first comment-loop contract", () => {
+test("docs, roles, and skills match the workflow contract", () => {
+  for (const relativePath of WORKFLOW_CONTRACT_DOCS) {
+    assert.ok(existsSync(resolve(relativePath)), `${relativePath} must exist`);
+  }
   for (const relativePath of DELEGATION_CONTRACT_DOCS) {
     const content = readFileSync(resolve(relativePath), "utf8");
     assertDraftPrFirstContract(content, { label: relativePath });
+    assertNoNineReviewCap(content, { label: relativePath });
+  }
+  const contract = readFileSync(resolve("doc/workflow-contract.md"), "utf8");
+  assertWorkflowContractDoc(contract);
+  for (const relativePath of CURRENT_RUNTIME_GUIDANCE_DOCS) {
+    const content = readFileSync(resolve(relativePath), "utf8");
+    assertCurrentRuntimeGuidance(content, { label: relativePath });
+  }
+  for (const relativePath of GENERIC_WORKFLOW_SKILLS) {
+    const content = readFileSync(resolve(relativePath), "utf8");
+    assertNoHardcodedNumericReviewCap(content, { label: relativePath });
+  }
+  for (const relativePath of POLICY_WORKFLOW_SKILLS) {
+    const content = readFileSync(resolve(relativePath), "utf8");
+    assertGenericSkillPolicyWording(content, { label: relativePath });
   }
 });
 
