@@ -4,8 +4,11 @@ import { boundDiagnostic } from "../domain/update.js";
 
 export const MAX_PACKAGE_LOCK_DETAIL_CHARS = 800;
 
+export type PackageLockState = "clean" | "lock_only" | "mixed" | "skipped" | "error";
+
 export interface PackageLockInspection {
   ok: boolean;
+  state: PackageLockState;
   detail: string;
   root?: string;
   lockPath?: string;
@@ -55,6 +58,7 @@ function restoreCommandFor(root: string, lockPath: string): string {
 function failed(error: unknown): PackageLockInspection {
   return {
     ok: false,
+    state: "error",
     detail: boundDetail(`package-lock check failed: ${errorMessage(error)}`),
   };
 }
@@ -68,19 +72,21 @@ export async function inspectPackageLock(
   runner: ProcessRunner,
   packageRoot: string,
   timeoutMs: number,
+  options: { signal?: AbortSignal } = {},
 ): Promise<PackageLockInspection> {
+  const runGit = (args: string[]) => options.signal === undefined
+    ? runner.run("git", args, timeoutMs)
+    : runner.run("git", args, timeoutMs, { signal: options.signal });
   let rootResult;
   try {
-    rootResult = await runner.run(
-      "git",
+    rootResult = await runGit(
       ["-C", packageRoot, "rev-parse", "--show-toplevel"],
-      timeoutMs,
     );
   } catch (error) {
     return failed(error);
   }
   if (rootResult.code !== 0) {
-    return { ok: true, detail: "skipped: not a git checkout" };
+    return { ok: true, state: "skipped", detail: "skipped: not a git checkout" };
   }
   const root = rootResult.stdout.trim();
   if (root.length === 0) {
@@ -89,10 +95,8 @@ export async function inspectPackageLock(
 
   let prefixResult;
   try {
-    prefixResult = await runner.run(
-      "git",
+    prefixResult = await runGit(
       ["-C", packageRoot, "rev-parse", "--show-prefix"],
-      timeoutMs,
     );
   } catch (error) {
     return failed(error);
@@ -107,10 +111,8 @@ export async function inspectPackageLock(
 
   let statusResult;
   try {
-    statusResult = await runner.run(
-      "git",
+    statusResult = await runGit(
       ["-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=no"],
-      timeoutMs,
     );
   } catch (error) {
     return failed(error);
@@ -137,6 +139,7 @@ export async function inspectPackageLock(
   if (!lockChanged) {
     return {
       ok: true,
+      state: "clean",
       detail: "package-lock.json has no tracked changes",
       root,
       lockPath,
@@ -148,6 +151,7 @@ export async function inspectPackageLock(
     const detail = `package-lock.json is modified (Pi npm peer/optional pruning). Restore only the lockfile, leaving package.json and other files untouched: ${restoreCommand}`;
     return {
       ok: false,
+      state: "lock_only",
       detail: boundDetail(detail),
       root,
       lockPath,
@@ -161,6 +165,7 @@ export async function inspectPackageLock(
   const detail = `package-lock.json modified alongside ${otherPaths.length} other tracked change${otherPaths.length === 1 ? "" : "s"} (${sample}); review and preserve intentional package.json/dependency changes; do not run a blanket checkout or reset. Only if the lock diff is solely Pi peer pruning, verify it and restore just the lock with: ${restoreCommand}`;
   return {
     ok: false,
+    state: "mixed",
     detail: boundDetail(detail),
     root,
     lockPath,

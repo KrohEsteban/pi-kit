@@ -192,7 +192,8 @@ composer keeps its existing bottom inset, and desktop breakpoints keep their ori
 
 The manifest and icons are baked into the web image from `web/public`, so applying a code, manifest,
 icon, or stylesheet change uses the normal web rebuild/restart path from an external host terminal:
-`pi-kit restart` (or `pi-kit restart --tunnel` when the tunnel profile is enabled). There is no app
+`pi-kit restart` (or `pi-kit restart --tunnel` when the tunnel profile is enabled), or the detached
+`/pi-kit update [--tunnel]` path from chat when package code changed as well. There is no app
 server to start and no service-worker cache to version; a browser may still cache static assets with
 ordinary HTTP caching, so remove and re-add a home-screen icon if an updated icon or manifest looks
 stale. To regenerate the committed deterministic PNGs locally, run `npm run pwa:icons` (pure Node
@@ -505,7 +506,7 @@ rows never appear in Pi session transcripts.
 | Orchestrator `notify` tool | `orchestrator` | One info/warning/error row per call with optional safe `ref` | None (explicit manual calls) |
 | Dream from engine `/operations`, CLI `pi-kit dream`, `/pi-kit dream`, or `pi-kit-dream.timer` | `dream` | One outcome per run: completion/no-op `Dream completed`/`Dream did not run` (info), terminal `dream_failed`/`dream_timeout`/`dream_stalled` (error), `dream_cancelled` (warning); `ref: /operations` | `dream:<runId>:outcome` |
 | Backup from `/operations` or `pi-kit backup` | `backup` | One `Backup completed`/`Backup failed` row with path/size or error and the credentials/secrets warning; `ref: /operations` | `backup:<runId>:outcome` (web run uses the operation id) |
-| Engine-managed host update transaction (`/pi-kit restart`, in-engine CLI restart, reconciliation/cancel) | `update` | `Host update succeeded`/`failed`/`interrupted`/`cancelled` with status, operation id, and step diagnostics; `ref: /?chat=<chatId>` while the chat exists, else `/operations` | `update:<operationId>:outcome` |
+| Engine-managed host update transaction (`/pi-kit restart`, `/pi-kit update`, in-engine CLI restart/update, reconciliation/cancel) | `update` | `Host update succeeded`/`failed`/`interrupted`/`cancelled` with status, operation id, `Kind: restart\|update`, and step diagnostics; `ref: /?chat=<chatId>` while the chat exists, else `/operations` | `update:<operationId>:outcome` |
 | External-terminal `pi-kit restart` | `update` | Succeeded/failed with invocation and engine/compose or error detail; `ref: /operations` | `update:external:<invocationId>:outcome` |
 | Scheduled job run | `job` | One row per executed or recovered run (`Job succeeded: <name>` info or `Job failed: <name>` error, summary/error and catch-up policy); `ref: /?chat=<chatId>` | `job:<runId>:outcome` |
 | Skipped/overlap job occurrences, Dream progress/stall warnings, and rejected single-flight triggers | — | No notification row | — |
@@ -805,8 +806,9 @@ orchestrator instructions (`orchestrator-instructions`), the local delegation cr
 [Package-lock check and recovery](#package-lock-check-and-recovery)), the optional non-blocking
 `packaged-skills` diagnostic for host skills shadowing packaged skills in Pi's default user auto
 roots (winner and package paths; read-only), and the latest host update transaction
-(`update-operation`, optional; detail summarizes `status`, `id`, `finished`, `error`, and per-step
-statuses, and `ok` is false for failed, interrupted, or cancelled). It exits non-zero when a
+(`update-operation`, optional; detail summarizes `status`, `id`, `kind`, `finished`, `error`,
+`previous` and `current` revisions, and per-step statuses, and `ok` is false for failed,
+interrupted, or cancelled). It exits non-zero when a
 required check fails; optional failures do not change the exit status. Extension `/pi-kit doctor`
 prints the same JSON checks. Model credentials are not checked by doctor; use `pi auth check
 --provider <provider>` or `pi auth check --model <model>`.
@@ -864,13 +866,18 @@ pruning (for example `@anthropic-ai/sdk` and `@aws-sdk/*` entries).
 
 ### Recovery
 
-Package updates, rollback, lockfile recovery, and secret rotation must run from an external host
-terminal (or a terminal Pi session outside the `pi-kit-engine.service` cgroup), never from web chat
-or an engine-managed process (same host-terminal rule as [Upgrades](#upgrades)). Restarting only is
-the exception: an external host terminal runs it synchronously, while web chat or an
-engine-managed process schedules a detached/asynchronous `/pi-kit restart` transaction whose
-outcome arrives later as a durable chat notice (#128). After a package update, prefer an external
-host terminal for the restart, and never run `pi update` from chat.
+Direct `pi update`, package rollback, lockfile recovery, and secret rotation must run from an
+external host terminal (or a terminal Pi session outside the `pi-kit-engine.service` cgroup),
+never from web chat or an engine-managed process (same host-terminal rule as
+[Upgrades](#upgrades)). The supported in-chat code update path is the detached
+`/pi-kit update [--tunnel]` transaction, which stops the engine before running `pi update`,
+reconciles the lockfile with the same clean/lock_only/mixed policy, and never rolls back
+automatically. Restart and update are the detached exceptions: an external host terminal runs
+`pi-kit restart` synchronously, while web chat or an engine-managed process schedules a
+detached/asynchronous `/pi-kit restart` (four steps, #128) or `/pi-kit update` transaction whose
+outcome arrives later as a durable chat notice; both share `409 update_in_progress`. For manual
+rollback or lockfile recovery, prefer an external host terminal for the restart, and never run
+`pi update` from chat.
 
 1. Run `pi-kit doctor` and inspect the optional `package-lock` check.
 2. If only `package-lock.json` is modified, confirm with `git diff -- package-lock.json` that the
@@ -1094,8 +1101,7 @@ server-side behind an HttpOnly session cookie).
 
 ## Upgrades
 
-Run package updates from an external host terminal during low activity, never from web chat or an
-engine-managed process. The canonical two-command flow is:
+Update pi-kit during low activity. The canonical external host-terminal two-command flow is:
 
 ```bash
 # Update only the pi-kit package (or `pi update --extensions` for all installed packages):
@@ -1104,6 +1110,14 @@ pi update git:github.com/KrohEsteban/pi-kit
 # Apply the code already on disk, rebuild web, and restart the engine and services:
 pi-kit restart --tunnel
 ```
+
+`--tunnel` is optional: omit it on hosts without a tunnel or on a personal PC, and include it on
+hosts that use the tunnel profile. Direct `pi update` from web chat, chat bash, or an engine-managed
+process remains forbidden; for an in-chat code update use the detached
+[Detached in-chat code update](#detached-in-chat-code-update) path instead. The external `pi-kit
+restart` flow applies code already on disk; the detached `/pi-kit update [--tunnel]` path performs
+the package update, lockfile reconciliation, CLI activation, Compose restart, engine start, and
+readiness verification safely from chat.
 
 ### Pi update variants
 
@@ -1156,23 +1170,147 @@ configuration, uploads, or run artifacts).
 be used, but it does not refresh dependencies when the lockfile or dependencies changed; prefer
 `pi update git:github.com/KrohEsteban/pi-kit` as the primary path.
 
-### Do not update from chat
+### Do not run direct pi update from chat
 
 Never run `pi update` from web chat, chat bash, or an engine-managed process. Pi does not
 mechanically refuse `pi update` there, but the engine's Pi RPC child has the user's home directory
 as its working directory while it loads package code and resources from the managed checkout, so
 the update's fetch/reset/clean can delete or replace files under the live process, interrupting
-the chat and engine services. Run updates from an external host terminal during low activity. A
-chat `/pi-kit restart` is not a code update: it schedules the detached transaction described below
-(#128). Likewise, never run `rotate-secrets` from web chat or an engine-managed process; it is
+the chat and engine services. Run direct `pi update` from an external host terminal during low
+activity. A chat `/pi-kit restart` is not a code update: it schedules the detached restart
+transaction described below (#128). The supported in-chat code update is `/pi-kit update
+[--tunnel]`, which detaches, stops the engine first, and runs the package update outside the live
+engine safely (see [Detached in-chat code update](#detached-in-chat-code-update)); do not run bare
+`pi update` from chat or chat bash. An external terminal `pi-kit update` is refused with
+`update_requires_host_pi_cli` and points back to the canonical `pi update` plus `pi-kit restart`
+flow. Likewise, never run `rotate-secrets` from web chat or an engine-managed process; it is
 refused with `secret_rotation_requires_host_terminal` (#131). Run rotation from an external host
 terminal or a terminal Pi session outside the `pi-kit-engine.service` cgroup (see
 [Secrets and rotation](#secrets-and-rotation)).
 
+### Detached in-chat code update
+
+`/pi-kit update [--tunnel]` is the supported detached in-chat code update path. The CLI form
+`pi-kit update [--tunnel]` works only from an engine-managed scope (for example a Pi RPC child or
+chat bash) and schedules the same kind `update` transaction; from an external terminal it is
+refused with typed `400 update_requires_host_pi_cli` and guidance to run
+`pi update git:github.com/KrohEsteban/pi-kit` then `pi-kit restart --tunnel`. `--tunnel` is
+optional: omit it on hosts without a tunnel or on a personal PC, and include it on hosts that use
+the tunnel profile so Compose starts the tunnel profile.
+
+The command returns promptly with `{"operationId":"...","scheduled":true,"tunnel":false}` (or
+`"tunnel":true`). The outcome arrives later as one durable chat notice (snapshot notices plus the
+SSE `notice` event, shown once per notice id) and is mirrored into the notification centre as a
+source `update` notification with key `update:<operationId>:outcome`; it never appears in the Pi
+session transcript. Before recording anything, preflight requires an active
+`pi-kit-engine.service` user unit and a working `systemd-run --version` probe. An inactive or
+missing unit, a missing/failing `systemd-run`, or a failed probe refuses with typed
+`503 update_dispatch_unavailable` before any database row, notification, or host mutation. After
+the scheduled row is recorded, a dispatch failure finalizes the operation as failed with
+`update_dispatch_unavailable`, skips its steps, releases the active lock, and produces one failed
+chat notice/notification without touching the host. Update and restart share the single-flight
+lock: while either is active, another in-chat update or restart returns `409 update_in_progress`
+with no second operation row and no second dispatch.
+
+The durable operation has `kind = update` and eight ordered steps in `~/.pi-kit/tasks/pi-kit.sqlite`
+(`update_operations` and `update_steps`; schema v8 adds `kind`, `previous_revision`, and
+`current_revision`, with legacy rows read as `restart`):
+
+1. `stop-engine` stops the active `pi-kit-engine.service` unit and waits until systemd reports it
+   inactive. A stop error or an active unit past the timeout fails with `systemd_stop_failed`
+   before any package mutation.
+2. `package-update` records the previous revision, then runs `pi update
+   git:github.com/KrohEsteban/pi-kit` only (never `--all`, `--self`, or Pi core) with working
+   directory `PI_KIT_HOME` and a sanitized environment containing only `PATH`, `HOME`,
+   `PI_KIT_HOME`, and `PI_CODING_AGENT_DIR` (no engine, web, SearXNG, Cloudflare, or delegation
+   tokens), then records `current_revision`. Nonzero exit, missing `pi`, or timeout fails with
+   `package_update_failed`.
+3. `reconcile-lockfile` inspects only the tracked package `package-lock.json`: clean or not-a-git
+   is a success; `lock_only` restores only the exact lock path with `git -C '<root>' restore
+   --source=HEAD --staged --worktree -- '<lockPath>'`, preserving `package.json` and other
+   changes; `mixed` fails with `package_lock_dirty` and preserves every change without restoring;
+   inspection errors fail with `package_lock_check_failed`; restore errors fail with
+   `package_lock_restore_failed`.
+4. `reload-cli` validates the updated `bin/pi-kit.mjs` and `execve`s it in the same transaction
+   PID as hidden `pi-kit internal update-activate <operationId>` with the same sanitized
+   environment. The new CLI process validates the operation owner/state, writes the `reload-cli`
+   summary with marker `pi-kit-update-activate-v1`, `version=...`, `root=...`, and
+   `revision=...` proving the updated code is running, and then continues the remaining steps.
+   Missing entrypoint, unavailable/failing `execve`, or activation validation errors fail with
+   `update_activate_failed` (internal state/ownership guards use `update_operation_not_found`,
+   `update_operation_running`, `update_operation_kind_mismatch`, `update_operation_state_invalid`,
+   `update_operation_owner_mismatch`, or `update_step_unknown`).
+5. `refresh-links` refreshes runtime config, the `current` link, the launcher, and shared
+   instructions; failures use `update_refresh_failed`.
+6. `compose-up` runs `docker compose up -d --build` from the updated package, including the tunnel
+   profile only when requested; failures use `compose_start_failed`.
+7. `start-engine` starts `pi-kit-engine.service`; missing unit or start errors use
+   `systemd_start_failed`.
+8. `verify` polls the active engine unit, engine `/healthz`, and web `/healthz` when Compose
+   reports the web service running; timeout uses `update_verify_failed`.
+
+The failure matrix is strict: a failed step records its status, marks every remaining step
+`skipped`, finalizes the operation `failed`, releases `active_key`, and never reports success.
+`previous_revision` and `current_revision` remain stored for manual recovery. There is no
+automatic rollback, no automatic dependency reinstall, and no automatic engine restart after a
+post-stop failure: if `stop-engine` succeeded, the engine stays stopped on a `package-update`,
+lockfile, activation, refresh-links, compose-up, or start-engine failure until the operator fixes
+the cause and runs `pi-kit restart` (or starts the unit) or rolls back manually. A failed
+`stop-engine` leaves the engine running and performs no package mutation. `verify` failure happens
+after start-engine, so the engine is running at the new revision but the operation remains failed.
+
+Inspect the latest operation with `pi-kit doctor` (the optional `update-operation` check now
+reports `status`, `id`, `kind`, `finished`, `error`, `previous`, `current`, and per-step statuses,
+and is not ok for failed/interrupted/cancelled) or directly with SQLite:
+
+```bash
+sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+  "SELECT id,kind,status,previous_revision,current_revision,error_code,finished_at FROM update_operations ORDER BY created_at DESC LIMIT 5;"
+sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+  "SELECT name,status,exit_code,summary FROM update_steps WHERE operation_id='<id>' ORDER BY position;"
+```
+
+Deliberate cancellation stops the transient unit
+`systemctl --user stop pi-kit-update-<operation id without dashes>.service`; SIGTERM or SIGINT
+marks the active step `cancelled`, skips the remaining steps, finalizes `cancelled` with
+`update_cancelled`, exits 143, and delivers a warning notice (never success). At engine startup and
+on each 2 s unref'd tick, reconciliation leaves a live runner alone, marks a dead `running` runner
+or a `scheduled` row older than 30 s as `interrupted` (remaining unfinished steps `skipped`,
+`active_key` cleared, `update_interrupted`), and never rewrites terminal rows; replaying terminal
+`internal update-run`/`update-activate` ids is idempotent and performs no host or package
+mutation. Terminal delivery inserts at most one chat notice per `(operation_id, chat_id)` and emits
+one `notice` SSE event even across repeated delivery ticks; the mirrored `update` notification is
+deduped by `update:<operationId>:outcome`. A deleted chat records `notice_delivery=chat_missing`
+without a notice and points the notification reference at `/operations`; a null-chat operation
+also uses `/operations`.
+
+Manual recovery and rollback use the stored revisions. Read `previous_revision` and
+`current_revision` from `pi-kit doctor` or the SQL query above, then follow
+[Rollback](#rollback): check out the desired commit, reinstall runtime dependencies when they
+changed, and run `pi-kit restart --tunnel` (or `pi-kit restart` when the tunnel is not used) from
+an external host terminal. If the engine is stopped after a failed update, repair the reported
+cause (or roll back) and start/restart it explicitly. Lockfile failures follow
+[Package-lock check and recovery](#package-lock-check-and-recovery); mixed changes must be
+reviewed and preserved, never discarded with a blanket reset.
+
+Maintenance checklist for a detached update:
+
+- Before: choose the host's tunnel setting (`--tunnel` on tunnel hosts, omitted on personal/no-tunnel
+  hosts), note the current commit SHA, and confirm `pi-kit doctor` is healthy.
+- Run `/pi-kit update [--tunnel]` and keep the chat available for the durable notice.
+- After: inspect `pi-kit doctor` (`update-operation` kind/status/revisions and `package-lock`),
+  confirm the `reload-cli` summary marker/version/root/revision, and verify `pi-kit status`,
+  `/healthz`, and `/readyz`.
+- On failure: read the failed step/code, remember the engine may be stopped and no automatic
+  rollback occurred, preserve mixed lockfile changes, then recover or roll back manually from the
+  host terminal.
+
 ### Restart semantics
 
-`pi-kit restart --tunnel` applies the code already on disk; it never fetches package code, never
-runs `pi update`, and has no automatic rollback. It is the required second step after `pi update`.
+`pi-kit restart --tunnel` (or `pi-kit restart` on a host without the tunnel/personal PC) applies
+the code already on disk; it never fetches package code, never runs `pi update`, and has no
+automatic rollback. It is the required second step of the external host-terminal flow after
+`pi update`. `--tunnel` is optional and only adds the tunnel Compose profile when requested.
 
 From an external terminal it runs synchronously: it refreshes runtime config, the
 `~/.pi-kit/current` symlink, the launcher, and shared instructions; restarts the active
@@ -1182,8 +1320,9 @@ requested. If the optional `package-lock` check in `pi-kit doctor` reports a mod
 after a Pi update, follow [Package-lock check and recovery](#package-lock-check-and-recovery).
 
 From inside a chat (`/pi-kit restart`, or a CLI `pi-kit restart` run inside an engine-managed chat
-process), the restart is a detached update transaction so killing the chat's engine cgroup cannot
-cut it off. It applies only code already on disk and does not fetch package code or update it. The
+process), the restart is a detached four-step transaction so killing the chat's engine cgroup
+cannot cut it off. It applies only code already on disk and does not fetch package code or update
+it. The
 call returns promptly with `{"operationId":"...","scheduled":true,"tunnel":false}`
 and the outcome arrives later in the chat UI (snapshot notices and the SSE `notice` event, shown
 once per notice id) rather than in the Pi session transcript. Requirements and semantics:
@@ -1191,10 +1330,10 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
 - The `pi-kit-engine.service` user unit must be active before dispatch. Otherwise the request is
   refused before recording anything with typed `update_dispatch_unavailable`; run `pi-kit service
   install` and start the unit, or run `pi-kit restart` from an external terminal.
-- Only one update can be active at a time: another in-chat request returns `409
-  update_in_progress`. If `systemd-run` itself is unavailable, the request fails with
-  `update_dispatch_unavailable` and an actionable hint, leaves the active lock released, and makes
-  no host change.
+- Only one host update can be active at a time: update and restart share the durable active lock,
+  so another in-chat update or restart request returns `409 update_in_progress`. If `systemd-run` itself
+  is unavailable, the request fails with `update_dispatch_unavailable` and an actionable hint,
+  leaves the active lock released, and makes no host change.
 - The transaction runs in the transient unit `pi-kit-update-<operation id without dashes>.service`
   (dispatched via `systemd-run --user --collect --service-type=exec`), in this order:
   `refresh-links` (runtime config, `current` link, launcher, shared instructions), `compose-up`
@@ -1211,13 +1350,14 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
   `update_verify_failed`. There is no automatic rollback of links, images, or config after a
   failure; inspect the steps and fix the reported cause before retrying.
 - The operation and its four steps are durable rows in `~/.pi-kit/tasks/pi-kit.sqlite`
-  (`update_operations` and `update_steps`, schema v5). Inspect them with `sqlite3` or via the
-  optional `update-operation` check in `pi-kit doctor` (which reports the latest status, id,
-  finish time, error code, and step statuses, and marks failed/interrupted/cancelled as not ok):
+  (`update_operations` and `update_steps`, schema v8; restart rows are `kind = restart`). Inspect
+  them with `sqlite3` or via the optional `update-operation` check in `pi-kit doctor` (which
+  reports the latest status, id, kind, finish time, error code, revisions, and step statuses, and
+  marks failed/interrupted/cancelled as not ok):
 
   ```bash
   sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
-    "SELECT id,status,error_code,finished_at FROM update_operations ORDER BY created_at DESC LIMIT 5;"
+    "SELECT id,kind,status,previous_revision,current_revision,error_code,finished_at FROM update_operations ORDER BY created_at DESC LIMIT 5;"
   sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
     "SELECT name,status,exit_code,summary FROM update_steps WHERE operation_id='<id>' ORDER BY position;"
   ```
@@ -1238,7 +1378,10 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
 
 ### Rollback
 
-Record the current commit SHA before updating, then roll back from the host terminal if needed:
+Record the current commit SHA before updating, then roll back from the host terminal if needed.
+For a detached update, the operation stores `previous_revision` and `current_revision` (visible in
+`pi-kit doctor` and `update_operations`) so you can recover the previous commit even without a
+manual note. There is no automatic rollback:
 
 ```bash
 # Record before updating (or use the previous known-good commit):
@@ -1268,18 +1411,20 @@ curl -i http://127.0.0.1:7777/readyz
 ```
 
 `pi-kit doctor` reports the optional `update-operation` check for the latest in-chat transaction
-and the optional `package-lock` check. A modified `package-lock.json` after a Pi update is the known
-caveat tracked by #138: if only `package-lock.json` is dirty, use the path-limited restore printed
-by `pi-kit doctor` (`git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'`)
-rather than a blanket reset; never discard `package.json` or other tracked changes when they also
-differ. See [Package-lock check and recovery](#package-lock-check-and-recovery) for the full
-recovery procedure. Package updates, rollback, lockfile recovery, and secret rotation must run from
-an external host terminal (or a terminal Pi session outside the `pi-kit-engine.service` cgroup),
-never from web chat or an engine-managed process. Restarting only is the exception: an external host
-terminal runs it synchronously, while web chat or an engine-managed process schedules a
-detached/asynchronous `/pi-kit restart` transaction whose outcome arrives later as a durable chat
-notice (#128); an external host terminal is recommended after an update, and `pi update` must
-never run from chat.
+(status, id, kind, revisions, error, and step statuses) and the optional `package-lock` check. A
+modified `package-lock.json` after a Pi update is the known caveat tracked by #138: if only
+`package-lock.json` is dirty, use the path-limited restore printed by `pi-kit doctor`
+(`git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'`) rather than a blanket
+reset; never discard `package.json` or other tracked changes when they also differ. See
+[Package-lock check and recovery](#package-lock-check-and-recovery) for the full recovery
+procedure. Direct `pi update`, rollback, lockfile recovery, and secret rotation must run from an
+external host terminal (or a terminal Pi session outside the `pi-kit-engine.service` cgroup),
+never from web chat or an engine-managed process. The detached exceptions are `/pi-kit restart`
+(four steps, #128) and `/pi-kit update [--tunnel]` (eight steps, stops the engine first and never
+rolls back automatically), which web chat or an engine-managed process may schedule and whose
+outcomes arrive later as durable chat notices; both share `409 update_in_progress`. An external
+host terminal is recommended for manual rollback/recovery after an update, and bare `pi update`
+must never run from chat.
 
 `~/.pi-kit/current` is a symbolic link to the installed package used by the `pi-kit` launcher
 and the systemd units, so CLI commands and services follow the installed version without copying
@@ -1322,7 +1467,7 @@ image publishes no numeric release tag.
 Secrets live only in `~/.pi-kit/.env`, which is created with mode 600 and never committed. Rotate
 the engine token, web login token, and SearXNG secret together from an external host terminal or
 a terminal Pi session outside the `pi-kit-engine.service` cgroup (same host-terminal rule as
-package updates in [Upgrades](#upgrades); never run it from web chat or an engine-managed process):
+direct `pi update`/rollback in [Upgrades](#upgrades); never run it from web chat or an engine-managed process):
 
 ```bash
 pi-kit rotate-secrets

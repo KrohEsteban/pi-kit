@@ -21,6 +21,7 @@ import type {
 } from "../domain/dream-lock.js";
 import type {
   UpdateNoticeDelivery,
+  UpdateOperationKind,
   UpdateOperationRecord,
   UpdateOperationSnapshot,
   UpdateRunnerIdentity,
@@ -113,6 +114,7 @@ export interface DreamLockStore {
 
 export interface UpdateDispatcher {
   engineActive(): Promise<boolean>;
+  updateDispatchAvailable(): Promise<boolean>;
   detachUpdateTransaction(operationId: string): Promise<void>;
 }
 
@@ -122,12 +124,17 @@ export interface UpdateStore {
   listSteps(operationId: string): UpdateStepRecord[];
   insertScheduled(input: {
     operationId: string;
+    kind?: UpdateOperationKind;
     tunnel: boolean;
     packageRoot: string;
     chatId: string | null;
     sessionId: string | null;
     createdAt: string;
   }): void;
+  setRevisions(
+    operationId: string,
+    input: { previousRevision: string | null; currentRevision: string | null },
+  ): void;
   markRunning(
     operationId: string,
     runner: UpdateRunnerIdentity,

@@ -7,6 +7,7 @@ import {
   UPDATE_DELIVERY_BATCH_LIMIT,
   UPDATE_SCHEDULED_GRACE_MS,
   boundDiagnostic,
+  type UpdateOperationKind,
   type UpdateOperationRecord,
   type UpdateStepRecord,
 } from "../domain/update.js";
@@ -37,6 +38,7 @@ export interface HostUpdateServiceOptions {
 }
 
 export interface ScheduleUpdateInput {
+  kind?: UpdateOperationKind;
   tunnel: boolean;
   chatId: string | null;
   sessionId: string | null;
@@ -50,6 +52,10 @@ export interface ScheduledUpdateResult {
 
 const PREFLIGHT_MESSAGE =
   "In-chat restart requires the active pi-kit-engine.service systemd user unit. Run \"pi-kit service install\" and start pi-kit-engine.service, or run \"pi-kit restart\" from an external terminal.";
+const UPDATE_PREFLIGHT_MESSAGE =
+  "In-chat update requires the active pi-kit-engine.service systemd user unit and a working systemd-run dispatcher. Run \"pi-kit service install\" and start pi-kit-engine.service, or run \"pi update git:github.com/KrohEsteban/pi-kit\" then \"pi-kit restart [--tunnel]\" from an external terminal.";
+const UPDATE_PROBE_MESSAGE =
+  "In-chat update requires a working systemd-run dispatcher to detach the update transaction. Run \"pi update git:github.com/KrohEsteban/pi-kit\" then \"pi-kit restart [--tunnel]\" from an external terminal.";
 const DISPATCH_HINT =
   "Ensure a systemd user session is available; run pi-kit service install, start pi-kit-engine.service, or run pi-kit restart from an external terminal";
 
@@ -109,6 +115,7 @@ export class HostUpdateService {
   }
 
   public async schedule(input: ScheduleUpdateInput): Promise<ScheduledUpdateResult> {
+    const kind = input.kind ?? "restart";
     let engineActive = false;
     try {
       engineActive = await this.#dispatcher.engineActive();
@@ -116,12 +123,28 @@ export class HostUpdateService {
       engineActive = false;
     }
     if (!engineActive) {
-      throw new AppError("update_dispatch_unavailable", PREFLIGHT_MESSAGE, 503);
+      throw new AppError(
+        "update_dispatch_unavailable",
+        kind === "update" ? UPDATE_PREFLIGHT_MESSAGE : PREFLIGHT_MESSAGE,
+        503,
+      );
+    }
+    if (kind === "update") {
+      let dispatchAvailable = false;
+      try {
+        dispatchAvailable = await this.#dispatcher.updateDispatchAvailable();
+      } catch {
+        dispatchAvailable = false;
+      }
+      if (!dispatchAvailable) {
+        throw new AppError("update_dispatch_unavailable", UPDATE_PROBE_MESSAGE, 503);
+      }
     }
     const operationId = randomUUID();
     const store = this.#openUpdates();
     store.insertScheduled({
       operationId,
+      kind,
       tunnel: input.tunnel,
       packageRoot: this.#packageRoot,
       chatId: input.chatId,
@@ -155,7 +178,7 @@ export class HostUpdateService {
       }
       if (recorded && this.#notifications !== undefined) {
         try {
-          await this.deliverOutcomes();
+          this.#mirrorDispatchFailure(store, operationId);
         } catch (deliveryError) {
           this.#log({
             level: "error",
@@ -219,6 +242,18 @@ export class HostUpdateService {
     } finally {
       this.#reconciling = false;
     }
+  }
+
+  #mirrorDispatchFailure(store: UpdateStore, operationId: string): void {
+    if (this.#notifications === undefined) return;
+    const operation = store.findById(operationId);
+    if (operation === null) return;
+    const steps = store.listSteps(operationId);
+    const chatExists = operation.chatId !== null
+      && this.#openChats().find(operation.chatId) !== null;
+    // Mirror the durable notification now, but leave chat notice delivery pending so the engine's
+    // delivery tick (with its SSE broadcast) can emit and mark the chat notice exactly once.
+    this.#mirror(operation, steps, chatExists);
   }
 
   #mirror(

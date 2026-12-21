@@ -12,13 +12,16 @@ const OPERATION_ID = "11111111-1111-4111-8111-111111111111";
 
 function setup(t, overrides = {}) {
   const directory = mkdtempSync(join(tmpdir(), "pi-kit-update-transaction-"));
-  const store = new UpdateRepository(join(directory, "state.sqlite"));
+  const databasePath = join(directory, "state.sqlite");
+  const store = new UpdateRepository(databasePath);
   let nowMs = BASE_MS;
   const events = [];
   const logs = [];
   let sleepCalls = 0;
   let webHealthCalls = 0;
   let webServiceProbeCalls = 0;
+  let revisionReads = 0;
+  let engineStopped = false;
   const host = {
     refreshLinks: () => {
       events.push("refresh-links");
@@ -32,11 +35,57 @@ function setup(t, overrides = {}) {
     engineUnitActive: async () => {
       events.push("engine-unit-active");
       if (overrides.engineUnitActiveError !== undefined) throw overrides.engineUnitActiveError;
+      if (engineStopped) return overrides.unitActiveAfterStop ?? false;
       return overrides.unitActive ?? true;
     },
     restartEngine: async () => {
       events.push("restart-engine");
       if (overrides.restartError !== undefined) throw overrides.restartError;
+    },
+    stopEngine: async () => {
+      events.push("stop-engine");
+      if (overrides.stopError !== undefined) throw overrides.stopError;
+      engineStopped = true;
+      return { stopped: overrides.stopStopped ?? true };
+    },
+    startEngine: async () => {
+      events.push("start-engine");
+      if (overrides.startError !== undefined) throw overrides.startError;
+      engineStopped = false;
+    },
+    readRevision: async () => {
+      events.push("read-revision");
+      if (overrides.readRevisionError !== undefined) throw overrides.readRevisionError;
+      const revisions = overrides.revisions ?? ["rev-old", "rev-new"];
+      const value = revisions[Math.min(revisionReads, revisions.length - 1)];
+      revisionReads += 1;
+      return value;
+    },
+    runPackageUpdate: async () => {
+      events.push("package-update");
+      if (overrides.packageUpdate !== undefined) return await overrides.packageUpdate();
+      if (overrides.packageUpdateError !== undefined) throw overrides.packageUpdateError;
+    },
+    reconcileLockfile: async () => {
+      events.push("reconcile-lockfile");
+      if (overrides.reconcileError !== undefined) throw overrides.reconcileError;
+      return overrides.reconcileSummary ?? "package-lock.json clean";
+    },
+    validateNewEntrypoint: () => {
+      events.push("validate-entrypoint");
+      if (overrides.entrypointError !== undefined) throw overrides.entrypointError;
+    },
+    activateCli: async () => {
+      events.push("activate-cli");
+      if (overrides.activateError !== undefined) throw overrides.activateError;
+      if (overrides.activateReturns === true) return;
+      throw new AppError("update_activate_failed", "simulated execve replacement");
+    },
+    describeActivatedCli: () => {
+      events.push("describe-cli");
+      if (overrides.describeError !== undefined) throw overrides.describeError;
+      return overrides.describe
+        ?? "pi-kit-update-activate-v1 version=0.1.0 root=/pkg revision=rev-new";
     },
   };
   const probe = {
@@ -60,7 +109,7 @@ function setup(t, overrides = {}) {
     store,
     host,
     probe,
-    selfIdentity: () => ({ pid: 55, starttime: "77", bootId: "boot-a" }),
+    selfIdentity: () => overrides.identity ?? { pid: 55, starttime: "77", bootId: "boot-a" },
     now: () => new Date(nowMs),
     sleep: async (ms, signal) => {
       sleepCalls += 1;
@@ -71,10 +120,13 @@ function setup(t, overrides = {}) {
     verifyTimeoutMs: 100,
     verifyIntervalMs: 10,
     webProbeIntervalMs: overrides.webProbeIntervalMs,
+    engineStopTimeoutMs: overrides.engineStopTimeoutMs ?? 100,
+    engineStopPollIntervalMs: overrides.engineStopPollIntervalMs ?? 10,
   });
   if (overrides.seed !== false) {
     store.insertScheduled({
       operationId: OPERATION_ID,
+      kind: overrides.kind ?? "restart",
       tunnel: overrides.tunnel ?? false,
       packageRoot: "/pkg",
       chatId: null,
@@ -87,6 +139,8 @@ function setup(t, overrides = {}) {
     rmSync(directory, { recursive: true, force: true });
   });
   return {
+    directory,
+    databasePath,
     store,
     transaction,
     events,
@@ -96,6 +150,27 @@ function setup(t, overrides = {}) {
     get webHealthCalls() { return webHealthCalls; },
     get webServiceProbeCalls() { return webServiceProbeCalls; },
   };
+}
+
+function prepareUpdateActivation(context, overrides = {}) {
+  const startedAt = new Date(BASE_MS).toISOString();
+  const identity = overrides.identity ?? { pid: 55, starttime: "77", bootId: "boot-a" };
+  assert.equal(context.store.markRunning(OPERATION_ID, identity, startedAt), true);
+  for (const step of ["stop-engine", "package-update", "reconcile-lockfile"]) {
+    context.store.startStep(OPERATION_ID, step, startedAt);
+    context.store.finishStep(OPERATION_ID, step, {
+      status: "succeeded",
+      finishedAt: startedAt,
+      exitCode: 0,
+      summary: `${step} ok`,
+    });
+  }
+  context.store.setCurrentStep(OPERATION_ID, "reload-cli");
+  context.store.startStep(OPERATION_ID, "reload-cli", startedAt);
+  context.store.setRevisions(OPERATION_ID, {
+    previousRevision: "rev-old",
+    currentRevision: "rev-new",
+  });
 }
 
 test("update transaction executes steps in order and persists bounded succeeded state", async (t) => {
@@ -302,4 +377,323 @@ test("step summaries and errors are redacted and bounded to 500 characters", asy
     assert.ok(!step.summary.includes("super-secret"));
   }
   assert.ok(context.logs.every((record) => !JSON.stringify(record).includes("super-secret")));
+});
+
+
+test("update preparation runs stop-engine, package-update, lockfile reconciliation, and reload-cli in order", async (t) => {
+  const context = setup(t, { kind: "update" });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.deepEqual(result, { exitCode: 1, operationId: OPERATION_ID, status: "failed" });
+  const relevant = context.events.filter((event) => [
+    "stop-engine",
+    "read-revision",
+    "package-update",
+    "reconcile-lockfile",
+    "validate-entrypoint",
+    "activate-cli",
+  ].includes(event));
+  assert.deepEqual(relevant, [
+    "stop-engine",
+    "read-revision",
+    "package-update",
+    "read-revision",
+    "reconcile-lockfile",
+    "validate-entrypoint",
+    "activate-cli",
+  ]);
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.kind, "update");
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "update_activate_failed");
+  assert.equal(operation.activeKey, null);
+  assert.equal(operation.previousRevision, "rev-old");
+  assert.equal(operation.currentRevision, "rev-new");
+  assert.deepEqual(
+    context.store.listSteps(OPERATION_ID).map((step) => step.status),
+    ["succeeded", "succeeded", "succeeded", "failed", "skipped", "skipped", "skipped", "skipped"],
+  );
+  assert.ok(context.store.listSteps(OPERATION_ID).slice(0, 3).every((step) => step.exitCode === 0));
+});
+
+test("update preparation waits for the engine to become inactive and fails stop-engine if it stays active", async (t) => {
+  const context = setup(t, {
+    kind: "update",
+    unitActiveAfterStop: true,
+    engineStopTimeoutMs: 30,
+    engineStopPollIntervalMs: 10,
+  });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  assert.ok(context.sleepCalls >= 2);
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.errorCode, "systemd_stop_failed");
+  assert.ok(!context.events.includes("package-update"));
+  assert.ok(!context.events.includes("read-revision"));
+  assert.deepEqual(
+    context.store.listSteps(OPERATION_ID).map((step) => step.status),
+    ["failed", "skipped", "skipped", "skipped", "skipped", "skipped", "skipped", "skipped"],
+  );
+});
+
+test("package update failure stops before checkout mutation follow-up and preserves previous revision without rollback", async (t) => {
+  const context = setup(t, {
+    kind: "update",
+    packageUpdateError: new AppError("package_update_failed", "pi update failed TOKEN=secret", 500),
+  });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  assert.ok(!context.events.includes("reconcile-lockfile"));
+  assert.ok(!context.events.includes("activate-cli"));
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "package_update_failed");
+  assert.equal(operation.previousRevision, "rev-old");
+  assert.equal(operation.currentRevision, null);
+  assert.equal(operation.activeKey, null);
+  assert.ok(!operation.errorMessage.includes("secret"));
+  assert.deepEqual(
+    context.store.listSteps(OPERATION_ID).map((step) => step.status),
+    ["succeeded", "failed", "skipped", "skipped", "skipped", "skipped", "skipped", "skipped"],
+  );
+});
+
+test("lockfile mixed changes fail package_lock_dirty and skip reload/activation", async (t) => {
+  const context = setup(t, {
+    kind: "update",
+    reconcileError: new AppError("package_lock_dirty", "package-lock.json modified alongside package.json", 500),
+  });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  assert.ok(!context.events.includes("validate-entrypoint"));
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.errorCode, "package_lock_dirty");
+  assert.equal(operation.previousRevision, "rev-old");
+  assert.equal(operation.currentRevision, "rev-new");
+  assert.deepEqual(
+    context.store.listSteps(OPERATION_ID).map((step) => step.status),
+    ["succeeded", "succeeded", "failed", "skipped", "skipped", "skipped", "skipped", "skipped"],
+  );
+});
+
+test("cancellation during package update cancels the active step and exits 143", async (t) => {
+  let started;
+  const pending = new Promise((resolvePromise) => { started = resolvePromise; });
+  const context = setup(t, {
+    kind: "update",
+    packageUpdate: () => {
+      started();
+      return new Promise((_resolvePromise, rejectPromise) => {
+        context.controller.signal.addEventListener(
+          "abort",
+          () => rejectPromise(new Error("Command aborted")),
+          { once: true },
+        );
+      });
+    },
+  });
+  context.controller = new AbortController();
+  const running = context.transaction.run(OPERATION_ID, context.controller.signal);
+  await pending;
+  context.controller.abort();
+  const result = await running;
+  assert.equal(result.exitCode, 143);
+  assert.equal(result.status, "cancelled");
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "cancelled");
+  assert.equal(operation.errorCode, "update_cancelled");
+  assert.equal(operation.activeKey, null);
+  assert.equal(operation.previousRevision, "rev-old");
+  assert.equal(operation.currentRevision, null);
+  assert.deepEqual(
+    context.store.listSteps(OPERATION_ID).map((step) => step.status),
+    ["succeeded", "cancelled", "skipped", "skipped", "skipped", "skipped", "skipped", "skipped"],
+  );
+});
+
+test("activation completes reload-cli with the new-code marker and runs remaining update steps in order", async (t) => {
+  const context = setup(t, { kind: "update", tunnel: true });
+  prepareUpdateActivation(context);
+  const result = await context.transaction.activate(OPERATION_ID);
+  assert.deepEqual(result, { exitCode: 0, operationId: OPERATION_ID, status: "succeeded" });
+  const relevant = context.events.filter((event) => [
+    "describe-cli",
+    "refresh-links",
+    "compose-up:true",
+    "start-engine",
+  ].includes(event));
+  assert.deepEqual(relevant, ["describe-cli", "refresh-links", "compose-up:true", "start-engine"]);
+  assert.ok(!context.events.includes("stop-engine"));
+  assert.ok(!context.events.includes("package-update"));
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "succeeded");
+  assert.equal(operation.kind, "update");
+  assert.equal(operation.activeKey, null);
+  assert.equal(operation.errorCode, null);
+  assert.equal(operation.previousRevision, "rev-old");
+  assert.equal(operation.currentRevision, "rev-new");
+  const steps = context.store.listSteps(OPERATION_ID);
+  assert.deepEqual(steps.map((step) => step.name), [
+    "stop-engine",
+    "package-update",
+    "reconcile-lockfile",
+    "reload-cli",
+    "refresh-links",
+    "compose-up",
+    "start-engine",
+    "verify",
+  ]);
+  assert.ok(steps.every((step) => step.status === "succeeded"));
+  const reload = steps.find((step) => step.name === "reload-cli");
+  assert.match(reload.summary, /pi-kit-update-activate-v1/);
+  assert.match(reload.summary, /version=0\.1\.0/);
+  assert.match(reload.summary, /root=\/pkg/);
+  assert.match(reload.summary, /revision=rev-new/);
+
+  const beforeRepeat = context.events.length;
+  const repeated = await context.transaction.activate(OPERATION_ID);
+  assert.deepEqual(repeated, { exitCode: 0, operationId: OPERATION_ID, status: "succeeded" });
+  assert.equal(context.events.length, beforeRepeat, "terminal activation is idempotent");
+});
+
+test("activation rejects wrong kind, owner, status, or step state without mutating durable state", async (t) => {
+  const restartKind = setup(t, { kind: "restart" });
+  const startedAt = new Date(BASE_MS).toISOString();
+  assert.equal(
+    restartKind.store.markRunning(OPERATION_ID, { pid: 55, starttime: "77", bootId: "boot-a" }, startedAt),
+    true,
+  );
+  const restartOperation = restartKind.store.findById(OPERATION_ID);
+  await assert.rejects(
+    restartKind.transaction.activate(OPERATION_ID),
+    (error) => error instanceof AppError && error.code === "update_operation_kind_mismatch",
+  );
+  assert.deepEqual(restartKind.events, []);
+  assert.equal(restartKind.store.findById(OPERATION_ID).status, restartOperation.status);
+
+  const wrongOwner = setup(t, { kind: "update" });
+  prepareUpdateActivation(wrongOwner, { identity: { pid: 99, starttime: "77", bootId: "boot-a" } });
+  await assert.rejects(
+    wrongOwner.transaction.activate(OPERATION_ID),
+    (error) => error instanceof AppError && error.code === "update_operation_owner_mismatch",
+  );
+  assert.deepEqual(wrongOwner.events, []);
+  assert.equal(wrongOwner.store.findById(OPERATION_ID).status, "running");
+  assert.equal(wrongOwner.store.listSteps(OPERATION_ID).find((step) => step.name === "reload-cli").status, "running");
+
+  const scheduled = setup(t, { kind: "update" });
+  await assert.rejects(
+    scheduled.transaction.activate(OPERATION_ID),
+    (error) => error instanceof AppError && error.code === "update_operation_state_invalid",
+  );
+  assert.deepEqual(scheduled.events, []);
+  assert.equal(scheduled.store.findById(OPERATION_ID).status, "scheduled");
+
+  const missingReload = setup(t, { kind: "update" });
+  missingReload.store.markRunning(OPERATION_ID, { pid: 55, starttime: "77", bootId: "boot-a" }, startedAt);
+  for (const step of ["stop-engine", "package-update", "reconcile-lockfile"]) {
+    missingReload.store.startStep(OPERATION_ID, step, startedAt);
+    missingReload.store.finishStep(OPERATION_ID, step, {
+      status: "succeeded",
+      finishedAt: startedAt,
+      exitCode: 0,
+      summary: "ok",
+    });
+  }
+  await assert.rejects(
+    missingReload.transaction.activate(OPERATION_ID),
+    (error) => error instanceof AppError && error.code === "update_operation_state_invalid",
+  );
+  assert.deepEqual(missingReload.events, []);
+
+  const terminal = setup(t, { kind: "update" });
+  terminal.store.markRunning(OPERATION_ID, { pid: 55, starttime: "77", bootId: "boot-a" }, startedAt);
+  terminal.store.finishOperation(OPERATION_ID, {
+    status: "cancelled",
+    errorCode: "update_cancelled",
+    errorMessage: "cancelled",
+    finishedAt: startedAt,
+  });
+  assert.deepEqual(await terminal.transaction.activate(OPERATION_ID), {
+    exitCode: 0,
+    operationId: OPERATION_ID,
+    status: "cancelled",
+  });
+  assert.deepEqual(terminal.events, []);
+});
+
+test("activation fails unknown persisted steps with update_step_unknown and never fakes success", async (t) => {
+  const context = setup(t, { kind: "update" });
+  prepareUpdateActivation(context);
+  const { DatabaseSync } = await import("node:sqlite");
+  const raw = new DatabaseSync(context.databasePath);
+  raw.prepare(
+    "INSERT INTO update_steps (operation_id, name, position, status, started_at, finished_at, exit_code, summary) VALUES (?, ?, ?, 'pending', NULL, NULL, NULL, '')",
+  ).run(OPERATION_ID, "mystery-step", 4);
+  raw.close();
+  const result = await context.transaction.activate(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.status, "failed");
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "update_step_unknown");
+  assert.equal(operation.activeKey, null);
+  const steps = context.store.listSteps(OPERATION_ID);
+  const unknown = steps.find((step) => step.name === "mystery-step");
+  assert.equal(unknown.status, "failed");
+  assert.ok(!context.events.includes("refresh-links"));
+  for (const name of ["refresh-links", "compose-up", "start-engine", "verify"]) {
+    assert.equal(steps.find((step) => step.name === name).status, "skipped");
+  }
+});
+
+test("activation failure skips pending steps and keeps revisions for manual recovery without auto rollback", async (t) => {
+  const context = setup(t, {
+    kind: "update",
+    composeError: new AppError("compose_start_failed", "docker compose up failed", 500),
+  });
+  prepareUpdateActivation(context);
+  const result = await context.transaction.activate(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "compose_start_failed");
+  assert.equal(operation.activeKey, null);
+  assert.equal(operation.previousRevision, "rev-old");
+  assert.equal(operation.currentRevision, "rev-new");
+  assert.ok(!context.events.includes("start-engine"));
+  assert.ok(!context.events.includes("package-update"));
+  assert.deepEqual(
+    context.store.listSteps(OPERATION_ID).map((step) => step.status),
+    ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "failed", "skipped", "skipped"],
+  );
+});
+
+test("activation cancellation records update_cancelled, skips pending steps, and exits 143", async (t) => {
+  let composeStarted;
+  const started = new Promise((resolvePromise) => { composeStarted = resolvePromise; });
+  const context = setup(t, {
+    kind: "update",
+    composeUp: (_tunnel, signal) => {
+      composeStarted();
+      return new Promise((_resolvePromise, rejectPromise) => {
+        signal.addEventListener("abort", () => rejectPromise(new Error("Command aborted")), { once: true });
+      });
+    },
+  });
+  prepareUpdateActivation(context);
+  const controller = new AbortController();
+  const pending = context.transaction.activate(OPERATION_ID, controller.signal);
+  await started;
+  controller.abort();
+  const result = await pending;
+  assert.equal(result.exitCode, 143);
+  assert.equal(result.status, "cancelled");
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "cancelled");
+  assert.equal(operation.errorCode, "update_cancelled");
+  assert.equal(operation.activeKey, null);
+  assert.deepEqual(
+    context.store.listSteps(OPERATION_ID).map((step) => step.status),
+    ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "cancelled", "skipped", "skipped"],
+  );
 });

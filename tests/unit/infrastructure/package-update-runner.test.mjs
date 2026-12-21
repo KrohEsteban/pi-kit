@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { AppError } from "../../../dist/domain/errors.js";
+import {
+  PI_KIT_PACKAGE_SOURCE,
+  UPDATE_PACKAGE_UPDATE_TIMEOUT_MS,
+  UPDATE_RUNNER_MARKER,
+} from "../../../dist/domain/update.js";
+import {
+  PackageUpdateRunner,
+  describeActivatedCli,
+  sanitizedUpdateEnv,
+} from "../../../dist/infrastructure/package-update-runner.js";
+import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+
+class QueueRunner {
+  calls = [];
+  queue = [];
+
+  async run(command, args, timeoutMs, options) {
+    this.calls.push({ command, args, timeoutMs, options });
+    const next = this.queue.shift();
+    if (next === undefined) throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+    if (next instanceof Error) throw next;
+    return next;
+  }
+}
+
+function ok(stdout = "") {
+  return { code: 0, stdout, stderr: "" };
+}
+
+function fixture(t, options = {}) {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-package-update-"));
+  const packageRoot = join(root, "package");
+  mkdirSync(join(packageRoot, "bin"), { recursive: true });
+  writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "pi-kit-test", version: "1.2.3" }));
+  writeFileSync(join(packageRoot, "bin", "pi-kit.mjs"), "#!/usr/bin/env node\n");
+  const paths = resolveRuntimePaths({
+    PI_KIT_HOME: join(root, "state"),
+    HOME: join(root, "home"),
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+  });
+  const runner = new QueueRunner();
+  const execveCalls = [];
+  const execve = options.noExecve === true
+    ? undefined
+    : (file, args, env) => {
+      execveCalls.push({ file, args, env });
+      return undefined;
+    };
+  const packageUpdate = new PackageUpdateRunner(packageRoot, paths, runner, {
+    ...(options.noExecve === true ? {} : { execve }),
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return { root, packageRoot, paths, runner, packageUpdate, execveCalls };
+}
+
+test("sanitizedUpdateEnv contains only explicit runtime variables with no engine secrets", () => {
+  const paths = resolveRuntimePaths({
+    PI_KIT_HOME: "/state",
+    HOME: "/home/u",
+    PI_CODING_AGENT_DIR: "/home/u/.pi/agent",
+  });
+  const env = sanitizedUpdateEnv(paths, {
+    PATH: "/usr/bin:/bin",
+    HOME: "/wrong",
+    PI_KIT_ENGINE_TOKEN: "secret",
+    PI_KIT_WEB_TOKEN: "web-secret",
+    PI_KIT_DELEGATION_TOKEN: "delegation-secret",
+  });
+  assert.deepEqual(env, {
+    PATH: "/usr/bin:/bin",
+    HOME: "/home/u",
+    PI_KIT_HOME: "/state",
+    PI_CODING_AGENT_DIR: "/home/u/.pi/agent",
+  });
+  assert.ok(!Object.keys(env).some((key) => key.includes("TOKEN")));
+});
+
+test("runPackageUpdate invokes canonical pi update non-interactively with sanitized env and cwd PI_KIT_HOME", async (t) => {
+  const { paths, runner, packageUpdate } = fixture(t);
+  runner.queue.push(ok("updated"));
+  const controller = new AbortController();
+  await packageUpdate.runPackageUpdate(controller.signal);
+  assert.equal(runner.calls.length, 1);
+  const [call] = runner.calls;
+  assert.equal(call.command, "pi");
+  assert.deepEqual(call.args, ["update", PI_KIT_PACKAGE_SOURCE]);
+  assert.equal(call.timeoutMs, UPDATE_PACKAGE_UPDATE_TIMEOUT_MS);
+  assert.equal(call.options.cwd, paths.home);
+  assert.equal(call.options.inheritEnv, false);
+  assert.equal(call.options.signal, controller.signal);
+  assert.deepEqual(call.options.env, {
+    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    HOME: paths.userHome,
+    PI_KIT_HOME: paths.home,
+    PI_CODING_AGENT_DIR: paths.agentDirectory,
+  });
+});
+
+test("runPackageUpdate maps nonzero, missing, and timeout failures to redacted package_update_failed", async (t) => {
+  for (const scenario of [
+    { result: { code: 1, stdout: "", stderr: "fatal TOKEN=super-secret https://user:pass@host/x" } },
+    { result: new Error("spawn pi ENOENT PASSWORD=hunter2") },
+    { result: new Error("Command timed out: pi SECRET=abc") },
+  ]) {
+    const { runner, packageUpdate } = fixture(t);
+    runner.queue.push(scenario.result);
+    await assert.rejects(
+      packageUpdate.runPackageUpdate(new AbortController().signal),
+      (error) => {
+        assert.ok(error instanceof AppError);
+        assert.equal(error.code, "package_update_failed");
+        assert.equal(error.httpStatus, 500);
+        assert.ok(!error.message.includes("super-secret"));
+        assert.ok(!error.message.includes("hunter2"));
+        assert.ok(!error.message.includes("user:pass"));
+        assert.ok(!error.message.includes("SECRET=abc"));
+        assert.ok(error.message.length <= 500);
+        return true;
+      },
+    );
+  }
+});
+
+test("readRevision uses git rev-parse and returns null on failures", async (t) => {
+  const { packageRoot, runner, packageUpdate } = fixture(t);
+  runner.queue.push(ok("abc1234def5678\n"));
+  assert.equal(await packageUpdate.readRevision(), "abc1234def5678");
+  assert.equal(runner.calls[0].command, "git");
+  assert.deepEqual(runner.calls[0].args, ["-C", packageRoot, "rev-parse", "HEAD"]);
+  runner.queue.push({ code: 128, stdout: "", stderr: "not a repo" });
+  assert.equal(await packageUpdate.readRevision(), null);
+  runner.queue.push(new Error("git missing"));
+  assert.equal(await packageUpdate.readRevision(), null);
+});
+
+test("reconcileLockfile accepts clean and skipped inspections, restores only the exact lock path, and refuses mixed changes", async (t) => {
+  const { packageRoot, runner, packageUpdate } = fixture(t);
+  runner.queue.push(ok("/repo\n"), ok("\n"), ok(""));
+  assert.match(await packageUpdate.reconcileLockfile(new AbortController().signal), /clean/);
+
+  runner.queue.push({ code: 128, stdout: "", stderr: "fatal: not a git repository" });
+  assert.match(await packageUpdate.reconcileLockfile(new AbortController().signal), /skipped/);
+
+  runner.queue.push(ok("/repo\n"), ok("\n"), ok(" M package-lock.json\0"), ok(""));
+  assert.match(await packageUpdate.reconcileLockfile(new AbortController().signal), /restored package-lock/);
+  const restoreCall = runner.calls.at(-1);
+  assert.equal(restoreCall.command, "git");
+  assert.deepEqual(restoreCall.args, [
+    "-C",
+    "/repo",
+    "restore",
+    "--source=HEAD",
+    "--staged",
+    "--worktree",
+    "--",
+    "package-lock.json",
+  ]);
+  assert.equal(restoreCall.options.inheritEnv, false);
+  assert.ok(!restoreCall.args.includes("package.json"));
+
+  runner.queue.push(ok("/repo\n"), ok("\n"), ok(" M package-lock.json\0 M package.json\0"));
+  await assert.rejects(
+    packageUpdate.reconcileLockfile(new AbortController().signal),
+    (error) => error instanceof AppError
+      && error.code === "package_lock_dirty"
+      && /package\.json/.test(error.message),
+  );
+  assert.equal(runner.calls.at(-1).args.includes("restore"), false, "mixed changes must never be restored");
+
+  runner.queue.push(ok("/repo\n"), ok("\n"), ok(" M package-lock.json\0"), {
+    code: 1,
+    stdout: "",
+    stderr: "restore failed TOKEN=secret",
+  });
+  await assert.rejects(
+    packageUpdate.reconcileLockfile(new AbortController().signal),
+    (error) => error instanceof AppError
+      && error.code === "package_lock_restore_failed"
+      && !error.message.includes("secret"),
+  );
+
+  runner.queue.push(ok("/repo\n"), ok("\n"), { code: 128, stdout: "", stderr: "status failed" });
+  await assert.rejects(
+    packageUpdate.reconcileLockfile(new AbortController().signal),
+    (error) => error instanceof AppError && error.code === "package_lock_check_failed",
+  );
+});
+
+test("activateCli validates the new entrypoint and execve replaces the same process with minimal env", (t) => {
+  const { packageRoot, paths, packageUpdate, execveCalls } = fixture(t);
+  packageUpdate.validateEntrypoint();
+  const operationId = "123e4567-e89b-42d3-a456-426614174000";
+  assert.throws(
+    () => packageUpdate.activateCli(operationId),
+    (error) => error instanceof AppError
+      && error.code === "update_activate_failed"
+      && /returned without replacing/.test(error.message),
+  );
+  assert.equal(execveCalls.length, 1);
+  const [call] = execveCalls;
+  assert.equal(call.file, process.execPath);
+  assert.deepEqual(call.args, [
+    process.execPath,
+    resolve(packageRoot, "bin", "pi-kit.mjs"),
+    "internal",
+    "update-activate",
+    operationId,
+  ]);
+  assert.deepEqual(call.env, {
+    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    HOME: paths.userHome,
+    PI_KIT_HOME: paths.home,
+    PI_CODING_AGENT_DIR: paths.agentDirectory,
+  });
+
+  const missing = fixture(t);
+  rmSync(join(missing.packageRoot, "bin", "pi-kit.mjs"));
+  assert.throws(
+    () => missing.packageUpdate.activateCli(operationId),
+    (error) => error instanceof AppError
+      && error.code === "update_activate_failed"
+      && /missing/.test(error.message),
+  );
+  assert.equal(missing.execveCalls.length, 0);
+});
+
+test("describeActivatedCli includes the new-code marker, version, root, and revision", (t) => {
+  const { packageRoot } = fixture(t);
+  const description = describeActivatedCli(packageRoot, "abc123");
+  assert.ok(description.startsWith(UPDATE_RUNNER_MARKER));
+  assert.match(description, /version=1\.2\.3/);
+  assert.ok(description.includes(`root=${packageRoot}`));
+  assert.match(description, /revision=abc123/);
+});

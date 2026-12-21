@@ -6,6 +6,7 @@ import test from "node:test";
 import { DoctorService } from "../../../dist/application/doctor-service.js";
 import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 import { UpdateRepository } from "../../../dist/infrastructure/update-repository.js";
+import { MAX_DOCTOR_UPDATE_DETAIL_CHARS } from "../../../dist/domain/update.js";
 
 class FakeRunner {
   calls = [];
@@ -202,8 +203,115 @@ test("doctor reports the latest optional update operation and ignores missing st
     assert.equal(check.required, false);
     assert.equal(check.ok, ok, status);
     assert.match(check.detail, new RegExp(`status=${status} id=${operationId}`));
+    assert.match(check.detail, /kind=restart/);
     assert.match(check.detail, new RegExp(`error=${errorCode ?? "-"}`));
+    assert.match(check.detail, /previous=- current=-/);
     assert.match(check.detail, /steps=refresh-links:pending,compose-up:pending,restart-engine:pending,verify:pending/);
-    assert.ok(check.detail.length <= 400);
+    assert.ok(check.detail.length <= MAX_DOCTOR_UPDATE_DETAIL_CHARS);
   }
+});
+
+
+test("doctor reports update kind and bounded previous/current revisions read-only", async (t) => {
+  const { paths, doctor } = fixture(t);
+  const repository = new UpdateRepository(paths.databaseFile);
+  t.after(() => repository.close());
+  const operationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const createdAt = "2026-01-01T00:00:00.000Z";
+  repository.insertScheduled({
+    operationId,
+    kind: "update",
+    tunnel: false,
+    packageRoot: "/pkg",
+    chatId: "chat-1",
+    sessionId: "chat-1",
+    createdAt,
+  });
+  repository.setRevisions(operationId, {
+    previousRevision: "1111111111111111111111111111111111111111",
+    currentRevision: "2222222222222222222222222222222222222222",
+  });
+  repository.markRunning(operationId, { pid: 123, starttime: "1", bootId: "boot" }, createdAt);
+  repository.finishOperation(operationId, {
+    status: "succeeded",
+    errorCode: null,
+    errorMessage: null,
+    finishedAt: createdAt,
+  });
+  const check = (await doctor.check()).find((item) => item.name === "update-operation");
+  assert.equal(check.ok, true);
+  assert.match(check.detail, /kind=update/);
+  assert.match(check.detail, /previous=1111111111111111111111111111111111111111/);
+  assert.match(check.detail, /current=2222222222222222222222222222222222222222/);
+  assert.match(check.detail, /stop-engine:pending,package-update:pending,reconcile-lockfile:pending,reload-cli:pending,refresh-links:pending,compose-up:pending,start-engine:pending,verify:pending/);
+  assert.ok(check.detail.length <= MAX_DOCTOR_UPDATE_DETAIL_CHARS);
+});
+
+
+test("doctor preserves all eight update step statuses in bounded detail for a failed update", async (t) => {
+  const { paths, doctor } = fixture(t);
+  const repository = new UpdateRepository(paths.databaseFile);
+  t.after(() => repository.close());
+  const operationId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const createdAt = "2026-01-01T00:00:00.000Z";
+  const finishedAt = "2026-01-01T00:01:00.000Z";
+  const previousRevision = "1".repeat(40);
+  const currentRevision = "2".repeat(40);
+  repository.insertScheduled({
+    operationId,
+    kind: "update",
+    tunnel: true,
+    packageRoot: "/pkg",
+    chatId: "chat-1",
+    sessionId: "chat-1",
+    createdAt,
+  });
+  repository.setRevisions(operationId, { previousRevision, currentRevision });
+  repository.markRunning(operationId, { pid: 123, starttime: "1", bootId: "boot" }, createdAt);
+  const succeededSteps = [
+    "stop-engine",
+    "package-update",
+    "reconcile-lockfile",
+    "reload-cli",
+    "refresh-links",
+    "compose-up",
+  ];
+  for (const name of succeededSteps) {
+    repository.startStep(operationId, name, createdAt);
+    repository.finishStep(operationId, name, {
+      status: "succeeded",
+      finishedAt: createdAt,
+      exitCode: 0,
+      summary: `${name} ok`,
+    });
+  }
+  repository.startStep(operationId, "start-engine", createdAt);
+  repository.finishStep(operationId, "start-engine", {
+    status: "failed",
+    finishedAt,
+    exitCode: 1,
+    summary: "systemctl --user start pi-kit-engine.service failed",
+  });
+  repository.skipPendingSteps(operationId, finishedAt, "Skipped after start-engine failed");
+  repository.finishOperation(operationId, {
+    status: "failed",
+    errorCode: "systemd_start_failed",
+    errorMessage: "systemctl --user start pi-kit-engine.service failed",
+    finishedAt,
+  });
+
+  const check = (await doctor.check()).find((item) => item.name === "update-operation");
+  assert.equal(check.required, false);
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.length <= MAX_DOCTOR_UPDATE_DETAIL_CHARS);
+  assert.match(check.detail, /status=failed/);
+  assert.match(check.detail, /kind=update/);
+  assert.match(check.detail, /error=systemd_start_failed/);
+  assert.match(check.detail, new RegExp(`previous=${previousRevision}`));
+  assert.match(check.detail, new RegExp(`current=${currentRevision}`));
+  for (const name of succeededSteps) {
+    assert.ok(check.detail.includes(`${name}:succeeded`), `${name} status must be present`);
+  }
+  assert.ok(check.detail.includes("start-engine:failed"), "start-engine status must be present");
+  assert.ok(check.detail.includes("verify:skipped"), "verify status must be present");
 });

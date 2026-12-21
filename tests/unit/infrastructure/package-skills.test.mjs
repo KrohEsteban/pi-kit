@@ -282,6 +282,24 @@ test("pi-kit-maintenance carries the canonical host update, restart, verificatio
   assert.match(content, /package-lock/);
   assert.match(content, /#138/);
   assert.match(content, /packaged-skills/);
+
+  assert.match(content, /## Detached in-chat update/);
+  assert.match(content, /\/pi-kit update \[--tunnel\]/);
+  assert.match(content, /personal\/no-tunnel hosts/);
+  assert.match(content, /tunnel hosts/);
+  assert.match(content, /update_requires_host_pi_cli/);
+  assert.match(content, /update_dispatch_unavailable/);
+  assert.match(content, /update_in_progress/);
+  assert.match(content, /stop-engine.*package-update.*reconcile-lockfile.*reload-cli.*refresh-links.*compose-up.*start-engine.*verify/s);
+  assert.match(content, /execve/);
+  assert.match(content, /pi-kit-update-activate-v1/);
+  assert.match(content, /no automatic rollback/i);
+  assert.match(content, /previous\/current revisions/);
+  assert.match(content, /package_lock_dirty/);
+  assert.match(content, /direct `pi update` stays external-terminal only/);
+  assert.match(content, /update-operation/);
+  assert.match(content, /kind/);
+  assert.match(content, /revisions/);
   const rollback = content.slice(content.indexOf("## Rollback"));
   const rollbackInstall =
     "npm --prefix ~/.pi/agent/git/github.com/KrohEsteban/pi-kit install --omit=dev --legacy-peer-deps --no-audit --no-fund";

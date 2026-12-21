@@ -1,5 +1,26 @@
-export const UPDATE_STEPS = ["refresh-links", "compose-up", "restart-engine", "verify"] as const;
-export type UpdateStepName = (typeof UPDATE_STEPS)[number];
+export const UPDATE_KINDS = ["restart", "update"] as const;
+export type UpdateOperationKind = (typeof UPDATE_KINDS)[number];
+
+export const RESTART_STEPS = ["refresh-links", "compose-up", "restart-engine", "verify"] as const;
+export const CODE_UPDATE_STEPS = [
+  "stop-engine",
+  "package-update",
+  "reconcile-lockfile",
+  "reload-cli",
+  "refresh-links",
+  "compose-up",
+  "start-engine",
+  "verify",
+] as const;
+export type UpdateStepName = (typeof RESTART_STEPS)[number] | (typeof CODE_UPDATE_STEPS)[number];
+export const UPDATE_STEPS = RESTART_STEPS;
+
+export function stepsForKind(kind: UpdateOperationKind): readonly UpdateStepName[] {
+  return kind === "update" ? CODE_UPDATE_STEPS : RESTART_STEPS;
+}
+
+export const PI_KIT_PACKAGE_SOURCE = "git:github.com/KrohEsteban/pi-kit";
+export const UPDATE_RUNNER_MARKER = "pi-kit-update-activate-v1";
 
 export const UPDATE_OPERATION_STATUSES = [
   "scheduled",
@@ -43,7 +64,13 @@ export const UPDATE_SCHEDULED_GRACE_MS = 30_000;
 export const UPDATE_DELIVERY_POLL_INTERVAL_MS = 2_000;
 export const UPDATE_DELIVERY_BATCH_LIMIT = 20;
 export const UPDATE_DISPATCH_TIMEOUT_MS = 30_000;
-export const MAX_DOCTOR_UPDATE_DETAIL_CHARS = 400;
+export const UPDATE_DISPATCH_PROBE_TIMEOUT_MS = 10_000;
+export const UPDATE_PACKAGE_UPDATE_TIMEOUT_MS = 20 * 60_000;
+export const UPDATE_ENGINE_STOP_TIMEOUT_MS = 60_000;
+export const UPDATE_ENGINE_STOP_POLL_INTERVAL_MS = 1_000;
+export const UPDATE_REVISION_TIMEOUT_MS = 30_000;
+export const UPDATE_LOCK_TIMEOUT_MS = 30_000;
+export const MAX_DOCTOR_UPDATE_DETAIL_CHARS = 1024;
 
 export interface UpdateRunnerIdentity {
   pid: number;
@@ -53,8 +80,11 @@ export interface UpdateRunnerIdentity {
 
 export interface UpdateOperationRecord {
   id: string;
+  kind: UpdateOperationKind;
   status: UpdateOperationStatus;
   tunnel: boolean;
+  previousRevision: string | null;
+  currentRevision: string | null;
   packageRoot: string;
   chatId: string | null;
   sessionId: string | null;

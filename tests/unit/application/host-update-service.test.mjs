@@ -26,6 +26,8 @@ function fixture(t, options = {}) {
   };
   const state = {
     active: options.active ?? true,
+    dispatchAvailable: options.dispatchAvailable ?? true,
+    dispatchProbeCalls: 0,
     detachCalls: [],
     detachError: options.detachError ?? null,
     live: options.live ?? true,
@@ -41,6 +43,11 @@ function fixture(t, options = {}) {
         if (options.engineActiveError !== undefined) throw options.engineActiveError;
         return state.active;
       },
+      async updateDispatchAvailable() {
+        state.dispatchProbeCalls += 1;
+        if (options.dispatchProbeError !== undefined) throw options.dispatchProbeError;
+        return state.dispatchAvailable;
+      },
       async detachUpdateTransaction(operationId) {
         state.detachCalls.push(operationId);
         if (state.detachError !== null) throw state.detachError;
@@ -52,7 +59,7 @@ function fixture(t, options = {}) {
       isAlive: () => state.live,
       readParentPid: () => null,
     },
-    broadcast: (event) => broadcasts.push(event),
+    broadcast: options.broadcast ?? ((event) => broadcasts.push(event)),
     now: () => new Date(nowMs),
     log: (record) => logs.push(record),
     scheduledGraceMs: 30_000,
@@ -373,19 +380,28 @@ test("cancelled operations deliver a warning notice that never claims success", 
 
 function fakePublisher({ fail = false } = {}) {
   const published = [];
+  const records = new Map();
   const publisher = {
     published,
     fail,
+    publishAttempts: 0,
     publish(input) {
+      publisher.publishAttempts += 1;
       if (publisher.fail) throw new Error("notification store offline");
+      if (input.dedupeKey !== undefined) {
+        const existing = records.get(input.dedupeKey);
+        if (existing !== undefined) return existing;
+      }
       published.push(input);
-      return {
+      const record = {
         ...input,
         id: `note-${published.length}`,
         createdAt: "2026-12-14T12:00:00.000Z",
         ref: input.ref ?? null,
         readAt: null,
       };
+      if (input.dedupeKey !== undefined) records.set(input.dedupeKey, record);
+      return record;
     },
   };
   return publisher;
@@ -489,9 +505,218 @@ test("dispatch failures mirror a failed update notification at schedule time", a
   assert.equal(notification.dedupeKey, `update:${operation.id}:outcome`);
   assert.match(notification.body, /update_dispatch_unavailable/);
   assert.ok(!notification.body.includes("secret-value"));
-  assert.equal(operation.noticeDelivery, "delivered");
-  assert.equal(context.openChats().listNotices("chat-1", 10).length, 1);
+  assert.equal(operation.noticeDelivery, null);
+  assert.equal(context.openChats().listNotices("chat-1", 10).length, 0);
+  assert.equal(context.broadcasts.length, 0);
 
   await context.service.deliverOutcomes();
   assert.equal(notifications.published.length, 1, "later delivery must not republish the dispatch failure");
+  assert.equal(context.openUpdates().findById(operation.id).noticeDelivery, "delivered");
+  const notices = context.openChats().listNotices("chat-1", 10);
+  assert.equal(notices.length, 1);
+  assert.equal(context.broadcasts.length, 1);
+  assert.equal(context.broadcasts[0].type, "notice");
+  assert.equal(context.broadcasts[0].noticeId, notices[0].id);
+});
+
+test("extension no-broadcast dispatch failure stays pending for one engine SSE notice and one notification", async (t) => {
+  const notifications = fakePublisher();
+  const context = fixture(t, {
+    notifications,
+    broadcast: () => {},
+  });
+  seedChat(context);
+  context.state.detachError = new Error("systemd bus unavailable TOKEN=secret-value");
+  await assert.rejects(
+    () => context.service.schedule({
+      kind: "update",
+      tunnel: false,
+      chatId: "chat-1",
+      sessionId: "chat-1",
+    }),
+    (error) => error instanceof AppError && error.code === "update_dispatch_unavailable",
+  );
+  const failed = context.openUpdates().latestOperation();
+  assert.equal(failed.operation.status, "failed");
+  assert.equal(failed.operation.kind, "update");
+  assert.equal(failed.operation.noticeDelivery, null);
+  assert.equal(failed.steps.length, 8);
+  assert.ok(failed.steps.every((step) => step.status === "skipped"));
+  assert.equal(context.openChats().listNotices("chat-1", 10).length, 0);
+  assert.equal(context.broadcasts.length, 0);
+  assert.equal(notifications.published.length, 1);
+  assert.equal(notifications.published[0].dedupeKey, `update:${failed.operation.id}:outcome`);
+
+  const engineBroadcasts = [];
+  const engine = new HostUpdateService({
+    packageRoot: "/pkg",
+    openUpdates: context.openUpdates,
+    openChats: context.openChats,
+    dispatcher: {
+      async engineActive() { return true; },
+      async updateDispatchAvailable() { return true; },
+      async detachUpdateTransaction() {},
+    },
+    liveness: {
+      currentBootId: () => "boot-a",
+      selfStarttime: () => "100",
+      isAlive: () => true,
+      readParentPid: () => null,
+    },
+    broadcast: (event) => engineBroadcasts.push(event),
+    now: () => new Date(BASE_MS + 5_000),
+    log: (record) => context.logs.push(record),
+    notifications,
+  });
+  await engine.deliverOutcomes();
+  assert.equal(notifications.publishAttempts, 2, "engine delivery reuses the notification dedupe key");
+  assert.equal(context.openUpdates().findById(failed.operation.id).noticeDelivery, "delivered");
+  const notices = context.openChats().listNotices("chat-1", 10);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].operationId, failed.operation.id);
+  assert.equal(notices[0].title, "Host update failed");
+  assert.equal(notices[0].level, "error");
+  assert.deepEqual(engineBroadcasts, [{
+    type: "notice",
+    chatId: "chat-1",
+    message: `${notices[0].title}\n${notices[0].body}`,
+    level: "error",
+    noticeId: notices[0].id,
+  }]);
+  assert.equal(notifications.published.length, 1, "engine delivery must reuse the durable notification");
+
+  await engine.deliverOutcomes();
+  assert.equal(context.openChats().listNotices("chat-1", 10).length, 1);
+  assert.equal(engineBroadcasts.length, 1, "SSE notice must be emitted once");
+  assert.equal(notifications.published.length, 1);
+});
+
+
+test("update schedules with kind update and eight pending steps while preserving the response shape", async (t) => {
+  const context = fixture(t);
+  const result = await context.service.schedule({
+    kind: "update",
+    tunnel: true,
+    chatId: "chat-1",
+    sessionId: "chat-1",
+  });
+  assert.deepEqual(result, {
+    operationId: result.operationId,
+    scheduled: true,
+    tunnel: true,
+  });
+  assert.equal(context.state.dispatchProbeCalls, 1);
+  assert.deepEqual(context.state.detachCalls, [result.operationId]);
+  const operation = context.openUpdates().findById(result.operationId);
+  assert.equal(operation.kind, "update");
+  assert.equal(operation.status, "scheduled");
+  assert.deepEqual(context.openUpdates().listSteps(result.operationId).map((step) => step.name), [
+    "stop-engine",
+    "package-update",
+    "reconcile-lockfile",
+    "reload-cli",
+    "refresh-links",
+    "compose-up",
+    "start-engine",
+    "verify",
+  ]);
+});
+
+test("update preflight refuses inactive units or a missing dispatcher probe without recording state", async (t) => {
+  const inactive = fixture(t, { active: false });
+  await assert.rejects(
+    inactive.service.schedule({ kind: "update", tunnel: false, chatId: "chat-1", sessionId: "chat-1" }),
+    (error) => error instanceof AppError
+      && error.code === "update_dispatch_unavailable"
+      && error.httpStatus === 503
+      && /active pi-kit-engine\.service/.test(error.message)
+      && /pi-kit service install/.test(error.message)
+      && /pi update git:github\.com\/KrohEsteban\/pi-kit/.test(error.message)
+      && /pi-kit restart \[--tunnel\]/.test(error.message)
+      && !/pi-kit restart --tunnel/.test(error.message),
+  );
+  assert.equal(inactive.state.dispatchProbeCalls, 0);
+  assert.equal(inactive.state.detachCalls.length, 0);
+  assert.equal(existsSync(inactive.databaseFile), false);
+
+  const unavailable = fixture(t, { dispatchAvailable: false });
+  await assert.rejects(
+    unavailable.service.schedule({ kind: "update", tunnel: false, chatId: "chat-1", sessionId: "chat-1" }),
+    (error) => error instanceof AppError
+      && error.code === "update_dispatch_unavailable"
+      && error.httpStatus === 503
+      && /systemd-run/.test(error.message)
+      && /external terminal/.test(error.message)
+      && /pi update git:github\.com\/KrohEsteban\/pi-kit/.test(error.message)
+      && /pi-kit restart \[--tunnel\]/.test(error.message)
+      && !/pi-kit restart --tunnel/.test(error.message),
+  );
+  assert.equal(unavailable.state.dispatchProbeCalls, 1);
+  assert.equal(unavailable.state.detachCalls.length, 0);
+  assert.equal(existsSync(unavailable.databaseFile), false);
+
+  const probeError = fixture(t, { dispatchProbeError: new Error("probe exploded TOKEN=secret") });
+  await assert.rejects(
+    probeError.service.schedule({ kind: "update", tunnel: false, chatId: null, sessionId: null }),
+    (error) => error instanceof AppError
+      && error.code === "update_dispatch_unavailable"
+      && !error.message.includes("secret"),
+  );
+  assert.equal(existsSync(probeError.databaseFile), false);
+});
+
+test("restart and update share cross-kind single-flight conflict handling", async (t) => {
+  const context = fixture(t);
+  const first = await context.service.schedule({
+    kind: "update",
+    tunnel: false,
+    chatId: "chat-1",
+    sessionId: "chat-1",
+  });
+  await assert.rejects(
+    context.service.schedule({ kind: "restart", tunnel: false, chatId: "chat-1", sessionId: "chat-1" }),
+    (error) => error instanceof AppError
+      && error.code === "update_in_progress"
+      && error.httpStatus === 409
+      && error.message.includes(first.operationId),
+  );
+  assert.equal(context.state.detachCalls.length, 1);
+  assert.equal(context.openUpdates().listInFlight().length, 1);
+});
+
+test("update dispatch failure finalizes failed, releases single-flight, and mirrors one kind-aware notification", async (t) => {
+  const notifications = fakePublisher();
+  const context = fixture(t, { notifications });
+  seedChat(context);
+  context.state.detachError = new Error("systemd bus unavailable TOKEN=secret-value");
+  await assert.rejects(
+    context.service.schedule({ kind: "update", tunnel: false, chatId: "chat-1", sessionId: "chat-1" }),
+    (error) => error instanceof AppError && error.code === "update_dispatch_unavailable",
+  );
+  const operation = context.openUpdates().latestOperation();
+  assert.equal(operation.operation.kind, "update");
+  assert.equal(operation.operation.status, "failed");
+  assert.equal(operation.operation.activeKey, null);
+  assert.equal(operation.steps.length, 8);
+  assert.ok(operation.steps.every((step) => step.status === "skipped"));
+  assert.equal(notifications.published.length, 1);
+  const notification = notifications.published[0];
+  assert.equal(notification.title, "Host update failed");
+  assert.equal(notification.level, "error");
+  assert.equal(notification.ref, "/?chat=chat-1");
+  assert.equal(notification.dedupeKey, `update:${operation.operation.id}:outcome`);
+  assert.match(notification.body, /Kind: update/);
+  assert.match(notification.body, /update_dispatch_unavailable/);
+  assert.ok(!notification.body.includes("secret-value"));
+});
+
+test("deliverOutcomes includes update kind and revisions remain untouched for restart operations", async (t) => {
+  const notifications = fakePublisher();
+  const context = fixture(t, { notifications });
+  seedChat(context);
+  seedTerminalOperation(context);
+  await context.service.deliverOutcomes();
+  assert.equal(notifications.published.length, 1);
+  assert.match(notifications.published[0].body, /Kind: restart/);
+  assert.equal(context.openUpdates().latestOperation().operation.kind, "restart");
 });

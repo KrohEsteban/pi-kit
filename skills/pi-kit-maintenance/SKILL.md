@@ -1,6 +1,6 @@
 ---
 name: pi-kit-maintenance
-description: Safe host procedure for updating, restarting, verifying, and rolling back a self-hosted pi-kit installation. Use when asked to update pi-kit, restart or verify its services, recover a dirty package-lock, or roll back a host package change.
+description: Safe host procedure for updating (external or detached in-chat), restarting, verifying, and rolling back a self-hosted pi-kit installation. Use when asked to update pi-kit, restart or verify its services, recover a dirty package-lock, or roll back a host package change.
 ---
 
 # pi-kit Maintenance
@@ -14,7 +14,7 @@ description: Safe host procedure for updating, restarting, verifying, and rollin
 
 ## Canonical host terminal flow
 
-Run package updates from an external host terminal during low activity, never from web chat or an engine-managed process:
+Run direct `pi update` from an external host terminal during low activity, never from web chat or an engine-managed process:
 
 ```bash
 pi update git:github.com/KrohEsteban/pi-kit
@@ -25,17 +25,29 @@ pi update --extensions
 pi-kit restart --tunnel
 ```
 
-`pi update` with no arguments updates Pi core only, not pi-kit; `pi install` is for initial installation/settings declarations, not routine updates.
+`pi update` with no arguments updates Pi core only, not pi-kit; `pi install` is for initial installation/settings declarations, not routine updates. `--tunnel` is optional: omit it on hosts without a tunnel or on a personal PC, and include it on hosts that use the tunnel profile.
+
+## Detached in-chat update
+
+From web chat or an engine-managed scope, the supported safe code update path is detached:
+
+```text
+/pi-kit update [--tunnel]
+```
+
+The CLI `pi-kit update [--tunnel]` schedules the same transaction when run from an engine-managed scope; an external host terminal `pi-kit update` is refused with `update_requires_host_pi_cli` and guidance to run `pi update git:github.com/KrohEsteban/pi-kit` then `pi-kit restart --tunnel`. `--tunnel` is optional (omit on personal/no-tunnel hosts; include on tunnel hosts so Compose keeps the tunnel profile). The prompt returns `{operationId,scheduled:true,tunnel}` and the outcome arrives later as a durable chat notice plus an `update` notification. Preflight requires an active `pi-kit-engine.service` unit and working `systemd-run`, otherwise `update_dispatch_unavailable` (`503`) with no record or host change; dispatch failure finalizes failed; restart and update share `409 update_in_progress` single-flight.
+
+The transaction runs eight ordered steps: `stop-engine` -> `package-update` (`pi update git:github.com/KrohEsteban/pi-kit` only, never `--all`/Pi core, sanitized environment with no engine/web/delegation tokens) -> `reconcile-lockfile` (restore only the exact `package-lock.json` path for `lock_only`; fail `package_lock_dirty` on mixed changes without restoring; `package_lock_check_failed`/`package_lock_restore_failed` on errors) -> `reload-cli` (validate `bin/pi-kit.mjs`, `execve` the new CLI in the same PID; summary contains `pi-kit-update-activate-v1`, version, root, revision) -> `refresh-links` -> `compose-up` (tunnel profile only when requested) -> `start-engine` -> `verify` engine/web readiness. Failure codes include `systemd_stop_failed`, `package_update_failed`, `package_lock_dirty`, `package_lock_check_failed`, `package_lock_restore_failed`, `update_activate_failed`, `update_refresh_failed`, `compose_start_failed`, `systemd_start_failed`, `update_verify_failed`, and the `update_operation_*` guards. There is no automatic rollback: remaining steps are skipped, the operation is failed, active lock released, and previous/current revisions stay recorded in SQLite and `pi-kit doctor`. After any post-stop failure the engine stays stopped until manually fixed/restarted or rolled back. Cancellation/SIGTERM marks the active step cancelled and exits 143; reconciliation interrupts dead/stale runners, leaves live runners alone, and repeated delivery never duplicates the chat notice, SSE event, or notification (deleted chats record `chat_missing` with `/operations` reference).
 
 ## Safety rules
 
-- Never run `pi update` from web chat, chat bash, or any engine-managed process. Pi is not mechanically refusing it there, but updating a git package fetches upstream HEAD and can run `git reset --hard`, `git clean -fdx`, and `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund` in the managed checkout, replacing files under the live process.
-- Do not edit the Pi-managed package checkout; update through `pi update` instead.
-- `pi-kit restart --tunnel` only applies the code already on disk, rebuilds web, and restarts the engine and Compose services; it does not fetch or update package code.
-- From web chat, `/pi-kit restart` is detached and does not update package code (#128); the outcome arrives as a durable chat notice.
+- Never run `pi update` from web chat, chat bash, or any engine-managed process. Pi is not mechanically refusing it there, but updating a git package fetches upstream HEAD and can run `git reset --hard`, `git clean -fdx`, and `npm install --omit=dev --legacy-peer-deps --no-audit --no-fund` in the managed checkout, replacing files under the live process. Use the detached `/pi-kit update [--tunnel]` path from chat instead; direct `pi update` stays external-terminal only.
+- Do not edit the Pi-managed package checkout; update through `pi update` or the detached `/pi-kit update` flow instead.
+- `pi-kit restart --tunnel` (or `pi-kit restart` without a tunnel/personal PC) only applies the code already on disk, rebuilds web, and restarts the engine and Compose services; it does not fetch or update package code.
+- From web chat, `/pi-kit restart` is detached and does not update package code (#128), while `/pi-kit update [--tunnel]` is the detached code-update path; both outcomes arrive as durable chat notices and share single-flight.
 - Never run `rotate-secrets` from web chat or an engine-managed process. It is refused with `secret_rotation_requires_host_terminal` (#131); rotate only from an external host terminal or a terminal Pi session outside the `pi-kit-engine.service` cgroup.
 - `~/.pi-kit` runtime state is not touched by `pi update`.
-- `git pull --ff-only` in the managed checkout is a code-only fallback and does not refresh dependencies; prefer `pi update`.
+- `git pull --ff-only` in the managed checkout is a code-only fallback and does not refresh dependencies; prefer `pi update` or `/pi-kit update`.
 
 ## Verify after update
 
@@ -46,11 +58,11 @@ curl -fsS http://127.0.0.1:7777/healthz
 curl -i http://127.0.0.1:7777/readyz
 ```
 
-`pi-kit doctor` reports the optional `update-operation` check for in-chat restarts, the optional `package-lock` check, and the optional `packaged-skills` diagnostic that reports any host skills shadowing packaged skills. If `package-lock.json` is dirty after a Pi update (#138), follow the path-limited recovery in the runbook: restore only the printed lockfile path with `git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'` and never blanket reset or discard `package.json`/other changes.
+`pi-kit doctor` reports the optional `update-operation` check for in-chat restarts and updates (status, kind, previous/current revisions, error, per-step statuses), the optional `package-lock` check, and the optional `packaged-skills` diagnostic that reports any host skills shadowing packaged skills. For `/pi-kit update`, confirm the `reload-cli` summary marker, version, checkout root, and revision. If `package-lock.json` is dirty after a Pi update (#138), follow the path-limited recovery in the runbook: restore only the printed lockfile path with `git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'` and never blanket reset or discard `package.json`/other changes; mixed changes fail `package_lock_dirty` and are preserved.
 
 ## Rollback
 
-Record the current commit before updating, then roll back if needed from the host terminal:
+Record the current commit before updating, then roll back if needed from the host terminal. For a detached update, read `previous_revision` and `current_revision` from `pi-kit doctor` or `update_operations`; there is no automatic rollback, and the engine may be stopped after a post-stop failure:
 
 ```bash
 git -C ~/.pi/agent/git/github.com/KrohEsteban/pi-kit checkout <sha>

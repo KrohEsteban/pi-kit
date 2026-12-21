@@ -172,6 +172,26 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 8,
+    migrate(database) {
+      const table = database.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'update_operations'",
+      ).get();
+      if (table === undefined) return;
+      const columns = database.prepare("PRAGMA table_info(update_operations)").all() as Array<{ name?: string }>;
+      const names = new Set(columns.map((column) => column.name));
+      if (!names.has("kind")) {
+        database.exec("ALTER TABLE update_operations ADD COLUMN kind TEXT NOT NULL DEFAULT 'restart'");
+      }
+      if (!names.has("previous_revision")) {
+        database.exec("ALTER TABLE update_operations ADD COLUMN previous_revision TEXT NULL");
+      }
+      if (!names.has("current_revision")) {
+        database.exec("ALTER TABLE update_operations ADD COLUMN current_revision TEXT NULL");
+      }
+    },
+  },
 ];
 
 function currentVersion(database: DatabaseSync): number {

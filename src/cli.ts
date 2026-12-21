@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 
-import { createJobService, createOperations, runInternalUpdateTransaction } from "./presentation/operations-factory.js";
+import {
+  createJobService,
+  createOperations,
+  runInternalUpdateActivation,
+  runInternalUpdateTransaction,
+} from "./presentation/operations-factory.js";
 import { parseCommandArgs } from "./presentation/command-args.js";
 import { JOB_USAGE, parseJobArgs } from "./presentation/job-args.js";
 import { startEngine } from "./presentation/engine.js";
@@ -21,7 +26,10 @@ function runJobCommand(argv: string[]): unknown {
   }
 }
 
-async function runInternalUpdateRun(argv: string[]): Promise<void> {
+async function runInternalUpdateCommand(
+  command: "update-run" | "update-activate",
+  argv: string[],
+): Promise<void> {
   const operationId = argv[0];
   if (
     argv.length !== 1
@@ -30,7 +38,7 @@ async function runInternalUpdateRun(argv: string[]): Promise<void> {
   ) {
     throw new AppError(
       "invalid_update_operation_id",
-      "internal update-run requires one update operation id",
+      `internal ${command} requires one update operation id`,
       400,
     );
   }
@@ -39,7 +47,9 @@ async function runInternalUpdateRun(argv: string[]): Promise<void> {
   process.once("SIGTERM", abort);
   process.once("SIGINT", abort);
   try {
-    const result = await runInternalUpdateTransaction(operationId, controller.signal);
+    const result = command === "update-activate"
+      ? await runInternalUpdateActivation(operationId, controller.signal)
+      : await runInternalUpdateTransaction(operationId, controller.signal);
     console.log(JSON.stringify(result));
     process.exitCode = result.exitCode;
   } finally {
@@ -49,8 +59,11 @@ async function runInternalUpdateRun(argv: string[]): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  if (process.argv[2] === "internal" && process.argv[3] === "update-run") {
-    await runInternalUpdateRun(process.argv.slice(4));
+  if (
+    process.argv[2] === "internal"
+    && (process.argv[3] === "update-run" || process.argv[3] === "update-activate")
+  ) {
+    await runInternalUpdateCommand(process.argv[3], process.argv.slice(4));
     return;
   }
   const { command, subcommand, args, tunnel } = parseCommandArgs(process.argv.slice(2));
@@ -64,6 +77,7 @@ async function main(): Promise<void> {
     if (command === "start") result = await operations.start(tunnel);
     else if (command === "stop") result = await operations.stop();
     else if (command === "restart") result = await operations.restart(tunnel);
+    else if (command === "update") result = await operations.update(tunnel);
     else if (command === "status") result = await operations.status();
     else if (command === "doctor") {
       result = await operations.doctor();
@@ -96,7 +110,7 @@ async function main(): Promise<void> {
     else {
       result = {
         code: "invalid_command",
-        usage: "pi-kit <start|stop|restart|status|doctor|memory status|dream [--recover-lock]|backup|rotate-secrets|serve|service install|job ...> [--tunnel]",
+        usage: "pi-kit <start|stop|restart|update|status|doctor|memory status|dream [--recover-lock]|backup|rotate-secrets|serve|service install|job ...> [--tunnel]",
       };
       process.exitCode = 2;
     }
