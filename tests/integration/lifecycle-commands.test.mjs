@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { NotificationRepository } from "../../dist/infrastructure/notification-repository.js";
 
 function setup(t) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-lifecycle-test-"));
@@ -59,6 +60,15 @@ function logLines(context) {
   return readFileSync(context.log, "utf8").trim().split("\n").filter(Boolean);
 }
 
+function notifications(context) {
+  const repository = new NotificationRepository(join(context.state, "tasks", "pi-kit.sqlite"));
+  try {
+    return repository.list({ limit: 20 });
+  } finally {
+    repository.close();
+  }
+}
+
 test("start installs systemd units, starts the engine, and then starts Compose", { timeout: 30_000 }, (t) => {
   const context = setup(t);
   const result = runCli(context, ["start"]);
@@ -104,6 +114,13 @@ test("restart restarts an active engine unit and recreates Compose services", { 
   assert.match(lines[2], /^docker compose --project-name pi-kit /);
   assert.match(lines[2], /--profile tunnel/);
   assert.match(lines[2], /up -d --build$/);
+  const [notification] = notifications(context);
+  assert.equal(notification.source, "update");
+  assert.equal(notification.level, "info");
+  assert.equal(notification.title, "Host update succeeded");
+  assert.equal(notification.ref, "/operations");
+  assert.match(notification.body, /Engine: restarted/);
+  assert.match(notification.body, /Compose: started with tunnel/);
 });
 
 test("restart skips the engine unit when it is not active", { timeout: 30_000 }, (t) => {
@@ -120,6 +137,12 @@ test("restart skips the engine unit when it is not active", { timeout: 30_000 },
   assert.equal(lines[0], "systemctl --user is-active pi-kit-engine.service");
   assert.match(lines[1], /^docker compose --project-name pi-kit /);
   assert.ok(!lines.some((line) => line.includes("systemctl --user restart")));
+  const [notification] = notifications(context);
+  assert.equal(notification.source, "update");
+  assert.equal(notification.level, "info");
+  assert.equal(notification.title, "Host update succeeded");
+  assert.equal(notification.ref, "/operations");
+  assert.match(notification.body, /Engine: inactive, restart skipped/);
 });
 
 test("restart reports a failing systemd restart loudly", { timeout: 30_000 }, (t) => {
@@ -138,6 +161,13 @@ test("restart reports a failing systemd restart loudly", { timeout: 30_000 }, (t
   assert.equal(lines[0], "systemctl --user is-active pi-kit-engine.service");
   assert.equal(lines[1], "systemctl --user restart pi-kit-engine.service");
   assert.ok(!lines.some((line) => line.startsWith("docker ")), "Compose must not restart after a failed engine restart");
+  const published = notifications(context);
+  assert.equal(published.length, 1);
+  assert.equal(published[0].source, "update");
+  assert.equal(published[0].level, "error");
+  assert.equal(published[0].title, "Host update failed");
+  assert.equal(published[0].ref, "/operations");
+  assert.match(published[0].body, /simulated failure/);
 });
 
 test("start fails with an actionable error when systemd user units are unavailable", { timeout: 30_000 }, (t) => {

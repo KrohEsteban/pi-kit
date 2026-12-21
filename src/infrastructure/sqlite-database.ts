@@ -4,7 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 
 interface Migration {
   version: number;
-  sql: string;
+  sql?: string;
+  migrate?: (database: DatabaseSync) => void;
 }
 
 const MIGRATIONS: Migration[] = [
@@ -156,6 +157,21 @@ const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 7,
+    migrate(database) {
+      const columns = database.prepare("PRAGMA table_info(notifications)").all() as Array<{ name?: string }>;
+      if (!columns.some((column) => column.name === "dedupe_key")) {
+        database.exec("ALTER TABLE notifications ADD COLUMN dedupe_key TEXT NULL");
+      }
+      database.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS notifications_dedupe_key_idx
+          ON notifications (dedupe_key) WHERE dedupe_key IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS notifications_created_id_idx
+          ON notifications (created_at DESC, id DESC);
+      `);
+    },
+  },
 ];
 
 function currentVersion(database: DatabaseSync): number {
@@ -178,7 +194,8 @@ function migrate(database: DatabaseSync): void {
         throw new Error(`Unsupported database schema version ${version}`);
       }
       if (migration.version > version) {
-        database.exec(migration.sql);
+        if (migration.sql !== undefined) database.exec(migration.sql);
+        migration.migrate?.(database);
         database.exec(`PRAGMA user_version = ${migration.version}`);
         version = migration.version;
       }

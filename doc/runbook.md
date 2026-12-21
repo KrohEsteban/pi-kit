@@ -126,6 +126,9 @@ resize, desktop in-flow sidebar and hidden toggle/backdrop, single internal mess
 composer safe-area/desktop insets and square controls, wrap-safe thinking/tool/compaction blocks
 with no nested card scroll, 44px activity summary/close targets, login locale-control equal
 heights at 320/390, and notifications/operations overflow at 320/390/768/1280 with seeded data.
+The notifications spec covers 75-record paging, producer source entries, out-of-process polling and
+deduplication, filter composition/pagination reset, scoped/global mark-all persistence, and
+accessible 44px mobile controls with no document overflow.
 
 Playwright writes its HTML report to `tests/e2e/playwright-report/` and failure traces,
 screenshots, and stack browser logs to `tests/e2e/test-results/` (both ignored by Git and uploaded
@@ -169,8 +172,10 @@ removes only the textarea outline while other controls retain focus rings. The i
 so keyboard focus reaches the attach control, and mobile targets (session actions, attachment
 chips, secondary buttons) are at least 44px. Login
 locale controls keep equal heights, and `/notifications` and `/operations` avoid document
-horizontal overflow from 320px upward. These behaviors are covered by unit/integration contracts
-and the Playwright responsive spec.
+horizontal overflow from 320px upward; notification filter, unread-toggle, action, and load-more
+controls keep at least 44px mobile touch targets, and mark-all keeps its visible scope hint tied by
+`aria-describedby`. These behaviors are covered by unit/integration contracts and the Playwright
+responsive spec.
 
 ## PWA installation and offline policy
 
@@ -484,6 +489,99 @@ Scheduled turns run with the normal orchestrator tools, including `cron`, so a s
 add or edit jobs; recursion is documented as a known limitation with no mechanical guard in #54.
 `pi-kit-dream.timer` is independent and remains untouched; jobs run from the engine's own poller
 and never drive or modify Dream's systemd timer.
+
+## Notifications and notification centre
+
+Durable notifications live in `~/.pi-kit/tasks/pi-kit.sqlite` (`notifications`, schema v7) and are
+shown together in the authenticated `/notifications` inbox plus the sidebar unread badge. The
+`dedupe_key` column with its unique partial index (`WHERE dedupe_key IS NOT NULL`) and the
+`(created_at DESC, id DESC)` index make producer retries and reconciliation idempotent; notification
+rows never appear in Pi session transcripts.
+
+### What records where
+
+| Producer / entry point | Source | Outcome and reference | Dedupe key |
+| --- | --- | --- | --- |
+| Orchestrator `notify` tool | `orchestrator` | One info/warning/error row per call with optional safe `ref` | None (explicit manual calls) |
+| Dream from engine `/operations`, CLI `pi-kit dream`, `/pi-kit dream`, or `pi-kit-dream.timer` | `dream` | One outcome per run: completion/no-op `Dream completed`/`Dream did not run` (info), terminal `dream_failed`/`dream_timeout`/`dream_stalled` (error), `dream_cancelled` (warning); `ref: /operations` | `dream:<runId>:outcome` |
+| Backup from `/operations` or `pi-kit backup` | `backup` | One `Backup completed`/`Backup failed` row with path/size or error and the credentials/secrets warning; `ref: /operations` | `backup:<runId>:outcome` (web run uses the operation id) |
+| Engine-managed host update transaction (`/pi-kit restart`, in-engine CLI restart, reconciliation/cancel) | `update` | `Host update succeeded`/`failed`/`interrupted`/`cancelled` with status, operation id, and step diagnostics; `ref: /?chat=<chatId>` while the chat exists, else `/operations` | `update:<operationId>:outcome` |
+| External-terminal `pi-kit restart` | `update` | Succeeded/failed with invocation and engine/compose or error detail; `ref: /operations` | `update:external:<invocationId>:outcome` |
+| Scheduled job run | `job` | One row per executed or recovered run (`Job succeeded: <name>` info or `Job failed: <name>` error, summary/error and catch-up policy); `ref: /?chat=<chatId>` | `job:<runId>:outcome` |
+| Skipped/overlap job occurrences, Dream progress/stall warnings, and rejected single-flight triggers | — | No notification row | — |
+
+Publish failures log `notification_publish_failed` and preserve the original operation, job, or
+Dream outcome rather than rolling it back or duplicating work. Stored titles and bodies remain
+English; the web page localizes its own labels, scope hints, pagination, and errors.
+
+### Inline chat notices versus the global inbox
+
+Durable chat notices (issue #133) are chat-scoped timeline entries in `chat_notices` delivered as
+snapshot notices and SSE `notice` events with `noticeId`. Engine-managed host update outcomes
+currently populate both projections: the inline chat notice in the target chat and the global
+`update` notification in `/notifications`. Other notification-centre rows (Dream, backup, jobs,
+`notify`) stay in the global inbox and are not injected into chat transcripts. Deleting a chat
+removes its `chat_notices` rows while the global notification and update operation record remain.
+
+### Inbox operations and polling
+
+- The inbox loads the newest 50 notifications (`GET /api/notifications?limit=50`) and shows a
+  native **Load more notifications** button while `nextCursor` is present. Each click requests the
+  next cursor with the active filters, appends only unseen ids in newest-first order (deduping
+  overlap from concurrent inserts), marks `aria-busy` during the single-flight request, and hides
+  at exhaustion or when the filtered result is empty.
+- The level select and **Unread only** checkbox compose (`?level=...&unread=1&limit=50[&cursor]`).
+  Changing either resets loaded pages/cursor, ignores stale responses, and shows distinct localized
+  unfiltered or filtered empty states. A visible unread count reports the global unread total.
+- **Mark as read** on one card updates that record in place (or removes the card when the unread
+  filter is active), updates the unread count from the response, discards stale polls, and moves
+  focus to the next card/list when the focused action or card disappears.
+- **Mark all as read** is explicitly scoped: with no filters the label/hint indicate a global
+  mark-all and `POST /api/notifications/read-all` is sent without a query; with active level/unread
+  filters the filtered label/hint apply and the same filters are forwarded to `read-all`. The
+  response `{updated, unreadCount}` updates the count and reloads the first page/cursor. Read
+  transitions are idempotent and preserve the first `read_at`.
+- While open and visible, the page polls the first page every 5 seconds using a recursive
+  single-flight timer; focus, returning to the tab, and manual refresh sync immediately. Poll
+  merges update existing records, prepend unseen newer records in server order, keep loaded older
+  pages/cursor/filter state, drop records that leave the unread filter, and reconcile keyed DOM
+  cards without duplicates or focus loss. This is how out-of-process SQLite writes become visible
+  (bounded by the 5-second interval). Poll and load-more errors keep existing cards and retry;
+  stale filter/pagination/poll/mutation responses are ignored by epoch/sequence guards.
+- The sidebar unread badge refreshes on page load and window focus/visibility changes; it is not
+  streamed over SSE. There is no notification SSE channel, no external delivery, and no per-user
+  inbox.
+
+### Verify notifications
+
+Inspect the store without printing secrets:
+
+```bash
+sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+  "PRAGMA user_version; SELECT COUNT(*) AS unread FROM notifications WHERE read_at IS NULL; \
+   SELECT id,created_at,level,source,title,read_at,dedupe_key FROM notifications \
+   ORDER BY created_at DESC, id DESC LIMIT 10;"
+sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+  "SELECT dedupe_key, COUNT(*) AS duplicates FROM notifications \
+   WHERE dedupe_key IS NOT NULL GROUP BY dedupe_key HAVING COUNT(*) > 1;"
+```
+
+`PRAGMA user_version` should be `7` and the duplicate query should return no rows. In the browser,
+open `/notifications`, verify the unread count, filter by level and unread-only, load a second page
+until the button hides, mark one card read, and confirm filtered mark-all changes only matching
+rows before clearing filters for a global mark-all. Reload to confirm read state and counts persist.
+For a live-write check, insert or publish a new notification from another process while the page is
+open and confirm it appears (and does not duplicate) within 10 seconds.
+
+Repository checks for the inbox client/contract and browser flow:
+
+```bash
+npm run build
+node --test tests/integration/astro-contract.test.mjs \
+  tests/integration/notifications-client.test.mjs tests/integration/notifications.test.mjs
+docker compose -f .docker/compose.yaml run --rm e2e \
+  npx playwright test --config tests/e2e/playwright.config.ts tests/e2e/specs/notifications.spec.ts
+```
 
 ## Orchestrator delegation
 
@@ -1134,7 +1232,9 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
   `interrupted`; remaining steps become skipped. Terminal outcomes are delivered when the engine
   is running: existing chats get one durable notice (repeated delivery ticks do not duplicate it),
   and a deleted chat records `notice_delivery=chat_missing` without recreating chat data. Outcomes
-  stay in `chat_notices` and are not mirrored into the notification centre.
+  stay in `chat_notices` for the chat timeline and are also mirrored into the global notification
+  centre as a source `update` notification (deduped by `update:<operationId>:outcome`; deleted
+  chats point the notification reference at `/operations`).
 
 ### Rollback
 

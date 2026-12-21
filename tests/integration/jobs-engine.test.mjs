@@ -3,7 +3,10 @@ import { spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { NotificationService } from "../../dist/application/notification-service.js";
+import { NotificationRepository } from "../../dist/infrastructure/notification-repository.js";
 import { ChatRepository } from "../../dist/infrastructure/chat-repository.js";
 import { JobRepository } from "../../dist/infrastructure/job-repository.js";
 import { resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
@@ -155,6 +158,13 @@ test("engine startup tick runs a due job in its target chat and notifies once", 
     assert.equal(job.lastRunAt, run.startedAt);
     assert.match(run.summary, /Catch-up policy: run_once; ran late/);
     assert.match(run.summary, /Fake response/);
+    const database = new DatabaseSync(paths.databaseFile);
+    try {
+      const rows = database.prepare("SELECT dedupe_key FROM notifications WHERE source = 'job'").all();
+      assert.deepEqual(rows.map((row) => row.dedupe_key), [`job:${run.id}:outcome`]);
+    } finally {
+      database.close();
+    }
   } finally {
     jobs.close();
   }
@@ -169,4 +179,31 @@ test("engine startup tick runs a due job in its target chat and notifies once", 
   assert.ok(entries.every((entry) => entry.chat_id === chatId));
   assert.equal(entries[0].text, "Run the scheduled task");
   assert.match(entries[1].text, /Fake response/);
+
+  const older = new NotificationService(
+    new NotificationRepository(paths.databaseFile),
+    () => new Date("2020-01-01T00:00:00.000Z"),
+  );
+  try {
+    older.publish({
+      level: "info",
+      source: "test",
+      title: "Older pagination marker",
+      body: "Older body",
+      ref: "/operations",
+    });
+  } finally {
+    older.close();
+  }
+  const firstPage = await (await fetch(`${context.baseUrl}/v1/notifications?limit=1`, { headers })).json();
+  assert.equal(firstPage.notifications.length, 1);
+  assert.equal(firstPage.notifications[0].id, notification.id);
+  assert.equal(typeof firstPage.nextCursor, "string");
+  const secondPage = await (await fetch(
+    `${context.baseUrl}/v1/notifications?limit=1&cursor=${encodeURIComponent(firstPage.nextCursor)}`,
+    { headers },
+  )).json();
+  assert.equal(secondPage.notifications.length, 1);
+  assert.equal(secondPage.notifications[0].title, "Older pagination marker");
+  assert.equal(secondPage.nextCursor, null);
 });

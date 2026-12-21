@@ -1,17 +1,21 @@
 import { randomUUID } from "node:crypto";
 import type { ChatEvent, ChatNotice } from "../domain/chat.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import type { NotificationPublisher } from "../domain/notification.js";
 import {
   MAX_UPDATE_ERROR_CHARS,
-  MAX_UPDATE_NOTICE_BODY_CHARS,
   UPDATE_DELIVERY_BATCH_LIMIT,
   UPDATE_SCHEDULED_GRACE_MS,
   boundDiagnostic,
-  boundNoticeBody,
   type UpdateOperationRecord,
   type UpdateStepRecord,
 } from "../domain/update.js";
 import type { ProcessLiveness, UpdateDispatcher, UpdateStore } from "./ports.js";
+import {
+  UpdateOperationNotificationProducer,
+  updateDiagnosticBody,
+  updateNoticeMetadata,
+} from "./update-notification-producer.js";
 
 export interface ChatNoticeStore {
   find(id: string): unknown | null;
@@ -29,6 +33,7 @@ export interface HostUpdateServiceOptions {
   log?: (record: Record<string, unknown>) => void;
   scheduledGraceMs?: number;
   deliveryBatchLimit?: number;
+  notifications?: NotificationPublisher;
 }
 
 export interface ScheduleUpdateInput {
@@ -55,44 +60,20 @@ function dispatchFailureMessage(detail: string): string {
   return `${prefix}${boundDiagnostic(detail, maxDetail)}${suffix}`;
 }
 
-function noticeMetadata(status: UpdateOperationRecord["status"]): {
-  title: string;
-  level: ChatNotice["level"];
-} {
-  if (status === "succeeded") return { title: "Host update succeeded", level: "info" };
-  if (status === "failed") return { title: "Host update failed", level: "error" };
-  if (status === "interrupted") return { title: "Host update interrupted", level: "warning" };
-  return { title: "Host update cancelled", level: "warning" };
-}
-
-function noticeBody(operation: UpdateOperationRecord, steps: UpdateStepRecord[]): string {
-  const lines = steps.map((step) => {
-    const summary = step.summary.length > 0 ? ` - ${step.summary}` : "";
-    return `${step.name}: ${step.status}${summary}`;
-  });
-  if (operation.errorCode !== null || operation.errorMessage !== null) {
-    const parts = [operation.errorCode ?? "unknown", operation.errorMessage ?? ""].filter(
-      (part) => part.length > 0,
-    );
-    lines.push(`error: ${parts.join(" ")}`);
-  }
-  return boundNoticeBody(lines).slice(0, MAX_UPDATE_NOTICE_BODY_CHARS);
-}
-
 export function buildUpdateNotice(
   operation: UpdateOperationRecord,
   steps: UpdateStepRecord[],
   id: string,
   createdAt: string,
 ): ChatNotice {
-  const { title, level } = noticeMetadata(operation.status);
+  const { title, level } = updateNoticeMetadata(operation.status);
   return {
     id,
     chatId: operation.chatId ?? "",
     createdAt,
     level,
     title,
-    body: noticeBody(operation, steps),
+    body: updateDiagnosticBody(operation, steps),
     operationId: operation.id,
   };
 }
@@ -108,6 +89,8 @@ export class HostUpdateService {
   readonly #log: (record: Record<string, unknown>) => void;
   readonly #scheduledGraceMs: number;
   readonly #deliveryBatchLimit: number;
+  readonly #notifications: NotificationPublisher | undefined;
+  readonly #operationProducer = new UpdateOperationNotificationProducer();
   #delivering = false;
   #reconciling = false;
 
@@ -122,6 +105,7 @@ export class HostUpdateService {
     this.#log = options.log ?? (() => {});
     this.#scheduledGraceMs = options.scheduledGraceMs ?? UPDATE_SCHEDULED_GRACE_MS;
     this.#deliveryBatchLimit = options.deliveryBatchLimit ?? UPDATE_DELIVERY_BATCH_LIMIT;
+    this.#notifications = options.notifications;
   }
 
   public async schedule(input: ScheduleUpdateInput): Promise<ScheduledUpdateResult> {
@@ -151,6 +135,7 @@ export class HostUpdateService {
         ? boundDiagnostic(error.message, MAX_UPDATE_ERROR_CHARS)
         : dispatchFailureMessage(errorMessage(error));
       const failedAt = this.#now().toISOString();
+      let recorded = false;
       try {
         store.skipPendingSteps(operationId, failedAt, "Skipped: dispatch failed");
         store.finishOperation(operationId, {
@@ -159,6 +144,7 @@ export class HostUpdateService {
           errorMessage: message,
           finishedAt: failedAt,
         });
+        recorded = true;
       } catch (recordError) {
         this.#log({
           level: "error",
@@ -166,6 +152,18 @@ export class HostUpdateService {
           operationId,
           message: boundDiagnostic(errorMessage(recordError), MAX_UPDATE_ERROR_CHARS),
         });
+      }
+      if (recorded && this.#notifications !== undefined) {
+        try {
+          await this.deliverOutcomes();
+        } catch (deliveryError) {
+          this.#log({
+            level: "error",
+            event: "update_delivery_failed",
+            operationId,
+            message: boundDiagnostic(errorMessage(deliveryError), MAX_UPDATE_ERROR_CHARS),
+          });
+        }
       }
       this.#log({
         level: "error",
@@ -223,6 +221,26 @@ export class HostUpdateService {
     }
   }
 
+  #mirror(
+    operation: UpdateOperationRecord,
+    steps: UpdateStepRecord[],
+    chatExists: boolean,
+  ): boolean {
+    if (this.#notifications === undefined) return true;
+    try {
+      this.#operationProducer.publish({ operation, steps, chatExists }, this.#notifications);
+      return true;
+    } catch (error) {
+      this.#log({
+        level: "error",
+        event: "notification_publish_failed",
+        operationId: operation.id,
+        message: boundDiagnostic(errorMessage(error), MAX_UPDATE_ERROR_CHARS),
+      });
+      return false;
+    }
+  }
+
   public async deliverOutcomes(): Promise<void> {
     if (this.#delivering) return;
     this.#delivering = true;
@@ -232,14 +250,20 @@ export class HostUpdateService {
       if (operations.length === 0) return;
       const chats = this.#openChats();
       for (const operation of operations) {
-        if (operation.chatId === null) continue;
-        if (chats.find(operation.chatId) === null) {
+        const steps = store.listSteps(operation.id);
+        const chatExists = operation.chatId !== null && chats.find(operation.chatId) !== null;
+        if (!this.#mirror(operation, steps, chatExists)) continue;
+        if (operation.chatId === null) {
+          store.markNoticeDelivery(operation.id, "delivered");
+          continue;
+        }
+        if (!chatExists) {
           store.markNoticeDelivery(operation.id, "chat_missing");
           continue;
         }
         const notice = buildUpdateNotice(
           operation,
-          store.listSteps(operation.id),
+          steps,
           randomUUID(),
           this.#now().toISOString(),
         );

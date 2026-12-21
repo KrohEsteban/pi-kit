@@ -62,8 +62,14 @@ and live tool calls, renders sanitized assistant Markdown (headings, lists, bloc
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
 `ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`). Live SSE and `memory/history.jsonl` carry only user messages and final assistant text: the live mapper ignores `toolResult`, tool-role, thinking-only, tool-call-only, and unknown-role messages, never emits `[tool: ...]` placeholders, and keeps tool output in structured history and collapsible tool cards; the web client also defensively drops live tool-role and placeholder-only assistant messages while still rendering legacy snapshot tool bubbles. The web UI also includes an authenticated
-`/notifications` centre with an unread badge in the chat sidebar, level filters, mark-one/mark-all
-read actions, safe relative or http(s) reference links, and reload/focus refresh. Interactive extension prompts (`select`, `confirm`, `input`, `editor`) open an accessible native
+`/notifications` global inbox with an unread badge in the chat sidebar, composable level and unread
+filters, a visible unread count, cursor pagination with a native **Load more notifications** button
+(50 per page), mark-one and clearly scoped mark-all read actions, safe relative or http(s)
+reference links, and DOM-only keyed rendering. The page polls the engine every 5 seconds with a
+single-flight recursive timer while visible, syncs immediately on focus, returning visible, and
+manual refresh, merges newly inserted notifications from other processes without duplicates, and
+preserves active filters and loaded older pages; mark-all applies only to the active
+level/unread filters and is global when filters are cleared. Interactive extension prompts (`select`, `confirm`, `input`, `editor`) open an accessible native
 dialog for the active chat with ES/EN labels, keyboard submit/cancel/Esc, focus restore, and a
 per-chat queue; confirm dialogs distinguish Confirm, Decline, and Cancel. Prompts are delivered only
 to the emitting chat over an authenticated per-chat stream, time out and are cancelled after 60
@@ -451,7 +457,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
 | `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
 | `sessions/` | Pi session JSONL files |
-| `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v6) with chat metadata, durable notifications, scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations`, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`) |
+| `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v7) with chat metadata, durable notifications (including `dedupe_key` unique-when-present idempotency and newest-first keyset index), scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations`, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
 | `memory/MEMORY.md` | Seeded long-term memory index |
 | `memory/wiki/` | Wiki pages and `index.md` |
@@ -502,17 +508,37 @@ orchestrator can read memory with `memory_search` and stage notes under `memory/
 `memory_propose`; it cannot overwrite identity files.
 
 Durable notifications live in the same SQLite database (`tasks/pi-kit.sqlite`, WAL with
-`busy_timeout` and additive schema versions). The orchestrator inspects them with
+`busy_timeout` and additive schema versions). v7 adds `dedupe_key` with a unique partial index and a
+newest-first keyset index on `(created_at DESC, id DESC)`. The orchestrator inspects them with
 `notifications_list` (optional `unread`, `level`, and `limit` filters) and records one with `notify`
 (level `info`, `warning`, or `error`, title, body, optional same-origin relative path or http(s)
-reference; source is fixed to `orchestrator`). Engine producers share the same publisher boundary:
-Dream terminal failures (`dream_failed`, `dream_timeout`, `dream_stalled`) record error
-notifications with source `dream` and an `agent-runs/<runId>` body reference; UI-triggered Dream
-runs and no-ops publish one `dream` info notification (`Dream completed` / `Dream did not run`)
-with `ref: /operations`; backups publish one `backup` notification with path/size or failure and
-the secrets warning, also with `ref: /operations`; executed and interrupted scheduled jobs record
-one notification per run with source `job`, level `info` for success or `error` for failure, and
-`ref: /?chat=<chatId>`. Delegated roles do not receive `notifications_list`, `notify`, or `cron`.
+reference; source is fixed to `orchestrator`). Engine producers share the same publisher boundary
+and each outcome carries a stable dedupe key so retries and reconciliation cannot create duplicate
+notifications:
+
+- Dream records one outcome per run from every entry point (engine `/operations` trigger, CLI,
+  `/pi-kit dream`, and timer) with source `dream` and `ref: /operations`: completion or no-op is
+  info (`Dream completed` / `Dream did not run`), terminal failures (`dream_failed`,
+  `dream_timeout`, `dream_stalled`) are errors with an `agent-runs/<runId>` body reference, and
+  cancellation is a warning (`Dream run cancelled`); key `dream:<runId>:outcome`.
+- Backup records one outcome per completed or failed run from the web operation and CLI with source
+  `backup`, `ref: /operations`, path/size or error, and the secrets warning; key
+  `backup:<runId>:outcome`.
+- Host update outcomes are mirrored into the notification centre with source `update`:
+  engine-managed transactions use `ref: /?chat=<chatId>` when the chat exists (otherwise
+  `/operations`) and key `update:<operationId>:outcome` for succeeded/failed/interrupted/cancelled
+  outcomes, while external-terminal restarts record succeeded/failed with `ref: /operations` and
+  key `update:external:<invocationId>:outcome`.
+- Executed and interrupted scheduled jobs record one notification per run with source `job`, level
+  `info` for success or `error` for failure, and `ref: /?chat=<chatId>`; key
+  `job:<runId>:outcome`.
+
+Inline durable chat notices (issue #133) remain chat-scoped timeline entries: host update
+outcomes are delivered as `chat_notices`/SSE `notice` events in the target chat and mirrored to
+the global notification centre as `update` notifications, while notification-centre records are
+never injected into Pi session transcripts. Stored notification titles and bodies stay English;
+the `/notifications` page localizes its own labels, filters, scope hints, pagination, and controls.
+Delegated roles do not receive `notifications_list`, `notify`, or `cron`.
 
 ## Scheduled jobs
 

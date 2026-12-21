@@ -1,6 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { NotificationLevel, NotificationQuery, NotificationRecord } from "../domain/notification.js";
-import { DEFAULT_NOTIFICATION_LIST_LIMIT } from "../domain/notification.js";
+import { AppError } from "../domain/errors.js";
+import {
+  DEFAULT_NOTIFICATION_LIST_LIMIT,
+  NOTIFICATION_LEVELS,
+  decodeNotificationCursor,
+  type NotificationLevel,
+  type NotificationQuery,
+  type NotificationReadAllQuery,
+  type NotificationRecord,
+} from "../domain/notification.js";
 import { openSqliteDatabase } from "./sqlite-database.js";
 
 interface NotificationRow {
@@ -12,6 +20,11 @@ interface NotificationRow {
   body: string;
   ref: string | null;
   read_at: string | null;
+}
+
+export interface NotificationListPage {
+  notifications: NotificationRecord[];
+  hasMore: boolean;
 }
 
 function mapRow(row: NotificationRow): NotificationRecord {
@@ -27,6 +40,12 @@ function mapRow(row: NotificationRow): NotificationRecord {
   };
 }
 
+function isLevel(value: unknown): value is NotificationLevel {
+  return typeof value === "string" && (NOTIFICATION_LEVELS as readonly string[]).includes(value);
+}
+
+const NOTIFICATION_COLUMNS = "id, created_at, level, source, title, body, ref, read_at";
+
 export class NotificationRepository {
   readonly #database: DatabaseSync;
 
@@ -34,9 +53,11 @@ export class NotificationRepository {
     this.#database = openSqliteDatabase(path);
   }
 
-  public insert(record: NotificationRecord): void {
-    this.#database.prepare(
-      "INSERT INTO notifications (id, created_at, level, source, title, body, ref, read_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  public insert(record: NotificationRecord, dedupeKey: string | null = null): NotificationRecord {
+    const result = this.#database.prepare(
+      `INSERT INTO notifications (${NOTIFICATION_COLUMNS}, dedupe_key)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
     ).run(
       record.id,
       record.createdAt,
@@ -46,30 +67,64 @@ export class NotificationRepository {
       record.body,
       record.ref,
       record.readAt,
+      dedupeKey,
     );
+    if (Number(result.changes) > 0) return record;
+    if (dedupeKey !== null) {
+      const existing = this.findByDedupeKey(dedupeKey);
+      if (existing !== null) return existing;
+    }
+    throw new Error("Failed to insert notification");
   }
 
   public find(id: string): NotificationRecord | null {
     const row = this.#database.prepare(
-      "SELECT id, created_at, level, source, title, body, ref, read_at FROM notifications WHERE id = ?",
+      `SELECT ${NOTIFICATION_COLUMNS} FROM notifications WHERE id = ?`,
     ).get(id) as unknown as NotificationRow | undefined;
     return row === undefined ? null : mapRow(row);
   }
 
-  public list(query: NotificationQuery): NotificationRecord[] {
+  public findByDedupeKey(dedupeKey: string): NotificationRecord | null {
+    const row = this.#database.prepare(
+      `SELECT ${NOTIFICATION_COLUMNS} FROM notifications WHERE dedupe_key = ?`,
+    ).get(dedupeKey) as unknown as NotificationRow | undefined;
+    return row === undefined ? null : mapRow(row);
+  }
+
+  public listPage(query: NotificationQuery): NotificationListPage {
     const clauses: string[] = [];
     const parameters: Array<string | number> = [];
     if (query.unread === true) clauses.push("read_at IS NULL");
     if (query.level !== undefined) {
+      if (!isLevel(query.level)) {
+        throw new AppError(
+          "invalid_notification_level",
+          `level must be one of ${NOTIFICATION_LEVELS.join(", ")}`,
+          400,
+        );
+      }
       clauses.push("level = ?");
       parameters.push(query.level);
     }
+    const cursor = decodeNotificationCursor(query.cursor);
+    if (cursor !== null) {
+      clauses.push("(created_at < ? OR (created_at = ? AND id < ?))");
+      parameters.push(cursor.createdAt, cursor.createdAt, cursor.id);
+    }
     const where = clauses.length === 0 ? "" : ` WHERE ${clauses.join(" AND ")}`;
-    parameters.push(query.limit ?? DEFAULT_NOTIFICATION_LIST_LIMIT);
+    const limit = query.limit ?? DEFAULT_NOTIFICATION_LIST_LIMIT;
     const rows = this.#database.prepare(
-      `SELECT id, created_at, level, source, title, body, ref, read_at FROM notifications${where} ORDER BY created_at DESC, rowid DESC LIMIT ?`,
-    ).all(...parameters) as unknown as NotificationRow[];
-    return rows.map(mapRow);
+      `SELECT ${NOTIFICATION_COLUMNS} FROM notifications${where}
+       ORDER BY created_at DESC, id DESC LIMIT ?`,
+    ).all(...parameters, limit + 1) as unknown as NotificationRow[];
+    return {
+      notifications: rows.slice(0, limit).map(mapRow),
+      hasMore: rows.length > limit,
+    };
+  }
+
+  public list(query: NotificationQuery): NotificationRecord[] {
+    return this.listPage(query).notifications;
   }
 
   public countUnread(): number {
@@ -86,10 +141,26 @@ export class NotificationRepository {
     return this.find(id);
   }
 
-  public markAllRead(at: string): number {
+  public markAllRead(at: string, query: NotificationReadAllQuery = {}): number {
+    if (query.unread !== undefined && typeof query.unread !== "boolean") {
+      throw new AppError("invalid_notification_query", "unread must be a boolean", 400);
+    }
+    if (query.level !== undefined && !isLevel(query.level)) {
+      throw new AppError(
+        "invalid_notification_level",
+        `level must be one of ${NOTIFICATION_LEVELS.join(", ")}`,
+        400,
+      );
+    }
+    const clauses = ["read_at IS NULL"];
+    const parameters: string[] = [];
+    if (query.level !== undefined) {
+      clauses.push("level = ?");
+      parameters.push(query.level);
+    }
     const result = this.#database.prepare(
-      "UPDATE notifications SET read_at = ? WHERE read_at IS NULL",
-    ).run(at);
+      `UPDATE notifications SET read_at = ? WHERE ${clauses.join(" AND ")}`,
+    ).run(at, ...parameters);
     return Number(result.changes);
   }
 

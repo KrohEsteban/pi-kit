@@ -192,3 +192,285 @@ test("marks one record read idempotently and marks all unread records globally",
   assert.equal(all.notifications.find((record) => record.id === second.id).readAt, "2026-12-14T12:05:00.000Z");
   assert.equal(all.notifications.find((record) => record.id === third.id).readAt, "2026-12-14T12:05:00.000Z");
 });
+
+test("dedupe keys are idempotent within a service and across repository reopens", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-notification-dedupe-"));
+  const path = join(root, "tasks", "pi-kit.sqlite");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let clock = Date.parse("2026-12-14T12:00:00.000Z");
+  const now = () => {
+    const value = new Date(clock);
+    clock += 1000;
+    return value;
+  };
+  const firstService = new NotificationService(new NotificationRepository(path), now);
+  const first = firstService.publish({
+    level: "warning",
+    source: "backup",
+    title: "First title",
+    body: "Body",
+    dedupeKey: "backup:2026-12-14",
+  });
+  const duplicate = firstService.publish({
+    level: "error",
+    source: "backup",
+    title: "Changed title",
+    body: "Changed body",
+    dedupeKey: "backup:2026-12-14",
+  });
+  assert.equal(duplicate.id, first.id);
+  assert.equal(duplicate.title, "First title");
+  assert.equal(duplicate.level, "warning");
+  assert.equal(firstService.list().notifications.length, 1);
+  const distinct = firstService.publish({
+    level: "info",
+    source: "backup",
+    title: "Distinct",
+    body: "Body",
+    dedupeKey: "backup:2026-12-15",
+  });
+  assert.notEqual(distinct.id, first.id);
+  assert.equal(firstService.list().notifications.length, 2);
+  firstService.close();
+
+  const reopened = new NotificationService(new NotificationRepository(path), now);
+  t.after(() => reopened.close());
+  const duplicateAfterReopen = reopened.publish({
+    level: "info",
+    source: "backup",
+    title: "After reopen",
+    body: "Body",
+    dedupeKey: "backup:2026-12-14",
+  });
+  assert.equal(duplicateAfterReopen.id, first.id);
+  assert.equal(reopened.list().notifications.length, 2);
+});
+
+test("validates dedupe keys and never exposes them on records", (t) => {
+  const service = fixture(t);
+  const valid = service.publish({
+    level: "info",
+    source: "chat",
+    title: "Valid",
+    body: "Body",
+    dedupeKey: "Abc:def_1-2.3",
+  });
+  assert.equal("dedupeKey" in valid, false);
+  assert.equal("dedupe_key" in valid, false);
+  const base = { level: "info", source: "chat", title: "Title", body: "Body" };
+  for (const dedupeKey of ["", "a".repeat(201), "has space", "bad/slash", "plus+key", "ñ", 42, null]) {
+    assert.throws(() => service.publish({ ...base, dedupeKey }), expectAppError("invalid_notification"));
+  }
+  const withoutDedupeA = service.publish({ ...base, title: "A" });
+  const withoutDedupeB = service.publish({ ...base, title: "B" });
+  assert.notEqual(withoutDedupeA.id, withoutDedupeB.id);
+});
+
+test("paginates with stable keyset cursors across equal timestamps and id tie-breaks", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-notification-keyset-"));
+  const repository = new NotificationRepository(join(root, "tasks", "pi-kit.sqlite"));
+  const service = new NotificationService(repository, () => new Date("2026-12-14T12:00:00.000Z"));
+  t.after(() => {
+    service.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const boundaries = [
+    "2026-12-14T12:00:00.000Z",
+    "2026-12-14T12:00:00.000Z",
+    "2026-12-14T12:00:01.000Z",
+    "2026-12-14T12:00:01.000Z",
+    "2026-12-14T12:00:01.000Z",
+    "2026-12-14T11:59:59.000Z",
+  ];
+  const ids = ["note-2", "note-1", "note-e", "note-c", "note-a", "note-z"];
+  for (const [index, id] of ids.entries()) {
+    repository.insert({
+      id,
+      createdAt: boundaries[index],
+      level: "info",
+      source: "test",
+      title: id,
+      body: "Body",
+      ref: null,
+      readAt: null,
+    });
+  }
+  const orderedIds = ids
+    .map((id, index) => ({ id, createdAt: boundaries[index] }))
+    .sort((left, right) => {
+      if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? 1 : -1;
+      return left.id < right.id ? 1 : left.id > right.id ? -1 : 0;
+    })
+    .map((entry) => entry.id);
+  const collected = [];
+  let cursor;
+  for (let pages = 0; pages < 10; pages += 1) {
+    const page = service.list(cursor === undefined ? { limit: 2 } : { limit: 2, cursor });
+    collected.push(...page.notifications.map((record) => record.id));
+    if (page.nextCursor === null) break;
+    assert.equal(page.notifications.length, 2);
+    assert.notEqual(page.nextCursor, cursor);
+    cursor = page.nextCursor;
+  }
+  assert.deepEqual(collected, orderedIds);
+  assert.equal(new Set(collected).size, orderedIds.length);
+  const exactPage = service.list({ limit: orderedIds.length });
+  assert.equal(exactPage.notifications.length, orderedIds.length);
+  assert.equal(exactPage.nextCursor, null);
+});
+
+test("concurrent inserts between pages do not create gaps or duplicates in older pages", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-notification-concurrent-"));
+  const path = join(root, "tasks", "pi-kit.sqlite");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let clock = Date.parse("2026-12-14T12:00:00.000Z");
+  const firstService = new NotificationService(new NotificationRepository(path), () => {
+    const value = new Date(clock);
+    clock += 1000;
+    return value;
+  });
+  t.after(() => firstService.close());
+  for (let index = 1; index <= 5; index += 1) {
+    firstService.publish({ level: "info", source: "test", title: `Original ${index}`, body: "Body" });
+  }
+  const firstPage = firstService.list({ limit: 2 });
+  assert.deepEqual(firstPage.notifications.map((record) => record.title), ["Original 5", "Original 4"]);
+  assert.notEqual(firstPage.nextCursor, null);
+
+  const external = new NotificationService(
+    new NotificationRepository(path),
+    () => new Date("2026-12-14T12:10:00.000Z"),
+  );
+  t.after(() => external.close());
+  external.publish({ level: "info", source: "external", title: "External newest", body: "Body" });
+
+  const collected = firstPage.notifications.map((record) => record.title);
+  let cursor = firstPage.nextCursor;
+  while (cursor !== null) {
+    const page = firstService.list({ limit: 2, cursor });
+    collected.push(...page.notifications.map((record) => record.title));
+    cursor = page.nextCursor;
+  }
+  assert.deepEqual(collected, ["Original 5", "Original 4", "Original 3", "Original 2", "Original 1"]);
+  assert.equal(new Set(collected).size, collected.length);
+  const refreshed = firstService.list({ limit: 2 });
+  assert.deepEqual(refreshed.notifications.map((record) => record.title), ["External newest", "Original 5"]);
+});
+
+test("composes unread, level, and cursor filters", (t) => {
+  let now = new Date("2026-12-14T12:00:00.000Z");
+  const service = fixture(t, () => now);
+  const publish = (level, title) => {
+    const record = service.publish({ level, source: "test", title, body: "Body" });
+    now = new Date(now.getTime() + 1000);
+    return record;
+  };
+  const a = publish("info", "A");
+  const b = publish("warning", "B");
+  const c = publish("info", "C");
+  const d = publish("info", "D");
+  const e = publish("error", "E");
+  const f = publish("warning", "F");
+  service.markRead(b.id);
+  service.markRead(c.id);
+
+  const pageOne = service.list({ unread: true, level: "info", limit: 1 });
+  assert.deepEqual(pageOne.notifications.map((record) => record.id), [d.id]);
+  assert.notEqual(pageOne.nextCursor, null);
+  const pageTwo = service.list({ unread: true, level: "info", limit: 1, cursor: pageOne.nextCursor });
+  assert.deepEqual(pageTwo.notifications.map((record) => record.id), [a.id]);
+  assert.equal(pageTwo.nextCursor, null);
+  assert.deepEqual(
+    service.list({ unread: true, level: "warning" }).notifications.map((record) => record.id),
+    [f.id],
+  );
+  assert.deepEqual(
+    service.list({ unread: true, level: "error" }).notifications.map((record) => record.id),
+    [e.id],
+  );
+});
+
+test("rejects malformed, oversized, and invalid notification cursors", (t) => {
+  const service = fixture(t);
+  const encoded = (value) => Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+  for (const cursor of [
+    "not-a-cursor",
+    "",
+    "e30",
+    encoded({ v: 2, createdAt: "2026-12-14T12:00:00.000Z", id: "note" }),
+    encoded({ v: 1, createdAt: 1, id: "note" }),
+    encoded({ v: 1, createdAt: "2026-12-14T12:00:00.000Z", id: "" }),
+    encoded([1, 2, 3]),
+    "a".repeat(513),
+    123,
+    null,
+  ]) {
+    assert.throws(
+      () => service.list({ cursor }),
+      expectAppError("invalid_notification_cursor"),
+      `cursor should be rejected: ${String(cursor)}`,
+    );
+  }
+  const record = service.publish({ level: "info", source: "test", title: "Title", body: "Body" });
+  const cursor = Buffer.from(
+    JSON.stringify({ v: 1, createdAt: record.createdAt, id: record.id }),
+    "utf8",
+  ).toString("base64url");
+  assert.deepEqual(service.list({ cursor }).notifications, []);
+});
+
+test("mark-all-read filters by level, preserves read rows, and reports deterministic counts", (t) => {
+  let now = new Date("2026-12-14T12:00:00.000Z");
+  const service = fixture(t, () => now);
+  const publish = (level, title) => {
+    const record = service.publish({ level, source: "test", title, body: "Body" });
+    now = new Date(now.getTime() + 1000);
+    return record;
+  };
+  const a = publish("info", "A");
+  const b = publish("warning", "B");
+  const c = publish("info", "C");
+  const d = publish("error", "D");
+  const readA = service.markRead(a.id);
+  assert.equal(service.unreadCount(), 3);
+
+  now = new Date("2026-12-14T12:00:05.000Z");
+  assert.equal(service.markAllRead({ level: "warning" }), 1);
+  assert.equal(service.markAllRead({ level: "warning" }), 0);
+  assert.equal(service.unreadCount(), 2);
+  assert.equal(service.get(b.id).readAt, "2026-12-14T12:00:05.000Z");
+
+  now = new Date("2026-12-14T12:00:06.000Z");
+  assert.equal(service.markAllRead({ unread: false, level: "info" }), 1);
+  assert.equal(service.unreadCount(), 1);
+  assert.equal(service.get(a.id).readAt, readA.readAt, "already-read rows are not rewritten");
+  assert.equal(service.get(c.id).readAt, "2026-12-14T12:00:06.000Z");
+
+  now = new Date("2026-12-14T12:00:07.000Z");
+  assert.equal(service.markAllRead({ unread: true, level: "error" }), 1);
+  assert.equal(service.unreadCount(), 0);
+  assert.equal(service.get(d.id).readAt, "2026-12-14T12:00:07.000Z");
+  assert.equal(service.markAllRead({ unread: true }), 0);
+  assert.equal(service.markAllRead({ unread: false }), 0);
+
+  assert.throws(() => service.markAllRead({ level: "critical" }), expectAppError("invalid_notification_level"));
+  assert.throws(() => service.markAllRead({ unread: "yes" }), expectAppError("invalid_notification_query"));
+});
+
+test("mark-read and get update unread count idempotently", (t) => {
+  const service = fixture(t);
+  const first = service.publish({ level: "info", source: "test", title: "First", body: "Body" });
+  service.publish({ level: "error", source: "test", title: "Second", body: "Body" });
+  assert.equal(service.unreadCount(), 2);
+  assert.equal(service.get(first.id).id, first.id);
+  assert.throws(() => service.get("missing"), expectAppError("notification_not_found", 404));
+  const read = service.markRead(first.id);
+  assert.equal(read.readAt, "2026-12-14T12:00:00.000Z");
+  assert.equal(service.unreadCount(), 1);
+  const again = service.markRead(first.id);
+  assert.equal(again.readAt, read.readAt);
+  assert.equal(service.unreadCount(), 1);
+  const page = service.list();
+  assert.equal(page.unreadCount, 1);
+  assert.equal(page.nextCursor, null);
+});

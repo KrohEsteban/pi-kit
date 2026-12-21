@@ -891,36 +891,67 @@ so legacy version-0 databases migrate without losing rows, v2 creates `notificat
 `job_runs` with their indexes (see Scheduled jobs), v4 adds `web_sessions` (`id_hash` primary key,
 `created_at`, `expires_at`, expiry index) and `login_attempts` (`key_hash`, `attempted_at`, composite
 index) for revocable web sessions and persistent login throttling (see Web authentication and
-secrets), and v5 adds the host update transaction tables `update_operations`, `update_steps`, and
-`chat_notices` (see In-chat host update transactions), and v6 adds the single-row `dream_locks`
-lease (see Dream locking and recovery). Reopening and multiple process connections
-are idempotent and WAL-safe.
+secrets), v5 adds the host update transaction tables `update_operations`, `update_steps`, and
+`chat_notices` (see In-chat host update transactions), v6 adds the single-row `dream_locks`
+lease (see Dream locking and recovery), and v7 adds nullable `notifications.dedupe_key` plus the
+`notifications_dedupe_key_idx` UNIQUE partial index (`WHERE dedupe_key IS NOT NULL`) and the
+`notifications_created_id_idx` keyset index on `(created_at DESC, id DESC)`. Reopening and multiple
+process connections are idempotent and WAL-safe.
 
-`NotificationRepository` uses explicit column mapping and parameterized SQL for `insert`, `find`,
-newest-first `list` (optional unread and level filters with bounded limit), `countUnread`,
-idempotent `markRead` (preserving the first read timestamp), `markAllRead` (global across all
-unread notifications regardless of the active level filter), and `close`. `NotificationService`
-implements the `NotificationPublisher` contract: it validates level, lowercase source, trimmed
-title (<=200), non-empty body (<=4000), and optional `ref` (same-origin `/` path not starting with
-`//`, or `http:`/`https:` URL, <=2048, rejecting other schemes/control characters), generates UTC
-ISO timestamps and UUID ids, and exposes `publish`, `list`, `markRead` (404 `notification_not_found`
-for missing ids), and `markAllRead` with typed `AppError` validation failures. Technical titles and
-bodies are stored in English; only UI labels and controls are localized through ES/EN catalogs.
+`NotificationRepository` uses explicit column mapping and parameterized SQL for `insert(record,
+dedupeKey)` (`ON CONFLICT(dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`, returning the
+existing row by dedupe key when a duplicate publish is suppressed), `find`, `findByDedupeKey`,
+`listPage` (optional `unread=true`, `level`, keyset cursor over `(created_at DESC, id DESC)`,
+default limit 50/max 200, returning `hasMore`), `countUnread`, idempotent `markRead` (preserving the
+first read timestamp), `markAllRead` (always unread-only, optionally restricted by `level`), and
+`close`. `NotificationService` implements the `NotificationPublisher` contract: it validates level,
+lowercase source, trimmed title (<=200), non-empty body (<=4000), optional `ref` (same-origin `/`
+path not starting with `//`, or `http:`/`https:` URL, <=2048, rejecting other schemes/control
+characters), and optional `dedupeKey` (1-200 characters of letters, digits, `.`, `_`, `:`, or `-`),
+generates UTC ISO timestamps and UUID ids, and exposes `publish`, `list`, `markRead` (404
+`notification_not_found` for missing ids), and `markAllRead`, returning `{notifications,
+unreadCount, nextCursor}` from `list` with the cursor derived from the last row and `null` at
+exhaustion. `list` validates unread booleans, levels, limits 1..200, and opaque cursor payloads;
+`markAllRead` validates optional unread/level query values. Technical titles and bodies are stored
+in English; only UI labels and controls are localized through ES/EN catalogs.
 
 Authenticated engine routes are `GET /v1/notifications` (`?unread=true|1|false|0`, `?level=...`,
-`?limit=N`), `POST /v1/notifications/:id/read`, and `POST /v1/notifications/read-all`; malformed
-level/limit queries return typed 400 errors and missing tokens return 401. The Astro BFF exposes
-`GET /api/notifications`, `POST /api/notifications/:id/read`, and
-`POST /api/notifications/read-all`, each awaiting the async session check with `isAuthenticated`
-before proxying with the server-side engine token. The authenticated `/notifications` page renders
-with DOM APIs only (no `innerHTML`), native select/buttons, an `aria-live` list/status region,
-localized timestamps/state, level colors, and mark-one/mark-all/refresh controls; safe references
-render as links (relative same-origin links, or external http(s) with
-`rel="noopener noreferrer"`), while non-safe references are plain text or omitted and unsafe
-schemes are never linked. `index.astro` shows an unread badge in the sidebar, and the chat script
-refreshes it on load, window focus/visibility changes, and handles `?chat=<id>` deep links (see the session listing and web routing contract above). The
-notifications page also reloads on filter change, actions, refresh, focus, and visibility changes;
-there is no polling or SSE push for notification writes.
+`?limit=N`, `?cursor=<opaque>`), `POST /v1/notifications/:id/read` (returns `{notification,
+unreadCount}`), and `POST /v1/notifications/read-all` (optional `?level=...` and `?unread=...`,
+returns `{updated, unreadCount}`); malformed level/limit/unread/id/cursor queries return typed 400
+errors and missing tokens return 401. The Astro BFF exposes `GET /api/notifications`,
+`POST /api/notifications/:id/read`, and `POST /api/notifications/read-all`, each awaiting the async
+session check with `isAuthenticated` before proxying with the server-side engine token and
+forwarding the exact query string (including filters and cursor). The authenticated
+`/notifications` page renders DOM APIs only (no `innerHTML`) with keyed card reconciliation, a
+native level select and **Unread only** checkbox that compose into `level`/`unread=1` list queries
+(with `limit=50` and optional `cursor`), a visible global unread count plus `aria-live` status,
+localized timestamps/states, level colors, distinct unfiltered/filtered empty and loading states,
+and safe references (same-origin relative links or external http(s) links with
+`rel="noopener noreferrer"`; non-safe references stay text and unsafe schemes are never linked).
+Filter changes reset loaded pages, cursor, and view epoch and ignore stale responses. The native
+**Load more notifications** button sends `nextCursor` with the same filters, appends only unseen
+ids in newest-first order (deduping overlapping pages), exposes `aria-busy`/disabled single-flight
+state, hides at exhaustion, and reports load-more failures non-destructively for retry. Mark-one
+updates the card in place (or removes it while the unread filter is active), applies the response
+`unreadCount`, and discards stale polls. Mark-all shows an explicit scope label/hint: with no
+filters it sends a global read-all; with active level/unread filters it sends those filters to
+`read-all`, updates from `{updated, unreadCount}`, and reloads the first page/cursor. While the page
+is open and visible, a bounded 5-second recursive single-flight poll (`setTimeout`, no overlapping
+requests) fetches the first page with the current filters and merges by id: existing records are
+updated (including read state), unseen newer records are prepended in server order, loaded older
+pages and `nextCursor` are preserved when that page overlaps loaded records (a `null` `nextCursor`
+replaces the loaded records), while a polled first page with no overlap with loaded records
+(including when more than one older page is loaded) adopts the polled `nextCursor`; records that no
+longer match the active unread filter are dropped, no duplicate cards are created, and unchanged DOM
+nodes/focus survive; window focus,
+returning visible, and manual refresh trigger immediate syncs, while poll/load errors keep cards
+intact and retry. View/sync epochs and request sequences discard stale filter, pagination, poll,
+and mutation responses, and focus moves sensibly when a card/action disappears. `index.astro` shows
+an unread badge in the sidebar, and the chat script refreshes it on load and window
+focus/visibility changes and handles `?chat=<id>` deep links (see the session listing and web
+routing contract above). There is no notification SSE push; the inbox discovers out-of-process
+SQLite writes within the bounded poll interval.
 
 The orchestrator-only extension tools are `notifications_list` (unread, level, and limit 1..50 with
 default 20; compact `level`/`createdAt`/`source`/read state/title/truncated body/optional ref lines
@@ -932,30 +963,47 @@ holds one `NotificationService` over the same WAL database.
 
 Engine producers implement the generic `NotificationProducer<Event>` interface
 (`readonly source` plus `publish(event, publisher): NotificationRecord | null`) so producers
-(including #51 long-running operations, #53 Dream failures, and #54 job runs) share one publish
-boundary without coupling to HTTP routes or the web UI. `JobRunNotificationProducer` records
-source `job` notifications for executed and recovered job runs with `/?chat=<chatId>` references
-(see Scheduled jobs). `DreamFailureProducer` maps `dream_failed`, `dream_timeout`,
-and `dream_stalled` to error notifications with source `dream`, titles `Dream run failed`/`Dream run
-timed out`/`Dream run stalled`, and a body containing the failure message plus
-`agent-runs/<runId>` (truncated to the 4000-character limit) with `ref: null`. `DreamService` accepts
-an optional `NotificationPublisher` wired by the operations factory as a lazy publisher that opens
-the store only when a Dream failure occurs, so `pi-kit status`/`memory status` create no SQLite
-state. Terminal typed failures publish exactly once before throwing the original error; Dream
-progress and supervisor stall warnings (`stall_warning`) emit no durable notification. For
-UI-triggered operations, `OperationService` publishes completion outcomes through
-`DreamCompletionProducer`: source `dream`, level `info`, title `Dream completed` or
-`Dream did not run` (no-op), body with `Ran`/`Processed`/`Cursor`, and `ref: /operations`.
-`BackupNotificationProducer` publishes one source `backup` notification per completed or failed
-backup with level `info`/`error`, title `Backup completed`/`Backup failed`, path/size or error plus
-the secrets warning, and `ref: /operations`. If publishing itself fails, a structured
-`notification_publish_failed` error is logged and the original operation outcome is preserved.
+(including #51 long-running operations, #53 Dream failures, host updates, and #54 job runs) share
+one publish boundary without coupling to HTTP routes or the web UI. Each engine outcome supplies a
+stable `dedupeKey`, and the SQLite unique partial index makes retries, reconciliation, and duplicate
+event delivery idempotent without creating extra notification rows:
+
+- `DreamFailureProducer` maps `dream_failed`/`dream_timeout`/`dream_stalled` to error notifications
+  and `dream_cancelled` to a warning, with source `dream`, titles `Dream run failed`/`Dream run
+  timed out`/`Dream run stalled`/`Dream run cancelled`, body with the failure message plus
+  `agent-runs/<runId>` (bounded to 4000 characters), `ref: /operations`, and key
+  `dream:<runId>:outcome`. `DreamCompletionProducer` records `Dream completed`/`Dream did not run`
+  info outcomes with `Ran`/`Processed`/`Cursor`, `ref: /operations`, and the same outcome key so
+  every Dream entry point (engine `/operations` trigger, CLI, `/pi-kit dream`, and timer) records
+  at most one outcome per run. `DreamService` publishes exactly once per outcome before returning
+  or throwing; progress and supervisor stall warnings (`stall_warning`) emit nothing, and publish
+  failures log `notification_publish_failed` while preserving the original outcome.
+- `BackupNotificationProducer` records one source `backup` notification per completed/failed run
+  with level `info`/`error`, titles `Backup completed`/`Backup failed`, path/size or error plus
+  the secrets warning, `ref: /operations`, and key `backup:<runId>:outcome`; web operations pass
+  the operation id as `runId`, while CLI invocations use a per-run id. Publish failures log
+  `notification_publish_failed` without altering the original outcome.
+- `UpdateOperationNotificationProducer` mirrors engine-managed host update transaction outcomes
+  into the notification centre with source `update`, titles `Host update succeeded`/`Host update
+  failed`/`Host update interrupted`/`Host update cancelled`, level `info`/`error`/`warning`,
+  status/operation/step diagnostics, `ref: /?chat=<chatId>` when the chat exists (otherwise
+  `/operations`), and key `update:<operationId>:outcome`. `ExternalUpdateNotificationProducer`
+  records external-terminal restart outcomes with source `update`, `ref: /operations`, and key
+  `update:external:<invocationId>:outcome`. In addition to the inbox mirror, existing chats still
+  receive durable chat-scoped notices (`chat_notices` plus `notice` SSE events with `noticeId`,
+  deduped by `UNIQUE(operation_id, chat_id)`); the two projections stay separate and neither is
+  injected into Pi session transcripts. Publish failures log `notification_publish_failed` without
+  changing the update outcome or chat-notice delivery.
+- `JobRunNotificationProducer` records source `job` notifications for executed and recovered job
+  runs with `/?chat=<chatId>` references, info/error levels, summary or error and catch-up policy
+  lines, key `job:<runId>:outcome`, and the same non-altering publish-failure logging (see
+  Scheduled jobs).
 
 Explicit non-goals for this notification contract: no supervisor progress or warning notifications,
 no external delivery channels, no notification groups/threads/edit/delete, no per-user accounts, no
-notification SSE/polling, and no browser-side localization of stored notification bodies. Job-run
-notifications (#54) use this same contract without changing notification routes, UI, or storage
-semantics.
+notification SSE push (the inbox uses bounded polling), and no browser-side localization of stored
+notification bodies. Job-run notifications (#54) use this same contract without changing
+notification routes, UI, or storage semantics.
 
 ## Operations web surface
 
@@ -1101,15 +1149,19 @@ stale `scheduled` rows past the 30 s grace as interrupted), skipping unfinished 
 `active_key`. `deliverOutcomes` selects terminal operations with no `notice_delivery`: for an
 existing chat it inserts the notice idempotently (`UNIQUE(operation_id, chat_id)`), emits a
 `notice` SSE event carrying `noticeId`, and marks `delivered`; for a deleted chat it records
-`chat_missing` without a notice. The chat snapshot returns the newest 50 notices chronologically:
-legacy no-query responses keep `{ summary, messages, notices }`, structured history merges the
-typed `notice` entries with `createdAt` timestamps and sets `noticesMerged: true` while retaining
-the same top-level `notices` array for old web clients, and the UI renders initial/older history,
-snapshot/top-level fallback, SSE notices, reload/switch/resync, and older pages once each with
-per-chat `renderedNoticeIds`/`renderedHistoryEntryIds` dedupe and `data-notice-id`; outcomes are
-not mirrored into the notification centre or injected into Pi session transcripts. Deleting a
-chat removes its `chat_notices` rows in the same transaction while the update operation record
-remains. `pi-kit doctor` exposes the latest
+`chat_missing` without a notice. The same terminal outcome is mirrored into the global
+notification centre as a source `update` notification through
+`UpdateOperationNotificationProducer` (deduped by `update:<operationId>:outcome`), and external
+terminal restarts publish source `update` notifications with `update:external:<invocationId>:outcome`.
+The chat snapshot returns the newest 50 notices chronologically: legacy no-query responses keep
+`{ summary, messages, notices }`, structured history merges the typed `notice` entries with
+`createdAt` timestamps and sets `noticesMerged: true` while retaining the same top-level `notices`
+array for old web clients, and the UI renders initial/older history, snapshot/top-level fallback,
+SSE notices, reload/switch/resync, and older pages once each with per-chat
+`renderedNoticeIds`/`renderedHistoryEntryIds` dedupe and `data-notice-id`; chat-scoped notices stay
+separate from notification-centre rows (projected into both channels for host updates) and neither
+is injected into Pi session transcripts. Deleting a chat removes its `chat_notices` rows in the
+same transaction while the update operation record and notification-centre row remain. `pi-kit doctor` exposes the latest
 operation as an optional `update-operation` check (`ok` false for failed, interrupted, or
 cancelled) and operators inspect rows directly with SQLite; there is no added CLI verb or
 Operations UI, and cancellation is the documented `systemctl --user stop

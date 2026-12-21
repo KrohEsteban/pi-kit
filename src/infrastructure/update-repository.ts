@@ -240,7 +240,7 @@ export class UpdateRepository {
 
   public listPendingDelivery(limit: number): UpdateOperationRecord[] {
     const rows = this.#database.prepare(
-      `SELECT ${OPERATION_COLUMNS} FROM update_operations WHERE status IN ('succeeded', 'failed', 'interrupted', 'cancelled') AND notice_delivery IS NULL AND chat_id IS NOT NULL ORDER BY COALESCE(finished_at, created_at) ASC, created_at ASC, id ASC LIMIT ?`,
+      `SELECT ${OPERATION_COLUMNS} FROM update_operations WHERE status IN ('succeeded', 'failed', 'interrupted', 'cancelled') AND notice_delivery IS NULL ORDER BY COALESCE(finished_at, created_at) ASC, created_at ASC, id ASC LIMIT ?`,
     ).all(limit) as unknown as OperationRow[];
     return rows.map(mapOperationRow);
   }

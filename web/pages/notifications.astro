@@ -25,18 +25,35 @@ const locale = await getLocale(Astro.request);
               <option value="error">{translate(locale, "notifications.level_error")}</option>
             </select>
           </label>
-          <button id="mark-all-read" class="quiet" type="button">{translate(locale, "notifications.mark_all_read")}</button>
+          <label class="notifications-toggle" for="unread-filter">
+            <input id="unread-filter" type="checkbox" />
+            <span>{translate(locale, "notifications.filter_unread")}</span>
+          </label>
+          <button id="mark-all-read" class="quiet" type="button" aria-describedby="mark-all-scope">{translate(locale, "notifications.mark_all_read")}</button>
           <button id="refresh-notifications" class="quiet" type="button">{translate(locale, "notifications.refresh")}</button>
         </div>
       </header>
+      <div class="notifications-summary">
+        <p id="notifications-unread-count" class="notifications-unread-count"></p>
+        <p id="mark-all-scope" class="notifications-scope-hint">{translate(locale, "notifications.mark_scope_all")}</p>
+      </div>
       <p id="notifications-status" class="sr-only" role="status" aria-live="polite"></p>
       <p id="notifications-error" class="form-error" role="alert" hidden></p>
       <section
         id="notifications-list"
         class="notification-list"
+        tabindex="-1"
         aria-live="polite"
         aria-label={translate(locale, "notifications.title")}
       ></section>
+      <button
+        id="load-more-notifications"
+        class="quiet notifications-load-more"
+        type="button"
+        aria-controls="notifications-list"
+        aria-busy="false"
+        hidden
+      >{translate(locale, "notifications.load_more")}</button>
     </section>
   </main>
   <script>

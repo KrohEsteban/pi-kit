@@ -206,8 +206,15 @@ test("notification centre page, BFF routes, badge, and catalogs are wired", () =
   assert.match(page, /isAuthenticated/);
   assert.match(page, /Astro\.redirect\("\/login"\)/);
   assert.match(page, /id="level-filter"/);
-  assert.match(page, /id="mark-all-read"/);
+  assert.match(page, /id="unread-filter"[^>]*type="checkbox"/);
+  assert.match(page, /notifications\.filter_unread/);
+  assert.match(page, /id="notifications-unread-count"/);
+  assert.match(page, /id="mark-all-read"[^>]*aria-describedby="mark-all-scope"/);
+  assert.match(page, /id="mark-all-scope"/);
+  assert.match(page, /notifications\.mark_scope_all/);
   assert.match(page, /id="refresh-notifications"/);
+  assert.match(page, /id="load-more-notifications"[^>]*aria-controls="notifications-list"[^>]*aria-busy="false"[^>]*hidden/);
+  assert.match(page, /notifications\.load_more/);
   assert.match(page, /aria-live="polite"/);
   assert.match(page, /<select id="level-filter"/);
   assert.match(page, /option value="info"/);
@@ -225,7 +232,10 @@ test("notification centre page, BFF routes, badge, and catalogs are wired", () =
   }
   assert.match(readFileSync(resolve("web/pages/api/notifications/index.ts"), "utf8"), /\/v1\/notifications\$\{search\}/);
   assert.match(readFileSync(resolve("web/pages/api/notifications/[id]/read.ts"), "utf8"), /\/v1\/notifications\/\$\{encodeURIComponent/, "mark-one route proxies encoded id");
-  assert.match(readFileSync(resolve("web/pages/api/notifications/read-all.ts"), "utf8"), /\/v1\/notifications\/read-all/);
+  const readAll = readFileSync(resolve("web/pages/api/notifications/read-all.ts"), "utf8");
+  assert.match(readAll, /\/v1\/notifications\/read-all/);
+  assert.match(readAll, /new URL\(request\.url\)\.search/);
+  assert.match(readAll, /\/v1\/notifications\/read-all\$\{search\}/);
 
   const index = readFileSync(resolve("web/pages/index.astro"), "utf8");
   assert.match(index, /href="\/notifications"/);
@@ -252,6 +262,20 @@ test("notification centre page, BFF routes, badge, and catalogs are wired", () =
   assert.match(script, /noopener noreferrer/);
   assert.match(script, /focus/);
   assert.match(script, /visibilitychange/);
+  assert.match(script, /#unread-filter/);
+  assert.match(script, /#notifications-unread-count/);
+  assert.match(script, /#load-more-notifications/);
+  assert.match(script, /nextCursor/);
+  assert.match(script, /unread/, "unread filter composes with level filters");
+  assert.match(script, /params\.set\("limit"/);
+  assert.match(script, /params\.set\("cursor"/);
+  assert.match(script, /POLL_INTERVAL_MS = 5_000/);
+  assert.match(script, /setTimeout/);
+  assert.match(script, /insertBefore/);
+  assert.match(script, /notifications\.mark_filtered_read/);
+  assert.match(script, /notifications\.mark_scope_filtered/);
+  assert.match(script, /notifications\.load_more_error/);
+  assert.match(script, /notifications\.empty_filtered/);
 
   const refHelper = readFileSync(resolve("src/domain/notification-ref.ts"), "utf8");
   assert.match(refHelper, /new URL\(ref, INTERNAL_REF_ORIGIN\)/);
@@ -262,13 +286,43 @@ test("notification centre page, BFF routes, badge, and catalogs are wired", () =
   const esKeys = Object.keys(catalogs.es).filter((key) => key === "nav.notifications" || key.startsWith("notifications."));
   assert.ok(enKeys.length >= 15);
   assert.deepEqual(new Set(esKeys), new Set(enKeys));
-  for (const key of ["nav.notifications", "notifications.title", "notifications.filter", "notifications.empty", "notifications.mark_read", "notifications.mark_all_read", "notifications.read", "notifications.unread", "notifications.unread_badge", "notifications.open_reference", "notifications.refresh", "notifications.back", "notifications.load_error"]) {
+  for (const key of [
+    "nav.notifications",
+    "notifications.title",
+    "notifications.filter",
+    "notifications.filter_unread",
+    "notifications.empty",
+    "notifications.empty_filtered",
+    "notifications.loading",
+    "notifications.mark_read",
+    "notifications.mark_all_read",
+    "notifications.mark_filtered_read",
+    "notifications.mark_scope_all",
+    "notifications.mark_scope_filtered",
+    "notifications.read",
+    "notifications.unread",
+    "notifications.unread_badge",
+    "notifications.unread_count",
+    "notifications.open_reference",
+    "notifications.refresh",
+    "notifications.load_more",
+    "notifications.load_more_busy",
+    "notifications.load_more_error",
+    "notifications.back",
+    "notifications.load_error",
+    "notifications.action_error",
+  ]) {
     assert.ok(enKeys.includes(key), `missing EN key ${key}`);
     assert.ok(esKeys.includes(key), `missing ES key ${key}`);
   }
   const css = readFileSync(resolve("web/styles/app.css"), "utf8");
   assert.match(css, /notification-card/);
   assert.match(css, /notification-badge/);
+  assert.match(css, /notifications-toggle/);
+  assert.match(css, /notifications-scope-hint/);
+  assert.match(css, /notifications-load-more/);
+  assert.match(css, /\.notification-list\s*>\s*\.notification-state\s*\{/);
+  assert.doesNotMatch(css, /(?:^|\n)\s*\.notification-state\s*\{/);
   assert.match(css, /focus-visible/);
 });
 

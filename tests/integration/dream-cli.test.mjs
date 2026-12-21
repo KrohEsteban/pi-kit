@@ -4,6 +4,7 @@ import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { NotificationRepository } from "../../dist/infrastructure/notification-repository.js";
 import { SystemProcessLiveness } from "../../dist/infrastructure/process-liveness.js";
 import { openSqliteDatabase } from "../../dist/infrastructure/sqlite-database.js";
 
@@ -17,6 +18,17 @@ function setup(t) {
   chmodSync(fakePi, 0o755);
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return { directory, home, bin };
+}
+
+function dreamNotifications(home) {
+  const path = join(home, "tasks", "pi-kit.sqlite");
+  if (!existsSync(path)) return [];
+  const repository = new NotificationRepository(path);
+  try {
+    return repository.list({ limit: 50 }).filter((record) => record.source === "dream");
+  } finally {
+    repository.close();
+  }
 }
 
 function runCli(home, bin, args, extraEnv = {}) {
@@ -47,6 +59,11 @@ test("CLI dream processes pending history and staging once with unified artifact
   const empty = runCli(home, bin, ["dream"]);
   assert.equal(empty.status, 0, empty.stderr);
   assert.deepEqual(JSON.parse(empty.stdout), { ran: false, processed: 0, cursor: 0 });
+  let records = dreamNotifications(home);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].title, "Dream did not run");
+  assert.equal(records[0].level, "info");
+  assert.equal(records[0].ref, "/operations");
 
   writeHistory(home, [ENTRY("user", "first"), ENTRY("assistant", "second")]);
   const historyBefore = readFileSync(join(home, "memory", "history.jsonl"), "utf8");
@@ -96,10 +113,24 @@ test("CLI dream processes pending history and staging once with unified artifact
     "pending idea\n",
   );
 
+  records = dreamNotifications(home);
+  assert.equal(records.length, 2);
+  assert.equal(records.filter((record) => record.title === "Dream completed").length, 1);
+  assert.equal(records.filter((record) => record.title === "Dream did not run").length, 1);
+  const completed = records.find((record) => record.title === "Dream completed");
+  assert.equal(completed.level, "info");
+  assert.equal(completed.ref, "/operations");
+  assert.match(completed.body, /Ran: true/);
+  assert.match(completed.body, /Processed: 2/);
+  assert.match(completed.body, /Cursor: 2/);
+
   const again = runCli(home, bin, ["dream"]);
   assert.equal(again.status, 0, again.stderr);
   assert.deepEqual(JSON.parse(again.stdout), { ran: false, processed: 0, cursor: 2 });
   assert.equal(readdirSync(join(home, "agent-runs")).length, 1, "no-op run writes no artifacts");
+  records = dreamNotifications(home);
+  assert.equal(records.length, 3);
+  assert.equal(records.filter((record) => record.title === "Dream did not run").length, 2);
 });
 
 function seedLock(home, record) {
@@ -181,6 +212,7 @@ test("CLI dream reports typed dream_running JSON and --recover-lock refuses acti
   assert.equal(activeError.code, "dream_running");
   assert.match(activeError.message, /^A Dream run is already active/);
   assert.equal(readLock(home).run_id, "active-run");
+  assert.deepEqual(dreamNotifications(home), [], "lock refusal publishes no dream outcome");
 
   seedLock(home, {
     ...active,
@@ -194,6 +226,7 @@ test("CLI dream reports typed dream_running JSON and --recover-lock refuses acti
   assert.equal(payload.recovered, true);
   assert.equal(payload.owner.runId, "stale-run");
   assert.equal(readLock(home), null);
+  assert.deepEqual(dreamNotifications(home), []);
 });
 
 test("CLI dream reports dream_running with the recovery hint for unverifiable locks and --recover-lock clears them", { timeout: 30_000 }, (t) => {
@@ -263,4 +296,11 @@ test("CLI dream keeps the cursor, slice, staging and partial artifacts when the 
   assert.equal(meta.cursorAfter, null);
   assert.equal(readFileSync(join(home, "memory", "staging", "pending.md"), "utf8"), "pending idea\n");
   assert.equal(existsSync(join(home, "memory", "archive")), false);
+  const records = dreamNotifications(home);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].level, "error");
+  assert.equal(records[0].title, "Dream run failed");
+  assert.equal(records[0].ref, "/operations");
+  assert.match(records[0].body, /fake dream error/);
+  assert.match(records[0].body, new RegExp(`agent-runs/${runs[0]}`));
 });
