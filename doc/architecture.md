@@ -142,10 +142,16 @@ and other in-engine callers are refused by both `Operations.rotateSecrets()` and
    `--append-system-prompt`.
 4. `pi --mode rpc` streams JSONL events on stdout.
 5. The engine maps text deltas, thinking deltas, tool start/update/end events, errors, and completed
-   messages to SSE events on `/v1/events`.
+   messages to SSE events on `/v1/events`. Completed live messages use `mapLiveAgentMessage`:
+   only user and assistant roles are emitted, user content keeps text and `[image]` placeholders,
+   assistant content keeps only non-empty text blocks, and thinking-only, tool-call-only,
+   `toolResult`, tool-role, system, custom, and unknown messages are dropped without `[tool: ...]`
+   placeholders; structured history and the legacy `messages()`/legacy snapshot mapping remain
+   unchanged, including legacy `[tool: ...]` text and tool bubbles.
 6. The Astro BFF relays SSE to authenticated browser tabs.
 7. Messages are persisted in Pi's session JSONL; chat metadata lives in SQLite.
-8. Completed user and assistant messages are appended once to `memory/history.jsonl`.
+8. Completed user and assistant messages are appended once to `memory/history.jsonl`, so the
+   journal contains only user and final assistant text.
 
 Chat titles and lifecycle use the same BFF auth and engine bearer boundary: `POST /v1/sessions`
 accepts an optional `title`, `PATCH /v1/sessions/:id` renames and returns the updated session with
@@ -222,7 +228,11 @@ does.
 
 The web client renders structured history entries DOM-only with collapsible thinking panels,
 tool cards and outputs, compaction blocks, typed notice entries through a shared
-`createNoticeElement` builder with `data-notice-id`, and sanitized assistant Markdown. It ignores
+`createNoticeElement` builder with `data-notice-id`, and sanitized assistant Markdown. Live SSE
+`message` events are defensively filtered to non-empty user/assistant text, dropping tool-role
+and placeholder-only `[tool: ...]` assistant messages without changing legacy snapshot rendering;
+tool card updates preserve existing start/history arguments when a later live event carries empty
+args and resync re-renders one card per tool call id. It ignores
 top-level `notices` when `history.noticesMerged === true`, falls back to top-level notices once
 when the flag is absent (new web + old engine), and still renders legacy `messages` snapshots
 (legacy no-query). `renderedNoticeIds` and `renderedHistoryEntryIds` deduplicate across initial
@@ -235,7 +245,9 @@ switch, and hides when `nextCursor` is null. Chat scrolling is reverse infinite 
 follow-tail state: selection, reset, and reconnect resync render the newest page at the bottom
 and hide the subtle `#jump-latest` pill; content arriving while near the bottom (`<= 8px`) pins
 the viewport without smooth scrolling, while detached content leaves `scrollTop` untouched and
-shows the jump pill until manual scroll or click resumes follow. Scrolling upward within `96px`
+shows the in-flow jump pill below the messages and above the composer (no absolute overlay or
+composer/content overlap) until manual scroll or click resumes follow; clicking clears unseen
+state, updates visibility, scrolls to the bottom, and restores prompt focus. Scrolling upward within `96px`
 of the top auto-loads the previous cursor page single-flight with `aria-busy` on `#load-older`
 and `#messages`, deduplicates by entry id, preserves the anchor viewport offset (oldest-first
 prepend), ignores stale selections, and focuses `#messages` if a focused control disappears at
@@ -279,7 +291,10 @@ attachment before writing any file and stores them atomically (temp `.tmp` file 
 absolute paths for other files to the prompt text. The chat UI renders sanitized assistant Markdown using a DOM-constructing whitelist renderer
 (no model text assigned to `innerHTML`): headings, lists, blockquotes, safe http/https/mailto links
 with `rel="noopener noreferrer"`, inline code, fenced code blocks with language labels and
-scrollable preformatted layout, and tables. Raw HTML stays inert text, user messages remain plain
+scrollable preformatted layout, and tables wrapped in a horizontally scrollable `.table-wrap`
+(8rem minimum columns, 18rem cap on header and body cells, break-word wrapping, non-hyphenated normal word breaking,
+compact padding and top alignment, nowrap inline code) so wide tables stay readable on mobile
+without document overflow. Raw HTML stays inert text, user messages remain plain
 text, and streaming updates are throttled (first chunk immediately, subsequent re-renders coalesced
 to roughly 50 ms) and rebuilt from the accumulated text so the final persisted message replaces the
 live bubble without duplication. The UI also renders collapsible thinking blocks, live tool cards
@@ -293,7 +308,12 @@ them per chat, deduplicates in-flight requests, retries failures, and invalidate
 so selecting a chat does not fetch commands or spawn Pi. All matching commands render without a
 cap, with source badges, in a bounded internal-scroll list; keyboard navigation and touch
 selection stay DOM-only, and Enter/Tab/click/tap insert `/name` followed by a space without
-submitting. Sending it uses the normal prompt route, so Pi expands skills and prompt templates
+submitting. Slash-menu handling runs before prompt submission: while the menu is open,
+Arrow/Enter/Tab/Escape consume the key without submitting. When the menu is closed, an IME guard
+(`isComposing` or `keyCode === 229`) ignores Enter; mobile and coarse-pointer environments (with
+`innerWidth < 768` fallback and `navigator.maxTouchPoints > 0` only when width is unknown) leave
+Enter to insert a newline and auto-grow the textarea, while desktop Enter submits and Shift+Enter
+inserts a newline. Sending it uses the normal prompt route, so Pi expands skills and prompt templates
 itself; TUI built-in commands are out of scope. Extension notifications are
 streamed as `notice` SSE events and rendered inline. Interactive extension dialogs (`select`,
 `confirm`, `input`, `editor`) are delivered to the browser over an authenticated per-chat SSE stream
@@ -617,7 +637,10 @@ The orchestrator gets two custom tools from the package extension:
 
 History is appended from live `message_end` events. `GET /v1/sessions/:id` restores messages from
 the Pi session without replaying them into the journal, so an engine restart does not duplicate
-history lines.
+history lines. Because the live mapper only emits user and final assistant text, tool results,
+thinking-only/tool-only assistant turns, errors with no text, and `[tool: ...]` placeholders never
+enter `memory/history.jsonl`, while session and structured history retain thinking/tool/error
+entries for reload parity.
 
 ## Web search and page fetch
 

@@ -109,11 +109,17 @@ Coverage includes structured paginated chat history opened and loaded without sp
 durable notices rendered once chronologically across reload, chat switch, reconnect resync, and
 older-page loads, reverse infinite scroll auto-loading older pages at the top while preserving the anchor viewport
 offset and hiding the manual control at exhaustion, activity card open/close focus and live-state
-preservation, streaming follow-tail versus detached jump-latest behavior, command palette lazy
+preservation, structured transcript filtering with desktop live/reload parity, memory
+`history.jsonl` user/assistant purity, thinking/tool-card args/output preservation, error marker,
+and Markdown 5-column table rendering, streaming follow-tail versus detached jump-latest behavior
+and in-flow jump geometry/focus restore, command palette lazy
 loading plus the desktop 1280x800 and touch mobile 390x844 slash-menu spec (14 commands, source
 counts, bounded internal scroll, `scrollIntoView`/`aria-selected`, filtering, Enter/Tab/click/tap
 fill without submit, Escape hide, normal prompt and extension notice execution, and 44px mobile
-options), and responsive mobile-first checks at 390x844 and 1280x720. The responsive spec verifies
+options), desktop Enter send/Shift+Enter newline versus mobile/coarse-pointer Enter newline with
+auto-grow and send button submission, composer focus border/background stability with textarea
+outline removal and retained button focus rings, table overflow at 320/390/768/1280, and
+responsive mobile-first checks at 390x844 and 1280x720. The responsive spec verifies
 drawer open/close, focus trap, Escape/backdrop, mobile selection/new-chat focus, dynamic viewport
 resize, desktop in-flow sidebar and hidden toggle/backdrop, single internal messages scroll,
 composer safe-area/desktop insets and square controls, wrap-safe thinking/tool/compaction blocks
@@ -152,8 +158,15 @@ the toggle and backdrop hidden. The chat page locks document scroll to a single 
 `#messages` scroll and uses a `100dvh` shell; the composer follows `1rem` desktop and
 `max(.75rem, env(safe-area-inset-bottom))` mobile bottom insets. Thinking, compaction, and tool
 outputs wrap instead of scrolling internally, while code blocks and operations tables scroll inside
-their own wrappers. The input is `.sr-only` so keyboard focus reaches the attach control, and
-mobile targets (session actions, attachment chips, secondary buttons) are at least 44px. Login
+their own wrappers; Markdown tables scroll inside `.table-wrap` with touch momentum, 8rem minimum
+columns, break-word wrapping, an 18rem cap on header and body cells, and no document overflow at 320/390/768/1280.
+The jump-latest control is in flow below the messages and above the composer (not an absolute
+overlay), so it never covers content or the composer; mobile/coarse-pointer Enter inserts a newline
+and auto-grows while desktop Enter sends and Shift+Enter inserts a newline, with an IME guard when
+the slash menu is closed and slash-menu selection taking precedence. Composer focus leaves the border/background unchanged and
+removes only the textarea outline while other controls retain focus rings. The input is `.sr-only`
+so keyboard focus reaches the attach control, and mobile targets (session actions, attachment
+chips, secondary buttons) are at least 44px. Login
 locale controls keep equal heights, and `/notifications` and `/operations` avoid document
 horizontal overflow from 320px upward. These behaviors are covered by unit/integration contracts
 and the Playwright responsive spec.

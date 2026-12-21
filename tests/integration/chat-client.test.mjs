@@ -433,13 +433,22 @@ async function mountChat(t, options = {}) {
     get() { return new URL(this.href).search; },
   });
   const windowListeners = new Map();
-  let mediaMatches = options.mobile === true;
-  const mediaListeners = new Set();
-  const mediaQuery = {
+  let maxWidthMatches = options.mobile === true;
+  let pointerCoarseMatches = options.pointerCoarse === true;
+  const maxWidthListeners = new Set();
+  const pointerListeners = new Set();
+  const maxWidthQuery = {
     media: "(max-width: 767px)",
-    get matches() { return mediaMatches; },
+    get matches() { return maxWidthMatches; },
     addEventListener(type, listener) {
-      if (type === "change") mediaListeners.add(listener);
+      if (type === "change") maxWidthListeners.add(listener);
+    },
+  };
+  const pointerQuery = {
+    media: "(pointer: coarse)",
+    get matches() { return pointerCoarseMatches; },
+    addEventListener(type, listener) {
+      if (type === "change") pointerListeners.add(listener);
     },
   };
   const windowStub = {
@@ -467,8 +476,9 @@ async function mountChat(t, options = {}) {
   };
   if (options.matchMedia === true) {
     windowStub.matchMedia = (query) => {
-      if (query !== "(max-width: 767px)") throw new Error(`Unexpected media query: ${query}`);
-      return mediaQuery;
+      if (query === "(max-width: 767px)") return maxWidthQuery;
+      if (query === "(pointer: coarse)") return pointerQuery;
+      throw new Error(`Unexpected media query: ${query}`);
     };
   }
   if (typeof options.innerWidth === "number") windowStub.innerWidth = options.innerWidth;
@@ -477,17 +487,26 @@ async function mountChat(t, options = {}) {
     EventSource: globalThis.EventSource,
     fetch: globalThis.fetch,
     window: globalThis.window,
+    navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
   };
   globalThis.document = document;
   globalThis.EventSource = FakeEventSource;
   globalThis.fetch = fetchStub;
   globalThis.window = windowStub;
+  if (typeof options.maxTouchPoints === "number") {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { maxTouchPoints: options.maxTouchPoints },
+    });
+  }
   t.after(() => {
     globalThis.document = previous.document;
     globalThis.EventSource = previous.EventSource;
     globalThis.fetch = previous.fetch;
     if (previous.window === undefined) delete globalThis.window;
     else globalThis.window = previous.window;
+    if (previous.navigator === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, "navigator", previous.navigator);
   });
 
   const jiti = createJiti(import.meta.url, { moduleCache: false });
@@ -497,8 +516,12 @@ async function mountChat(t, options = {}) {
     for (const listener of windowListeners.get(type) ?? []) listener(event);
   };
   const setMediaMatches = (value) => {
-    mediaMatches = Boolean(value);
-    for (const listener of mediaListeners) listener({ matches: mediaMatches, media: mediaQuery.media });
+    maxWidthMatches = Boolean(value);
+    for (const listener of maxWidthListeners) listener({ matches: maxWidthMatches, media: maxWidthQuery.media });
+  };
+  const setPointerCoarse = (value) => {
+    pointerCoarseMatches = Boolean(value);
+    for (const listener of pointerListeners) listener({ matches: pointerCoarseMatches, media: pointerQuery.media });
   };
   const setInnerWidth = (value) => { windowStub.innerWidth = value; };
   return {
@@ -510,8 +533,10 @@ async function mountChat(t, options = {}) {
     historyCalls,
     locationStub,
     windowStub,
-    mediaQuery,
+    mediaQuery: maxWidthQuery,
+    pointerQuery,
     setMediaMatches,
+    setPointerCoarse,
     setInnerWidth,
     dispatchWindowEvent,
     dispatchDocumentEvent: document.dispatchEvent,
@@ -1001,6 +1026,9 @@ test("assistant Markdown renders headings, lists, quotes, links, code blocks, ta
   assert.equal(pre.textContent, "const x = 1 < 2;");
   const table = assistant.querySelector("table");
   assert.ok(table);
+  const tableWrap = assistant.querySelector(".table-wrap");
+  assert.ok(tableWrap);
+  assert.equal(tableWrap.querySelector("table"), table);
   const cells = collectElements(table, (element) => element.tagName === "th" || element.tagName === "td").map((element) => element.textContent);
   assert.deepEqual(cells, ["Name", "Value", "A", "1"]);
   assert.equal(collectElements(assistant, (element) => element.tagName === "hr").length, 1);
@@ -4039,4 +4067,321 @@ test("mobile detection falls back to innerWidth resize events and localizes draw
   chat.setInnerWidth(768);
   chat.dispatchWindowEvent("resize");
   assert.equal(elements.sidebar.inert, false);
+});
+
+test("live message events filter tool roles and assistant placeholder-only text while legacy snapshots keep tool bubbles", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          messages: [
+            { id: "legacy-u", role: "user", text: "legacy hello" },
+            { id: "legacy-tool", role: "tool", text: "legacy tool output" },
+          ],
+        });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(chat.elements.messages.querySelectorAll(".message-tool").length, 1);
+  assert.ok(chat.elements.messages.textContent.includes("legacy tool output"));
+
+  const [events] = chat.eventSources;
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "t", role: "tool", text: "live tool raw" } });
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "p1", role: "assistant", text: "[tool: read]" } });
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "p2", role: "assistant", text: "[tool: read]\n[tool: bash]" } });
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "blank", role: "user", text: "   " } });
+  await flush();
+  assert.equal(chat.elements.messages.querySelectorAll(".message-tool").length, 1, "live tool-role messages are ignored");
+  assert.ok(!chat.elements.messages.textContent.includes("live tool raw"));
+  assert.ok(!chat.elements.messages.textContent.includes("[tool: bash]"));
+
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "u", role: "user", text: "live user" } });
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "a1", role: "assistant", text: "working\n[tool: read]" } });
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "a2", role: "assistant", text: "final answer" } });
+  await flush();
+  const texts = chat.elements.messages.querySelectorAll(".message").map((element) => element.querySelector(".message-text").textContent);
+  assert.ok(texts.includes("live user"));
+  assert.ok(texts.some((text) => text.includes("working") && text.includes("[tool: read]")));
+  assert.ok(texts.includes("final answer"));
+});
+
+test("tool card arguments are preserved across empty live updates and resync without duplicate cards", { timeout: 20_000 }, async (t) => {
+  const makeSnapshot = (status, output, args) => ({
+    summary: { id: "chat-a", title: "Chat A", busy: true },
+    history: {
+      entries: [
+        { type: "message", id: "u1:0", role: "user", text: "run" },
+        {
+          type: "tool",
+          id: "a1:1",
+          toolCallId: "call-live",
+          name: "read",
+          args,
+          output,
+          status,
+        },
+      ],
+      nextCursor: null,
+    },
+    notices: [],
+  });
+  let snapshot = makeSnapshot("running", "", "{\"path\":\"README.md\"}");
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: true }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "call-live",
+    name: "read",
+    status: "done",
+    args: "",
+    output: "file body",
+    durationMs: 500,
+  });
+  await flush();
+  let cards = chat.elements.messages.querySelectorAll(".tool-card");
+  assert.equal(cards.length, 1);
+  assert.equal(cards[0].querySelector(".tool-args").textContent, "{\n  \"path\": \"README.md\"\n}");
+  assert.equal(cards[0].dataset.status, "done");
+  assert.equal(cards[0].querySelector(".tool-status").textContent, "Done · 0.5s");
+  assert.equal(cards[0].querySelector(".tool-output").querySelector("pre").textContent, "file body");
+
+  snapshot = makeSnapshot("done", "file body", "{\"path\":\"README.md\"}");
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  cards = chat.elements.messages.querySelectorAll(".tool-card");
+  assert.equal(cards.length, 1, "resync re-renders one card per tool call id");
+  assert.equal(cards[0].querySelector(".tool-args").textContent, "{\n  \"path\": \"README.md\"\n}");
+
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "call-live",
+    name: "read",
+    status: "error",
+    args: "{\"path\":\"NEXT.md\"}",
+    output: "denied",
+  });
+  await flush();
+  cards = chat.elements.messages.querySelectorAll(".tool-card");
+  assert.equal(cards.length, 1, "later live updates mutate instead of duplicating");
+  assert.equal(cards[0].dataset.status, "error");
+  assert.equal(cards[0].querySelector(".tool-args").textContent, "{\n  \"path\": \"NEXT.md\"\n}");
+  assert.equal(cards[0].querySelector(".tool-output").querySelector("pre").textContent, "denied");
+});
+
+test("mobile Enter inserts a newline without submitting, grows the textarea, and the send button still submits", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let promptBody;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    mobile: true,
+    matchMedia: true,
+    innerWidth: 390,
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        return jsonResponse({ commands: SLASH_COMMANDS });
+      }
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptBody = JSON.parse(init.body);
+        return jsonResponse({ accepted: true });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  const promptRequests = () => chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  input.focus();
+  input.value = "line one";
+  const enter = input.dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, false, "mobile Enter leaves the default newline behavior");
+  await flush();
+  assert.equal(promptRequests(), 0);
+
+  input.value = "line one\nline two";
+  input.scrollHeight = 120;
+  input.dispatchEvent("input");
+  assert.equal(input.style.height, "120px", "the existing auto-grow handler runs after the newline input event");
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(menu.hidden, false);
+  const slashEnter = input.dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(slashEnter.defaultPrevented, true, "mobile slash-menu Enter still selects a command");
+  assert.equal(input.value, "/pi-kit ");
+  assert.equal(menu.hidden, true);
+  assert.equal(promptRequests(), 0, "mobile slash-menu Enter must not submit");
+
+  input.value = "send this";
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptRequests(), 1);
+  assert.equal(promptBody.text, "send this");
+});
+
+test("desktop Enter submits while Shift+Enter and IME composition do not", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const bodies = [];
+  const fetchChat = async (path, init) => {
+    if (path === "/api/sessions/chat-a?limit=30") {
+      return jsonResponse({ summary: sessions[0], messages: [] });
+    }
+    if (path === "/api/sessions/chat-a/prompt") {
+      bodies.push(JSON.parse(init.body));
+      return jsonResponse({ accepted: true });
+    }
+    return undefined;
+  };
+  const chat = await mountChat(t, { sessions, locale: "en", fetch: fetchChat });
+  const input = chat.elements["prompt-input"];
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  input.value = "desktop draft";
+  const shiftEnter = input.dispatchEvent("keydown", { key: "Enter", shiftKey: true });
+  assert.equal(shiftEnter.defaultPrevented, false);
+  const composingEnter = input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  assert.equal(composingEnter.defaultPrevented, false);
+  const imeKeyCode = input.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+  assert.equal(imeKeyCode.defaultPrevented, false);
+  await flush();
+  assert.equal(bodies.length, 0);
+
+  const enter = input.dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, true);
+  await flush();
+  assert.equal(bodies.length, 1);
+  assert.equal(bodies[0].text, "desktop draft");
+});
+
+test("open slash-menu selection wins over the IME guard while closed-menu composition is ignored", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        return jsonResponse({ commands: SLASH_COMMANDS });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  const promptRequests = () => chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(menu.hidden, false);
+  const composingEnter = input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  assert.equal(composingEnter.defaultPrevented, true, "composing Enter still selects an open slash option");
+  assert.equal(input.value, "/pi-kit ");
+  assert.equal(menu.hidden, true);
+  assert.equal(promptRequests(), 0, "open slash-menu composing Enter must not submit");
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(menu.hidden, false);
+  const imeKeyCode = input.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+  assert.equal(imeKeyCode.defaultPrevented, true, "keyCode 229 Enter still selects an open slash option");
+  assert.equal(input.value, "/pi-kit ");
+  assert.equal(menu.hidden, true);
+  assert.equal(promptRequests(), 0, "open slash-menu keyCode 229 Enter must not submit");
+
+  input.value = "composition draft";
+  const closedComposing = input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  assert.equal(closedComposing.defaultPrevented, false, "closed-menu composing Enter is ignored");
+  const closedKeyCode = input.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
+  assert.equal(closedKeyCode.defaultPrevented, false, "closed-menu keyCode 229 Enter is ignored");
+  const closedEnter = input.dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(closedEnter.defaultPrevented, true, "closed-menu plain Enter submits");
+  await flush();
+  assert.equal(promptRequests(), 1);
+});
+
+test("coarse pointer forces mobile newline Enter behavior on wide viewports", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    matchMedia: true,
+    mobile: false,
+    innerWidth: 1280,
+    pointerCoarse: true,
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: sessions[0], messages: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const enter = chat.elements["prompt-input"].dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, false);
+  await flush();
+  assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length, 0);
+});
+
+test("mobile Enter falls back to innerWidth and maxTouchPoints when matchMedia is unavailable", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    innerWidth: 390,
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: sessions[0], messages: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const enter = chat.elements["prompt-input"].dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, false);
+});
+
+test("mobile Enter uses maxTouchPoints only when width is unknown", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    maxTouchPoints: 5,
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: sessions[0], messages: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const enter = chat.elements["prompt-input"].dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, false);
 });

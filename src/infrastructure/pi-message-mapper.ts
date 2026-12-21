@@ -38,3 +38,33 @@ export function mapAgentMessage(message: AgentMessage, id: string): ChatMessage 
     text: text.length > MAX_MESSAGE_LENGTH ? `${text.slice(0, MAX_MESSAGE_LENGTH)}\n[truncated]` : text,
   };
 }
+
+function liveTextFromContent(message: AgentMessage): string {
+  if (typeof message.content === "string") return message.content;
+  if (!Array.isArray(message.content)) return "";
+  if (message.role === "user") {
+    return message.content.flatMap((block) => {
+      if (block.type === "text" && typeof block.text === "string") return [block.text];
+      if (block.type === "image") return ["[image]"];
+      return [];
+    }).join("\n");
+  }
+  return message.content.flatMap((block) => {
+    if (block.type === "text" && typeof block.text === "string") {
+      const text = block.text.trim();
+      if (text.length > 0) return [text];
+    }
+    return [];
+  }).join("\n");
+}
+
+export function mapLiveAgentMessage(message: AgentMessage, id: string): ChatMessage | null {
+  if (message.role !== "user" && message.role !== "assistant") return null;
+  const text = liveTextFromContent(message).trim();
+  if (text.length === 0) return null;
+  return {
+    id,
+    role: message.role,
+    text: text.length > MAX_MESSAGE_LENGTH ? `${text.slice(0, MAX_MESSAGE_LENGTH)}\n[truncated]` : text,
+  };
+}

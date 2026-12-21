@@ -178,9 +178,10 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 .code-header { display: flex; align-items: center; justify-content: space-between; padding: .3rem .65rem; border-bottom: 1px solid var(--border); color: var(--muted); font-size: .72rem; text-transform: lowercase; }
 .code-block pre { margin: 0; padding: .75rem; overflow-x: auto; max-width: 100%; white-space: pre; }
 .code-block pre code { padding: 0; border-radius: 0; background: transparent; font-size: .82rem; line-height: 1.5; }
-.table-wrap { margin: .75rem 0; overflow-x: auto; max-width: 100%; }
+.table-wrap { margin: .75rem 0; overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
 .message-text.markdown table { width: 100%; border-collapse: collapse; font-size: .86rem; }
-.message-text.markdown th, .message-text.markdown td { padding: .4rem .55rem; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+.message-text.markdown th, .message-text.markdown td { min-width: 8rem; max-width: 18rem; padding: .4rem .55rem; border: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: break-word; word-break: normal; hyphens: none; }
+.message-text.markdown table code { white-space: nowrap; overflow: visible; }
 .message-text.markdown th { background: var(--panel-soft); font-weight: 600; }
 .message-user .message-body { padding: .75rem .95rem; border: 1px solid var(--border); border-radius: .85rem; background: var(--panel); }
 .message-streaming .message-text::after, .message.streaming .message-text::after { content: "▍"; margin-left: 2px; color: var(--accent-soft); animation: pulse .8s infinite; }
@@ -195,7 +196,7 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 .history-error { flex: 0 0 auto; min-width: 0; margin: .5rem .85rem 0; overflow-wrap: anywhere; }
 .history-load-older { flex: 0 0 auto; display: block; margin: .6rem auto 0; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel); color: var(--muted); padding: .4rem .7rem; font-size: .78rem; }
 .history-load-older:hover, .history-load-older:focus-visible { background: var(--panel-hover); color: #fff; }
-.jump-latest { position: absolute; left: 50%; bottom: .75rem; z-index: 5; transform: translateX(-50%); display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; max-width: calc(100% - 1.5rem); padding: .45rem .85rem; border: 1px solid var(--border); border-radius: 999px; background: rgba(27, 27, 31, .94); color: #ececec; box-shadow: 0 8px 24px rgba(0, 0, 0, .35); font-size: .78rem; font-weight: 600; white-space: nowrap; }
+.jump-latest { display: inline-flex; flex: 0 0 auto; align-self: center; align-items: center; justify-content: center; min-height: 2.75rem; max-width: calc(100% - 1.5rem); margin: 0 auto .35rem; padding: .45rem .85rem; border: 1px solid var(--border); border-radius: 999px; background: var(--panel-soft); color: #ececec; font-size: .78rem; font-weight: 600; white-space: nowrap; }
 .jump-latest:hover, .jump-latest:focus-visible { background: var(--panel-hover); color: #fff; }
 .tool-card { margin: 0 0 .55rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--panel); font-size: .8rem; overflow: hidden; }
 .tool-card[data-status="done"] { border-color: #1f5a45; }
@@ -238,9 +239,9 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 .attachment-remove:hover { background: var(--panel-hover); color: #fff; }
 .attachment-remove svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
 .composer { display: flex; align-items: flex-end; gap: .4rem; padding: .45rem; border: 1px solid var(--border); border-radius: 1.1rem; background: var(--panel); box-shadow: 0 10px 30px rgba(0, 0, 0, .25); }
-.composer:focus-within { border-color: #5b4a8a; }
 .composer.dragging, .messages.dragging { outline: 2px dashed var(--accent-soft); outline-offset: -3px; }
 .composer textarea { flex: 1; min-width: 0; min-height: 2.75rem; max-height: 200px; resize: none; border: 0; outline: 0; background: transparent; padding: .55rem .35rem; line-height: 1.5; color: #fff; }
+.composer textarea:focus-visible { outline: none; }
 .composer textarea::placeholder { color: #777786; }
 .composer .icon-button, .composer .attach-button { width: 2.75rem; height: 2.75rem; }
 
@@ -386,7 +387,7 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
   .thinking-panel summary, .history-compaction summary { min-height: 0; padding-block: 0; }
   .tool-header { min-height: 0; }
   .activity-close { min-height: 0; padding: .25rem .55rem; }
-  .jump-latest { bottom: 1rem; min-height: 2rem; padding: .3rem .7rem; font-size: .75rem; }
+  .jump-latest { min-height: 2rem; margin-bottom: .5rem; padding: .3rem .7rem; font-size: .75rem; }
 
   .extension-ui-actions { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; }
   .extension-ui-actions button { width: auto; }
