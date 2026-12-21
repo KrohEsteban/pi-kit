@@ -30,12 +30,23 @@ the orchestrator.
 
 - The reviewer is strictly read-only: never edit files, never change repository
   state, never commit, never push, and never call `gh`.
+- The reviewer works from the issue or request, the approved plan, and the diff
+  without implementer narrative.
 - Never post pull request comments or reviews, never mark a draft ready, and
   never merge. The orchestrator relays the reviewer's findings as pull request
-  comments, drives the comment loop until zero comments remain, and marks the
-  pull request ready only after zero comments; the operator decides merge.
-- Every reviewer comment, blocking or non-blocking, goes back to the developer
-  in the working tree through the orchestrator, then the reviewer re-reviews.
+  comments, drives the finding loop under the project/operator-configured soft
+  review-round cap, escalates to the operator at the cap with status and options
+  (continue, revise scope or plan, stop), and never cuts the flow mid-way. It never
+  automatically marks the pull request ready or merges; the operator decides
+  merge.
+- Blocking findings are bugs, security risks, unmet acceptance criteria, or
+  failing checks; they go back to the developer in the working tree through the
+  orchestrator and are re-reviewed. Non-blocking advisory findings are grouped,
+  never promoted to blocking, and do not require chasing zero comments. When
+  only advisory findings remain, stop and return them to the operator instead of
+  looping.
+- Required checks and review target the same commit SHA that is later marked
+  ready.
 
 ## Local review technique (no checkout)
 
@@ -91,8 +102,8 @@ Within them:
 
 | Level | Meaning |
 | --- | --- |
-| blocking | correctness, security or data-loss risk, a missing acceptance criterion, a failing check — must be fixed before merge |
-| non-blocking | a real but tolerable issue: design, missing test, clarity, follow-up work the reader may accept |
+| blocking | bugs, security risks, unmet acceptance criteria or failing checks — must be resolved before merge |
+| non-blocking | grouped advisory finding: clarity, design, optional follow-up — never promoted to blocking and never a reason to loop |
 
 Findings outside the approved plan or task scope are out-of-scope, not blocking.
 Never promote a nit to blocking, never bury a risk in non-blocking, and never
@@ -136,7 +147,8 @@ This section applies to the orchestrator or the operator, not the read-only
 reviewer.
 
 - Merge only when required checks are truly green (a skipped required check is not
-  a pass), the review loop has zero comments remaining, and the operator agrees.
+  a pass), blocking findings are resolved on the same commit SHA that was
+  reviewed, and the operator agrees.
 - Distinguish transient/infra CI failures from failures caused by the change.
 - Respect the project's merge strategy; do not force-push shared branches.
 
@@ -145,3 +157,4 @@ reviewer.
 - Never modify files during review; report and let the author fix.
 - Every finding references `file:line` and is actionable.
 - Do not expand scope: review what the change does, not what you would have done.
+- Do not chase zero comments or promote advisory findings to blocking.

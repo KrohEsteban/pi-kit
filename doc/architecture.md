@@ -523,8 +523,14 @@ The operator talks only to the orchestrator in the main chat. The orchestrator h
 toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
 `web_fetch`, `developer`, `reviewer`, `notifications_list`, and `notify`. It acts directly when the
 operator asks and asks the operator before decisions; only the operator approves the plan,
-confirms opening the draft pull request, and decides when to merge. For coding work it delegates
-synchronously within the same chat turn:
+confirms delivery, and decides when to merge. The lightweight workflow is the default; the strict
+pull-request and review loop is opt-in per repository/task policy or explicit operator request. The
+[workflow contract](workflow-contract.md) records the agreed target contract; runtime behavior
+below remains the current implementation, and the single-session implementer, engine
+enforcement/config of reviewer policy and cap, per-project workflow policy configuration, optional
+task notes, local service management, and updated `src/pi/extension.ts` promptGuidelines are
+follow-ups that are not yet implemented. For coding work it delegates synchronously within the
+same chat turn:
 
 1. `developer` in `mode=plan` runs a clean read-only Pi invocation (`read,grep,find,ls,web_search,web_fetch`)
    with `roles/developer.md`. The orchestrator presents the plan and waits for explicit operator
@@ -535,35 +541,44 @@ synchronously within the same chat turn:
    `PI_KIT_HOME` and blocks delivery commands (`git commit/push/merge/rebase/reset/checkout/switch/
    clean`, aliases/unknown git subcommands), `gh`, and shell indirection.
 3. After the build finishes, the orchestrator shows the result and waits for explicit operator
-   confirmation. Only after that confirmation it acts as the git and `gh` hands following the
-   shared `roles/AGENTS.md` recipe and the `create-pr` skill: check status and current branch,
-   create a descriptive feature branch from the base branch (for example `feat/<short-slug>`),
-   stage and commit the built working-tree changes, push, and open a draft PR with
-   `gh pr create --draft` (the default when the operator does not specify another delivery form;
-   commit or push only when asked). The original branch is restored if PR creation fails.
+   confirmation. Under the opt-in strict PR policy, or when the operator asks for a pull request,
+   only after that confirmation it acts as the git and `gh` hands following the shared
+   `roles/AGENTS.md` recipe and the `create-pr` skill: check status and current branch, create a
+   descriptive feature branch from the base branch (for example `feat/<short-slug>`), stage and
+   commit the built working-tree changes, push, and open a draft PR with `gh pr create --draft`
+   (commit or push only when asked). The original branch is restored if PR creation fails.
    `developer` and `reviewer` never commit, push, post PR comments, or open PRs.
 4. `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`) with
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its `bash` guard allows only read-only git
-   commands. It is called once on the opened draft PR diff against the base SHA captured at the
-   start of the delegated task and the operator-approved plan. The first non-empty line must be a
-   verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`/`REQUEST_CHANGES`, or `VERDICT: COMMENT`,
+   commands. It receives the issue or request, the approved plan, and the opened draft PR diff
+   against the base SHA captured at the start of the delegated task, without implementer narrative.
+   The first non-empty line must be a verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`/`REQUEST_CHANGES`, or `VERDICT: COMMENT`,
    normalized for case and markdown emphasis), followed by separate Blocking, Non-blocking, and
    Out-of-scope findings sections.
 5. The reviewer delegation call returns a structured `review` object; its engine loop may
    internally auto-rework in-scope blocking findings by calling `developer` in build mode with
    those findings and re-running `reviewer`, up to `review_rework_rounds` (default 3 rework rounds
-   in `config.json`). `APPROVE` ends the engine loop; non-blocking findings are returned;
-   out-of-scope findings never trigger automatic rework. `COMMENT`, a missing or invalid verdict,
-   out-of-scope findings, verdict/finding disagreement, or an exhausted limit stop the loop and
-   return an explicit `review.question`; the orchestrator asks that question in chat instead of
-   retrying or failing silently. The orchestrator relays every reviewer finding/comment as a pull
-   request comment and sends every comment, blocking or non-blocking, back to `developer` in build
-   mode to fix in the working tree, updates the draft PR branch, and re-runs `reviewer` until a
-   review round has zero comments.
-6. Only after zero comments remain and required checks are green, the orchestrator marks the PR
-   ready with `gh pr ready` and stops for operator review and merge; merge only when the operator
-   asks and `Open points` (or pending template items) is empty. Branch updates amend the single PR
-   commit with `git commit --amend` and use `git push --force-with-lease=<branch>:<sha>
+   in `config.json`). Default 3 remains the actual runtime auto-rework limit and is not the
+   workflow soft review-round cap of 10. `APPROVE` ends the engine loop; non-blocking findings are
+   returned; out-of-scope findings never trigger automatic rework. `COMMENT`, a missing or invalid
+   verdict, out-of-scope findings, verdict/finding disagreement, or an exhausted limit stop the
+   loop and return an explicit `review.question`; the orchestrator asks that question in chat
+   instead of retrying or failing silently. Reviewer policy: blocking findings are bugs, security
+   risks, unmet acceptance criteria, or failing checks and must be resolved; non-blocking findings
+   are grouped advisory notes, never promoted to blocking, and do not require chasing zero
+   comments. When only advisory findings remain, stop after at most 2 rounds and ask the operator.
+   In the opt-in strict PR flow, the soft review-round cap of 10 completed rounds applies
+   (historical max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3 margin rounded to 10); at
+   the cap escalate to the operator with status and options (continue, revise scope or plan,
+   stop), never cut the flow mid-way, and never automatically mark a pull request ready or merge.
+   The orchestrator relays every reviewer finding/comment as a pull request comment and sends
+   blocking findings back to `developer` in build mode to fix in the working tree, updates the
+   draft PR branch, and re-runs `reviewer`; grouped advisory findings may be reported without a fix
+   loop. Checks and review target the same commit SHA that is later marked ready.
+6. Only after blocking findings are resolved and required checks are green on that same commit SHA,
+   the orchestrator marks the PR ready with `gh pr ready` and stops for operator review and merge;
+   merge only when the operator asks and `Open points` (or pending template items) is empty. Branch
+   updates amend the single PR commit with `git commit --amend` and use `git push --force-with-lease=<branch>:<sha>
    --force-if-includes origin <branch>` on the PR's own branch only, never a shared or base branch,
    and never a plain `--force`.
 

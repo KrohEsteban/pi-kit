@@ -89,14 +89,19 @@ Required on the default branch:
   that the branch contains the current base tip. Dependabot pull requests are
   exempt.
 - Pull request body shape follows the `create-pr` skill, including its
-  zero-comment review and merge rules for pending items.
+  blocking/advisory finding loop and merge rules for pending items.
 - Target branch: the repository's default branch.
 - The branch must be up to date with its base before merge; rebase, do not merge
   back the base.
-- Merge only after the checks are green, the `create-pr` zero-comment review
-  loop is complete, the pull request is ready for operator review, and the
-  operator approves; then delete the branch. The pull request already arrives as
-  one commit, so the merge method does not change the shape of the history.
+- Merge only after required checks are green on the same commit SHA that was
+  reviewed, the `create-pr` blocking-finding review loop is complete under the
+  project/operator-configured soft review-round cap (escalating to the operator at
+  the cap without cutting the flow mid-way), the pull request is ready for
+  operator review, and the operator approves; then delete the branch.
+  Do not chase zero comments: non-blocking findings are grouped advisory notes and
+  never promoted to blocking. Never automatically mark the pull request ready or
+  merge. The pull request already arrives as one commit, so the merge method does
+  not change the shape of the history.
 
 ## Releases
 

@@ -19,7 +19,32 @@ export const DELEGATION_CONTRACT_DOCS = [
   "README.md",
   "doc/architecture.md",
   "doc/runbook.md",
-  "src/pi/extension.ts",
+];
+
+export const CURRENT_RUNTIME_GUIDANCE_DOCS = ["src/pi/extension.ts"];
+
+export const WORKFLOW_CONTRACT_DOCS = [
+  "doc/workflow-contract.md",
+  ...DELEGATION_CONTRACT_DOCS,
+  "roles/developer.md",
+  "roles/reviewer.md",
+  "skills/create-pr/SKILL.md",
+  "skills/code-review/SKILL.md",
+  "skills/ci-cd/SKILL.md",
+  "skills/build-project/SKILL.md",
+];
+
+export const GENERIC_WORKFLOW_SKILLS = [
+  "skills/create-pr/SKILL.md",
+  "skills/code-review/SKILL.md",
+  "skills/ci-cd/SKILL.md",
+  "skills/build-project/SKILL.md",
+];
+
+export const POLICY_WORKFLOW_SKILLS = [
+  "skills/create-pr/SKILL.md",
+  "skills/code-review/SKILL.md",
+  "skills/ci-cd/SKILL.md",
 ];
 
 const OLD_DELIVERY_CONTRACT_PHRASES = [
@@ -32,24 +57,55 @@ const OLD_DELIVERY_CONTRACT_PHRASES = [
   /Call reviewer once after developer build finishes/i,
   /commit the reviewed changes/i,
   /stage and commit the reviewed working-tree changes/i,
+  /until a review round has zero comments/i,
+  /until zero comments remain/i,
+  /zero comments remain and required checks/i,
+  /only after zero comments/i,
+  /zero-comment review/i,
+  /loop every review comment back to the developer until zero remain/i,
+  /default when the operator does not specify another delivery form/i,
 ];
 
 export function assertDraftPrFirstContract(content, { label = "document" } = {}) {
-  assert.match(content, /explicit\s+operator\s+confirmation/i, `${label} must require explicit operator confirmation`);
-  assert.match(content, /built\s+working-tree changes/i, `${label} must commit the built working-tree changes`);
-  assert.match(content, /draft (?:pull request|PR)/i, `${label} must open a draft pull request before review`);
-  assert.match(content, /gh pr create --draft/, `${label} must open the draft pull request with gh pr create --draft`);
-  assert.match(content, /relay(?:s|ing)?\s+every\s+reviewer/i, `${label} must relay every reviewer finding/comment`);
-  assert.match(content, /pull request comment|PR comment/i, `${label} must post findings as pull request comments`);
-  assert.match(content, /zero comments/i, `${label} must re-review until zero comments remain`);
-  assert.match(content, /auto-rework/i, `${label} must note the reviewer tool's bounded internal auto-rework`);
-  assert.match(content, /gh pr ready/, `${label} must mark the pull request ready only after zero comments`);
-  assert.match(content, /review\.question/, `${label} must preserve escalation via review.question`);
-  assert.match(content, /amend/i, `${label} must document amending the single PR commit`);
-  assert.match(content, /force-with-lease/, `${label} must document lease-protected branch updates`);
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /explicit operator confirmation/i, `${label} must require explicit operator confirmation`);
+  assert.match(flat, /built working-tree changes/i, `${label} must commit the built working-tree changes`);
+  assert.match(flat, /draft (?:pull request|PR)/i, `${label} must open a draft pull request before review`);
+  assert.match(flat, /gh pr create --draft/, `${label} must open the draft pull request with gh pr create --draft`);
+  assert.match(flat, /opt-in/i, `${label} must document the opt-in strict PR policy`);
+  assert.match(flat, /lightweight/i, `${label} must document the lightweight default`);
+  assert.match(flat, /strict (?:PR|pull request)/i, `${label} must name the strict PR flow`);
+  assert.match(flat, /relay(?:s|ing)? every reviewer(?: finding\/comment| comment)/i, `${label} must relay every reviewer finding/comment`);
+  assert.match(flat, /pull request comment|PR comment/i, `${label} must post findings as pull request comments`);
+  assert.match(flat, /blocking/i, `${label} must distinguish blocking findings`);
+  assert.match(flat, /advisory/i, `${label} must distinguish advisory findings`);
+  assert.match(flat, /grouped/i, `${label} must group advisory findings`);
+  assert.match(flat, /same commit SHA/i, `${label} must target the same commit SHA for checks and review`);
+  assert.match(flat, /soft review[-\s]round cap (?:of|is) 10\b/i, `${label} must document the soft review-round cap of 10`);
+  assert.match(flat, /(?:escalate|escalates|escalating) to the operator/i, `${label} must escalate at the cap to the operator`);
+  assert.match(flat, /never cut the flow mid-way/i, `${label} must never cut the flow mid-way`);
+  assert.match(flat, /never automatically marks?[^.]{0,80}ready or merges?/i, `${label} must never automatically mark ready or merge`);
+  assert.match(flat, /auto-rework/i, `${label} must note the reviewer tool's bounded internal auto-rework`);
+  assert.match(flat, /gh pr ready/, `${label} must mark the pull request ready only after blocking findings are resolved`);
+  assert.match(flat, /review\.question/, `${label} must preserve escalation via review.question`);
+  assert.match(flat, /amend/i, `${label} must document amending the single PR commit`);
+  assert.match(flat, /force-with-lease/, `${label} must document lease-protected branch updates`);
   for (const pattern of OLD_DELIVERY_CONTRACT_PHRASES) {
-    assert.doesNotMatch(content, pattern, `${label} still carries old delivery contract wording: ${pattern}`);
+    assert.doesNotMatch(flat, pattern, `${label} still carries old delivery contract wording: ${pattern}`);
   }
+}
+
+export function assertCurrentRuntimeGuidance(content, { label = "src/pi/extension.ts" } = {}) {
+  assert.match(content, /review round has zero comments/i, `${label} must keep the current runtime zero-comment loop guidance`);
+  assert.match(content, /relay every reviewer finding\/comment as a pull request comment/i, `${label} must keep the current runtime relay guidance`);
+  assert.match(content, /auto-rework/i, `${label} must keep the current runtime auto-rework guidance`);
+  assert.match(content, /up to the configured limit/i, `${label} must keep the configured runtime rework limit`);
+  assert.match(content, /review\.question/, `${label} must keep review.question escalation`);
+  assert.match(content, /gh pr create --draft/, `${label} must keep the draft PR creation guidance`);
+  assert.match(content, /gh pr ready/, `${label} must keep the ready guidance`);
+  assert.match(content, /git commit --amend/, `${label} must keep safe amend guidance`);
+  assert.match(content, /force-with-lease/, `${label} must keep lease-protected branch updates`);
+  assert.doesNotMatch(content, /soft\s+review[-\s]round\s+cap\s+(?:of|is)\s+10\b/i, `${label} must not claim the target cap is already implemented`);
 }
 
 // Matches affirmative ban wording before "force-push" / "force push", such as
@@ -160,32 +216,200 @@ export function assertDynamicSkillUsageRule(content, { label = "document" } = {}
 }
 
 export function assertSharedAgentsInstructions(instructions) {
-  assert.match(instructions, /pi-kit orchestrator/);
-  assert.match(instructions, /developer/);
-  assert.match(instructions, /reviewer/);
-  assert.match(instructions, /explicit operator approval/);
-  assert.match(instructions, /structured\s+review result/);
-  assert.match(instructions, /review\.question/);
-  assert.match(instructions, /explicit\s+operator confirmation/);
-  assert.match(instructions, /gh pr create/);
+  const flat = instructions.replace(/\s+/g, " ");
+  assert.match(flat, /pi-kit orchestrator/);
+  assert.match(flat, /developer/);
+  assert.match(flat, /reviewer/);
+  assert.match(flat, /explicit operator approval/);
+  assert.match(flat, /structured review result/);
+  assert.match(flat, /review\.question/);
+  assert.match(flat, /explicit operator confirmation/);
+  assert.match(flat, /gh pr create/);
   assertDynamicSkillUsageRule(instructions, { label: "roles/AGENTS.md" });
-  assert.match(instructions, /draft pull request/i);
-  assert.match(instructions, /built\s+working-tree changes/i);
-  assert.doesNotMatch(instructions, /commit the reviewed changes/i);
-  assert.match(instructions, /auto-rework/i);
-  assert.match(instructions, /gh pr ready/);
-  assert.match(instructions, /zero comments/i);
-  assert.match(instructions, /relay every\s+reviewer comment as a pull request comment/i);
-  assert.match(instructions, /reviewer.*read-only/i);
-  assert.match(instructions, /never commit, push, post comments, or call `gh`/i);
-  assert.match(instructions, /Merge only when the operator asks/i);
-  assert.doesNotMatch(instructions, /call `reviewer` once/i);
-  assert.doesNotMatch(instructions, /If `review\.action` is `approved`/i);
-  assert.doesNotMatch(instructions, /After review approval, show the result and ask whether to deliver/i);
+  assert.match(flat, /lightweight default/i);
+  assert.match(flat, /opt-in/i);
+  assert.match(flat, /strict (?:PR|pull request)/i);
+  assert.match(flat, /draft pull request/i);
+  assert.match(flat, /built working-tree changes/i);
+  assert.doesNotMatch(flat, /commit the reviewed changes/i);
+  assert.match(flat, /auto-rework/i);
+  assert.match(flat, /gh pr ready/);
+  assert.match(flat, /blocking/i);
+  assert.match(flat, /advisory/i);
+  assert.match(flat, /grouped/i);
+  assert.match(flat, /do not chase zero comments/i);
+  assert.match(flat, /same commit SHA/i);
+  assert.match(flat, /soft review[-\s]round cap (?:of|is) 10\b/i);
+  assert.match(flat, /(?:escalate|escalates|escalating) to the operator/i);
+  assert.match(flat, /never cut the flow mid-way/i);
+  assert.match(flat, /never automatically marks?[^.]{0,80}ready or merges?/i);
+  assert.match(flat, /relay every reviewer(?: finding\/comment| comment) as a pull request comment/i);
+  assert.match(flat, /reviewer.*read-only/i);
+  assert.match(flat, /never commit, push, post comments, or call `gh`/i);
+  assert.match(flat, /Merge only when the operator asks/i);
+  assert.doesNotMatch(flat, /call `reviewer` once/i);
+  assert.doesNotMatch(flat, /If `review\.action` is `approved`/i);
+  assert.doesNotMatch(flat, /After review approval, show the result and ask whether to deliver/i);
+  assert.doesNotMatch(flat, /until (?:a review round has )?zero comments/i);
+  assert.doesNotMatch(flat, /zero comments remain/i);
   assertSafeForcePushReworkRule(instructions, { label: "roles/AGENTS.md" });
-  assert.doesNotMatch(instructions, /\/home\/|\/Users\/|\/root\/|KrohEsteban/i);
-  assert.doesNotMatch(instructions, /(?:issue|PR)\s*#\d+|#\d+/i);
-  assert.doesNotMatch(instructions, /`deliver`/);
-  assert.match(instructions, /memory_search/);
-  assert.match(instructions, /\/pi-kit status/);
+  assert.doesNotMatch(flat, /\/home\/|\/Users\/|\/root\/|KrohEsteban/i);
+  assert.doesNotMatch(flat, /(?:issue|PR)\s*#\d+|#\d+/i);
+  assert.doesNotMatch(flat, /`deliver`/);
+  assert.match(flat, /memory_search/);
+  assert.match(flat, /\/pi-kit status/);
+}
+
+const NINE_ROUND_CAP_PATTERNS = [
+  /\bcap\s+(?:of|is)?\s*9\b/i,
+  /\bsoft\s+review[-\s]round\s+cap\s+(?:of|is)\s+9\b/i,
+  /\b9\s+(?:completed\s+)?review[-\s]rounds?\b/i,
+];
+
+export function assertNoNineReviewCap(content, { label = "document" } = {}) {
+  for (const pattern of NINE_ROUND_CAP_PATTERNS) {
+    assert.doesNotMatch(content, pattern, `${label} must not use a 9-round review cap: ${pattern}`);
+  }
+}
+
+const HARDCODED_REVIEW_CAP_PATTERNS = [
+  /\bsoft\s+review[-\s]round\s+cap\s+(?:of|is)\s+\d+\b/i,
+  /\breview[-\s]round\s+cap\s+(?:of|is)?\s*\d+\b/i,
+  /\bcap\s+(?:of|is)\s+\d+\s+(?:completed\s+)?rounds?\b/i,
+  /\b\d+\s+(?:completed\s+)?review[-\s]rounds?\b/i,
+  /\b(?:after|at)\s+\d+\s+(?:completed\s+)?review[-\s]rounds?\b/i,
+  /\b(?:max|maximum)\s+(?:of\s+)?\d+\s+(?:completed\s+)?review[-\s]rounds?\b/i,
+];
+
+export function assertNoHardcodedNumericReviewCap(content, { label = "skill" } = {}) {
+  for (const pattern of HARDCODED_REVIEW_CAP_PATTERNS) {
+    assert.doesNotMatch(content, pattern, `${label} must not hardcode a numeric review-round cap: ${pattern}`);
+  }
+  assert.doesNotMatch(
+    content,
+    /workflow-contract\.md|doc\/workflow-contract/i,
+    `${label} must not link to a repository-specific workflow contract`,
+  );
+}
+
+export function assertGenericSkillPolicyWording(content, { label = "skill" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /blocking/i, `${label} must name blocking findings`);
+  assert.match(flat, /advisory/i, `${label} must name advisory findings`);
+  assert.match(flat, /grouped/i, `${label} must group advisory findings`);
+  assert.match(
+    flat,
+    /do not chase zero comments|do not require chasing zero comments/i,
+    `${label} must not require chasing zero comments`,
+  );
+  assert.match(
+    flat,
+    /project\/operator-configured soft review[-\s]round cap/i,
+    `${label} must refer to a policy-relative soft review-round cap`,
+  );
+  assert.match(flat, /(?:escalate|escalates|escalating) to the operator/i, `${label} must escalate at the cap to the operator`);
+  assert.match(
+    flat,
+    /never cuts? the flow mid-way|without cutting the flow mid-way/i,
+    `${label} must never cut the flow mid-way`,
+  );
+  assert.match(flat, /same commit SHA/i, `${label} must target the same commit SHA`);
+  assert.match(
+    flat,
+    /never automatically marks?[^.]{0,80}ready or merges?/i,
+    `${label} must never automatically mark ready or merge`,
+  );
+  assert.doesNotMatch(
+    flat,
+    /until zero comments|zero comments remain|zero-comment review/i,
+    `${label} must not carry old mandatory zero-comment wording`,
+  );
+}
+
+export function assertWorkflowContractDoc(content, { label = "doc/workflow-contract.md" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /agreed target contract/i, `${label} must state the agreed target contract status`);
+  assert.match(flat, /issue #179/i, `${label} must identify issue #179`);
+  assert.match(flat, /documentation and instruction/i, `${label} must state the docs/instructions-only scope`);
+  assert.match(flat, /runtime behavior is unchanged/i, `${label} must state runtime behavior is unchanged`);
+  assert.match(flat, /partially aligned/i, `${label} must state the runtime is only partially aligned`);
+  assert.match(flat, /lightweight default/i, `${label} must state the lightweight default`);
+  assert.match(flat, /opt-in/i, `${label} must state the strict PR loop is opt-in`);
+  assert.match(flat, /strict PR|strict pull-request/i, `${label} must name the strict PR flow`);
+  assert.match(flat, /orchestrator.{0,250}conversation/i, `${label} must assign conversation to the orchestrator`);
+  assert.match(flat, /approvals/i, `${label} must assign approvals to the orchestrator`);
+  assert.match(flat, /routing/i, `${label} must assign routing to the orchestrator`);
+  assert.match(flat, /run state/i, `${label} must assign run state to the orchestrator`);
+  assert.match(flat, /git and `gh`/i, `${label} must assign git/gh to the orchestrator`);
+  assert.match(flat, /deployment/i, `${label} must assign deployment to the orchestrator`);
+  assert.match(flat, /not the main implementation/i, `${label} must state the orchestrator is not the main implementer`);
+  assert.match(flat, /single[- ]session implementer/i, `${label} must describe the target single-session implementer`);
+  assert.match(flat, /read-only plan/i, `${label} must describe the read-only plan`);
+  assert.match(flat, /explicit operator checkpoint/i, `${label} must describe the explicit operator checkpoint`);
+  assert.match(flat, /same session/i, `${label} must describe building in the same session`);
+  assert.match(flat, /not yet implemented/i, `${label} must mark the single-session implementer not yet implemented`);
+  assert.match(flat, /fresh, independent, read-only/i, `${label} must define a fresh independent read-only reviewer`);
+  assert.match(flat, /issue or request/i, `${label} must include the issue/request in reviewer input`);
+  assert.match(flat, /approved plan/i, `${label} must include the approved plan in reviewer input`);
+  assert.match(flat, /diff without implementer narrative/i, `${label} must give the reviewer the diff without implementer narrative`);
+  assert.match(flat, /strict PR/i, `${label} must describe the strict PR flow`);
+  assert.match(flat, /quick local\/demo/i, `${label} must describe the quick local/demo flow`);
+  assert.match(flat, /persistent local\/Raspberry Pi service/i, `${label} must describe the persistent local service flow`);
+  assert.match(flat, /exploratory/i, `${label} must describe exploratory spikes/small changes`);
+  assert.match(flat, /bugs/i, `${label} must list bugs as blocking`);
+  assert.match(flat, /security risks/i, `${label} must list security as blocking`);
+  assert.match(flat, /unmet acceptance criteria/i, `${label} must list unmet acceptance criteria as blocking`);
+  assert.match(flat, /failing checks/i, `${label} must list failing checks as blocking`);
+  assert.match(flat, /non-blocking/i, `${label} must distinguish non-blocking findings`);
+  assert.match(flat, /advisory/i, `${label} must describe advisory findings`);
+  assert.match(flat, /grouped/i, `${label} must group advisory findings`);
+  assert.match(flat, /never.{0,30}promoted to blocking/i, `${label} must never promote advisory findings to blocking`);
+  assert.match(flat, /do not chase zero comments/i, `${label} must forbid chasing zero comments`);
+  assert.match(flat, /at most 2 rounds/i, `${label} must stop advisory-only rounds at most 2`);
+  assert.match(flat, /soft review-round cap of 10 completed rounds/i, `${label} must document the soft cap of 10 completed rounds`);
+  assert.match(flat, /historical maximum was 7/i, `${label} must document the historical maximum of 7`);
+  assert.match(flat, /36 merged PRs/i, `${label} must document the 36 merged PRs sample`);
+  assert.match(flat, /median and mode were 2/i, `${label} must document median/mode 2`);
+  assert.match(flat, /mean was 2\.33/i, `${label} must document mean 2.33`);
+  assert.match(flat, /\+3 margin/i, `${label} must document the +3 margin`);
+  assert.match(flat, /rounds to 10/i, `${label} must document rounding to 10`);
+  assert.match(flat, /at the cap, escalate to the operator/i, `${label} must escalate to the operator at the cap`);
+  assert.match(flat, /status and options/i, `${label} must escalate with status and options`);
+  assert.match(flat, /continue/i, `${label} must offer continue at the cap`);
+  assert.match(flat, /revise scope\/plan/i, `${label} must offer revise scope/plan at the cap`);
+  assert.match(flat, /stop/i, `${label} must offer stop at the cap`);
+  assert.match(flat, /never cut the flow mid-way/i, `${label} must never cut the flow mid-way`);
+  assert.match(flat, /never automatically mark a pull request ready or merge/i, `${label} must never auto ready/merge`);
+  assert.match(flat, /same commit SHA/i, `${label} must target the same commit SHA`);
+  assert.match(flat, /irreversible actions/i, `${label} must assign irreversible actions to mechanical rules`);
+  assert.match(flat, /secret exposure/i, `${label} must assign secret exposure to mechanical rules`);
+  assert.match(flat, /real read-only reviewer enforcement/i, `${label} must assign reviewer read-only enforcement to mechanical rules`);
+  assert.match(flat, /publication gates/i, `${label} must assign publication gates to mechanical rules`);
+  assert.match(flat, /judgment/i, `${label} must assign judgment to instructions`);
+  assert.match(flat, /style/i, `${label} must assign style to instructions`);
+  assert.match(flat, /status cadence/i, `${label} must assign status cadence to instructions`);
+  assert.match(flat, /instructions and checklists/i, `${label} must assign judgment to instructions/checklists`);
+  assert.match(flat, /start\/status\/logs\/stop/i, `${label} must define local service lifecycle commands`);
+  assert.match(flat, /healthcheck/i, `${label} must define a local service healthcheck`);
+  assert.match(flat, /registered port/i, `${label} must define a registered local service port`);
+  assert.match(flat, /127\.0\.0\.1/i, `${label} must define the loopback default`);
+  assert.match(flat, /systemd --user/i, `${label} must define systemd --user service units`);
+  assert.match(flat, /linger/i, `${label} must define linger support`);
+  assert.match(flat, /Local service target \(not implemented\).*not yet implemented/i, `${label} must mark local service target not implemented`);
+  assert.match(flat, /generic workflow engine/i, `${label} must exclude a generic workflow engine`);
+  assert.match(flat, /rigid profiles/i, `${label} must exclude rigid profiles`);
+  assert.match(flat, /heavy task notes/i, `${label} must exclude heavy task notes`);
+  assert.match(flat, /runtime, CLI\/API, schema, or dependency changes/i, `${label} must exclude runtime/schema changes`);
+  assert.match(flat, /Current implementation versus follow-ups/i, `${label} must compare current implementation with follow-ups`);
+  assert.match(flat, /Current runtime behavior is unchanged/i, `${label} must state current runtime behavior is unchanged`);
+  assert.match(flat, /review_rework_rounds/i, `${label} must mention review_rework_rounds`);
+  assert.match(flat, /default 3/i, `${label} must keep the runtime default 3 distinct`);
+  assert.match(flat, /Follow-ups not yet implemented/i, `${label} must list follow-ups not yet implemented`);
+  assert.match(flat, /engine enforcement and configuration of reviewer blocking\/advisory policy/i, `${label} must list reviewer policy enforcement as follow-up`);
+  assert.match(flat, /per-project workflow policy configuration/i, `${label} must list per-project workflow policy config as follow-up`);
+  assert.match(flat, /optional task notes/i, `${label} must list optional task notes as follow-up`);
+  assert.match(flat, /local service management/i, `${label} must list local service management as follow-up`);
+  assert.match(flat, /src\/pi\/extension\.ts/i, `${label} must reference the stale extension promptGuidelines`);
+  assert.match(flat, /promptGuidelines/i, `${label} must reference promptGuidelines`);
+  assertNoNineReviewCap(flat, { label });
 }

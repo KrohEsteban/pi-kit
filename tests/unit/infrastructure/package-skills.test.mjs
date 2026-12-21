@@ -10,6 +10,7 @@ import {
   validateSkillDirectory,
   validateSkillsDirectory,
 } from "../../../scripts/validate-skills.mjs";
+import { assertGenericSkillPolicyWording, assertNoHardcodedNumericReviewCap } from "../../helpers/agents-doc.mjs";
 
 const SKILLS_ROOT = resolve("skills");
 const DEVELOPER_SKILLS = [
@@ -320,13 +321,18 @@ test("pi-kit-maintenance carries the canonical host update, restart, verificatio
   assert.match(content, /\[Upgrades runbook\]\(\.\.\/\.\.\/doc\/runbook\.md#upgrades\)/);
 });
 
-test("AC-3: create-pr documents the draft PR, comment-loop, and zero-comment ready flow", () => {
+test("AC-3: create-pr documents the opt-in strict PR, finding loop, and ready flow", () => {
   const content = readSkill("create-pr");
   assert.match(content, /explicit operator confirmation/i);
   assert.match(content, /the orchestrator is the only agent that acts as git and `gh` hands/i);
   assert.match(content, /`developer` and `reviewer` never\s+commit, push, post comments, or call `gh`/i);
   assert.match(content, /gh pr create --draft/);
-  assert.match(content, /zero comments/i);
+  assert.match(content, /opt-in/i);
+  assert.match(content, /lightweight/i);
+  assert.match(content, /blocking/i);
+  assert.match(content, /advisory/i);
+  assert.match(content, /grouped/i);
+  assert.match(content, /do not chase zero comments/i);
   assert.match(content, /gh pr ready <number>/);
   assert.match(content, /git commit --amend/);
   assert.match(content, /git push --force-with-lease=/);
@@ -334,6 +340,7 @@ test("AC-3: create-pr documents the draft PR, comment-loop, and zero-comment rea
   assert.match(content, /never force-push a shared\s+branch/i);
   assert.match(content, /never use a plain force push/i);
   assert.doesNotMatch(content, /Do not post a review comment and do not\s+mark the draft ready/i);
+  assert.doesNotMatch(content, /zero comments remain|until zero comments|zero-comment review/i);
   assert.match(content, /\.github\/pull_request_template\.md` exists it is authoritative/);
   assert.match(content, /pending\s+section such as `To do` as\s+equivalent to `Open points`/);
   assert.match(content, /Regenerate the body from\s+the final diff/);
@@ -352,7 +359,12 @@ test("ci-cd and quality-gates align on create-pr and the required QA and Guard c
   assert.match(ciCd, /Pull request body shape follows the `create-pr` skill/);
   assert.doesNotMatch(ciCd, /\.github\/pull_request_template\.md/);
   assert.doesNotMatch(ciCd, /short board|`What`, `Why`, `Impact`, `Verification`, `Open points`/);
-  assert.match(ciCd, /`create-pr` zero-comment review\s+loop/);
+  assert.match(ciCd, /`create-pr` blocking-finding review\s+loop/);
+  assert.match(ciCd, /project\/operator-configured\s+soft\s+review[-\s]round\s+cap/i);
+  assert.match(ciCd, /same commit SHA/i);
+  assert.match(ciCd, /do not chase zero comments/i);
+  assert.match(ciCd, /grouped advisory/i);
+  assert.doesNotMatch(ciCd, /zero-comment/i);
   assert.match(ciCd, /operator approves/);
   for (const content of [ciCd, qualityGates]) {
     assert.match(content, /`Quality Assurance`[\s\S]*only required QA\s+status\s+check/);
@@ -366,7 +378,13 @@ test("AC-3: code-review is read-only and matches the reviewer verdict and sectio
   const content = readSkill("code-review");
   assert.match(content, /strictly read-only/i);
   assert.match(content, /never call `gh`/i);
-  assert.match(content, /zero comments/i);
+  assert.match(content, /blocking/i);
+  assert.match(content, /advisory/i);
+  assert.match(content, /grouped/i);
+  assert.match(content, /do not chase zero comments/i);
+  assert.match(content, /project\/operator-configured\s+soft\s+review[-\s]round\s+cap/i);
+  assert.match(content, /same commit SHA/i);
+  assert.doesNotMatch(content, /zero comments remain|until zero comments|zero-comment review/i);
   assert.doesNotMatch(content, /gh pr (?:view|diff|checks|comment|ready|merge|create)/i);
   assert.doesNotMatch(content, /git fetch/);
   assert.match(content, /VERDICT: APPROVE/);
@@ -382,4 +400,22 @@ test("AC-3: code-review is read-only and matches the reviewer verdict and sectio
     assert.ok(index > previous, `${section} must appear in order`);
     previous = index;
   }
+});
+
+test("generic workflow skills keep policy-relative wording and no hardcoded numeric cap", () => {
+  for (const name of ["create-pr", "code-review", "ci-cd", "build-project"]) {
+    const content = readSkill(name);
+    assertNoHardcodedNumericReviewCap(content, { label: name });
+  }
+  for (const name of ["create-pr", "code-review", "ci-cd"]) {
+    assertGenericSkillPolicyWording(readSkill(name), { label: name });
+  }
+  const buildProject = readSkill("build-project");
+  assert.match(buildProject, /lightweight default/i);
+  assert.match(buildProject, /opt-in/i);
+  assert.match(buildProject, /strict\s+(?:pull-request|PR)/i);
+  assert.match(buildProject, /chosen workflow policy/i);
+  assert.match(buildProject, /short ADRs under `doc\/`/);
+  assert.match(buildProject, /opening a pull request unless the operator asks/i);
+  assert.doesNotMatch(buildProject, /^### 7\. Publish and first pull request/m);
 });

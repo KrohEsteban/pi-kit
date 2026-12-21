@@ -1,0 +1,99 @@
+# Workflow contract
+
+Status: agreed target contract for issue #179. This is a documentation and
+instruction decision record: runtime behavior is unchanged and only partially
+aligned with the target below.
+
+## Principles
+
+- **Lightweight default**: the normal workflow is small and direct. The strict
+  pull-request and review loop is opt-in per repository/task policy or explicit
+  operator request; do not run it by default.
+- **Clear role boundaries**: each agent has one job and hands work off at explicit
+  checkpoints.
+- **Deterministic safety only where it matters**: mechanical enforcement is
+  reserved for irreversible actions, secret exposure, real read-only reviewer
+  enforcement, and publication gates. Judgment, style, and status cadence stay
+  in instructions and checklists.
+
+## Roles and boundaries
+
+- **Orchestrator**: owns the conversation, operator approvals, routing, run
+  state, git and `gh` actions, and deployment. The orchestrator is not the main
+  implementation agent; coding work is delegated to an implementer.
+- **Implementer**: target single implementer session that performs the read-only
+  plan, waits for the explicit operator checkpoint, and then builds in the same
+  session. This single-session implementer is explicitly **not yet implemented**;
+  the current runtime uses separate plan and build invocations.
+- **Reviewer**: fresh, independent, read-only context. It receives the issue or
+  request, the approved plan, and the diff without implementer narrative, and
+  returns findings to the orchestrator.
+
+## Flows
+
+- **Strict PR** (opt-in): plan, build, explicit delivery confirmation, draft pull
+  request, review findings loop, ready for operator review, operator-approved
+  merge.
+- **Quick local/demo**: build and verify in the working tree or a local demo; no
+  pull request unless the operator asks.
+- **Persistent local/Raspberry Pi service**: build, run, and operate a local
+  service with an explicit start/status/logs/stop lifecycle.
+- **Exploratory spikes and small changes**: minimal process, no PR/review loop
+  unless opted in.
+
+## Reviewer policy
+
+- **Blocking findings** are bugs, security risks, unmet acceptance criteria, or
+  failing checks. Resolve blocking findings before marking a pull request ready.
+- **Non-blocking findings** are advisory, grouped into one summary, and never
+  promoted to blocking. Do not chase zero comments.
+- When only non-blocking advisory findings remain, stop after at most 2 rounds
+  and return to the operator instead of continuing to loop.
+- In the opt-in strict PR flow, the soft review-round cap of 10 completed rounds
+  applies. Rationale: across 36 merged PRs the historical maximum was 7 rounds,
+  median and mode were 2, and the mean was 2.33; a +3 margin over the observed
+  maximum rounds to 10.
+- At the cap, escalate to the operator with status and options: continue, revise
+  scope/plan, or stop. Never cut the flow mid-way on your own, and never
+  automatically mark a pull request ready or merge it.
+- Required checks and review target the same commit SHA that is later marked
+  ready.
+
+## Deterministic versus instruction boundaries
+
+- **Mechanical rules**: irreversible actions, secret exposure, real read-only
+  reviewer enforcement, and publication gates.
+- **Instructions and checklists**: judgment, style, advisory grouping, and
+  status cadence.
+
+## Local service target (not implemented)
+
+The target local service workflow provides start/status/logs/stop commands, a
+healthcheck, a registered port, a `127.0.0.1` default bind, and `systemd --user`
+units with linger support. This target is **not yet implemented**.
+
+## Non-goals
+
+- No generic workflow engine.
+- No rigid profiles.
+- No heavy task notes system.
+- No runtime, CLI/API, schema, or dependency changes in issue #179.
+
+## Current implementation versus follow-ups
+
+Current runtime behavior is unchanged and includes separate clean `developer`
+plan and build invocations, a separate read-only `reviewer` invocation, and an
+engine auto-rework loop controlled by `review_rework_rounds` (default 3). The
+runtime default 3 remains the actual auto-rework limit and is not the workflow
+soft review-round cap of 10.
+
+Follow-ups not yet implemented:
+
+- single-session implementer with read-only plan, explicit operator checkpoint,
+  and build in the same session;
+- engine enforcement and configuration of reviewer blocking/advisory policy and
+  the soft review-round cap;
+- per-project workflow policy configuration;
+- optional task notes;
+- local service management with `systemd --user` and linger;
+- updating the stale zero-comment promptGuidelines in `src/pi/extension.ts`.

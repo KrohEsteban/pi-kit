@@ -371,7 +371,17 @@ A `pi-kit restart` from an external terminal is synchronous: it refreshes runtim
 
 The operator talks only to the chat orchestrator. The orchestrator can act directly with its full
 toolset when asked, and delegates coding work synchronously in the same chat turn. Only the
-operator approves the plan, confirms opening the draft pull request, and decides when to merge.
+operator approves the plan, confirms delivery, and decides when to merge.
+
+The lightweight workflow is the default; the strict pull-request and review loop is opt-in per
+repository/task policy or explicit operator request. The
+[workflow contract](doc/workflow-contract.md) records the agreed target for issue #179: role
+boundaries, flows, reviewer policy, the soft review-round cap of 10 completed rounds, deterministic
+boundaries, and non-goals. It is a documentation and instruction contract only: runtime behavior is
+unchanged and partially aligned, and the single-session implementer, engine enforcement/config of
+reviewer policy and cap, per-project workflow policy configuration, optional task notes, local
+service management, and updated `src/pi/extension.ts` promptGuidelines remain follow-ups that are
+not yet implemented.
 
 - `developer` in `mode=plan` runs in a clean read-only Pi invocation and returns a plan. The
   orchestrator presents the plan and waits for explicit operator approval or feedback; plan
@@ -383,37 +393,47 @@ operator approves the plan, confirms opening the draft pull request, and decides
   (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases and unknown git
   subcommands), `gh`, and shell indirection. It is a guardrail over Pi tool calls, not an OS
   sandbox.
-- After the build finishes, the orchestrator shows the result and waits for explicit operator confirmation;
-  only then does it act as the git and `gh` hands following the shared
+- After the build finishes, the orchestrator shows the result and waits for explicit operator
+  confirmation. Under the opt-in strict PR policy, or when the operator asks for a pull request,
+  only after that confirmation does it act as the git and `gh` hands following the shared
   `roles/AGENTS.md` recipe and the `create-pr` skill: check status and current branch, create a
   descriptive feature branch from the base branch (for example `feat/<short-slug>`), stage and
   commit the built working-tree changes, push, and open a draft pull request with
-  `gh pr create --draft` (the default when the operator does not specify another delivery form;
-  commit or push only when asked). The orchestrator restores the original branch if pull request
-  creation fails. `developer` and `reviewer` never commit, push, post PR comments, or open pull
-  requests.
+  `gh pr create --draft` (commit or push only when asked). The orchestrator restores the original
+  branch if pull request creation fails. `developer` and `reviewer` never commit, push, post PR
+  comments, or open pull requests.
 - `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search`), where `bash`
-  is restricted mechanically to read-only git commands. It is called once on the opened draft pull
-  request diff against the base commit captured at the start of the delegated task and the approved
-  plan, and its first non-empty line must be a verdict (`VERDICT: APPROVE`,
-  `VERDICT: REQUEST CHANGES` or `VERDICT: REQUEST_CHANGES`, or `VERDICT: COMMENT`, with
-  case/markdown emphasis normalized), followed by Blocking findings, Non-blocking findings, and
-  Out-of-scope findings sections.
+  is restricted mechanically to read-only git commands. It receives the issue or request, the
+  approved plan, and the opened draft pull request diff against the base commit captured at the
+  start of the delegated task, without implementer narrative; its first non-empty line must be a
+  verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES` or `VERDICT: REQUEST_CHANGES`, or
+  `VERDICT: COMMENT`, with case/markdown emphasis normalized), followed by Blocking findings,
+  Non-blocking findings, and Out-of-scope findings sections.
 - The reviewer delegation call returns a structured review result and its engine loop may internally
   auto-rework in-scope blocking findings by calling `developer` in build mode with those findings
   and re-running `reviewer`, up to `review_rework_rounds` (default 3 rework rounds, configurable in
-  `config.json`). `APPROVE` ends the engine loop; non-blocking findings are returned; out-of-scope
-  findings never trigger automatic rework. `COMMENT`, a missing/invalid verdict, out-of-scope
-  findings, verdict/finding disagreement, or an exhausted limit stop the loop and return an explicit
-  `review.question` for the orchestrator to ask the operator in chat; the orchestrator never widens
-  scope, retries, or delivers on its own. The orchestrator relays every reviewer finding/comment as
-  a pull request comment and sends every comment, blocking or non-blocking, back to `developer` in
-  build mode to fix in the working tree, updates the pull request branch, and re-runs `reviewer`
-  until a review round has zero comments.
-- Only after zero comments remain and required checks are green does the orchestrator mark the draft
-  pull request ready with `gh pr ready` and stop for operator review and merge. Merge only when the
-  operator asks and `Open points` (or pending template items) is empty. Branch updates amend the
-  single PR commit with `git commit --amend` and use `git push
+  `config.json`). Default 3 remains the actual runtime auto-rework limit; it is not the workflow
+  soft review-round cap of 10. `APPROVE` ends the engine loop; non-blocking findings are returned;
+  out-of-scope findings never trigger automatic rework. `COMMENT`, a missing/invalid verdict,
+  out-of-scope findings, verdict/finding disagreement, or an exhausted limit stop the loop and
+  return an explicit `review.question` for the orchestrator to ask the operator in chat; the
+  orchestrator never widens scope, retries, or delivers on its own.
+- Reviewer policy: blocking findings are bugs, security risks, unmet acceptance criteria, or failing
+  checks and must be resolved; non-blocking findings are grouped advisory notes, are never promoted
+  to blocking, and do not require chasing zero comments. When only advisory findings remain, stop
+  after at most 2 rounds and ask the operator. In the opt-in strict PR flow, the soft review-round
+  cap of 10 completed rounds applies (historical max 7 across 36 merged PRs, median/mode 2, mean
+  2.33, +3 margin rounded to 10); at the cap escalate to the operator with status and options
+  (continue, revise scope or plan, stop), never cut the flow mid-way, and never automatically mark a
+  pull request ready or merge. The orchestrator relays every reviewer finding/comment as a pull
+  request comment, sends blocking findings back to `developer` in build mode to fix in the working
+  tree, updates the pull request branch, and re-runs `reviewer`; grouped advisory findings may be
+  reported without a fix loop. Checks and review target the same commit SHA that is later marked
+  ready.
+- Only after blocking findings are resolved and required checks are green on that same commit SHA
+  does the orchestrator mark the draft pull request ready with `gh pr ready` and stop for operator
+  review and merge. Merge only when the operator asks and `Open points` (or pending template items)
+  is empty. Branch updates amend the single PR commit with `git commit --amend` and use `git push
   --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own branch
   only, never a shared or base branch and never a plain `--force`.
 
@@ -690,7 +710,7 @@ engine working directory, so absolute paths are recommended). Dream history/rest
 | `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions) |
 | `skills/` | Twelve packaged skills (eleven developer skills plus `pi-kit-maintenance`) shipped as `skills/<name>/SKILL.md` |
 | `tests/` | Unit, integration, and browser E2E tests |
-| `doc/` | Architecture and operations |
+| `doc/` | Architecture, runbook, and workflow contract |
 
 ## Developer skills
 
@@ -733,4 +753,5 @@ The published npm package includes `doc/` in its `files` whitelist so these rela
 
 - [Architecture](doc/architecture.md) — processes, boundaries, and persistence
 - [Runbook](doc/runbook.md) — host setup, upgrades, tunnel, and service operation
+- [Workflow contract](doc/workflow-contract.md) — agreed target workflow, roles, flows, and reviewer policy (documentation and instructions only)
 - [LICENSE](LICENSE) — MIT

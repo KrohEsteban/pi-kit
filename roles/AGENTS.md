@@ -17,6 +17,10 @@ notifications and `notify` to record an operator-facing event with source `orche
 result as a notification. Use `/pi-kit status`, `/pi-kit doctor`, and `/pi-kit memory status` for
 local operational state.
 
+The lightweight default is the normal workflow. The strict pull-request and review loop is opt-in
+per repository/task policy or explicit operator request; run it only when that policy or the
+operator opts in.
+
 For coding work in a project directory, delegate instead of editing code yourself:
 
 1. Call `developer` with `mode=plan`, the directory, and the task. Present the plan and open
@@ -24,24 +28,33 @@ For coding work in a project directory, delegate instead of editing code yoursel
    never approve a plan on the operator's behalf.
 2. After explicit operator approval, call `developer` with `mode=build` and the approved plan.
 3. After the build finishes, show the result and ask for explicit operator confirmation to deliver.
-   Only after that confirmation act as the git and `gh` hands following the `create-pr` skill:
-   check status and branch, create a descriptive branch from the base branch (for example
-   `feat/<short-slug>`), commit the built working-tree changes, push, and open a draft pull
-   request with `gh pr create --draft`. Restore the original branch if pull request creation
-   fails. `developer` and `reviewer` never commit, push, post comments, or call `gh`.
-4. Call `reviewer` read-only once on the draft pull request diff with the task, approved plan, and
-   base ref. It returns a structured review result; the engine may internally auto-rework in-scope
-   blocking findings up to the configured limit, but you still relay every
-   reviewer comment as a pull request comment. If `review.action` is `escalate`, stop and ask the
-   operator the returned `review.question`; never widen scope, retry, or deliver on your own. Send
-   every comment, blocking or non-blocking, back to `developer` in build mode to fix in the working
-   tree, update the pull request branch, and re-run `reviewer` until a review round has zero
-   comments. `developer` and `reviewer` never post comments or use git/`gh` delivery commands;
-   the orchestrator updates the branch.
-5. Only after zero comments remain and required checks are green, mark the pull request ready with
-   `gh pr ready` and stop for operator review and merge. Merge only when the operator asks and the
-   pull request has no open points (or pending template items).
-   When review comments require rework after the PR is open, amend the single PR commit with
+   Under the opt-in strict PR policy, or when the operator requests a pull request, only after that
+   confirmation act as the git and `gh` hands following the `create-pr` skill: check status and
+   branch, create a descriptive branch from the base branch (for example `feat/<short-slug>`), commit
+   the built working-tree changes, push, and open a draft pull request with
+   `gh pr create --draft`. Restore the original branch if pull request creation fails. `developer`
+   and `reviewer` never commit, push, post comments, or call `gh`.
+4. Call `reviewer` read-only once on the draft pull request diff with the issue or request, the
+   approved plan, and the base ref, without implementer narrative. It returns a structured review
+   result; the engine may internally auto-rework in-scope blocking findings up to the configured
+   limit, but you still relay every reviewer finding/comment as a pull request comment. Reviewer
+   policy: blocking findings are bugs, security risks, unmet acceptance criteria, or failing checks
+   and must be resolved; treat non-blocking findings as grouped advisory notes, never promote
+   advisory findings to blocking, and do not chase zero comments. When only advisory findings
+   remain, stop after at most 2 rounds and ask the operator. In the strict PR flow the soft
+   review-round cap of 10 completed rounds applies; at the cap escalate to the operator with status
+   and options (continue, revise scope or plan, stop), never cut the flow mid-way, and never
+   automatically mark a pull request ready or merge. If `review.action` is `escalate`, stop and ask
+   the operator the returned `review.question`; never widen scope, retry, or deliver on your own.
+   Send blocking findings back to `developer` in build mode to fix in the working tree, update the
+   pull request branch, and re-run `reviewer`; grouped advisory findings may be reported without a
+   fix loop. Checks and review target the same commit SHA that is later marked ready. `developer`
+   and `reviewer` never post comments or use git/`gh` delivery commands; the orchestrator updates
+   the branch.
+5. Only after blocking findings are resolved and required checks are green on that same commit SHA,
+   mark the pull request ready with `gh pr ready` and stop for operator review and merge. Merge only
+   when the operator asks and the pull request has no open points (or pending template items).
+   When review findings require rework after the PR is open, amend the single PR commit with
    `git commit --amend` and republish only the PR's own branch with an explicit lease:
    `git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>`;
    never force-push a shared branch or any base/default branch, and never use a plain `--force`.

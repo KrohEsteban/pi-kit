@@ -1,6 +1,6 @@
 ---
 name: build-project
-description: End-to-end procedure to create a new project or skeleton, any stack — clarify requirements, choose the stack, reuse or scaffold the structure, wire architecture/checks/containers/CI/security, bootstrap names and data, verify, and open the first pull request. Use when asked to start a project, build a skeleton, or bootstrap a new repository.
+description: End-to-end procedure to create a new project or skeleton, any stack — clarify requirements, choose the stack, reuse or scaffold the structure, wire architecture/checks/containers/CI/security, bootstrap names and data, verify, and deliver the first change locally or as a pull request under the chosen workflow policy. Use when asked to start a project, build a skeleton, or bootstrap a new repository.
 ---
 
 # Build a Project
@@ -32,6 +32,9 @@ Establish, and do not assume:
 - acceptance criteria (how we know it works)
 - runtime targets (server, CLI, serverless, static, library)
 - deployment target and constraints (region, network, compliance)
+- chosen workflow policy: the lightweight default (quick local/demo, persistent
+  local service, or exploratory spike) or the opt-in strict pull-request and
+  review loop per repository/task policy or explicit operator request
 - team skills and existing ecosystem to stay consistent with.
 
 If any of this is vague, ask before writing anything.
@@ -45,8 +48,8 @@ If any of this is vague, ask before writing anything.
   are pinned to their most specific stable numeric version and bumped by hand
   (see `docker`); never a commit-hash tag, a digest pin, an outdated or
   end-of-life version, or a pre-release unless explicitly requested.
-- Record the significant decisions (stack, persistence, deployment shape) as
-  short ADRs under `doc/`.
+- Record the significant decisions (stack, persistence, deployment shape, and
+  chosen workflow policy) as short ADRs under `doc/`.
 
 ### 3. Reuse before you scaffold
 
@@ -104,14 +107,21 @@ Following `project-layout` and the other topics:
   HIGH/CRITICAL findings.
 - The secret scanner reports nothing.
 
-### 7. Publish and first pull request
+### 7. Publish and first delivery
 
-- Create the repository (private by default) and apply the protection rules where
-  the plan allows; otherwise document and apply a project-local manual
-  protection policy.
-- Implement the first thin end-to-end feature on a branch.
-- Ensure CI is green, ask the user to review, and merge only after confirmation.
-- Document decisions and a short runbook in `doc/`.
+- Delivery follows the chosen workflow policy; the lightweight default does not
+  require publishing a repository or opening a pull request, and the strict
+  pull-request and review loop is opt-in per repository/task policy or explicit
+  operator request.
+- When the policy or the operator opts into publishing or the strict PR flow:
+  create the repository (private by default) and apply the protection rules
+  where the plan allows; otherwise document and apply a project-local manual
+  protection policy; implement the first thin end-to-end feature on a branch;
+  ensure CI is green, ask the user to review, and merge only after confirmation.
+- For a local/demo or persistent local service policy, verify locally and deliver
+  the working project without opening a pull request unless the operator asks.
+- Document decisions and a short runbook in `doc/`, including the chosen workflow
+  policy.
 
 ## Rules
 
