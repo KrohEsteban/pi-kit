@@ -15,7 +15,7 @@ services:
       - pi_kit_net
 
   e2e:
-    image: mcr.microsoft.com/playwright:v1.66.0-noble
+    image: mcr.microsoft.com/playwright:v1.66.1-noble
     profiles: ["tools"]
     init: true
     ipc: host
