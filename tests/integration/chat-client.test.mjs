@@ -65,6 +65,7 @@ class FakeElement {
     this.disabled = false;
     this.scrollTop = 0;
     this.scrollHeight = 0;
+    this.scrollIntoViewCalls = [];
     this.clientHeight = 0;
     this.scrollWidth = 0;
     this.clientWidth = 0;
@@ -159,6 +160,10 @@ class FakeElement {
     }
   }
 
+  scrollIntoView(options = {}) {
+    this.scrollIntoViewCalls.push(options);
+  }
+
   getBoundingClientRect() {
     return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
   }
@@ -225,6 +230,31 @@ function renderedTimeline(messages) {
 function delay(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
+
+const SLASH_SKILL_NAMES = [
+  "architecture",
+  "build-project",
+  "ci-cd",
+  "code-review",
+  "conventions",
+  "create-pr",
+  "docker",
+  "pi-kit-maintenance",
+  "project-layout",
+  "quality-gates",
+  "security",
+  "testing",
+];
+
+const SLASH_COMMANDS = [
+  { name: "pi-kit", description: "Operate the pi-kit runtime", source: "extension" },
+  { name: "pi-kit-status", description: "Show the runtime status", source: "prompt" },
+  ...SLASH_SKILL_NAMES.map((name) => ({
+    name: `skill:${name}`,
+    description: name === "quality-gates" ? "Testing and quality gates" : `Guide for ${name}`,
+    source: "skill",
+  })),
+];
 
 const ELEMENT_TAGS = {
   "session-list": "nav",
@@ -2270,6 +2300,273 @@ test("commands load lazily on slash input with per-chat caching, in-flight dedup
   assert.equal(chatACommandsCalls, 2, "cached commands are reused per chat");
   assert.ok(chat.elements["slash-menu"].textContent.includes("cmd-a"));
   assert.equal(chatBCommandsCalls, 1);
+});
+
+test("slash palette renders all 14 commands with source badges, ranking, filtering, clamping, and cache reuse", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let commandCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        commandCalls += 1;
+        return jsonResponse({ commands: SLASH_COMMANDS });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  const optionElements = () => menu.querySelectorAll(".slash-item");
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(commandCalls, 0, "selecting a chat does not request commands");
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(commandCalls, 1);
+  assert.equal(menu.hidden, false);
+  const options = optionElements();
+  assert.equal(options.length, 14, "all matching commands render without a 12-item cap");
+  assert.deepEqual(options.map((option) => option.tagName), Array(14).fill("button"));
+  assert.ok(options.every((option) => option.type === "button" && option.getAttribute("role") === "option"));
+  assert.ok(options.every((option) => option.getAttribute("tabindex") === "-1" && option.tabIndex === -1));
+  assert.deepEqual(
+    options.map((option) => option.querySelector(".slash-name").textContent),
+    ["/pi-kit", "/pi-kit-status", ...SLASH_SKILL_NAMES.map((name) => `/skill:${name}`)],
+  );
+  assert.ok(options.some((option) => option.textContent.includes("/skill:pi-kit-maintenance")));
+  const sourceCounts = options.reduce((counts, option) => {
+    const source = option.querySelector(".slash-source").textContent;
+    counts[source] = (counts[source] ?? 0) + 1;
+    return counts;
+  }, {});
+  assert.deepEqual(sourceCounts, { extension: 1, prompt: 1, skill: 12 });
+  assert.equal(options[0].dataset.selected, "true");
+  assert.equal(options[0].getAttribute("aria-selected"), "true");
+  assert.ok(options.slice(1).every((option) => option.getAttribute("aria-selected") === "false"));
+  assert.equal(menu.scrollTop, 0);
+
+  input.dispatchEvent("keydown", { key: "ArrowUp" });
+  assert.equal(optionElements()[13].getAttribute("aria-selected"), "true");
+  menu.scrollTop = 80;
+  input.value = "/skill:";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(menu.hidden, false);
+  assert.equal(menu.scrollTop, 0, "changing the option list resets menu scroll");
+  assert.equal(optionElements().length, 12);
+  assert.ok(optionElements().every((option) => option.querySelector(".slash-source").textContent === "skill"));
+  assert.equal(optionElements()[11].getAttribute("aria-selected"), "true", "selection index clamps to the filtered list");
+
+  input.value = "/nomatch";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(menu.hidden, true);
+  assert.equal(optionElements().length, 0);
+
+  input.value = "/testing";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(menu.hidden, false);
+  assert.deepEqual(
+    optionElements().map((option) => option.querySelector(".slash-name").textContent),
+    ["/skill:testing", "/skill:quality-gates"],
+    "bare skill-name match ranks before description matches",
+  );
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(optionElements().length, 14);
+  assert.equal(commandCalls, 1, "reopening the palette reuses cached commands");
+  input.dispatchEvent("keydown", { key: "Escape" });
+  assert.equal(menu.hidden, true);
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(optionElements().length, 14);
+  assert.equal(commandCalls, 1, "cached commands do not trigger another request");
+});
+
+test("slash palette supports keyboard selection, Enter/Tab fill, Escape, last option click, and missing scrollIntoView", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        return jsonResponse({ commands: SLASH_COMMANDS });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  const optionElements = () => menu.querySelectorAll(".slash-item");
+  const promptRequests = () => chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  input.focus();
+  const options = optionElements();
+  assert.equal(options.length, 14);
+
+  const down = input.dispatchEvent("keydown", { key: "ArrowDown" });
+  assert.equal(down.defaultPrevented, true);
+  assert.equal(optionElements()[0], options[0], "selection updates option attributes in place");
+  assert.equal(optionElements()[1].dataset.selected, "true");
+  assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
+  assert.equal(optionElements()[0].getAttribute("aria-selected"), "false");
+  assert.deepEqual(optionElements()[1].scrollIntoViewCalls.at(-1), { block: "nearest" });
+  assert.equal(optionElements()[0].scrollIntoViewCalls.length, 0);
+  assert.equal(chat.document.activeElement, input);
+  assert.equal(optionElements()[1].focusCount, 0);
+
+  input.dispatchEvent("keydown", { key: "ArrowUp" });
+  assert.equal(optionElements()[0].getAttribute("aria-selected"), "true");
+  input.dispatchEvent("keydown", { key: "ArrowUp" });
+  assert.equal(optionElements()[13].getAttribute("aria-selected"), "true");
+  assert.deepEqual(optionElements()[13].scrollIntoViewCalls.at(-1), { block: "nearest" });
+  input.dispatchEvent("keydown", { key: "ArrowDown" });
+  assert.equal(optionElements()[0].getAttribute("aria-selected"), "true");
+  input.dispatchEvent("keydown", { key: "ArrowDown" });
+  assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
+
+  const focusBeforeEnter = input.focusCount;
+  const enter = input.dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, true);
+  assert.equal(input.value, "/pi-kit-status ");
+  assert.equal(menu.hidden, true);
+  assert.equal(menu.children.length, 0);
+  assert.ok(input.focusCount > focusBeforeEnter);
+  assert.equal(promptRequests(), 0, "Enter selecting a command never submits the prompt");
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  input.dispatchEvent("keydown", { key: "ArrowDown" });
+  const tab = input.dispatchEvent("keydown", { key: "Tab" });
+  assert.equal(tab.defaultPrevented, true);
+  assert.equal(input.value, "/pi-kit-status ");
+  assert.equal(menu.hidden, true);
+  assert.equal(promptRequests(), 0, "Tab selecting a command never submits the prompt");
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  const escape = input.dispatchEvent("keydown", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(menu.hidden, true);
+  assert.equal(menu.children.length, 0);
+  assert.equal(input.value, "/");
+  assert.equal(promptRequests(), 0, "Escape only hides the palette");
+
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(menu.hidden, false);
+  const last = optionElements()[13];
+  const mouseDown = last.dispatchEvent("mousedown");
+  assert.equal(mouseDown.defaultPrevented, true);
+  const focusBeforeClick = input.focusCount;
+  last.click();
+  assert.equal(input.value, "/skill:testing ");
+  assert.equal(menu.hidden, true);
+  assert.ok(input.focusCount > focusBeforeClick);
+  assert.equal(promptRequests(), 0, "clicking a command fills the composer without submitting");
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  for (const option of optionElements()) option.scrollIntoView = undefined;
+  input.dispatchEvent("keydown", { key: "ArrowDown" });
+  assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
+  input.dispatchEvent("keydown", { key: "ArrowUp" });
+  assert.equal(optionElements()[0].getAttribute("aria-selected"), "true");
+  assert.equal(promptRequests(), 0);
+});
+
+test("stale command responses are ignored after chat switch and delete", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  let releaseA;
+  let releaseB;
+  const gateA = new Promise((resolvePromise) => { releaseA = resolvePromise; });
+  const gateB = new Promise((resolvePromise) => { releaseB = resolvePromise; });
+  let callsA = 0;
+  let callsB = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ summary: sessions[1], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        callsA += 1;
+        await gateA;
+        return jsonResponse({ commands: [{ name: "stale-a", description: "Stale A", source: "extension" }] });
+      }
+      if (path === "/api/sessions/chat-b/commands") {
+        callsB += 1;
+        await gateB;
+        return jsonResponse({ commands: [{ name: "stale-b", description: "Stale B", source: "extension" }] });
+      }
+      if (path === "/api/sessions/chat-b" && init.method === "DELETE") {
+        return jsonResponse({ deleted: true, id: "chat-b" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  const sessionButtons = () => chat.elements["session-list"].querySelectorAll(".session-item");
+  sessionButtons().find((button) => button.textContent === "Chat A").click();
+  await flush();
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(callsA, 1);
+
+  sessionButtons().find((button) => button.textContent === "Chat B").click();
+  await flush();
+  assert.equal(callsB, 0, "switching chats does not eagerly request commands");
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(callsB, 1);
+  releaseA();
+  await flush();
+  assert.equal(menu.hidden, true, "a switched-away command response does not populate the new chat");
+  assert.ok(!menu.textContent.includes("stale-a"));
+  assert.equal(callsA, 1);
+  assert.equal(callsB, 1);
+
+  const rowB = chat.elements["session-list"].querySelectorAll(".session-row")
+    .find((row) => row.dataset.sessionId === "chat-b");
+  assert.ok(rowB);
+  rowB.querySelector(".session-delete").click();
+  await flush();
+  releaseB();
+  await flush();
+  assert.equal(menu.hidden, true, "a deleted chat's in-flight commands are ignored");
+  assert.ok(!menu.textContent.includes("stale-b"));
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(callsA, 1);
+  assert.equal(callsB, 1);
 });
 
 test("structured paginated history renders thinking, tools, compaction, and falls back to legacy messages", { timeout: 20_000 }, async (t) => {

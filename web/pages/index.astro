@@ -102,7 +102,7 @@ const locale = await getLocale(Astro.request);
         </button>
       </div>
       <div class="composer-wrap">
-        <div id="slash-menu" class="slash-menu" role="listbox" hidden></div>
+        <div id="slash-menu" class="slash-menu" role="listbox" aria-label={translate(locale, "chat.commands")} hidden></div>
         <div id="attachments" class="attachments" hidden></div>
         <p id="composer-error" class="form-error composer-error" role="alert" hidden></p>
         <form id="prompt-form" class="composer">

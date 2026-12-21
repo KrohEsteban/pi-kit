@@ -79,8 +79,33 @@ test("lists Pi's dynamic commands and streams command notices", { timeout: 45_00
   const commandsResponse = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/commands`, { headers });
   assert.equal(commandsResponse.status, 200);
   const { commands } = await commandsResponse.json();
-  assert.deepEqual(commands.map((command) => command.name), ["pi-kit", "pi-kit-status", "skill:architecture"]);
-  assert.deepEqual(commands.map((command) => command.source), ["extension", "prompt", "skill"]);
+  const expectedNames = [
+    "pi-kit",
+    "pi-kit-status",
+    "skill:architecture",
+    "skill:build-project",
+    "skill:ci-cd",
+    "skill:code-review",
+    "skill:conventions",
+    "skill:create-pr",
+    "skill:docker",
+    "skill:pi-kit-maintenance",
+    "skill:project-layout",
+    "skill:quality-gates",
+    "skill:security",
+    "skill:testing",
+  ];
+  assert.deepEqual(commands.map((command) => command.name), expectedNames);
+  assert.deepEqual(
+    commands.map((command) => command.source),
+    ["extension", "prompt", ...expectedNames.slice(2).map(() => "skill")],
+  );
+  assert.ok(commands.length > 12, "command list is not truncated to 12");
+  assert.deepEqual(
+    [...new Set(commands.map((command) => command.source))].sort(),
+    ["extension", "prompt", "skill"],
+    "all three command sources are represented",
+  );
 
   const eventResponse = await fetch(`${context.baseUrl}/v1/events`, { headers });
   assert.equal(eventResponse.status, 200);

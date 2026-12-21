@@ -245,10 +245,17 @@ state across status/output/thinking updates, pretty-print parseable JSON argumen
 600-character cap) with 2000-character output wrapping, include localized labels/status/duration
 and a bottom-right close button that closes the card and restores focus to its summary. Catalog
 parity adds `chat.jump_latest`, `chat.tool_label`, `chat.tool_args`, `chat.activity_close`, and
-`chat.close_activity`. The `/` palette now loads
+`chat.close_activity`. The `/` palette loads
 `GET /v1/sessions/:id/commands` lazily on the first slash input for a chat instead of on
 selection; commands are cached per chat, in-flight requests deduplicate, failures are not cached
-so they retry, and resync/delete invalidate the cache.
+so they retry, and resync/delete invalidate the cache. It renders every matching extension,
+prompt, or skill command without a 12-item cap, sorted deterministically by rank and locale with a
+source badge; the list scrolls internally within `max-height: min(320px, 50dvh)` (320px fallback,
+`overflow-y: auto`, `overflow-x: hidden`, `overscroll-behavior: contain`), and keyboard/touch
+selection keeps focus in the textarea (`tabindex="-1"` options, `aria-selected` updated in place,
+`scrollIntoView({ block: "nearest" })` when supported, index clamped on filter). Enter/Tab/click/tap
+fill `/name` followed by a space without submitting; Escape only hides; TUI built-in commands
+are out of scope.
 
 Web routing keeps the canonical deep link `/?chat=<id>` (compatible with notification and job
 links), preserving unrelated query parameters and hash when writing. `chatIdFromLocation` reads
@@ -283,8 +290,11 @@ The composer's `/` palette calls `GET /v1/sessions/:id/commands`, which proxies 
 `get_commands` RPC response. Extension, prompt, and skill commands therefore appear without a
 hand-maintained list; the web client requests them lazily on the first `/` input per chat, caches
 them per chat, deduplicates in-flight requests, retries failures, and invalidates on resync/delete
-so selecting a chat does not fetch commands or spawn Pi. Selecting one inserts `/name` followed by a space and sending it uses the
-normal prompt route, so Pi expands skills and prompt templates itself. Extension notifications are
+so selecting a chat does not fetch commands or spawn Pi. All matching commands render without a
+cap, with source badges, in a bounded internal-scroll list; keyboard navigation and touch
+selection stay DOM-only, and Enter/Tab/click/tap insert `/name` followed by a space without
+submitting. Sending it uses the normal prompt route, so Pi expands skills and prompt templates
+itself; TUI built-in commands are out of scope. Extension notifications are
 streamed as `notice` SSE events and rendered inline. Interactive extension dialogs (`select`,
 `confirm`, `input`, `editor`) are delivered to the browser over an authenticated per-chat SSE stream
 (`GET /api/sessions/:id/ui-events` → engine `GET /v1/sessions/:id/ui-events`) and answered with

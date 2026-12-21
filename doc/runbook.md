@@ -110,7 +110,10 @@ durable notices rendered once chronologically across reload, chat switch, reconn
 older-page loads, reverse infinite scroll auto-loading older pages at the top while preserving the anchor viewport
 offset and hiding the manual control at exhaustion, activity card open/close focus and live-state
 preservation, streaming follow-tail versus detached jump-latest behavior, command palette lazy
-loading, and responsive mobile-first checks at 390x844 and 1280x720. The responsive spec verifies
+loading plus the desktop 1280x800 and touch mobile 390x844 slash-menu spec (14 commands, source
+counts, bounded internal scroll, `scrollIntoView`/`aria-selected`, filtering, Enter/Tab/click/tap
+fill without submit, Escape hide, normal prompt and extension notice execution, and 44px mobile
+options), and responsive mobile-first checks at 390x844 and 1280x720. The responsive spec verifies
 drawer open/close, focus trap, Escape/backdrop, mobile selection/new-chat focus, dynamic viewport
 resize, desktop in-flow sidebar and hidden toggle/backdrop, single internal messages scroll,
 composer safe-area/desktop insets and square controls, wrap-safe thinking/tool/compaction blocks
@@ -805,8 +808,12 @@ the legacy no-query shape stays `{ summary, messages, notices }`. The `/` palett
 `GET /v1/sessions/<id>/commands` lazily on the first
 slash input per chat, caches successful results in memory, deduplicates in-flight requests,
 retries after failures, and invalidates the chat cache on resync or delete; selecting a chat no
-longer fetches commands or spawns Pi. Use `?limit=30&cursor=<nextCursor>` to page older messages
-when inspecting history manually or in logs.
+longer fetches commands or spawns Pi. It shows all matching extension, prompt, and skill commands
+with source badges in a bounded scrollable menu (`max-height: min(320px, 50dvh)` with contained
+overscroll and no horizontal overflow); ArrowUp/ArrowDown wrap and update `aria-selected` with
+`scrollIntoView({ block: "nearest" })`, Enter/Tab/click/tap fill `/name` followed by a space
+without submitting, Escape only hides, and TUI built-in commands are out of scope. Use `?limit=30&cursor=<nextCursor>`
+to page older messages when inspecting history manually or in logs.
 
 ## Services
 
