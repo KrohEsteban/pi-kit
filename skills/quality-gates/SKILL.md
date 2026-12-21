@@ -33,8 +33,10 @@ policy around them. A project without these gates cannot be considered done.
 - Checks fail loudly (non-zero exit). A target that cannot run (for example the
   image scan without image tars) exits with a clear error; it never passes
   silently. They block the PR and, via branch protection, the merge.
-- Never suppress a finding: fix the root cause. The exception process (explicit
-  approval, comment and expiry) is in `conventions`.
+- Fix findings at their root cause: never suppress, disable, skip or weaken a
+  finding or check, or delete a check, to pass a gate. Only a genuine false
+  positive or an unavoidable finding may use an explicitly approved, expiring
+  exception recorded in `conventions`.
 
 ## Check catalog by concern
 
@@ -139,7 +141,8 @@ language-specific supply-chain scans.
 - Targets run inside the `cli` container; only host-only orchestration may call
   `docker compose`.
 - Adding a check adds its target, its CI job and its gate entry together.
-- Never suppress a finding to make the gate pass; fix the root cause or record an
-  approved, expiring exception.
+- Never suppress a finding, skip a test, or weaken or delete a check to pass the
+  gate; fix the root cause or record an approved, expiring exception in
+  `conventions`.
 - The local aggregate is a subset of CI; the service-dependent, history and image
   checks run only in CI.
