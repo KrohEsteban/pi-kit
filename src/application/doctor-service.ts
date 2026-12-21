@@ -11,6 +11,7 @@ import {
 import { sharedAgentsStatus } from "../infrastructure/agent-instructions.js";
 import { delegationCredentialStatus } from "../infrastructure/runtime-config.js";
 import { inspectPackageLock } from "../infrastructure/package-lock.js";
+import { inspectPackagedSkills } from "../infrastructure/packaged-skills.js";
 import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { MAX_DOCTOR_UPDATE_DETAIL_CHARS, boundDiagnostic } from "../domain/update.js";
 import { errorMessage } from "../domain/errors.js";
@@ -131,6 +132,13 @@ export class DoctorService {
       required: false,
       ok: packageLock.ok,
       detail: packageLock.detail,
+    });
+    const packagedSkills = inspectPackagedSkills(this.packageRoot, this.paths);
+    checks.push({
+      name: "packaged-skills",
+      required: false,
+      ok: packagedSkills.ok,
+      detail: packagedSkills.detail,
     });
     checks.push(this.updateOperationCheck());
     return checks;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
+import { assertDraftPrFirstContract } from "../../helpers/agents-doc.mjs";
 
 const readme = readFileSync(resolve("README.md"), "utf8");
 const runbook = readFileSync(resolve("doc/runbook.md"), "utf8");
@@ -59,6 +60,38 @@ test("README skills contract lists twelve packaged skills including pi-kit-maint
   assert.match(readme, /eleven\s+(?:generic\s+)?developer skills/i);
   assert.match(readme, /pi-kit-maintenance/);
   assert.match(readme, /update, restart, verifying,\s+and rolling back|updating, restarting, verifying,\s+and rolling back/i);
+});
+
+test("docs document the optional packaged-skills diagnostic and neutral host override guidance", () => {
+  const skills = section(readme, "## Developer skills");
+  assert.match(skills, /optional, read-only `packaged-skills`/);
+  assert.match(skills, /first discovered\s+copy when skill names collide/);
+  assert.match(skills, /keep an intentional override, rename it,\s+or remove it/);
+  assert.match(skills, /Extra host-only skills are allowed/);
+
+  const newHost = section(runbook, "## New host");
+  assert.doesNotMatch(newHost, /remove or override those workstation copies to make the packaged\s+skills authoritative/);
+  assert.match(newHost, /Pi keeps the first discovered copy when skill names collide/);
+  assert.match(newHost, /optional, read-only `packaged-skills` diagnostic/);
+  assert.match(newHost, /keep an intentional override,\s+rename it, or remove it/);
+  assert.match(newHost, /Doctor never changes files/);
+  assert.match(newHost, /extra host-only skills are allowed/);
+
+  const doctor = section(runbook, "## Doctor");
+  assert.match(doctor, /optional non-blocking\s+`packaged-skills` diagnostic/);
+  assert.match(doctor, /default user auto\s+roots/);
+  assert.match(doctor, /optional failures do not change the exit status/);
+
+  const skillsArchitecture = architecture.slice(architecture.indexOf("The package also ships twelve packaged skills"));
+  assert.match(skillsArchitecture, /optional, read-only `packaged-skills` diagnostic/);
+  assert.match(skillsArchitecture, /default user auto roots/);
+  assert.match(skillsArchitecture, /project-local skills and custom\s+settings roots remain covered by Pi's startup collision warning/);
+  assert.match(skillsArchitecture, /without changing files or precedence/);
+
+  const doctorSection = architecture.slice(architecture.indexOf("- `doctor` checks required commands"));
+  assert.match(doctorSection, /optional read-only `packaged-skills` diagnostic/);
+  assert.match(doctorSection, /without\s+mutating files or precedence/);
+  assert.match(doctorSection, /project-local skills or\s+custom settings roots remain covered by Pi's startup collision warning/);
 });
 
 test("runbook New host installs the unpinned package and documents twelve skills", () => {
@@ -237,13 +270,28 @@ test("architecture distinguishes package code updates from restart transactions 
   assert.match(architecture, /pi-kit-maintenance/);
 });
 
+test("README, architecture, runbook, roles, and extension describe the draft-PR-first comment loop", () => {
+  const documents = [
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+    ["README.md", section(readme, "## Orchestrator delegation")],
+    ["doc/architecture.md", section(architecture, "## Orchestrator delegation")],
+    ["doc/runbook.md", section(runbook, "## Orchestrator delegation")],
+    ["src/pi/extension.ts", readFileSync(resolve("src/pi/extension.ts"), "utf8")],
+  ];
+  for (const [label, content] of documents) {
+    assertDraftPrFirstContract(content, { label });
+  }
+});
+
 test("CHANGELOG and maintenance skill record issue #146 with canonical commands and no stale install", () => {
   const unreleased = section(changelog, "## [Unreleased]");
   assert.match(unreleased, /Documented the canonical Pi package install\/update\/restart flow/);
   assert.match(unreleased, /\(issue #146\)/);
   assert.match(unreleased, /pi-kit-maintenance/);
+  assert.match(unreleased, /optional, read-only `packaged-skills` doctor diagnostic \(issue #150\)/);
 
   assert.doesNotMatch(maintenanceSkill, /@v0\.1\.0/);
   assert.match(maintenanceSkill, /pi update git:github\.com\/KrohEsteban\/pi-kit/);
   assert.match(maintenanceSkill, /pi-kit restart --tunnel/);
+  assert.match(maintenanceSkill, /packaged-skills/);
 });

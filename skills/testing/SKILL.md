@@ -34,8 +34,8 @@ suite catches real regressions without becoming slow or flaky.
 ## Structure
 
 - `tests/` mirrors `src/` one-to-one. A file testing `src/a/b/c` lives at
-  `tests/a/b/c`. Go is the exception: `_test.go` lives beside the source in
-  `src/`.
+  `tests/a/b/c`. Some stacks keep tests beside the source instead: for example,
+  Go projects place `_test.go` files next to the code they test.
 - One test file per unit under test; one test case per behavior.
 - Naming: test classes/types end with `Test`; test methods start with `test` and
   describe the expected outcome (`testShouldRejectEmptyOrder`).

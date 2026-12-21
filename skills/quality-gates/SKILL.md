@@ -117,8 +117,10 @@ language-specific supply-chain scans.
 - The repository's CI workflow calls the `make` targets (see `ci-cd`). It builds
   the toolchain image for local checks and starts the Compose database for
   integration tests.
-- When the pipeline has more than one QA job, a single aggregate gate depends on
-  the others and is the one required status check.
+- When the pipeline has more than one QA job, a single aggregate gate (named
+  `Quality Assurance`) depends on the others and is the only required QA status
+  check. A separate `Guard` pull-request policy check may also be required where
+  branch protection enforces it and is not part of the QA aggregate.
 - The gate's exact job list is the project's check list. Removing a check means
   removing its target, its job and its gate entry together.
 

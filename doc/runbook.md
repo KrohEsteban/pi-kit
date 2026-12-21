@@ -46,10 +46,11 @@
    `create-pr`, `docker`, `project-layout`, `quality-gates`, `security`, `testing`) plus
    `pi-kit-maintenance` for the safe host update/restart/verify/rollback procedure. Pi discovers
    them with the package and makes them available through skill discovery and `/skill:<name>`.
-   If the host also has older
-   workstation copies under `~/.agents/skills/`, Pi keeps the first discovered copy when skill
-   names collide and warns; remove or override those workstation copies to make the packaged
-   skills authoritative.
+   If the host also has skills under Pi's default user skill roots (`~/.pi/agent/skills/` or
+   `~/.agents/skills/`), Pi keeps the first discovered copy when skill names collide and warns at
+   startup. `pi-kit doctor` reports the optional, read-only `packaged-skills` diagnostic with the
+   winning host path and the shadowed package path; the operator may keep an intentional override,
+   rename it, or remove it. Doctor never changes files, and extra host-only skills are allowed.
 
 6. Optional: reinstall the systemd user units without touching Compose:
 
@@ -487,15 +488,27 @@ and never drive or modify Dream's systemd timer.
 ## Orchestrator delegation
 
 The operator talks only to the orchestrator in the web chat or a terminal `pi` session. Coding work
-is delegated synchronously in the chat turn: the orchestrator calls `developer` in `mode=plan` and waits for
-operator approval before calling `developer` in `mode=build`, then calls `reviewer` on the
-working-tree diff. The reviewer call returns a structured review result and runs the bounded loop
-inside the engine: in-scope blocking findings from `REQUEST CHANGES` call `developer` rework and
-re-run `reviewer` up to `review_rework_rounds` in `config.json` (default 3 rework rounds). `APPROVE`
-ends the loop; non-blocking findings are returned to the operator; out-of-scope findings never
-trigger automatic rework. `COMMENT`, a missing/invalid verdict, out-of-scope findings, verdict
-disagreement, or an exhausted limit stop the loop and return an explicit question that the
-orchestrator asks the operator in chat. Only the operator approves the plan and delivery.
+is delegated synchronously in the chat turn: the orchestrator calls `developer` in `mode=plan` and
+waits for explicit operator approval before calling `developer` in `mode=build` in the working
+tree. After the build finishes it shows the result and waits for explicit operator confirmation;
+only then does it act as the git and `gh` hands following `roles/AGENTS.md` and `create-pr` to
+create a descriptive branch from the base, commit the built working-tree changes, push, and open a
+draft PR with `gh pr create --draft` before requesting review. `developer` and `reviewer` never
+commit, push, post comments, or call `gh`.
+After the draft PR is open, the orchestrator calls `reviewer` read-only once on its diff against
+the captured base and approved plan. The reviewer call returns a structured review result and its
+engine loop may internally auto-rework in-scope blocking findings from `REQUEST CHANGES` by calling
+`developer` rework and re-running `reviewer` up to `review_rework_rounds` in `config.json` (default
+3 rework rounds). `APPROVE` ends the engine loop; non-blocking findings are returned; out-of-scope
+findings never trigger automatic rework. `COMMENT`, a missing/invalid verdict, out-of-scope
+findings, verdict disagreement, or an exhausted limit stop the loop and return an explicit
+`review.question` that the orchestrator asks the operator in chat; the orchestrator never widens
+scope or retries on its own. The orchestrator relays every reviewer finding/comment as a PR
+comment and sends every comment, blocking or non-blocking, back to `developer` in build mode to fix
+in the working tree, updates the PR branch, and re-runs `reviewer` until a review round has zero
+comments. Only then, with required checks green, does it mark the PR ready with `gh pr ready` and
+stop for operator review and merge; only the operator approves the plan, confirms opening the
+draft PR, and decides when to merge.
 
 Delegation works from the web chat and from a terminal `pi` session. Web chat RPC children receive
 a per-chat token in `PI_KIT_DELEGATION_URL`/`PI_KIT_DELEGATION_TOKEN`; terminal sessions read the
@@ -596,19 +609,22 @@ the engine timeout above is the effective limit. No host setting change is requi
 you previously raised or disabled `httpIdleTimeoutMs` as a workaround, you can restore the default;
 that setting still affects other Pi-managed HTTP requests.
 
-After the reviewer approves and the operator explicitly confirms delivery, the orchestrator
-delivers with its `bash` (`git`/`gh`) following the shared `roles/AGENTS.md` recipe and the
-`create-pr` skill. The operator may request any delivery form; when unspecified the orchestrator
-defaults to a PR (check status and current branch, create a descriptive feature branch such as
-`feat/<short-slug>`, stage and commit the reviewed working-tree changes, push, and open a draft PR
-with `gh pr create --draft`). The repository must be a git repository with an `origin` remote and
-`gh` authenticated. The orchestrator restores the original branch if PR creation fails. Reviewer
-findings are returned read-only and relayed as PR comments; every comment goes back to the
-developer to fix in the working tree, and review repeats until a round has zero comments. Only
-then does the orchestrator mark the PR ready with `gh pr ready` for operator review and merge.
-Branch updates amend the single PR commit and use `git push --force-with-lease` on the PR's own
-branch only, never a shared or base branch. If the operator asks for `commit` or `push`, delivery
-stops at that step.
+After explicit operator confirmation, the orchestrator delivers through its `bash` (`git`/`gh`)
+following the shared `roles/AGENTS.md` recipe and the `create-pr` skill: check status and current
+branch, create a descriptive feature branch from the base branch (for example `feat/<short-slug>`),
+stage and commit the built working-tree changes, push, and open a draft PR with
+`gh pr create --draft` (the default when the operator does not specify another delivery form; if
+the operator asks for `commit` or `push`, delivery stops at that step). The repository must be a
+git repository with an `origin` remote and `gh` authenticated. The orchestrator restores the
+original branch if PR creation fails. The reviewer is then called read-only once on the draft PR
+diff; its structured result may internally auto-rework in-scope blocking findings up to the
+configured limit, but the orchestrator relays every reviewer finding/comment as a PR comment and
+sends every comment back to the developer to fix in the working tree, updating the PR branch and
+repeating review until a round has zero comments. Only then, with required checks green, does the
+orchestrator mark the PR ready with `gh pr ready` and stop for operator review and merge. Branch
+updates amend the single PR commit with `git commit --amend` and use
+`git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own
+branch only, never a shared or base branch and never a plain `--force`.
 
 Guards are mechanical over Pi tool calls, not an OS sandbox: developer build blocks writes outside
 the target directory or inside `PI_KIT_HOME` and blocks git delivery commands and `gh`; reviewer
@@ -688,12 +704,14 @@ until it is `null` instead of assuming a single response contains every chat.
 optional `gh`, runtime configuration, the engine entrypoint, the CLI launcher, the shared
 orchestrator instructions (`orchestrator-instructions`), the local delegation credential
 (`delegation-credential`), the optional read-only `package-lock` check (see
-[Package-lock check and recovery](#package-lock-check-and-recovery)), and the latest host update
-transaction (`update-operation`, optional; detail summarizes `status`, `id`, `finished`, `error`,
-and per-step statuses, and `ok` is false for failed, interrupted, or cancelled). It exits non-zero
-when a required check fails; extension `/pi-kit doctor` prints the same JSON checks. Model
-credentials are not checked by doctor; use `pi auth check --provider <provider>` or `pi auth check
---model <model>`.
+[Package-lock check and recovery](#package-lock-check-and-recovery)), the optional non-blocking
+`packaged-skills` diagnostic for host skills shadowing packaged skills in Pi's default user auto
+roots (winner and package paths; read-only), and the latest host update transaction
+(`update-operation`, optional; detail summarizes `status`, `id`, `finished`, `error`, and per-step
+statuses, and `ok` is false for failed, interrupted, or cancelled). It exits non-zero when a
+required check fails; optional failures do not change the exit status. Extension `/pi-kit doctor`
+prints the same JSON checks. Model credentials are not checked by doctor; use `pi auth check
+--provider <provider>` or `pi auth check --model <model>`.
 
 ## Package-lock check and recovery
 

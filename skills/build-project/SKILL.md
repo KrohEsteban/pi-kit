@@ -72,8 +72,10 @@ Following `project-layout` and the other topics:
   `.markdownlint.*`, `.yamllint.*`, `.docker/.hadolint.yaml`,
   `.docker/.trivy.yaml`, `.gitleaks.toml`, `.cspell/`, README, LICENSE.
   Add `pyproject.toml` with ruff only when the stack uses Python.
-- Create the layered `src/` skeleton and keep tests beside the source; add any
-  project-specific top-level directories without disturbing the rest.
+- Create the layered `src/` skeleton and place tests where the stack convention
+  puts them (mirrored under `tests/` or beside the source, see `testing` and
+  `project-layout`); add any project-specific top-level directories without
+  disturbing the rest.
 - Add `.docker/.env.dist` with local-only placeholders for the application and
   database services.
 - Wire the health endpoint, structured logging and the uniform error contract.

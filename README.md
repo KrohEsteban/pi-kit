@@ -338,41 +338,52 @@ A `pi-kit restart` from an external terminal is synchronous: it refreshes runtim
 ## Orchestrator delegation
 
 The operator talks only to the chat orchestrator. The orchestrator can act directly with its full
-toolset when asked, and delegates coding work synchronously in the same chat turn:
+toolset when asked, and delegates coding work synchronously in the same chat turn. Only the
+operator approves the plan, confirms opening the draft pull request, and decides when to merge.
 
 - `developer` in `mode=plan` runs in a clean read-only Pi invocation and returns a plan. The
-  orchestrator presents the plan and waits for operator approval or feedback; plan revisions call
-  `developer` in plan mode again with the feedback.
+  orchestrator presents the plan and waits for explicit operator approval or feedback; plan
+  revisions call `developer` in plan mode again with the feedback.
 - `developer` in `mode=build` receives the operator-approved plan and writes code in the project
-  directory using `read,write,edit,grep,find,ls,bash,web_search,web_fetch`. A mechanical guard blocks writes
-  outside the project directory (including `..` and symlink escapes) or inside `PI_KIT_HOME`, and
-  blocks git delivery commands (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases
-  and unknown git subcommands), `gh`, and shell indirection. It is a guardrail over Pi tool calls,
-  not an OS sandbox.
+  directory using `read,write,edit,grep,find,ls,bash,web_search,web_fetch`. A mechanical guard
+  blocks writes outside the project directory (including `..` and symlink escapes) or inside
+  `PI_KIT_HOME`, and blocks git delivery commands
+  (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases and unknown git
+  subcommands), `gh`, and shell indirection. It is a guardrail over Pi tool calls, not an OS
+  sandbox.
+- After the build finishes, the orchestrator shows the result and waits for explicit operator confirmation;
+  only then does it act as the git and `gh` hands following the shared
+  `roles/AGENTS.md` recipe and the `create-pr` skill: check status and current branch, create a
+  descriptive feature branch from the base branch (for example `feat/<short-slug>`), stage and
+  commit the built working-tree changes, push, and open a draft pull request with
+  `gh pr create --draft` (the default when the operator does not specify another delivery form;
+  commit or push only when asked). The orchestrator restores the original branch if pull request
+  creation fails. `developer` and `reviewer` never commit, push, post PR comments, or open pull
+  requests.
 - `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search`), where `bash`
-  is restricted mechanically to read-only git commands. It reviews the working-tree diff against
-  the base commit captured at the start of the delegated task and the approved plan, and its first
-  non-empty line must be a verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES` or
-  `VERDICT: REQUEST_CHANGES`, or `VERDICT: COMMENT`, with case/markdown emphasis normalized),
-  followed by Blocking findings, Non-blocking findings, and Out-of-scope findings sections.
-- The reviewer delegation call returns a structured review result and runs the bounded loop inside
-  the engine: `REQUEST CHANGES` with in-scope blocking findings automatically calls `developer` in
-  build mode with those findings and re-runs `reviewer`, up to `review_rework_rounds` (default 3
-  rework rounds, configurable in `config.json`). `APPROVE` ends the loop; non-blocking findings are
-  collected and shown to the operator; out-of-scope findings never trigger automatic rework.
-  `COMMENT`, a missing/invalid verdict, out-of-scope findings, verdict/finding disagreement, or an
-  exhausted limit stop the loop and return an explicit `review.question` for the orchestrator to
-  ask the operator in chat. Only the operator approves the plan and the delivery.
-- Delivery happens through the orchestrator's `bash` (`git`/`gh`) following the shared
-  `roles/AGENTS.md` recipe and the `create-pr` skill, and only after explicit operator confirmation.
-  The operator can request any delivery form; when unspecified it defaults to a PR (descriptive
-  feature branch, stage and commit the reviewed working-tree changes, push, and open a draft PR
-  with `gh pr create --draft`). The orchestrator restores the original branch if PR creation fails.
-  `developer` and `reviewer` never commit, push, post PR comments, or open PRs. The orchestrator
-  relays the reviewer's read-only findings as PR comments and sends every comment back to the
-  developer to fix in the working tree, re-running review until a round has zero comments; only
-  then does it mark the PR ready (`gh pr ready`) and stop for operator merge. Branch updates amend
-  the single PR commit and force-with-lease only the PR's own branch, never a shared or base branch.
+  is restricted mechanically to read-only git commands. It is called once on the opened draft pull
+  request diff against the base commit captured at the start of the delegated task and the approved
+  plan, and its first non-empty line must be a verdict (`VERDICT: APPROVE`,
+  `VERDICT: REQUEST CHANGES` or `VERDICT: REQUEST_CHANGES`, or `VERDICT: COMMENT`, with
+  case/markdown emphasis normalized), followed by Blocking findings, Non-blocking findings, and
+  Out-of-scope findings sections.
+- The reviewer delegation call returns a structured review result and its engine loop may internally
+  auto-rework in-scope blocking findings by calling `developer` in build mode with those findings
+  and re-running `reviewer`, up to `review_rework_rounds` (default 3 rework rounds, configurable in
+  `config.json`). `APPROVE` ends the engine loop; non-blocking findings are returned; out-of-scope
+  findings never trigger automatic rework. `COMMENT`, a missing/invalid verdict, out-of-scope
+  findings, verdict/finding disagreement, or an exhausted limit stop the loop and return an explicit
+  `review.question` for the orchestrator to ask the operator in chat; the orchestrator never widens
+  scope, retries, or delivers on its own. The orchestrator relays every reviewer finding/comment as
+  a pull request comment and sends every comment, blocking or non-blocking, back to `developer` in
+  build mode to fix in the working tree, updates the pull request branch, and re-runs `reviewer`
+  until a review round has zero comments.
+- Only after zero comments remain and required checks are green does the orchestrator mark the draft
+  pull request ready with `gh pr ready` and stop for operator review and merge. Merge only when the
+  operator asks and `Open points` (or pending template items) is empty. Branch updates amend the
+  single PR commit with `git commit --amend` and use `git push
+  --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own branch
+  only, never a shared or base branch and never a plain `--force`.
 
 Delegation tools are backed by the engine through an authenticated local channel. A web chat's Pi
 RPC child receives its own per-chat token in `PI_KIT_DELEGATION_URL`/`PI_KIT_DELEGATION_TOKEN`;
@@ -635,8 +646,11 @@ developer skills (`architecture`, `build-project`, `ci-cd`, `code-review`, `conv
 and rolling back pi-kit. `package.json` exposes them through `pi.skills` (`["./skills"]`) and
 includes `skills/` in the published `files` whitelist. Their Agent Skills frontmatter is validated
 by `make lint-skills`, which is part of `make check`; the developer skills are generic to any host
-and project, while `pi-kit-maintenance` is specific to pi-kit hosts. Other workstation-only skills
-are intentionally not shipped.
+and project, while `pi-kit-maintenance` is specific to pi-kit hosts. Pi keeps the first discovered
+copy when skill names collide; `pi-kit doctor` includes an optional, read-only `packaged-skills`
+diagnostic that reports any host skill shadowing a packaged skill in Pi's default user skill roots
+with the winning and package paths, so the operator can keep an intentional override, rename it,
+or remove it. Extra host-only skills are allowed and ignored by this check.
 
 ## Development
 

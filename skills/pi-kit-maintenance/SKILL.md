@@ -46,7 +46,7 @@ curl -fsS http://127.0.0.1:7777/healthz
 curl -i http://127.0.0.1:7777/readyz
 ```
 
-`pi-kit doctor` reports the optional `update-operation` check for in-chat restarts and the optional `package-lock` check. If `package-lock.json` is dirty after a Pi update (#138), follow the path-limited recovery in the runbook: restore only the printed lockfile path with `git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'` and never blanket reset or discard `package.json`/other changes.
+`pi-kit doctor` reports the optional `update-operation` check for in-chat restarts, the optional `package-lock` check, and the optional `packaged-skills` diagnostic that reports any host skills shadowing packaged skills. If `package-lock.json` is dirty after a Pi update (#138), follow the path-limited recovery in the runbook: restore only the printed lockfile path with `git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'` and never blanket reset or discard `package.json`/other changes.
 
 ## Rollback
 
