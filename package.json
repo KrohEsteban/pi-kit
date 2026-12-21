@@ -42,7 +42,7 @@
     "test:e2e": "playwright test --config tests/e2e/playwright.config.ts"
   },
   "dependencies": {
-    "@astrojs/node": "^11.2.0",
+    "@astrojs/node": "^11.2.1",
     "astro": "^7.5.2",
     "jiti": "^2.7.0"
   },
@@ -53,7 +53,7 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@types/node": "^26.6.12",
     "typescript": "^7.1.2"
   },
