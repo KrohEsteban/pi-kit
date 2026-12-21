@@ -11,6 +11,14 @@ test("parses command flags, subcommands, and positional args", () => {
     tunnel: true,
   });
   assert.equal(parseCommandArgs(["restart", "--tunnel"]).tunnel, true);
+  assert.equal(parseCommandArgs(["update", "--tunnel"]).tunnel, true);
+  assert.deepEqual(parseCommandArgs(["update", "--tunnel"]), {
+    command: "update",
+    subcommand: "--tunnel",
+    flags: [],
+    args: ["--tunnel"],
+    tunnel: true,
+  });
   assert.equal(parseCommandArgs(["start"]).tunnel, false);
   assert.deepEqual(parseCommandArgs(["memory", "status"]), {
     command: "memory",

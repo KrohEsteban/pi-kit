@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { errorMessage } from "../domain/errors.js";
+import { AppError, errorMessage } from "../domain/errors.js";
 import type { NotificationPublisher } from "../domain/notification.js";
-import { boundDiagnostic } from "../domain/update.js";
+import { PI_KIT_PACKAGE_SOURCE, boundDiagnostic } from "../domain/update.js";
 import type { ComposeManager } from "../infrastructure/compose-manager.js";
 import type { SystemdManager } from "../infrastructure/systemd-manager.js";
 import type { DoctorService } from "./doctor-service.js";
@@ -64,6 +64,7 @@ export class Operations {
     const origin = this.detectOrigin();
     if (origin.kind === "in-tree") {
       return this.hostUpdate.schedule({
+        kind: "restart",
         tunnel,
         chatId: origin.chatId,
         sessionId: origin.sessionId,
@@ -93,6 +94,23 @@ export class Operations {
       });
       throw error;
     }
+  }
+
+  public async update(tunnel = false) {
+    const origin = this.detectOrigin();
+    if (origin.kind === "in-tree") {
+      return this.hostUpdate.schedule({
+        kind: "update",
+        tunnel,
+        chatId: origin.chatId,
+        sessionId: origin.sessionId,
+      });
+    }
+    throw new AppError(
+      "update_requires_host_pi_cli",
+      `pi-kit update is only available inside the running pi-kit engine. From an external host terminal run "pi update ${PI_KIT_PACKAGE_SOURCE}" then "pi-kit restart [--tunnel]".`,
+      400,
+    );
   }
 
   #publishExternal(event: ExternalUpdateRestartEvent): void {

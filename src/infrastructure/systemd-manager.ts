@@ -6,7 +6,9 @@ import { ENGINE_SERVICE_UNIT } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import {
   MAX_UPDATE_ERROR_CHARS,
+  UPDATE_DISPATCH_PROBE_TIMEOUT_MS,
   UPDATE_DISPATCH_TIMEOUT_MS,
+  UPDATE_ENGINE_STOP_TIMEOUT_MS,
   boundDiagnostic,
 } from "../domain/update.js";
 import { installSharedAgentsInstructions } from "./agent-instructions.js";
@@ -105,6 +107,58 @@ export class SystemdManager {
     return { restarted: true };
   }
 
+  public async stopEngine(signal?: AbortSignal): Promise<{ stopped: boolean }> {
+    if (!(await this.engineActive())) return { stopped: false };
+    await this.#systemctl(
+      ["--user", "stop", ENGINE_SERVICE_UNIT],
+      UPDATE_ENGINE_STOP_TIMEOUT_MS,
+      "systemd_stop_failed",
+      `systemctl --user stop ${ENGINE_SERVICE_UNIT}`,
+      undefined,
+      signal,
+    );
+    if (await this.engineActive()) {
+      throw new AppError(
+        "systemd_stop_failed",
+        `${ENGINE_SERVICE_UNIT} is still active after stop; refusing to mutate the package checkout while the engine is running`,
+        500,
+      );
+    }
+    return { stopped: true };
+  }
+
+  public async startEngineOnly(signal?: AbortSignal): Promise<{ started: boolean }> {
+    if (!existsSync(this.paths.serviceFile)) {
+      throw new AppError(
+        "systemd_start_failed",
+        `Missing ${ENGINE_SERVICE_UNIT} unit at ${this.paths.serviceFile}; run pi-kit service install`,
+        500,
+      );
+    }
+    await this.#systemctl(
+      ["--user", "start", ENGINE_SERVICE_UNIT],
+      60_000,
+      "systemd_start_failed",
+      `systemctl --user start ${ENGINE_SERVICE_UNIT}`,
+      undefined,
+      signal,
+    );
+    return { started: true };
+  }
+
+  public async updateDispatchAvailable(): Promise<boolean> {
+    try {
+      const result = await this.runner.run(
+        "systemd-run",
+        ["--version"],
+        UPDATE_DISPATCH_PROBE_TIMEOUT_MS,
+      );
+      return result.code === 0;
+    } catch {
+      return false;
+    }
+  }
+
   public async detachUpdateTransaction(operationId: string): Promise<void> {
     if (!/^[0-9a-f-]{36}$/.test(operationId)) {
       throw new AppError("invalid_update_operation_id", "Invalid update operation id", 400);
@@ -119,7 +173,9 @@ export class SystemdManager {
       "--service-type=exec",
       `--unit=${unit}`,
       `--working-directory=${this.paths.home}`,
+      `--setenv=HOME=${this.paths.userHome}`,
       `--setenv=PI_KIT_HOME=${this.paths.home}`,
+      `--setenv=PI_CODING_AGENT_DIR=${this.paths.agentDirectory}`,
       `--setenv=PATH=${path}`,
       process.execPath,
       entrypoint,

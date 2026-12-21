@@ -10,7 +10,12 @@ import { Operations } from "../application/operations.js";
 import { SecretRotationService } from "../application/secret-rotation-service.js";
 import { isInEngineScope } from "../application/engine-scope.js";
 import { detectUpdateOrigin } from "../application/update-origin.js";
-import { UpdateTransaction, type UpdateTransactionResult } from "../application/update-transaction.js";
+import {
+  UpdateTransaction,
+  validateUpdateActivation,
+  type UpdateTransactionHost,
+  type UpdateTransactionResult,
+} from "../application/update-transaction.js";
 import { isTerminalUpdateStatus } from "../domain/update.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import { AppError } from "../domain/errors.js";
@@ -31,6 +36,7 @@ import {
 } from "../infrastructure/runtime-config.js";
 import { SystemdManager } from "../infrastructure/systemd-manager.js";
 import { UpdateRepository } from "../infrastructure/update-repository.js";
+import { PackageUpdateRunner, describeActivatedCli } from "../infrastructure/package-update-runner.js";
 import { SystemUpdateReadinessProbe } from "../infrastructure/update-probe.js";
 import { existsSync } from "node:fs";
 import { readEnvValues, writeEnvFileAtomic } from "../infrastructure/env-file.js";
@@ -163,6 +169,42 @@ export function createOperations(): Operations {
   );
 }
 
+function createUpdateTransactionHost(
+  packageRoot: string,
+  paths: ReturnType<typeof resolveRuntimePaths>,
+  compose: ComposeManager,
+  systemd: SystemdManager,
+  packageUpdate: PackageUpdateRunner,
+): UpdateTransactionHost {
+  return {
+    refreshLinks: () => systemd.refreshLinks(),
+    composeUp: async (tunnel, runSignal) => {
+      await compose.start(tunnel, runSignal);
+    },
+    engineUnitActive: () => systemd.engineActive(),
+    restartEngine: async (runSignal) => {
+      const result = await systemd.restartEngineOnly(runSignal);
+      if (!result.restarted) {
+        throw new AppError(
+          "systemd_restart_failed",
+          "pi-kit-engine.service is not active; start it with pi-kit service install or run pi-kit restart from an external terminal",
+          500,
+        );
+      }
+    },
+    stopEngine: (runSignal) => systemd.stopEngine(runSignal),
+    startEngine: async (runSignal) => {
+      await systemd.startEngineOnly(runSignal);
+    },
+    readRevision: (runSignal) => packageUpdate.readRevision(runSignal),
+    runPackageUpdate: (runSignal) => packageUpdate.runPackageUpdate(runSignal),
+    reconcileLockfile: (runSignal) => packageUpdate.reconcileLockfile(runSignal),
+    validateNewEntrypoint: () => packageUpdate.validateEntrypoint(),
+    activateCli: (operationId) => packageUpdate.activateCli(operationId),
+    describeActivatedCli: (operation) => describeActivatedCli(packageRoot, operation.currentRevision),
+  };
+}
+
 export async function runInternalUpdateTransaction(
   operationId: string,
   signal: AbortSignal,
@@ -194,26 +236,11 @@ export async function runInternalUpdateTransaction(
     const settings = loadEngineSettings(paths);
     const probe = new SystemUpdateReadinessProbe(packageRoot, paths, settings, runner);
     const liveness = new SystemProcessLiveness();
+    const packageUpdate = new PackageUpdateRunner(packageRoot, paths, runner);
     const transaction = new UpdateTransaction({
       store,
       probe,
-      host: {
-        refreshLinks: () => systemd.refreshLinks(),
-        composeUp: async (tunnel, runSignal) => {
-          await compose.start(tunnel, runSignal);
-        },
-        engineUnitActive: () => systemd.engineActive(),
-        restartEngine: async (runSignal) => {
-          const result = await systemd.restartEngineOnly(runSignal);
-          if (!result.restarted) {
-            throw new AppError(
-              "systemd_restart_failed",
-              "pi-kit-engine.service is not active; start it with pi-kit service install or run pi-kit restart from an external terminal",
-              500,
-            );
-          }
-        },
-      },
+      host: createUpdateTransactionHost(packageRoot, paths, compose, systemd, packageUpdate),
       selfIdentity: () => ({
         pid: process.pid,
         starttime: liveness.selfStarttime(),
@@ -221,6 +248,47 @@ export async function runInternalUpdateTransaction(
       }),
     });
     return await transaction.run(operationId, signal);
+  } finally {
+    store.close();
+  }
+}
+
+export async function runInternalUpdateActivation(
+  operationId: string,
+  signal: AbortSignal,
+): Promise<UpdateTransactionResult> {
+  const paths = resolveRuntimePaths();
+  if (!existsSync(paths.databaseFile)) {
+    throw new AppError("update_operation_not_found", "Update operation not found", 404);
+  }
+  const store = new UpdateRepository(paths.databaseFile);
+  try {
+    const liveness = new SystemProcessLiveness();
+    const identity = {
+      pid: process.pid,
+      starttime: liveness.selfStarttime(),
+      bootId: liveness.currentBootId(),
+    };
+    const validation = validateUpdateActivation(store, operationId, identity);
+    if (validation.kind === "terminal") return validation.result;
+    const packageRoot = findPackageRoot();
+    const runner = new SystemProcessRunner();
+    const compose = new ComposeManager(packageRoot, paths, runner);
+    const systemd = new SystemdManager(packageRoot, paths, runner, compose);
+    const settings = loadEngineSettings(paths);
+    const probe = new SystemUpdateReadinessProbe(packageRoot, paths, settings, runner);
+    const packageUpdate = new PackageUpdateRunner(packageRoot, paths, runner);
+    const transaction = new UpdateTransaction({
+      store,
+      probe,
+      host: createUpdateTransactionHost(packageRoot, paths, compose, systemd, packageUpdate),
+      selfIdentity: () => ({
+        pid: process.pid,
+        starttime: liveness.selfStarttime(),
+        bootId: liveness.currentBootId(),
+      }),
+    });
+    return await transaction.activate(operationId, signal);
   } finally {
     store.close();
   }

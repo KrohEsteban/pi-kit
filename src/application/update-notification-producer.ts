@@ -45,10 +45,13 @@ export function updateDiagnosticLines(
   operation: UpdateOperationRecord,
   steps: UpdateStepRecord[],
 ): string[] {
-  const lines = steps.map((step) => {
-    const summary = step.summary.length > 0 ? ` - ${step.summary}` : "";
-    return `${step.name}: ${step.status}${summary}`;
-  });
+  const lines = [
+    `Kind: ${operation.kind}`,
+    ...steps.map((step) => {
+      const summary = step.summary.length > 0 ? ` - ${step.summary}` : "";
+      return `${step.name}: ${step.status}${summary}`;
+    }),
+  ];
   if (operation.errorCode !== null || operation.errorMessage !== null) {
     const parts = [operation.errorCode ?? "unknown", operation.errorMessage ?? ""].filter(
       (part) => part.length > 0,

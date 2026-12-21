@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { AppError } from "../../../dist/domain/errors.js";
-import { UPDATE_STEPS } from "../../../dist/domain/update.js";
+import { CODE_UPDATE_STEPS, RESTART_STEPS } from "../../../dist/domain/update.js";
 import { UpdateRepository } from "../../../dist/infrastructure/update-repository.js";
 
 function openRepository(t) {
@@ -35,7 +35,7 @@ test("fresh update databases migrate to version 6 with the update and notice tab
   const { repository, path } = openRepository(t);
   const database = new DatabaseSync(path);
   t.after(() => database.close());
-  assert.equal(database.prepare("PRAGMA user_version").get().user_version, 7);
+  assert.equal(database.prepare("PRAGMA user_version").get().user_version, 8);
   const tables = database.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
   ).all().map((row) => row.name);
@@ -121,7 +121,7 @@ test("v4 databases preserve chats, notifications, jobs, runs, sessions, and logi
   t.after(() => repository.close());
   const migrated = new DatabaseSync(path);
   t.after(() => migrated.close());
-  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 7);
+  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 8);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 1);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM notifications").get().count, 1);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM jobs").get().count, 1);
@@ -146,7 +146,7 @@ test("scheduled operations enforce single-flight through active_key and seed pen
   assert.equal(first.noticeDelivery, null);
   assert.deepEqual(
     repository.listSteps(firstId).map((step) => [step.name, step.position, step.status]),
-    UPDATE_STEPS.map((name, position) => [name, position, "pending"]),
+    RESTART_STEPS.map((name, position) => [name, position, "pending"]),
   );
 
   assert.throws(
@@ -273,4 +273,58 @@ test("pending delivery queries return terminal operations oldest first, respect 
   assert.equal(repository.listPendingDelivery(10)[0].id, "44444444-4444-4444-8444-444444444444");
   repository.markNoticeDelivery("11111111-1111-4111-8111-111111111111", "chat_missing");
   assert.equal(repository.findById("11111111-1111-4111-8111-111111111111").noticeDelivery, "chat_missing");
+});
+
+
+test("update operations seed the eight code update steps, persist revisions, and share single-flight with restarts", (t) => {
+  const { repository } = openRepository(t);
+  const updateId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  repository.insertScheduled(scheduledInput(updateId, { kind: "update", createdAt: "2026-12-14T12:00:00.000Z" }));
+  const operation = repository.findById(updateId);
+  assert.equal(operation.kind, "update");
+  assert.equal(operation.previousRevision, null);
+  assert.equal(operation.currentRevision, null);
+  assert.equal(operation.activeKey, "update");
+  assert.deepEqual(
+    repository.listSteps(updateId).map((step) => [step.name, step.position, step.status]),
+    CODE_UPDATE_STEPS.map((name, position) => [name, position, "pending"]),
+  );
+  repository.setRevisions(updateId, { previousRevision: "old-sha", currentRevision: null });
+  assert.equal(repository.findById(updateId).previousRevision, "old-sha");
+  assert.equal(repository.findById(updateId).currentRevision, null);
+  repository.setRevisions(updateId, { previousRevision: "old-sha", currentRevision: "new-sha" });
+  assert.equal(repository.findById(updateId).previousRevision, "old-sha");
+  assert.equal(repository.findById(updateId).currentRevision, "new-sha");
+
+  assert.throws(
+    () => repository.insertScheduled(scheduledInput("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")),
+    (error) => error instanceof AppError && error.code === "update_in_progress" && error.httpStatus === 409,
+  );
+  repository.markRunning(updateId, { pid: 1, starttime: "1", bootId: "boot" }, "2026-12-14T12:00:01.000Z");
+  repository.finishOperation(updateId, {
+    status: "failed",
+    errorCode: "package_update_failed",
+    errorMessage: "failed",
+    finishedAt: "2026-12-14T12:00:02.000Z",
+  });
+  assert.equal(repository.findById(updateId).activeKey, null);
+  assert.equal(repository.findById(updateId).kind, "update");
+  assert.equal(repository.findById(updateId).previousRevision, "old-sha");
+  assert.equal(repository.findById(updateId).currentRevision, "new-sha");
+
+  const restartId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  repository.insertScheduled(scheduledInput(restartId, { createdAt: "2026-12-14T12:01:00.000Z" }));
+  assert.equal(repository.findById(restartId).kind, "restart");
+  assert.throws(
+    () => repository.insertScheduled(scheduledInput("dddddddd-dddd-4ddd-8ddd-dddddddddddd", { kind: "update" })),
+    (error) => error instanceof AppError && error.code === "update_in_progress",
+  );
+});
+
+test("legacy operations without explicit kind default to restart on read and keep four steps", (t) => {
+  const { repository } = openRepository(t);
+  const operationId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  repository.insertScheduled(scheduledInput(operationId));
+  assert.equal(repository.findById(operationId).kind, "restart");
+  assert.deepEqual(repository.listSteps(operationId).map((step) => step.name), [...RESTART_STEPS]);
 });

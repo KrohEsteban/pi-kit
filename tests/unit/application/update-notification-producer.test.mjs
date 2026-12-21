@@ -29,8 +29,11 @@ const BASE_TIME = "2026-12-14T12:00:00.000Z";
 function operation(overrides = {}) {
   return {
     id: OPERATION_ID,
+    kind: "restart",
     status: "succeeded",
     tunnel: false,
+    previousRevision: null,
+    currentRevision: null,
     packageRoot: "/pkg",
     chatId: "chat-1",
     sessionId: "chat-1",
@@ -94,6 +97,7 @@ test("maps terminal host update statuses to bounded notifications with dedupe ke
     assert.ok(record.body.length <= 4000);
     assert.match(record.body, new RegExp(`Status: ${status}`));
     assert.match(record.body, new RegExp(`Operation: ${OPERATION_ID}`));
+    assert.match(record.body, /Kind: restart/);
     assert.match(record.body, /refresh-links: succeeded - Refreshed links/);
     if (status !== "succeeded") assert.match(record.body, /update_failed/);
   }
@@ -182,4 +186,28 @@ test("external restart failures publish a sanitized error notification", () => {
   assert.match(record.body, /Error: systemctl failed/);
   assert.ok(!record.body.includes("critical-secret"));
   assert.ok(record.body.length <= 4000);
+});
+
+
+test("includes the update operation kind in bounded diagnostics without changing titles or dedupe keys", () => {
+  const producer = new UpdateOperationNotificationProducer();
+  const publisher = fakePublisher();
+  const record = producer.publish({
+    operation: operation({
+      kind: "update",
+      status: "failed",
+      previousRevision: "old-sha",
+      currentRevision: "new-sha",
+      errorCode: "package_update_failed",
+      errorMessage: "pi update failed",
+    }),
+    steps: steps({ name: "package-update", status: "failed", summary: "pi update failed" }),
+    chatExists: true,
+  }, publisher);
+  assert.equal(record.title, "Host update failed");
+  assert.equal(record.level, "error");
+  assert.equal(record.ref, "/?chat=chat-1");
+  assert.equal(publisher.published[0].dedupeKey, `update:${OPERATION_ID}:outcome`);
+  assert.match(record.body, /Kind: update/);
+  assert.match(record.body, /package-update: failed/);
 });

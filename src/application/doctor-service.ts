@@ -168,7 +168,7 @@ export class DoctorService {
       const { operation, steps } = latest;
       const stepsDetail = steps.map((step) => `${step.name}:${step.status}`).join(",");
       const detail = boundDiagnostic(
-        `status=${operation.status} id=${operation.id} finished=${operation.finishedAt ?? "-"} error=${operation.errorCode ?? "-"} steps=${stepsDetail}`,
+        `status=${operation.status} id=${operation.id} kind=${operation.kind} finished=${operation.finishedAt ?? "-"} error=${operation.errorCode ?? "-"} previous=${operation.previousRevision ?? "-"} current=${operation.currentRevision ?? "-"} steps=${stepsDetail}`,
         MAX_DOCTOR_UPDATE_DETAIL_CHARS,
       );
       return {

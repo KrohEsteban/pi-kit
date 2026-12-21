@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
 import { resolveSupervisionConfig } from "../../dist/application/pi-child.js";
@@ -244,7 +245,11 @@ test("extension entry point registers every documented custom tool and command o
     assert.equal(typeof tool.description, "string");
     assert.ok(tool.parameters !== undefined, `${tool.name} needs parameters`);
   }
-  assert.equal(typeof commands.get("pi-kit").handler, "function");
+  const piKitCommand = commands.get("pi-kit");
+  assert.equal(typeof piKitCommand.handler, "function");
+  assert.match(piKitCommand.description, /detached \/pi-kit restart and \/pi-kit update/);
+  assert.match(piKitCommand.description, /--tunnel optional/);
+  assert.match(piKitCommand.description, /rotate-secrets is supported only from an external host terminal/);
 
   const chatCustomTools = ORCHESTRATOR_TOOLS.split(",").filter((name) => !BUILTIN_TOOLS.includes(name));
   assert.deepEqual(chatCustomTools.sort(), CUSTOM_TOOLS, "every registered custom tool must be in the chat allowlist");
@@ -292,5 +297,43 @@ test("documented orchestrator tool list and AGENTS.md instructions match the cha
     if (!BUILTIN_TOOLS.includes(name)) {
       assert.ok(registered.includes(name), `${name} is allowlisted but not registered`);
     }
+  }
+});
+
+test("pi-kit command help documents detached update, optional tunnel, and external-only rotation", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-command-help-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const previousHome = process.env.PI_KIT_HOME;
+  const previousUserHome = process.env.HOME;
+  process.env.PI_KIT_HOME = join(root, "state");
+  process.env.HOME = root;
+  try {
+    const jiti = createJiti(import.meta.url);
+    const extension = await jiti.import(resolve("extensions/index.ts"));
+    let handler;
+    extension.default({
+      registerCommand: (name, options) => {
+        if (name === "pi-kit") handler = options.handler;
+      },
+      registerTool: () => {},
+      on: () => () => {},
+    });
+    assert.equal(typeof handler, "function");
+    let notice;
+    await handler("not-a-command", {
+      ui: { notify: (message, level) => { notice = { message, level }; } },
+    });
+    assert.equal(notice.level, "info");
+    const payload = JSON.parse(notice.message);
+    assert.equal(payload.code, "invalid_command");
+    assert.match(payload.message, /Commands:.*update \(detached code update from chat; --tunnel optional\)/);
+    assert.match(payload.message, /--tunnel is optional; omit on hosts without a tunnel\/personal PC/);
+    assert.match(payload.message, /rotate-secrets \(external host terminal or terminal Pi outside pi-kit-engine\.service only\)/);
+    assert.ok(!CUSTOM_TOOLS.includes("update"), "update is a command, not a Pi tool");
+  } finally {
+    if (previousHome === undefined) delete process.env.PI_KIT_HOME;
+    else process.env.PI_KIT_HOME = previousHome;
+    if (previousUserHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousUserHome;
   }
 });

@@ -2,8 +2,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { AppError } from "../domain/errors.js";
 import {
   UPDATE_ACTIVE_KEY,
-  UPDATE_STEPS,
+  stepsForKind,
   type UpdateNoticeDelivery,
+  type UpdateOperationKind,
   type UpdateOperationRecord,
   type UpdateOperationSnapshot,
   type UpdateOperationStatus,
@@ -16,8 +17,11 @@ import { openSqliteDatabase } from "./sqlite-database.js";
 
 interface OperationRow {
   id: string;
+  kind: UpdateOperationKind | string | null;
   status: UpdateOperationStatus;
   tunnel: number | bigint;
+  previous_revision: string | null;
+  current_revision: string | null;
   package_root: string;
   chat_id: string | null;
   session_id: string | null;
@@ -46,15 +50,18 @@ interface StepRow {
 }
 
 const OPERATION_COLUMNS =
-  "id, status, tunnel, package_root, chat_id, session_id, current_step, runner_pid, runner_starttime, runner_boot_id, error_code, error_message, notice_delivery, active_key, created_at, started_at, finished_at";
+  "id, kind, status, tunnel, package_root, chat_id, session_id, current_step, runner_pid, runner_starttime, runner_boot_id, error_code, error_message, notice_delivery, active_key, created_at, started_at, finished_at, previous_revision, current_revision";
 const STEP_COLUMNS =
   "operation_id, name, position, status, started_at, finished_at, exit_code, summary";
 
 function mapOperationRow(row: OperationRow): UpdateOperationRecord {
   return {
     id: row.id,
+    kind: row.kind === "update" ? "update" : "restart",
     status: row.status,
     tunnel: Number(row.tunnel) === 1,
+    previousRevision: row.previous_revision,
+    currentRevision: row.current_revision,
     packageRoot: row.package_root,
     chatId: row.chat_id,
     sessionId: row.session_id,
@@ -87,6 +94,7 @@ function mapStepRow(row: StepRow): UpdateStepRecord {
 
 export interface InsertScheduledUpdateInput {
   operationId: string;
+  kind?: UpdateOperationKind;
   tunnel: boolean;
   packageRoot: string;
   chatId: string | null;
@@ -151,10 +159,12 @@ export class UpdateRepository {
           409,
         );
       }
+      const kind = input.kind ?? "restart";
       this.#database.prepare(
-        "INSERT INTO update_operations (id, status, tunnel, package_root, chat_id, session_id, current_step, runner_pid, runner_starttime, runner_boot_id, error_code, error_message, notice_delivery, active_key, created_at, started_at, finished_at) VALUES (?, 'scheduled', ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL, NULL)",
+        "INSERT INTO update_operations (id, kind, status, tunnel, package_root, chat_id, session_id, current_step, runner_pid, runner_starttime, runner_boot_id, error_code, error_message, notice_delivery, active_key, created_at, started_at, finished_at, previous_revision, current_revision) VALUES (?, ?, 'scheduled', ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, NULL)",
       ).run(
         input.operationId,
+        kind,
         input.tunnel ? 1 : 0,
         input.packageRoot,
         input.chatId,
@@ -165,7 +175,7 @@ export class UpdateRepository {
       const insertStep = this.#database.prepare(
         "INSERT INTO update_steps (operation_id, name, position, status, started_at, finished_at, exit_code, summary) VALUES (?, ?, ?, 'pending', NULL, NULL, NULL, '')",
       );
-      for (const [position, name] of UPDATE_STEPS.entries()) {
+      for (const [position, name] of stepsForKind(kind).entries()) {
         insertStep.run(input.operationId, name, position);
       }
       this.#database.exec("COMMIT");
@@ -190,6 +200,18 @@ export class UpdateRepository {
     this.#database.prepare(
       "UPDATE update_operations SET current_step = ? WHERE id = ?",
     ).run(step, operationId);
+  }
+
+  public setRevisions(
+    operationId: string,
+    input: { previousRevision: string | null; currentRevision: string | null },
+  ): void {
+    const result = this.#database.prepare(
+      "UPDATE update_operations SET previous_revision = ?, current_revision = ? WHERE id = ?",
+    ).run(input.previousRevision, input.currentRevision, operationId);
+    if (Number(result.changes) === 0) {
+      throw new AppError("update_operation_not_found", "Update operation not found", 404);
+    }
   }
 
   public startStep(operationId: string, name: UpdateStepName, startedAt: string): void {

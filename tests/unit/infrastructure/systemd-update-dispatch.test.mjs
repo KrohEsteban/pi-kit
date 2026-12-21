@@ -11,11 +11,13 @@ import { SystemdManager } from "../../../dist/infrastructure/systemd-manager.js"
 class FakeRunner {
   calls = [];
   result = { code: 0, stdout: "", stderr: "" };
+  results = [];
   error = null;
 
   async run(command, args, timeoutMs, options) {
     this.calls.push({ command, args, timeoutMs, options });
     if (this.error !== null) throw this.error;
+    if (this.results.length > 0) return this.results.shift();
     return this.result;
   }
 }
@@ -47,7 +49,9 @@ test("detachUpdateTransaction runs systemd-run with an exact transient exec serv
     "--service-type=exec",
     "--unit=pi-kit-update-123e4567e89b42d3a456426614174000",
     `--working-directory=${paths.home}`,
+    `--setenv=HOME=${paths.userHome}`,
     `--setenv=PI_KIT_HOME=${paths.home}`,
+    `--setenv=PI_CODING_AGENT_DIR=${paths.agentDirectory}`,
     `--setenv=PATH=${expectedPath}`,
     process.execPath,
     resolve(process.cwd(), "bin", "pi-kit.mjs"),
@@ -150,4 +154,96 @@ test("restartEngineOnly restarts without refreshing links while restartEngine ke
   assert.equal(existsSync(full.paths.configFile), true);
   assert.equal(existsSync(full.paths.envFile), true);
   assert.equal(existsSync(full.paths.launcherFile), true);
+});
+
+
+test("updateDispatchAvailable probes systemd-run --version with a bounded timeout and never leaks errors", async (t) => {
+  const { runner, manager } = fixture(t);
+  runner.result = { code: 0, stdout: "systemd 257\n", stderr: "" };
+  assert.equal(await manager.updateDispatchAvailable(), true);
+  assert.deepEqual(runner.calls, [{
+    command: "systemd-run",
+    args: ["--version"],
+    timeoutMs: 10_000,
+    options: undefined,
+  }]);
+
+  runner.result = { code: 1, stdout: "", stderr: "bus unavailable TOKEN=secret" };
+  assert.equal(await manager.updateDispatchAvailable(), false);
+
+  runner.error = new Error("spawn systemd-run ENOENT https://user:pass@host/x");
+  assert.equal(await manager.updateDispatchAvailable(), false);
+});
+
+test("stopEngine accepts an already inactive unit, stops an active unit, and verifies inactivity", async (t) => {
+  const inactive = fixture(t);
+  assert.deepEqual(await inactive.manager.stopEngine(), { stopped: false });
+  assert.equal(inactive.runner.calls.length, 0);
+
+  const active = fixture(t);
+  installService(active.paths);
+  active.runner.results = [
+    { code: 0, stdout: "active\n", stderr: "" },
+    { code: 0, stdout: "", stderr: "" },
+    { code: 3, stdout: "inactive\n", stderr: "" },
+  ];
+  assert.deepEqual(await active.manager.stopEngine(), { stopped: true });
+  assert.deepEqual(active.runner.calls.map((call) => [call.command, call.args]), [
+    ["systemctl", ["--user", "is-active", "pi-kit-engine.service"]],
+    ["systemctl", ["--user", "stop", "pi-kit-engine.service"]],
+    ["systemctl", ["--user", "is-active", "pi-kit-engine.service"]],
+  ]);
+
+  const stuck = fixture(t);
+  installService(stuck.paths);
+  stuck.runner.result = { code: 0, stdout: "active\n", stderr: "" };
+  await assert.rejects(
+    stuck.manager.stopEngine(),
+    (error) => error instanceof AppError
+      && error.code === "systemd_stop_failed"
+      && /still active/.test(error.message),
+  );
+
+  const stopFails = fixture(t);
+  installService(stopFails.paths);
+  stopFails.runner.results = [
+    { code: 0, stdout: "active\n", stderr: "" },
+    { code: 1, stdout: "", stderr: "stop denied TOKEN=secret" },
+  ];
+  await assert.rejects(
+    stopFails.manager.stopEngine(),
+    (error) => error instanceof AppError
+      && error.code === "systemd_stop_failed"
+      && /stop denied/.test(error.message),
+  );
+});
+
+test("startEngineOnly requires an installed unit and maps start failures to systemd_start_failed", async (t) => {
+  const missing = fixture(t);
+  await assert.rejects(
+    missing.manager.startEngineOnly(),
+    (error) => error instanceof AppError
+      && error.code === "systemd_start_failed"
+      && /Missing pi-kit-engine\.service/.test(error.message)
+      && /pi-kit service install/.test(error.message),
+  );
+  assert.equal(missing.runner.calls.length, 0);
+
+  const failing = fixture(t);
+  installService(failing.paths);
+  failing.runner.result = { code: 1, stdout: "", stderr: "start failed" };
+  await assert.rejects(
+    failing.manager.startEngineOnly(),
+    (error) => error instanceof AppError
+      && error.code === "systemd_start_failed"
+      && /start failed/.test(error.message),
+  );
+
+  const ok = fixture(t);
+  installService(ok.paths);
+  ok.runner.result = { code: 0, stdout: "", stderr: "" };
+  assert.deepEqual(await ok.manager.startEngineOnly(), { started: true });
+  assert.deepEqual(ok.runner.calls.map((call) => [call.command, call.args]), [
+    ["systemctl", ["--user", "start", "pi-kit-engine.service"]],
+  ]);
 });

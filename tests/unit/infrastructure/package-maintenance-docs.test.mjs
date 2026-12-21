@@ -53,6 +53,42 @@ test("README Updating documents the two-command host flow and restart-only seman
   assert.match(updating, /engine-managed process/);
   assert.match(updating, /\[Upgrades runbook\]\(doc\/runbook\.md#upgrades\)/);
   assert.match(readme, /Restart never fetches package code or runs `pi update`/);
+
+  assert.match(updating, /\/pi-kit update \[--tunnel\]/);
+  assert.match(updating, /`pi-kit update \[--tunnel\]` from an engine-managed scope/);
+  assert.match(updating, /--tunnel`? flag is optional/);
+  assert.match(updating, /omit it on hosts without a\s+tunnel or on a personal PC/);
+  assert.match(updating, /include it on hosts that use the tunnel profile/);
+  assert.match(updating, /`400 update_requires_host_pi_cli`/);
+  assert.match(updating, /`\{"operationId":"\.\.\.","scheduled":true,"tunnel":false\}`/);
+  assert.match(updating, /`503 update_dispatch_unavailable`/);
+  assert.match(updating, /`409 update_in_progress`/);
+  assert.match(updating, /shared? one durable single-flight lock|share one durable single-flight lock/i);
+  assert.match(
+    updating,
+    /`stop-engine`, `package-update`,\s+`reconcile-lockfile`, `reload-cli`, `refresh-links`, `compose-up`, `start-engine`, and `verify`/,
+  );
+  assert.match(updating, /`execve`s the updated CLI/);
+  assert.match(updating, /no automatic rollback/);
+  assert.match(updating, /previous\/current revisions/);
+  assert.match(updating, /path-limited restore only when the lockfile alone changed/);
+  assert.match(updating, /`package_lock_dirty`/);
+  assert.match(updating, /never run bare `pi update` from web chat/);
+});
+
+test("README commands, schema, and notifications document detached update help and v8 fields", () => {
+  const commands = section(readme, "### Available commands");
+  assert.match(commands, /\/pi-kit update \[--tunnel\]/);
+  assert.match(commands, /detached code update transaction/);
+  assert.match(commands, /update_requires_host_pi_cli/);
+  const paragraph = commands.slice(commands.indexOf("A `pi-kit restart`"));
+  assert.match(paragraph, /\/pi-kit update \[--tunnel\]/);
+  assert.match(paragraph, /update and restart share the lock|restart and update share the lock/i);
+  assert.match(paragraph, /`stop-engine`, `package-update`,\s+`reconcile-lockfile`, `reload-cli`/);
+  assert.match(paragraph, /`kind`, `previous_revision`, and `current_revision`/);
+  assert.match(readme, /versioned additive migrations v1-v8/);
+  assert.match(readme, /`update_operations` with `kind` restart\/update and previous\/current revisions/);
+  assert.match(readme, /v8 additively adds `kind`,\s+`previous_revision`, and `current_revision`/);
 });
 
 test("README skills contract lists twelve packaged skills including pi-kit-maintenance", () => {
@@ -163,12 +199,12 @@ test("runbook Upgrades warns against chat updates/rotation and documents restart
 
   assert.match(upgrades, /never fetches package code/);
   assert.match(upgrades, /never\s+runs `pi update`/);
-  assert.match(upgrades, /no automatic rollback/);
+  assert.match(upgrades, /no automatic rollback/i);
   assert.match(upgrades, /refresh/i);
   assert.match(upgrades, /shared instructions/);
   assert.match(upgrades, /up -d --build/);
   assert.match(upgrades, /tunnel profile/);
-  assert.match(upgrades, /detached update transaction/);
+  assert.match(upgrades, /detached (?:in-chat )?(?:restart|update) transaction|Detached in-chat code update/);
   assert.match(upgrades, /refresh-links/);
   assert.match(upgrades, /compose-up/);
   assert.match(upgrades, /restart-engine/);
@@ -210,15 +246,84 @@ test("runbook Upgrades warns against chat updates/rotation and documents restart
   assert.match(upgrades, /never discard `package\.json`/);
   assert.match(
     upgrades,
-    /Package updates, rollback, lockfile recovery, and secret rotation must run from\s+an external host terminal/,
+    /Direct `pi update`, rollback, lockfile recovery, and secret rotation must run from an\s+external host terminal/,
   );
   assert.match(upgrades, /terminal Pi session outside the `pi-kit-engine\.service` cgroup/);
-  assert.match(
-    upgrades,
-    /Restarting only is the exception: an external host\s+terminal runs it synchronously, while web chat or an\s+engine-managed process schedules a\s+detached\/asynchronous `\/pi-kit restart` transaction whose\s+outcome arrives later as a durable chat\s+notice \(#128\)/,
-  );
-  assert.match(upgrades, /external host terminal is recommended after an update/);
-  assert.match(upgrades, /`pi update` must\s+never run from chat/);
+  assert.match(upgrades, /detached exceptions are `\/pi-kit restart`\s+\(four steps, #128\) and `\/pi-kit update \[--tunnel\]` \(eight steps/);
+  assert.match(upgrades, /both share `409 update_in_progress`/);
+  assert.match(upgrades, /host terminal is recommended for manual rollback\/recovery after an update/);
+  assert.match(upgrades, /bare `pi update`\s+must never run from chat/);
+});
+
+test("runbook Detached in-chat code update documents command, response, steps, failure matrix, and recovery", () => {
+  const upgrades = section(runbook, "## Upgrades");
+  const start = upgrades.indexOf("### Detached in-chat code update");
+  assert.notEqual(start, -1, "Upgrades must document the detached in-chat code update");
+  const detached = upgrades.slice(start, upgrades.indexOf("### Restart semantics", start));
+
+  assert.match(detached, /\/pi-kit update \[--tunnel\]/);
+  assert.match(detached, /CLI form\s+`pi-kit update \[--tunnel\]` works only from an engine-managed scope/);
+  assert.match(detached, /`400 update_requires_host_pi_cli`/);
+  assert.match(detached, /omit it on hosts without a tunnel or on a personal PC/);
+  assert.match(detached, /include it on hosts that use\s+the tunnel profile/);
+  assert.match(detached, /`\{"operationId":"\.\.\.","scheduled":true,"tunnel":false\}`/);
+  assert.match(detached, /source `update` notification with key `update:<operationId>:outcome`/);
+  assert.match(detached, /`503 update_dispatch_unavailable`/);
+  assert.match(detached, /`409 update_in_progress`/);
+  assert.match(detached, /share the single-flight\s+lock/);
+  assert.match(detached, /`kind = update` and eight ordered steps/);
+  for (const step of [
+    "stop-engine",
+    "package-update",
+    "reconcile-lockfile",
+    "reload-cli",
+    "refresh-links",
+    "compose-up",
+    "start-engine",
+    "verify",
+  ]) {
+    assert.match(detached, new RegExp(`\\b${step}\\b`), `missing update step ${step}`);
+  }
+  assert.match(detached, /`execve`s it in the same transaction\s+PID/);
+  assert.match(detached, /pi-kit-update-activate-v1/);
+  assert.match(detached, /`version=\.\.\.`, `root=\.\.\.`, and\s+`revision=\.\.\.`/);
+  assert.match(detached, /only `PATH`, `HOME`,\s+`PI_KIT_HOME`, and `PI_CODING_AGENT_DIR`/);
+  assert.match(detached, /engine, web, SearXNG, Cloudflare, or delegation\s+tokens/);
+  assert.match(detached, /`lock_only` restores only the exact lock path/);
+  assert.match(detached, /`mixed` fails with `package_lock_dirty`/);
+  assert.match(detached, /`package_lock_check_failed`/);
+  assert.match(detached, /`package_lock_restore_failed`/);
+  for (const code of [
+    "systemd_stop_failed",
+    "package_update_failed",
+    "package_lock_dirty",
+    "package_lock_check_failed",
+    "package_lock_restore_failed",
+    "update_activate_failed",
+    "update_refresh_failed",
+    "compose_start_failed",
+    "systemd_start_failed",
+    "update_verify_failed",
+    "update_operation_not_found",
+    "update_operation_running",
+    "update_operation_kind_mismatch",
+    "update_operation_state_invalid",
+    "update_operation_owner_mismatch",
+    "update_step_unknown",
+  ]) {
+    assert.match(detached, new RegExp(code), `missing failure code ${code}`);
+  }
+  assert.match(detached, /There is no\s+automatic rollback/);
+  assert.match(detached, /`previous_revision` and `current_revision` remain stored for manual recovery/);
+  assert.match(detached, /engine stays stopped on a `package-update`/);
+  assert.match(detached, /`update_cancelled`, exits 143/);
+  assert.match(detached, /marks a dead `running` runner\s+or a `scheduled` row older than 30 s as `interrupted`/);
+  assert.match(detached, /chat_missing/);
+  assert.match(detached, /notification reference at `\/operations`/);
+  assert.match(detached, /reports `status`, `id`, `kind`, `finished`, `error`, `previous`, `current`/);
+  assert.match(detached, /Maintenance checklist for a detached update/);
+  assert.match(detached, /personal\/no-tunnel\s+hosts/);
+  assert.match(detached, /Package-lock check and recovery\]\(#package-lock-check-and-recovery\)/);
 });
 
 test("runbook cross-references the host-terminal rule and labels v0.2.0 as a future release example", () => {
@@ -232,16 +337,15 @@ test("runbook cross-references the host-terminal rule and labels v0.2.0 as a fut
   assert.match(packageLock, /never from web chat/);
   assert.match(
     packageLock,
-    /Package updates, rollback, lockfile recovery, and secret rotation must run from an external host\s+terminal/,
+    /Direct `pi update`, package rollback, lockfile recovery, and secret rotation must run from an\s+external host terminal/,
   );
   assert.match(packageLock, /terminal Pi session outside the `pi-kit-engine\.service` cgroup/);
-  assert.match(packageLock, /Restarting only is\s+the exception/);
-  assert.match(
-    packageLock,
-    /an external host terminal runs it synchronously, while web chat or an\s+engine-managed process schedules a detached\/asynchronous `\/pi-kit restart`\s+transaction whose\s+outcome arrives later as a durable chat\s+notice \(#128\)/,
-  );
-  assert.match(packageLock, /prefer an external\s+host terminal for the restart/);
-  assert.match(packageLock, /never run `pi update` from chat/);
+  assert.match(packageLock, /supported in-chat code update path is the detached\s+`\/pi-kit update \[--tunnel\]`/);
+  assert.match(packageLock, /Restart and update are the detached exceptions/);
+  assert.match(packageLock, /detached\/asynchronous `\/pi-kit restart` \(four steps, #128\) or `\/pi-kit update`/);
+  assert.match(packageLock, /both share `409 update_in_progress`/);
+  assert.match(packageLock, /prefer an external host terminal for the restart/);
+  assert.match(packageLock, /never run\s+`pi update` from chat/);
 
   const releases = section(runbook, "## Releases");
   assert.match(releases, /future tagged release/);
@@ -253,12 +357,12 @@ test("architecture distinguishes package code updates from restart transactions 
   const updates = section(architecture, "## Package code updates and restart transactions");
   assert.match(updates, /Pi owns the installed git package\s+checkout/);
   assert.match(updates, /pi update git:github\.com\/KrohEsteban\/pi-kit/);
-  assert.match(updates, /external host\s+terminal/);
+  assert.match(updates, /external host[- ]terminal/);
   assert.match(updates, /git reset --hard/);
   assert.match(updates, /git clean -fdx/);
   assert.match(updates, /npm install --omit=dev --legacy-peer-deps --no-audit\s+--no-fund/);
   assert.match(updates, /never run `pi update` from web\s+chat or an engine-managed process/);
-  assert.match(updates, /Runtime state in `~\/\.pi-kit` is separate/);
+  assert.match(updates, /Runtime\s+state in `~\/\.pi-kit` is separate/);
   assert.match(updates, /Restart never fetches package code or runs `pi update`/);
   assert.match(updates, /synchronously refreshes links\/launcher\/shared instructions/);
   assert.match(updates, /Compose `up -d --build`/);
@@ -266,8 +370,54 @@ test("architecture distinguishes package code updates from restart transactions 
   assert.match(updates, /#128/);
   assert.match(updates, /SQLite/);
   assert.match(updates, /durable chat notices/);
+  assert.match(updates, /`--tunnel` is optional/);
+  assert.match(updates, /personal PC/);
+  assert.match(updates, /`\/pi-kit update \[--tunnel\]`/);
+  assert.match(updates, /update_requires_host_pi_cli/);
+  assert.match(updates, /share[sd]? the durable single-flight lock/);
+  assert.match(updates, /Migration v8\s+additively adds `kind`/);
+  assert.match(updates, /`previous_revision`, and\s+`current_revision`/);
+  assert.match(updates, /legacy rows read as `restart`/);
+  assert.match(updates, /two-phase transaction across `execve`/);
+  assert.match(updates, /`reload-cli`.*`bin\/pi-kit\.mjs`.*`execve`/s);
+  assert.match(updates, /pi-kit-update-activate-v1/);
+  assert.match(updates, /no engine\/web\/SearXNG\/\s+Cloudflare\/delegation tokens/);
+  assert.match(updates, /`package_lock_dirty` with no restore/);
+  assert.match(updates, /Failure policy is fail-loud with no automatic rollback/);
+  assert.match(updates, /engine remains\s+stopped/);
+  assert.match(updates, /update-operation` check \(status, id, kind,\s+revisions/);
   assert.match(architecture, /twelve packaged skills/);
   assert.match(architecture, /pi-kit-maintenance/);
+});
+
+test("README, runbook, architecture, and maintenance skill agree on detached update and optional tunnel", () => {
+  const documents = [
+    ["README.md", readme],
+    ["doc/runbook.md", runbook],
+    ["doc/architecture.md", architecture],
+    ["skills/pi-kit-maintenance/SKILL.md", maintenanceSkill],
+  ];
+  for (const [label, content] of documents) {
+    assert.match(content, /\/pi-kit update \[--tunnel\]/, `${label} missing detached update command`);
+    assert.match(content, /personal PC|personal\/no-tunnel/i, `${label} missing no-tunnel/personal host wording`);
+    assert.match(content, /update_requires_host_pi_cli/, `${label} missing external refusal`);
+    assert.match(content, /tunnel profile/, `${label} missing tunnel profile semantics`);
+    assert.match(content, /no automatic rollback|never rolls back automatically/, `${label} missing no-rollback policy`);
+    assert.match(content, /previous_revision|previous\/current revisions/, `${label} missing revision recovery`);
+    assert.doesNotMatch(
+      content,
+      /Package updates, rollback, lockfile recovery, and secret rotation must run from an external host\s+terminal/,
+      `${label} contains stale only-external update wording`,
+    );
+    assert.doesNotMatch(
+      content,
+      /Run package updates from an external host terminal during low activity, never from web chat or an engine-managed process/,
+      `${label} contains stale blanket host-terminal update rule`,
+    );
+    assert.match(content, /never run[^\n]*`pi update`[^\n]*(web chat|chat)|Never run `pi update` from web chat|never run `pi update` from chat/, `${label} missing direct pi update chat warning`);
+  }
+  assert.match(section(readme, "### Available commands"), /\/pi-kit update \[--tunnel\]/);
+  assert.match(maintenanceSkill, /direct `pi update` stays external-terminal only/);
 });
 
 test("README, architecture, runbook, roles, and extension describe the draft-PR-first comment loop", () => {
@@ -290,8 +440,25 @@ test("CHANGELOG and maintenance skill record issue #146 with canonical commands 
   assert.match(unreleased, /pi-kit-maintenance/);
   assert.match(unreleased, /optional, read-only `packaged-skills` doctor diagnostic \(issue #150\)/);
 
+  assert.match(unreleased, /Detached in-chat code update.*\(issue #173\)/);
+  assert.match(unreleased, /schema v8 additively adds `kind`, `previous_revision`, and `current_revision`/);
+  assert.match(unreleased, /\/pi-kit update \[--tunnel\]/);
+  assert.match(unreleased, /update_requires_host_pi_cli/);
+  assert.match(unreleased, /tests\/integration\/host-code-update\.test\.mjs/);
+
   assert.doesNotMatch(maintenanceSkill, /@v0\.1\.0/);
   assert.match(maintenanceSkill, /pi update git:github\.com\/KrohEsteban\/pi-kit/);
   assert.match(maintenanceSkill, /pi-kit restart --tunnel/);
   assert.match(maintenanceSkill, /packaged-skills/);
+  assert.match(maintenanceSkill, /\/pi-kit update \[--tunnel\]/);
+  assert.match(maintenanceSkill, /personal\/no-tunnel hosts/);
+  assert.match(maintenanceSkill, /update_requires_host_pi_cli/);
+  assert.match(maintenanceSkill, /update_dispatch_unavailable/);
+  assert.match(maintenanceSkill, /update_in_progress/);
+  assert.match(maintenanceSkill, /stop-engine.*package-update.*reconcile-lockfile.*reload-cli.*refresh-links.*compose-up.*start-engine.*verify/s);
+  assert.match(maintenanceSkill, /execve/);
+  assert.match(maintenanceSkill, /pi-kit-update-activate-v1/);
+  assert.match(maintenanceSkill, /no automatic rollback/i);
+  assert.match(maintenanceSkill, /previous\/current revisions/);
+  assert.match(maintenanceSkill, /package_lock_dirty/);
 });

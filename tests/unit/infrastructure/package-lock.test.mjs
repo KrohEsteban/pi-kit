@@ -34,6 +34,7 @@ test("inspectPackageLock treats a clean package lock as ok using read-only git c
   );
   const result = await inspectPackageLock(runner, "/repo", 4_321);
   assert.equal(result.ok, true);
+  assert.equal(result.state, "clean");
   assert.equal(result.detail, "package-lock.json has no tracked changes");
   assert.deepEqual(runner.calls, [
     { command: "git", args: ["-C", "/repo", "rev-parse", "--show-toplevel"], timeoutMs: 4_321 },
@@ -54,6 +55,7 @@ test("inspectPackageLock reports only a modified lock with the exact path-limite
   );
   const result = await inspectPackageLock(runner, "/repo", 5_000);
   assert.equal(result.ok, false);
+  assert.equal(result.state, "lock_only");
   assert.equal(result.root, "/repo");
   assert.equal(result.lockPath, "package-lock.json");
   assert.equal(
@@ -90,6 +92,7 @@ test("inspectPackageLock distinguishes mixed changes and warns to preserve inten
   );
   const result = await inspectPackageLock(runner, "/repo", 5_000);
   assert.equal(result.ok, false);
+  assert.equal(result.state, "mixed");
   assert.match(result.detail, /package-lock\.json modified alongside 2 other tracked changes/);
   assert.match(result.detail, /package\.json/);
   assert.match(result.detail, /review and preserve intentional package\.json\/dependency changes/);
@@ -151,7 +154,7 @@ test("inspectPackageLock skips checkouts outside git", async () => {
     stderr: "fatal: not a git repository (or any of the parent directories): .git\n",
   });
   const result = await inspectPackageLock(runner, "/tmp/not-a-repo", 5_000);
-  assert.deepEqual(result, { ok: true, detail: "skipped: not a git checkout" });
+  assert.deepEqual(result, { ok: true, state: "skipped", detail: "skipped: not a git checkout" });
   assert.equal(runner.calls.length, 1);
 });
 
@@ -163,12 +166,14 @@ test("inspectPackageLock bounds command failures and runner errors", async () =>
   );
   const statusResult = await inspectPackageLock(statusRunner, "/repo", 5_000);
   assert.equal(statusResult.ok, false);
+  assert.equal(statusResult.state, "error");
   assert.match(statusResult.detail, /^package-lock check failed: fatal:/);
   assert.ok(statusResult.detail.length <= MAX_PACKAGE_LOCK_DETAIL_CHARS);
 
   const errorRunner = queueRunner(new Error(`Command timed out: ${"y".repeat(2_000)}`));
   const errorResult = await inspectPackageLock(errorRunner, "/repo", 5_000);
   assert.equal(errorResult.ok, false);
+  assert.equal(errorResult.state, "error");
   assert.match(errorResult.detail, /^package-lock check failed: Command timed out:/);
   assert.ok(errorResult.detail.length <= MAX_PACKAGE_LOCK_DETAIL_CHARS);
 });
