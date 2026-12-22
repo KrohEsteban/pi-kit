@@ -106,6 +106,7 @@ function reviewRequest(context, task = "Implement the feature.") {
     directory: context.project,
     task,
     plan: "# Plan\n\n1. Implement and verify the change.",
+    baseSha: context.initialSha,
   });
 }
 

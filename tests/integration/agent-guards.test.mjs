@@ -398,6 +398,9 @@ test("extension selects role guards from definition guard profiles and keeps pla
 test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   const instructions = readFileSync(resolve("roles/AGENTS.md"), "utf8");
   assertSharedAgentsInstructions(instructions);
+  assert.match(instructions, /baseSha/);
+  assert.match(instructions, /delegation_base_required/);
+  assert.match(instructions, /never by\s+assuming HEAD/i);
 
   const developer = readFileSync(resolve("roles/developer.md"), "utf8");
   assertDynamicSkillUsageRule(developer, { label: "roles/developer.md" });
@@ -427,6 +430,14 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(reviewer, /## Out-of-scope findings/);
   assert.match(reviewer, /out-of-scope findings/i);
   assert.match(reviewer, /read-only/i);
+  assert.match(reviewer, /git diff <base>\.\.HEAD/);
+  assert.match(reviewer, /git diff <base>/);
+  assert.match(reviewer, /git status/);
+  assert.match(reviewer, /never infer the base commit from HEAD/i);
+
+  const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
+  assert.match(extension, /delegation_base_required/);
+  assert.match(extension, /separate clean-context read-only process/i);
 });
 
 test("roles/AGENTS.md and skills/create-pr/SKILL.md define the safe amend and lease rework rule", () => {

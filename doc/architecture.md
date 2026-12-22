@@ -18,6 +18,7 @@ pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    ▼
    ├── ~/.pi-kit/sessions/     Pi session JSONL
    ├── ~/.pi-kit/run/         local delegation credential + engine URL (mode 600 in mode 700 dir)
+   ├── ~/.pi-kit/delegation/  durable per-task base commit records, bases.json (mode 600 in mode 700 dir)
    ├── ~/.pi-kit/agent-runs/   unified prompt/output/meta and Dream slice/report artifacts
    ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history + hashed web sessions/login attempts + Dream lock lease (WAL, legacy path)
    └── configured project directories
@@ -125,9 +126,9 @@ and other in-engine callers are refused by both `Operations.rotateSecrets()` and
 
 | Layer | Responsibility |
 | --- | --- |
-| `domain/` | Chat, notification, job/cron schedule, and configuration contracts, application errors |
-| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, job service/scheduler, and lifecycle use cases; guards; ports for external boundaries |
-| `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime, shared SQLite database helper with chat/notification/job repositories, Docker Compose, systemd, process runner, config |
+| `domain/` | Chat, notification, job/cron schedule, delegation base contracts, and configuration contracts, application errors |
+| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, job service/scheduler, and lifecycle use cases; guards; ports for external boundaries including delegation base records |
+| `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime and delegation base store, shared SQLite database helper with chat/notification/job repositories, Docker Compose, systemd, process runner, config |
 | `presentation/` | HTTP engine and CLI composition roots (including `job` argument parsing) |
 | `pi/` | Pi extension registering the `/pi-kit` command, memory/web/notification/cron/delegation tools, and role guards |
 
@@ -550,9 +551,12 @@ same chat turn:
    `developer` and `reviewer` never commit, push, post PR comments, or open PRs.
 4. `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`) with
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its `bash` guard allows only read-only git
-   commands. It receives the issue or request, the approved plan, and the opened draft PR diff
-   against the base SHA captured at the start of the delegated task, without implementer narrative.
-   The first non-empty line must be a verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES`/`REQUEST_CHANGES`, or `VERDICT: COMMENT`,
+   commands. It receives the issue or request, the approved plan, and the full change since the
+   task base commit supplied by explicit `baseSha` or the durable per-task store (committed changes
+   with `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and `git status`),
+   without implementer narrative, never assumes `HEAD`, and its prompt always shows
+   `Base commit: <sha>`. The first non-empty line must be a verdict (`VERDICT: APPROVE`,
+   `VERDICT: REQUEST CHANGES`/`REQUEST_CHANGES`, or `VERDICT: COMMENT`,
    normalized for case and markdown emphasis), followed by separate Blocking, Non-blocking, and
    Out-of-scope findings sections.
 5. The reviewer delegation call returns a structured `review` object; its engine loop may
@@ -622,8 +626,8 @@ records the origin in `meta.json`. The local channel is same-user trust, not a s
 The engine exposes no delivery tool or `/v1/deliveries` route. The extension client uses `node:http`/`node:https` rather
 than global `fetch`, so Pi's global undici dispatcher and its `httpIdleTimeoutMs` setting (default
 `300000` ms) do not cancel long NDJSON delegation streams; an explicit tool abort still destroys
-the request and cancels the run. The engine validates the request, captures/resolves base SHAs per
-session and directory, and launches every delegated invocation and Dream run through one shared
+the request and cancels the run. The engine validates the request, resolves the per-task base
+commit through the durable store, and launches every delegated invocation and Dream run through one shared
 streaming child runner (`src/application/pi-child.ts` contracts and `src/infrastructure/pi-child-runner.ts`
 RPC executor) with `pi --mode rpc --no-session --no-context-files --no-extensions --extension
 extensions/index.ts --tools <allowlist> --append-system-prompt <role or memory context>`. The prompt
@@ -645,6 +649,37 @@ and preserves partial output with `cancelled`/`timed_out` metadata. Delegated ch
 inherit the delegation token or other engine secrets. There is no task database, queue, approval
 state machine, or background task runner.
 
+Base commit state is durable and per task rather than per chat session or directory. `contextKey`
+is the SHA-256 of a versioned JSON tuple containing the chat id, resolved directory, and task
+fingerprint; the task fingerprint is the SHA-256 of the NFC-normalized task with trimmed edges,
+collapsed whitespace, and preserved case. Explicit `request.baseSha` always wins for developer and
+reviewer calls and updates or creates the task record; otherwise a persisted record is reused; a new developer
+task resolves repository `HEAD` and persists it, while non-git directories have no captured base
+(`developer` returns `null` and records none). A reviewer requires an explicit or persisted base and
+fails closed with `delegation_base_required` before any child spawn or artifact, never calling
+`resolveHead` or assuming `HEAD`. Because `/v1/delegations` opens an HTTP 200 NDJSON stream before calling `run()`,
+the engine reports this failure as an in-stream error record `{type:"error",
+code:"delegation_base_required", message}` rather than an HTTP 400, and the extension preserves the
+code in the thrown tool error. A review loop captures the resolved base once and passes
+the same base to every reviewer and developer rework invocation. Records persist across commits,
+engine/Pi restarts, review rounds, and rework.
+
+| Component | Contract | Persistence and behavior |
+| --- | --- | --- |
+| `src/domain/delegation-base.ts` | Task normalization, fingerprint/context key hashing, record validation and sanitization | Pure SHA-256 hashing (lowercase hex keys/fingerprints), schema version 1, bounds 256 entries and 262144 bytes, canonical timestamps, no raw task/directory/chat fields |
+| `DelegationBaseStore` / `FileDelegationBaseStore` | `get(contextKey)`, `put(record)` | `PI_KIT_HOME/delegation/bases.json` (`RuntimePaths.delegationBaseFile`), mode 0600 in mode 0700 directory, `{version:1, entries}`; no cache, re-read per call, unlocked read-modify-write assuming a single engine process per home, atomic sibling tmp + rename + cleanup; malformed, wrong-version, oversized, non-regular, invalid, or evicted entries/records treated absent |
+| `PiDelegationRuntime` | Per-task base resolution and loop propagation | Explicit base wins and writes the record with `updatedAt`; persisted record reused; new developer task captures HEAD; reviewer missing base fails before spawn with `delegation_base_required` in the NDJSON error stream and never assumes HEAD; reviewer prompt shows `Base commit: <sha>` and requests full committed plus uncommitted change since base |
+
+Store writes are an unlocked read-modify-write: the atomic sibling temporary file and rename
+prevent torn files, but not lost updates between concurrent writers. The supported deployment is
+one engine process per `PI_KIT_HOME`; multiple engine instances sharing a home are outside
+supported deployment and could lose entries.
+
+Records contain only `contextKey`, `taskFingerprint`, `baseSha`, and `updatedAt`; raw tasks,
+directories, and chat ids are never persisted or used in filenames. Explicit `baseSha` remains
+7-64 hex syntax-validated only. The extension `developer` and `reviewer` tools accept optional
+`baseSha` and forward it only when supplied.
+
 The shared runner also performs deterministic supervision with no second model and no new tool.
 Stall supervision applies to every delegated role and Dream: only valid child RPC records refresh
 activity, and inactivity emits a one-per-episode immediate progress warning (`stall_warning`) at
@@ -665,6 +700,8 @@ limit, and a rejected steer records `drift_steer_failed` without retry. Crossing
 `delegation_drift_hard_max_changed_files` (default 60, `0` disables) aborts immediately without
 sending a steer from the abort tick, though an earlier tick below the hard max may already have sent
 the single steer; grace expiry or hard max records `drift_abort` and maps to `delegation_drift`.
+Probes are unchanged and use the per-task base, so prior committed tasks already captured in a new
+base are excluded while pre-existing uncommitted changes remain counted intentionally.
 Supervision events are written atomically to `meta.json` (`supervision` array, timestamped
 `kind`/`detail`/`inactiveMs`/`changedFiles`/`limit`, and `failureReason`) as they happen so they
 survive a mid-run engine exit, and successful delegation results expose them only as the optional

@@ -273,6 +273,7 @@ test("delegation rework emits a rework milestone and build progress surfaces git
   writeFileSync(join(context.project, "README.md"), "# demo\n");
   git(context.project, ["add", "."]);
   git(context.project, ["commit", "-m", "Initial commit"]);
+  const initialSha = git(context.project, ["rev-parse", "HEAD"]);
   writeFileSync(join(context.project, "untracked-notes.txt"), "scratch\n");
   const outputsFile = join(context.root, "review-outputs.json");
   writeFileSync(outputsFile, JSON.stringify([
@@ -299,6 +300,7 @@ test("delegation rework emits a rework milestone and build progress surfaces git
       directory: context.project,
       task: "Review the delegated change.",
       plan: "# Plan\n\n1. Implement and verify the change.",
+      baseSha: initialSha,
     }),
     (message, meta) => progress.push({ message, ...meta }),
   );

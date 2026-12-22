@@ -66,6 +66,7 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
     launcherFile: join(userHome, ".local", "bin", "pi-kit"),
     runDirectory: join(home, "run"),
     delegationCredentialFile: join(home, "run", "delegation.json"),
+    delegationBaseFile: join(home, "delegation", "bases.json"),
   };
 }
 
@@ -190,7 +191,14 @@ export function delegationCredentialStatus(paths: RuntimePaths): { ok: boolean; 
 }
 
 export function ensureRuntimeConfig(paths: RuntimePaths): void {
-  for (const directory of [paths.home, paths.sessionsDirectory, paths.agentRunsDirectory, paths.memoryDirectory, dirname(paths.databaseFile)]) {
+  for (const directory of [
+    paths.home,
+    paths.sessionsDirectory,
+    paths.agentRunsDirectory,
+    paths.memoryDirectory,
+    dirname(paths.databaseFile),
+    dirname(paths.delegationBaseFile),
+  ]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
   new MemoryStore().ensureSeed(paths);

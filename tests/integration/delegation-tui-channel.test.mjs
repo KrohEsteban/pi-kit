@@ -163,7 +163,7 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
 
   const review = await tools.get("reviewer").execute(
     "call-review",
-    { directory: "/projects/demo", task: "Plan it.", plan: "# Plan" },
+    { directory: "/projects/demo", task: "Plan it.", plan: "# Plan", baseSha: "abc1234" },
     undefined,
     undefined,
     tuiContext("tui-session-2"),
@@ -172,18 +172,20 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
   assert.equal(requests[1].authorization, `Bearer ${expectedToken}`);
   assert.equal(requests[1].body.sessionId, "tui-session-2");
   assert.equal(requests[1].body.sessionMode, "tui");
+  assert.equal(requests[1].body.baseSha, "abc1234");
 
   const previousToken = expectedToken;
   expectedToken = rotateDelegationCredential(paths, url);
   assert.notEqual(expectedToken, previousToken);
   await tools.get("developer").execute(
     "call-rotated",
-    { directory: "/projects/demo", mode: "plan", task: "After rotation." },
+    { directory: "/projects/demo", mode: "plan", task: "After rotation.", baseSha: "def5678" },
     undefined,
     undefined,
     tuiContext("tui-session-1"),
   );
   assert.equal(requests[2].authorization, `Bearer ${expectedToken}`, "credential is re-read on every call");
+  assert.equal(requests[2].body.baseSha, "def5678");
 
   chmodSync(paths.delegationCredentialFile, 0o644);
   await assert.rejects(
