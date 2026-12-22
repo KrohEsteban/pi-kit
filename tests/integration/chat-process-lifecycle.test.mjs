@@ -516,3 +516,704 @@ test("removeChat rejects while busy and stops the resident child with deleted re
   assert.ok(!logs.some((entry) => entry.event === "chat_process_respawn" && entry.chat_id === "chat-delete"));
   await backend.dispose();
 });
+
+const GATED_START_PI = `
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+const decoder = new StringDecoder("utf8");
+let buffer = "";
+function write(record) { process.stdout.write(JSON.stringify(record) + "\\n"); }
+function response(command, data = null) {
+  write({ type: "response", id: command.id, command: command.type, success: true, data });
+}
+function log(record) {
+  const path = process.env.FAKE_REQUEST_LOG;
+  if (path) appendFileSync(path, JSON.stringify(record) + "\\n");
+}
+process.stdin.on("data", (chunk) => {
+  buffer += decoder.write(chunk);
+  const lines = buffer.split("\\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let command;
+    try { command = JSON.parse(line); } catch { continue; }
+    if (command.type === "get_state") {
+      const marker = process.env.FAKE_GET_STATE_MARKER;
+      if (marker && !existsSync(marker)) {
+        writeFileSync(marker, String(process.pid));
+        const wait = () => {
+          const gate = process.env.FAKE_GET_STATE_GATE;
+          if (gate && !existsSync(gate)) { setTimeout(wait, 15); return; }
+          response(command, { sessionId: "gated", isStreaming: false });
+        };
+        wait();
+      } else {
+        response(command, { sessionId: "gated", isStreaming: false });
+      }
+    } else if (command.type === "get_messages") response(command, { messages: [] });
+    else if (command.type === "get_commands") response(command, { commands: [] });
+    else if (command.type === "prompt") {
+      log({ type: "prompt", message: command.message ?? "" });
+      response(command, { disposition: "started" });
+      write({ type: "agent_start" });
+      write({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "gated reply" }] } });
+      write({ type: "agent_settled", aborted: false });
+    } else response(command);
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+
+const SLOW_STOP_PI = `
+import { appendFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+const decoder = new StringDecoder("utf8");
+let buffer = "";
+function write(record) { process.stdout.write(JSON.stringify(record) + "\\n"); }
+function response(command, data = null) {
+  write({ type: "response", id: command.id, command: command.type, success: true, data });
+}
+function log(record) {
+  const path = process.env.FAKE_REQUEST_LOG;
+  if (path) appendFileSync(path, JSON.stringify(record) + "\\n");
+}
+process.stdin.on("data", (chunk) => {
+  buffer += decoder.write(chunk);
+  const lines = buffer.split("\\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let command;
+    try { command = JSON.parse(line); } catch { continue; }
+    if (command.type === "get_state") response(command, { sessionId: "slow", isStreaming: false });
+    else if (command.type === "get_messages") response(command, { messages: [] });
+    else if (command.type === "get_commands") response(command, { commands: [] });
+    else if (command.type === "prompt") {
+      log({ type: "prompt", message: command.message ?? "" });
+      response(command, { disposition: "started" });
+      write({ type: "agent_start" });
+      write({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "slow reply" }] } });
+      write({ type: "agent_settled", aborted: false });
+    } else if (command.type === "abort") {
+      log({ type: "abort" });
+    } else response(command);
+  }
+});
+process.stdin.on("end", () => {
+  const stopLog = process.env.FAKE_STOP_LOG;
+  if (stopLog) appendFileSync(stopLog, "end\\n");
+  setTimeout(() => process.exit(0), 400);
+});
+`;
+
+const CONTROLLED_PROMPT_PI = `
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+const decoder = new StringDecoder("utf8");
+let buffer = "";
+function write(record) { process.stdout.write(JSON.stringify(record) + "\\n"); }
+function response(command, data = null) {
+  write({ type: "response", id: command.id, command: command.type, success: true, data });
+}
+function log(record) {
+  const path = process.env.FAKE_REQUEST_LOG;
+  if (path) appendFileSync(path, JSON.stringify(record) + "\\n");
+}
+process.stdin.on("data", (chunk) => {
+  buffer += decoder.write(chunk);
+  const lines = buffer.split("\\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let command;
+    try { command = JSON.parse(line); } catch { continue; }
+    if (command.type === "get_state") response(command, { sessionId: "controlled", isStreaming: false });
+    else if (command.type === "get_messages") response(command, { messages: [] });
+    else if (command.type === "get_commands") response(command, { commands: [] });
+    else if (command.type === "prompt") {
+      log({ type: "prompt", message: command.message ?? "" });
+      if (command.message === "slow-first") {
+        const release = process.env.FAKE_OLD_RELEASE;
+        const tick = () => {
+          if (release && !existsSync(release)) { setTimeout(tick, 15); return; }
+          response(command, { disposition: "started" });
+          write({ type: "agent_start" });
+          write({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "old-reply" }] } });
+          write({ type: "agent_settled", aborted: false });
+          log({ type: "old-done" });
+        };
+        tick();
+      } else if (command.message === "second") {
+        writeFileSync(process.env.FAKE_SECOND_STARTED, String(process.pid));
+        response(command, { disposition: "started" });
+        write({ type: "agent_start" });
+        const gate = process.env.FAKE_SECOND_GATE;
+        const tick = () => {
+          if (gate && !existsSync(gate)) { setTimeout(tick, 15); return; }
+          write({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "second-reply" }] } });
+          write({ type: "agent_settled", aborted: false });
+          log({ type: "second-done" });
+        };
+        tick();
+      } else {
+        response(command, { disposition: "started" });
+        write({ type: "agent_start" });
+        write({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "reply" }] } });
+        write({ type: "agent_settled", aborted: false });
+      }
+    } else if (command.type === "abort") {
+      log({ type: "abort" });
+    } else response(command);
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+
+function requestLogEntries(context) {
+  const path = join(context.root, "requests.jsonl");
+  return readLines(path).map((line) => JSON.parse(line));
+}
+
+test("cold-start cancel rejects prompt_cancelled without prompt RPC, cleans the child, and allows the next prompt", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: GATED_START_PI });
+  const marker = join(context.root, "get-state.marker");
+  const gate = join(context.root, "get-state.gate");
+  const requestLog = join(context.root, "requests.jsonl");
+  setEnv(t, "FAKE_GET_STATE_MARKER", marker);
+  setEnv(t, "FAKE_GET_STATE_GATE", gate);
+  setEnv(t, "FAKE_REQUEST_LOG", requestLog);
+  const { backend } = backendFor(context, { idleTimeoutMs: 5_000 });
+  const events = [];
+  backend.subscribe((event) => events.push(event));
+
+  const cancelled = backend.prompt("chat-cold", "cancelled-cold");
+  await waitFor(() => existsSync(marker), "cold start reaches get_state");
+  assert.equal(backend.isBusy("chat-cold"), true);
+  await backend.cancel("chat-cold");
+  await assert.rejects(cancelled, (error) => {
+    assert.equal(error.code, "prompt_cancelled");
+    assert.equal(error.httpStatus, 409);
+    return true;
+  });
+  assert.equal(backend.isBusy("chat-cold"), false);
+  const firstPid = Number(readLines(context.pidLog)[0]);
+  await waitFor(() => !isAlive(firstPid), "cancelled cold-start child exits");
+  assert.deepEqual(requestLogEntries(context).filter((entry) => entry.type === "prompt"), []);
+  const falseEventsBeforeRepeat = events.filter((event) => event.type === "status" && event.busy === false).length;
+  await backend.cancel("chat-cold");
+  assert.equal(
+    events.filter((event) => event.type === "status" && event.busy === false).length,
+    falseEventsBeforeRepeat,
+    "repeated cancel clears busy only once",
+  );
+  assert.deepEqual(
+    events.filter((event) => event.type === "status").map((event) => event.busy),
+    [true, false],
+    "no late agent_start resurrects busy",
+  );
+
+  await backend.prompt("chat-cold", "accepted-after-cancel");
+  await waitFor(() => !backend.isBusy("chat-cold"), "next prompt settles");
+  assert.deepEqual(
+    requestLogEntries(context).filter((entry) => entry.type === "prompt").map((entry) => entry.message),
+    ["accepted-after-cancel"],
+  );
+  assert.equal(readLines(context.pidLog).length, 2);
+  await backend.dispose();
+});
+
+const CRASH_ONCE_START_PI = `
+import { existsSync, writeFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+const decoder = new StringDecoder("utf8");
+let buffer = "";
+function write(record) { process.stdout.write(JSON.stringify(record) + "\\n"); }
+function response(command, data = null) {
+  write({ type: "response", id: command.id, command: command.type, success: true, data });
+}
+process.stdin.on("data", (chunk) => {
+  buffer += decoder.write(chunk);
+  const lines = buffer.split("\\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let command;
+    try { command = JSON.parse(line); } catch { continue; }
+    if (command.type === "get_state") {
+      const marker = process.env.FAKE_CRASH_MARKER;
+      if (marker && !existsSync(marker)) {
+        writeFileSync(marker, String(process.pid));
+        process.exit(7);
+      }
+      response(command, { sessionId: "crash", isStreaming: false });
+    } else if (command.type === "get_messages") response(command, { messages: [] });
+    else if (command.type === "get_commands") response(command, { commands: [] });
+    else if (command.type === "prompt") {
+      response(command, { disposition: "started" });
+      write({ type: "agent_start" });
+      write({ type: "agent_settled", aborted: false });
+    } else response(command);
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+
+test("process exit during cold startup rejects pi_process_exited, clears busy, and allows retry", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: CRASH_ONCE_START_PI });
+  const marker = join(context.root, "crash.marker");
+  setEnv(t, "FAKE_CRASH_MARKER", marker);
+  const { backend } = backendFor(context, { idleTimeoutMs: 5_000 });
+  const events = [];
+  backend.subscribe((event) => events.push(event));
+
+  await assert.rejects(
+    () => backend.prompt("chat-crash", "first"),
+    (error) => {
+      assert.equal(error.code, "pi_process_exited");
+      assert.equal(error.httpStatus, 502);
+      return true;
+    },
+  );
+  assert.equal(backend.isBusy("chat-crash"), false);
+  assert.ok(events.some((event) => event.type === "error" && /Pi exited with code 7/.test(event.message)));
+  assert.deepEqual(events.filter((event) => event.type === "status").map((event) => event.busy), [true, false]);
+  const firstPid = Number(readLines(context.pidLog)[0]);
+  await waitFor(() => !isAlive(firstPid), "crashed startup child gone");
+
+  assert.equal(await backend.prompt("chat-crash", "second"), "started");
+  await waitFor(() => !backend.isBusy("chat-crash"), "retry settles");
+  assert.equal(readLines(context.pidLog).length, 2);
+  await backend.dispose();
+});
+
+test("post-dispatch cancel ignores late old events, sends one best-effort abort, and the next prompt succeeds", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: CONTROLLED_PROMPT_PI });
+  const requestLog = join(context.root, "requests.jsonl");
+  const oldRelease = join(context.root, "old.release");
+  const secondStarted = join(context.root, "second.started");
+  const secondGate = join(context.root, "second.gate");
+  setEnv(t, "FAKE_REQUEST_LOG", requestLog);
+  setEnv(t, "FAKE_OLD_RELEASE", oldRelease);
+  setEnv(t, "FAKE_SECOND_STARTED", secondStarted);
+  setEnv(t, "FAKE_SECOND_GATE", secondGate);
+  const { backend } = backendFor(context, { idleTimeoutMs: 5_000 });
+  const events = [];
+  backend.subscribe((event) => events.push(event));
+
+  const firstPrompt = backend.prompt("chat-abort", "slow-first");
+  await waitFor(() => requestLogEntries(context).some((entry) => entry.message === "slow-first"), "old prompt dispatched");
+  assert.equal(backend.isBusy("chat-abort"), true);
+  const cancelStarted = Date.now();
+  await backend.cancel("chat-abort");
+  assert.ok(Date.now() - cancelStarted < 1_000, "cancel must not wait for a hanging abort RPC");
+  assert.equal(backend.isBusy("chat-abort"), false);
+  await waitFor(() => requestLogEntries(context).some((entry) => entry.type === "abort"), "abort RPC written");
+  await backend.cancel("chat-abort");
+  assert.equal(requestLogEntries(context).filter((entry) => entry.type === "abort").length, 1);
+  assert.equal(events.filter((event) => event.type === "status" && event.busy === false).length, 1);
+
+  writeFileSync(oldRelease, "go\\n");
+  await waitFor(() => requestLogEntries(context).some((entry) => entry.type === "old-done"), "old prompt completes late");
+  assert.equal(await firstPrompt, "started", "post-dispatch cancellation is ambiguous, not prompt_cancelled");
+  assert.equal(backend.isBusy("chat-abort"), false);
+  assert.deepEqual(events.filter((event) => event.type === "status").map((event) => event.busy), [true, false]);
+  assert.equal(
+    events.some((event) => event.type === "message" && event.message.text.includes("old-reply")),
+    false,
+    "late old attempt messages are ignored",
+  );
+
+  const secondPrompt = backend.prompt("chat-abort", "second");
+  assert.equal(await secondPrompt, "started");
+  await waitFor(() => existsSync(secondStarted), "replacement process received the new prompt");
+  await waitFor(() => readLines(context.pidLog).length === 2, "new process spawned");
+  const [firstPid, secondPid] = readLines(context.pidLog).map(Number);
+  await waitFor(() => !isAlive(firstPid), "tainted old process retired");
+  assert.equal(isAlive(secondPid), true);
+  assert.equal(backend.isBusy("chat-abort"), true);
+  writeFileSync(secondGate, "go\\n");
+  await waitFor(() => !backend.isBusy("chat-abort"), "second prompt settles");
+  assert.ok(events.some((event) => event.type === "message" && event.message.text === "second-reply"));
+  await backend.dispose();
+  await waitFor(() => !isAlive(secondPid), "second child disposed");
+});
+
+const ABORT_SETTLES_FIRST_PI = `
+import { appendFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+const decoder = new StringDecoder("utf8");
+let buffer = "";
+function write(record) { process.stdout.write(JSON.stringify(record) + "\\n"); }
+function response(command, data = null) {
+  write({ type: "response", id: command.id, command: command.type, success: true, data });
+}
+function log(record) {
+  const path = process.env.FAKE_REQUEST_LOG;
+  if (path) appendFileSync(path, JSON.stringify(record) + "\\n");
+}
+process.stdin.on("data", (chunk) => {
+  buffer += decoder.write(chunk);
+  const lines = buffer.split("\\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let command;
+    try { command = JSON.parse(line); } catch { continue; }
+    if (command.type === "get_state") response(command, { sessionId: "abort-settles-first", isStreaming: false });
+    else if (command.type === "get_messages") response(command, { messages: [] });
+    else if (command.type === "get_commands") response(command, { commands: [] });
+    else if (command.type === "prompt") {
+      log({ type: "prompt", message: command.message ?? "" });
+      response(command, { disposition: "started" });
+      write({ type: "agent_start" });
+    } else if (command.type === "abort") {
+      log({ type: "abort" });
+      response(command);
+      write({ type: "agent_settled", aborted: true });
+      write({ type: "agent_start" });
+      write({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "late-reply" }] } });
+      write({
+        type: "message_end",
+        message: { role: "assistant", content: [], stopReason: "error", errorMessage: "late old error" },
+      });
+      write({ type: "extension_ui_request", method: "notify", message: "late-processed", notifyType: "info" });
+      log({ type: "late-done" });
+    } else response(command);
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+
+test("late events after an abort settlement stay fenced for a cancelled attempt", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: ABORT_SETTLES_FIRST_PI });
+  const requestLog = join(context.root, "requests.jsonl");
+  setEnv(t, "FAKE_REQUEST_LOG", requestLog);
+  const { backend } = backendFor(context, { idleTimeoutMs: 5_000 });
+  const events = [];
+  backend.subscribe((event) => events.push(event));
+
+  const prompt = backend.prompt("chat-late-abort", "running");
+  await waitFor(() => requestLogEntries(context).some((entry) => entry.message === "running"), "prompt dispatched");
+  assert.equal(backend.isBusy("chat-late-abort"), true);
+  await backend.cancel("chat-late-abort");
+  assert.equal(backend.isBusy("chat-late-abort"), false);
+  assert.equal(await prompt, "started", "post-dispatch cancellation is ambiguous, not prompt_cancelled");
+  await waitFor(() => requestLogEntries(context).some((entry) => entry.type === "late-done"), "late events emitted");
+  await waitFor(
+    () => events.some((event) => event.type === "notice" && event.message === "late-processed"),
+    "late events processed",
+  );
+
+  assert.equal(backend.isBusy("chat-late-abort"), false, "late agent_start must not resurrect busy");
+  assert.deepEqual(events.filter((event) => event.type === "status").map((event) => event.busy), [true, false]);
+  assert.equal(events.some((event) => event.type === "message"), false, "late message is ignored");
+  assert.equal(events.some((event) => event.type === "error"), false, "late error is ignored");
+  await backend.dispose();
+});
+
+test("late rejection from a cancelled attempt cannot clear a newer prompt busy state", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: CONTROLLED_PROMPT_PI });
+  const requestLog = join(context.root, "requests.jsonl");
+  const secondStarted = join(context.root, "second.started");
+  const secondGate = join(context.root, "second.gate");
+  setEnv(t, "FAKE_REQUEST_LOG", requestLog);
+  setEnv(t, "FAKE_OLD_RELEASE", join(context.root, "old.release"));
+  setEnv(t, "FAKE_SECOND_STARTED", secondStarted);
+  setEnv(t, "FAKE_SECOND_GATE", secondGate);
+  const { backend } = backendFor(context, { idleTimeoutMs: 5_000 });
+
+  const firstPrompt = backend.prompt("chat-supersede", "slow-first");
+  const firstRejected = assert.rejects(firstPrompt, (error) => {
+    assert.equal(error.code, "pi_process_stopped");
+    return true;
+  });
+  await waitFor(() => requestLogEntries(context).some((entry) => entry.message === "slow-first"), "old prompt dispatched");
+  await backend.cancel("chat-supersede");
+  assert.equal(backend.isBusy("chat-supersede"), false);
+
+  assert.equal(await backend.prompt("chat-supersede", "second"), "started");
+  await waitFor(() => existsSync(secondStarted), "new process received the new prompt");
+  await firstRejected;
+  assert.equal(backend.isBusy("chat-supersede"), true, "old rejection must not clear the new attempt");
+  writeFileSync(secondGate, "go\\n");
+  await waitFor(() => !backend.isBusy("chat-supersede"), "new prompt settles");
+  await backend.dispose();
+});
+
+test("cancel during a capacity victim stop rejects prompt_cancelled and allows the next prompt", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: SLOW_STOP_PI });
+  const requestLog = join(context.root, "requests.jsonl");
+  setEnv(t, "FAKE_REQUEST_LOG", requestLog);
+  const { backend, logs } = backendFor(context, { idleTimeoutMs: 5_000, maxResidentChats: 2 });
+  await backend.getMessages("chat-a");
+  await delay(20);
+  await backend.getMessages("chat-b");
+
+  const pending = backend.prompt("chat-c", "cancelled-during-eviction");
+  await waitFor(
+    () => logs.some((entry) => entry.event === "chat_process_reap" && entry.reason === "capacity" && entry.chat_id === "chat-a"),
+    "capacity eviction starts stopping the victim",
+  );
+  await backend.cancel("chat-c");
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.code, "prompt_cancelled");
+    assert.equal(error.httpStatus, 409);
+    return true;
+  });
+  assert.equal(backend.isBusy("chat-c"), false);
+  assert.equal(
+    requestLogEntries(context).some((entry) => entry.message === "cancelled-during-eviction"),
+    false,
+    "cancelled eviction must not send the prompt RPC",
+  );
+
+  assert.equal(await backend.prompt("chat-c", "after-eviction-cancel"), "started");
+  await waitFor(() => !backend.isBusy("chat-c"), "next prompt settles");
+  assert.ok(requestLogEntries(context).some((entry) => entry.message === "after-eviction-cancel"));
+  await backend.dispose();
+});
+
+test("cancel during a context eviction rejects prompt_cancelled without spawning or sending the prompt", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: SLOW_STOP_PI });
+  const requestLog = join(context.root, "requests.jsonl");
+  const stopLog = join(context.root, "stops.log");
+  mkdirSync(context.paths.memoryDirectory, { recursive: true });
+  const contextFile = join(context.paths.memoryDirectory, "context.md");
+  writeFileSync(contextFile, "one\\n");
+  setEnv(t, "FAKE_REQUEST_LOG", requestLog);
+  setEnv(t, "FAKE_STOP_LOG", stopLog);
+  const { backend } = backendFor(context, { idleTimeoutMs: 5_000 });
+
+  assert.equal(await backend.prompt("chat-context", "seed"), "started");
+  await waitFor(() => !backend.isBusy("chat-context"), "seed prompt settles");
+  writeFileSync(contextFile, "two\\n");
+
+  const pending = backend.prompt("chat-context", "cancelled-context");
+  await waitFor(() => readLines(stopLog).length === 1, "context eviction starts stopping the old process");
+  await backend.cancel("chat-context");
+  await assert.rejects(pending, (error) => {
+    assert.equal(error.code, "prompt_cancelled");
+    assert.equal(error.httpStatus, 409);
+    return true;
+  });
+  assert.equal(backend.isBusy("chat-context"), false);
+  assert.equal(
+    requestLogEntries(context).some((entry) => entry.message === "cancelled-context"),
+    false,
+  );
+  assert.equal(await backend.prompt("chat-context", "after-context-cancel"), "started");
+  await waitFor(() => !backend.isBusy("chat-context"), "next prompt settles");
+  assert.ok(requestLogEntries(context).some((entry) => entry.message === "after-context-cancel"));
+  await backend.dispose();
+});
+
+test("cancel while waiting on the allocation lock rejects prompt_cancelled without spawning or prompting", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: SLOW_STOP_PI });
+  const requestLog = join(context.root, "requests.jsonl");
+  const stopLog = join(context.root, "stops.log");
+  setEnv(t, "FAKE_REQUEST_LOG", requestLog);
+  setEnv(t, "FAKE_STOP_LOG", stopLog);
+  const { backend, logs } = backendFor(context, { idleTimeoutMs: 5_000, maxResidentChats: 1 });
+  await backend.getMessages("chat-lock-a");
+
+  const waitingLease = backend.getMessages("chat-lock-b");
+  const cancelledPrompt = backend.prompt("chat-lock-c", "cancelled-waiting-lock");
+  await waitFor(() => readLines(stopLog).length === 1, "first allocation holds the lock during victim stop");
+  await backend.cancel("chat-lock-c");
+  await assert.rejects(cancelledPrompt, (error) => {
+    assert.equal(error.code, "prompt_cancelled");
+    assert.equal(error.httpStatus, 409);
+    return true;
+  });
+  assert.equal(backend.isBusy("chat-lock-c"), false);
+  assert.equal(
+    requestLogEntries(context).some((entry) => entry.message === "cancelled-waiting-lock"),
+    false,
+  );
+  assert.deepEqual(await waitingLease, []);
+  assert.ok(logs.some((entry) => entry.event === "chat_process_reap" && entry.chat_id === "chat-lock-a"));
+
+  assert.equal(await backend.prompt("chat-lock-c", "after-lock-cancel"), "started");
+  await waitFor(() => !backend.isBusy("chat-lock-c"), "next prompt settles after lock");
+  assert.ok(requestLogEntries(context).some((entry) => entry.message === "after-lock-cancel"));
+  await backend.dispose();
+});
+
+test("dying resident process while a newer prompt waits on the allocation lock keeps the new attempt", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: SLOW_STOP_PI });
+  const requestLog = join(context.root, "requests.jsonl");
+  const stopLog = join(context.root, "stops.log");
+  setEnv(t, "FAKE_REQUEST_LOG", requestLog);
+  setEnv(t, "FAKE_STOP_LOG", stopLog);
+  const { backend, logs } = backendFor(context, { idleTimeoutMs: 5_000, maxResidentChats: 2 });
+  const events = [];
+  backend.subscribe((event) => events.push(event));
+
+  await backend.getMessages("chat-hold");
+  await waitFor(() => readLines(context.pidLog).length === 1, "hold child start");
+  await delay(20);
+  assert.equal(await backend.prompt("chat-target", "seed"), "started");
+  await waitFor(() => !backend.isBusy("chat-target"), "seed prompt settles");
+  await waitFor(() => readLines(context.pidLog).length === 2, "target resident child start");
+  const oldTargetPid = Number(readLines(context.pidLog)[1]);
+  await delay(20);
+
+  const eviction = backend.prompt("chat-new", "evict");
+  await waitFor(() => readLines(stopLog).length === 1, "capacity eviction holds the allocation lock");
+  const accepted = backend.prompt("chat-target", "accepted");
+  assert.equal(backend.isBusy("chat-target"), true);
+  killPid(oldTargetPid);
+  await waitFor(
+    () => logs.some((entry) =>
+      entry.event === "chat_process_stop" && entry.chat_id === "chat-target" && entry.reason === "exited"),
+    "old target process exit handled",
+  );
+
+  assert.equal(await eviction, "started");
+  await waitFor(() => !backend.isBusy("chat-new"), "evicting prompt settles");
+  assert.equal(await accepted, "started");
+  await waitFor(() => !backend.isBusy("chat-target"), "accepted prompt settles");
+  await waitFor(() => readLines(context.pidLog).length === 4, "replacement target process spawns");
+  assert.equal(backend.isBusy("chat-target"), false);
+  assert.deepEqual(
+    events.filter((event) => event.type === "status" && event.chatId === "chat-target")
+      .map((event) => event.busy),
+    [true, false, true, false],
+    "old process exit must not clear the newer prompt busy state without notifying",
+  );
+  assert.equal(
+    events.filter((event) => event.type === "message" && event.chatId === "chat-target").length,
+    2,
+    "accepted prompt turn is delivered after the resident process is replaced",
+  );
+  await backend.dispose();
+  for (const pid of readLines(context.pidLog).map(Number)) await waitFor(() => !isAlive(pid), "all children exit");
+});
+
+const SETTLED_LATE_PI = `
+import { StringDecoder } from "node:string_decoder";
+const decoder = new StringDecoder("utf8");
+let buffer = "";
+function write(record) { process.stdout.write(JSON.stringify(record) + "\\n"); }
+function response(command, data = null) {
+  write({ type: "response", id: command.id, command: command.type, success: true, data });
+}
+process.stdin.on("data", (chunk) => {
+  buffer += decoder.write(chunk);
+  const lines = buffer.split("\\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let command;
+    try { command = JSON.parse(line); } catch { continue; }
+    if (command.type === "get_state") response(command, { sessionId: "settled-late", isStreaming: false });
+    else if (command.type === "get_messages") response(command, { messages: [] });
+    else if (command.type === "get_commands") response(command, { commands: [] });
+    else if (command.type === "prompt") {
+      response(command, { disposition: "started" });
+      write({ type: "agent_start" });
+      write({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "settled-reply" }] } });
+      write({ type: "agent_settled", aborted: false });
+      setTimeout(() => {
+        write({ type: "agent_start" });
+        write({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "late-settled-reply" }] } });
+        write({ type: "extension_ui_request", method: "notify", message: "late-settled-processed", notifyType: "info" });
+        setTimeout(() => process.exit(0), 50);
+      }, 80);
+    } else response(command);
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+
+test("late token-less events after a normal settlement cannot resurrect busy while exit errors still surface", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: SETTLED_LATE_PI });
+  const { backend } = backendFor(context, { idleTimeoutMs: 5_000 });
+  const events = [];
+  backend.subscribe((event) => events.push(event));
+
+  assert.equal(await backend.prompt("chat-settled", "first"), "started");
+  await waitFor(() => !backend.isBusy("chat-settled"), "prompt settles");
+  await waitFor(
+    () => events.some((event) => event.type === "notice" && event.message === "late-settled-processed"),
+    "late token-less events processed",
+  );
+  await waitFor(
+    () => events.some((event) => event.type === "error" && /Pi exited with code 0/.test(event.message)),
+    "process exit error after settlement is preserved",
+  );
+
+  assert.equal(backend.isBusy("chat-settled"), false, "late agent_start must not resurrect busy");
+  assert.deepEqual(
+    events.filter((event) => event.type === "status").map((event) => event.busy),
+    [true, false],
+  );
+  assert.equal(
+    events.some((event) => event.type === "message" && event.message.text.includes("late-settled-reply")),
+    false,
+    "late token-less turn message is ignored",
+  );
+  await backend.dispose();
+});
+
+const STARTUP_FAILURE_IGNORES_TERM_PI = `
+import { appendFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+const decoder = new StringDecoder("utf8");
+let buffer = "";
+function write(record) { process.stdout.write(JSON.stringify(record) + "\\n"); }
+function log(record) {
+  const path = process.env.FAKE_REQUEST_LOG;
+  if (path) appendFileSync(path, JSON.stringify(record) + "\\n");
+}
+process.on("SIGTERM", () => { log({ type: "signal", signal: "SIGTERM" }); });
+setInterval(() => {}, 1_000);
+process.stdin.on("data", (chunk) => {
+  buffer += decoder.write(chunk);
+  const lines = buffer.split("\\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let command;
+    try { command = JSON.parse(line); } catch { continue; }
+    if (command.type === "get_state") {
+      log({ type: "get_state" });
+      write({ type: "response", id: command.id, command: "get_state", success: false, error: "state unavailable" });
+    } else write({ type: "response", id: command.id, command: command.type, success: true, data: null });
+  }
+});
+`;
+
+test("startup get_state failure terminates a SIGTERM-ignoring child through tracked stop and dispose", { timeout: 20_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: STARTUP_FAILURE_IGNORES_TERM_PI });
+  const requestLog = join(context.root, "requests.jsonl");
+  setEnv(t, "FAKE_REQUEST_LOG", requestLog);
+  const { backend, logs } = backendFor(context, { idleTimeoutMs: 5_000 });
+  const events = [];
+  backend.subscribe((event) => events.push(event));
+
+  const pending = backend.prompt("chat-start-failure", "never-dispatched");
+  const pendingRejected = assert.rejects(pending, (error) => {
+    assert.equal(error.code, "pi_rpc_error");
+    assert.equal(error.httpStatus, 502);
+    return true;
+  });
+  await waitFor(
+    () => events.some((event) => event.type === "error" && event.message === "state unavailable"),
+    "startup failure reported",
+  );
+  await waitFor(() => readLines(context.pidLog).length === 1, "failing child started");
+  const pid = Number(readLines(context.pidLog)[0]);
+  assert.equal(isAlive(pid), true);
+
+  await backend.dispose();
+  assert.equal(isAlive(pid), false, "dispose waits for the tracked startup-failure child to terminate");
+  assert.ok(
+    requestLogEntries(context).some((entry) => entry.type === "signal" && entry.signal === "SIGTERM"),
+    "termination escalates through SIGTERM before SIGKILL",
+  );
+  assert.equal(backend.isBusy("chat-start-failure"), false);
+  await pendingRejected;
+  await backend.dispose();
+});

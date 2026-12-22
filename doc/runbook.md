@@ -1055,6 +1055,18 @@ chat is reaped, and if every resident chat is busy a new chat prompt fails with 
 (HTTP 503). Lifecycle JSON logs (`chat_process_start`, `chat_process_reap`,
 `chat_process_respawn`, `chat_process_stop`) carry only chat id and reason.
 
+Prompt attempts are token-owned per chat. `POST /v1/sessions/<id>/cancel` invalidates the current
+attempt, wakes pending allocation/eviction/startup waits, clears busy once, and returns without
+waiting for a potentially hanging abort RPC; repeated cancels are idempotent. A prompt cancelled
+before its RPC is written rejects with `409 prompt_cancelled` and does not emit a prompt RPC,
+`agent_start`, or chat title/`updated_at` changes (metadata updates only after backend acceptance).
+Cancellation after dispatch is treated as an ambiguous running-prompt abort rather than
+`prompt_cancelled`, and its process is retired before the next lease so late old events cannot
+affect a newer attempt. Cancelling a cold start that spawned a process solely for that attempt
+stops and removes it; a process already shared by another concurrent lease is retained warm, so no
+child is ever orphaned. Existing running-prompt abort, idle-cancel, delete/stop, shutdown, and
+process-exit behavior are preserved.
+
 ## Chat rename and delete
 
 The chat sidebar exposes inline rename and confirmed delete for every conversation. Titles are

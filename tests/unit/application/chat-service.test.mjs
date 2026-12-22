@@ -130,6 +130,26 @@ test("prompts persist messages and derive the title", async (t) => {
   assert.deepEqual(snapshot.messages.map((message) => message.role), ["user", "assistant"]);
 });
 
+test("cancelled pre-send prompts do not mutate chat title or updated_at", async (t) => {
+  const { backend, repository, artifacts } = fixture(t);
+  let now = Date.parse("2026-12-14T12:00:00.000Z");
+  const service = new ChatService(repository, backend, artifacts, () => new Date(now));
+  const created = await service.createChat();
+  const before = repository.require(created.id);
+  now += 60_000;
+  backend.prompt = async () => {
+    throw new AppError("prompt_cancelled", "Prompt cancelled before dispatch", 409);
+  };
+  await assert.rejects(
+    () => service.prompt(created.id, "must not become the title"),
+    (error) => error.code === "prompt_cancelled" && error.httpStatus === 409,
+  );
+  const after = repository.require(created.id);
+  assert.equal(after.title, before.title);
+  assert.equal(after.updatedAt, before.updatedAt);
+  assert.deepEqual((await service.getChat(created.id)).messages, []);
+});
+
 test("rejects invalid prompts and unknown chats", async (t) => {
   const { service } = fixture(t);
   const created = await service.createChat();

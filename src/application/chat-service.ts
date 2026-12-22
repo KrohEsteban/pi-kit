@@ -413,8 +413,10 @@ export class ChatService {
     const title = summary.title === DEFAULT_CHAT_TITLE
       ? deriveChatTitle(prompt, images !== undefined && images.length > 0 ? "Image" : DEFAULT_CHAT_TITLE)
       : undefined;
-    this.repository.touch(chatId, this.now().toISOString(), title);
+    // Metadata changes only after the backend accepts the prompt, so a rejected or
+    // cancelled-before-dispatch prompt never mutates the chat title or updated_at.
     const disposition = await this.backend.prompt(chatId, prompt, images);
+    this.repository.touch(chatId, this.now().toISOString(), title);
     return disposition ?? undefined;
   }
 }

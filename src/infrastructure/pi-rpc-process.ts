@@ -16,7 +16,7 @@ import {
   type ExtensionUiRequest,
 } from "../domain/extension-ui.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
-import { AppError } from "../domain/errors.js";
+import { AppError, promptCancelledError } from "../domain/errors.js";
 import { DEFAULT_LOCALE, translate, type Locale, type TranslationKey } from "../i18n/catalogs.js";
 import { readConfiguredLocale } from "./runtime-config.js";
 import { mapAgentMessage, mapLiveAgentMessage, type AgentMessage } from "./pi-message-mapper.js";
@@ -53,6 +53,51 @@ export const ORCHESTRATOR_TOOLS =
 export interface ChatRpcSpec {
   args: string[];
   env: Record<string, string>;
+}
+
+export interface PiRpcPromptOptions {
+  token?: object;
+  signal?: AbortSignal;
+  isCancelled?: () => boolean;
+  onDispatched?: () => void;
+}
+
+function waitCancellable<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  isCancelled: (() => boolean) | undefined,
+): Promise<T> {
+  if (signal?.aborted === true || isCancelled?.() === true) {
+    return Promise.reject(promptCancelledError());
+  }
+  if (signal === undefined) return promise;
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    let settled = false;
+    const cleanup = (): void => {
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      rejectPromise(promptCancelledError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolvePromise(value);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        rejectPromise(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
 }
 
 // Explicit extension load keeps chat tools working on hosts without global package registration,
@@ -107,19 +152,35 @@ export class PiRpcProcess {
   #messageSequence = 0;
   #started = false;
   #stopping = false;
+  #startPromise: Promise<void> | null = null;
+  #stopPromise: Promise<void> | null = null;
+  #startupFailure: Error | null = null;
+  #activeTurnAttempt: object | null = null;
 
   public constructor(
     private readonly chatId: string,
     private readonly paths: RuntimePaths,
     private readonly packageRoot: string,
-    private readonly emit: (event: ChatEvent) => void,
+    private readonly emit: (event: ChatEvent, attemptToken?: object | null) => void,
     private readonly onExit: (chatId: string) => void,
     private readonly delegation?: { url: string; token: string },
   ) {}
 
-  public async start(): Promise<void> {
-    if (this.#started) return;
+  public start(): Promise<void> {
+    if (this.#startPromise !== null) return this.#startPromise;
+    if (this.#started && this.#child !== null) return Promise.resolve();
+    const startup = this.#startInternal();
+    this.#startPromise = startup;
+    void startup.catch(() => {
+      if (this.#startPromise === startup) this.#startPromise = null;
+    });
+    return startup;
+  }
+
+  async #startInternal(): Promise<void> {
     this.#stopping = false;
+    this.#startupFailure = null;
+    this.#buffer = "";
     const memoryContextPath = resolve(this.paths.memoryDirectory, "context.md");
     const extensionPath = resolve(this.packageRoot, "extensions", "index.ts");
     const spec = chatRpcSpec({
@@ -139,14 +200,36 @@ export class PiRpcProcess {
     this.#started = true;
     child.stdout.on("data", (chunk: Buffer) => this.#receive(chunk));
     child.stderr.on("data", () => {});
-    child.once("error", (error) => this.#fail(error));
+    child.once("error", (error) => {
+      if (this.#stopping) return;
+      if (this.#child !== child) return;
+      this.#fail(error);
+      this.onExit(this.chatId);
+    });
     child.once("close", (code) => {
       if (this.#stopping) return;
+      if (this.#child !== child) return;
       const error = new AppError("pi_process_exited", `Pi exited with code ${code ?? -1}`, 502);
       this.#fail(error);
       this.onExit(this.chatId);
     });
-    await this.request({ type: "get_state" });
+    try {
+      await this.request({ type: "get_state" });
+    } catch (error) {
+      if (!this.#stopping) {
+        const failure = error instanceof Error ? error : new Error(String(error));
+        this.#startupFailure = failure;
+        if (this.#child === child) {
+          this.#fail(failure, true);
+          try {
+            await this.stop().catch(() => undefined);
+          } finally {
+            this.onExit(this.chatId);
+          }
+        }
+      }
+      throw error;
+    }
   }
 
   public async messages(): Promise<ChatMessage[]> {
@@ -158,14 +241,52 @@ export class PiRpcProcess {
     });
   }
 
-  public async prompt(text: string, images?: ImageAttachment[]): Promise<PromptDisposition> {
-    await this.start();
-    const command: Record<string, unknown> = { type: "prompt", message: text };
-    if (images !== undefined && images.length > 0) command.images = images;
-    const data = await this.request(command) as { disposition?: unknown } | null | undefined;
-    const disposition = data?.disposition;
-    if (disposition === "handled" || disposition === "queued" || disposition === "started") return disposition;
-    return "started";
+  public async prompt(
+    text: string,
+    images?: ImageAttachment[],
+    options: PiRpcPromptOptions = {},
+  ): Promise<PromptDisposition> {
+    const token = options.token ?? null;
+    const isCancelled = (): boolean => options.signal?.aborted === true || options.isCancelled?.() === true;
+    if (isCancelled()) throw promptCancelledError();
+    this.#activeTurnAttempt = token;
+    let dispatched = false;
+    try {
+      const startPromise = this.start();
+      try {
+        await waitCancellable(startPromise, options.signal, options.isCancelled);
+      } catch (error) {
+        if (this.#startupFailure !== null) throw this.#startupFailure;
+        if (isCancelled()) throw promptCancelledError();
+        throw error;
+      }
+      if (isCancelled()) throw promptCancelledError();
+      const command: Record<string, unknown> = { type: "prompt", message: text };
+      if (images !== undefined && images.length > 0) command.images = images;
+      const data = await this.request(command, {
+        isCancelled,
+        onWritten: () => {
+          dispatched = true;
+          this.#activeTurnAttempt = token;
+          options.onDispatched?.();
+        },
+      }) as { disposition?: unknown } | null | undefined;
+      const disposition = data?.disposition;
+      if (disposition === "handled") {
+        if (this.#activeTurnAttempt === token) this.#activeTurnAttempt = null;
+        return "handled";
+      }
+      if (disposition === "queued" || disposition === "started") return disposition;
+      return "started";
+    } catch (error) {
+      if (isCancelled() && !dispatched) {
+        if (this.#startupFailure !== null) throw this.#startupFailure;
+        throw promptCancelledError();
+      }
+      throw error;
+    } finally {
+      if (!dispatched && this.#activeTurnAttempt === token) this.#activeTurnAttempt = null;
+    }
   }
 
   public async commands(): Promise<PiCommand[]> {
@@ -187,7 +308,8 @@ export class PiRpcProcess {
   public async cancel(): Promise<void> {
     this.cancelPendingExtensionUi("cancelled");
     if (!this.#started || this.#child === null) return;
-    await this.request({ type: "abort" });
+    // Abort is best effort: never block local cancellation on an RPC response that may hang.
+    this.#write({ type: "abort", id: this.#requestId() });
   }
 
   public respondExtensionUi(requestId: string, response: ExtensionUiReply): void {
@@ -232,20 +354,38 @@ export class PiRpcProcess {
     if (reason === "disconnected") this.#emitWarning("chat.extension_ui_disconnected");
   }
 
-  public async stop(): Promise<void> {
+  public stop(): Promise<void> {
+    if (this.#stopPromise !== null) return this.#stopPromise;
+    const stopping = this.#stopInternal();
+    this.#stopPromise = stopping;
+    const clear = (): void => {
+      if (this.#stopPromise === stopping) this.#stopPromise = null;
+    };
+    void stopping.then(clear, clear);
+    return stopping;
+  }
+
+  async #stopInternal(): Promise<void> {
     const child = this.#child;
     this.cancelPendingExtensionUi("process_stopped");
-    if (child === null) return;
+    if (child === null) {
+      this.#started = false;
+      this.#startPromise = null;
+      this.#activeTurnAttempt = null;
+      return;
+    }
     this.#stopping = true;
     for (const pending of this.#pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(new AppError("pi_process_stopped", "Pi process stopped", 503));
     }
     this.#pending.clear();
+    this.#activeTurnAttempt = null;
     if (child.exitCode !== null || child.signalCode !== null) {
       if (this.#child === child) {
         this.#child = null;
         this.#started = false;
+        this.#startPromise = null;
       }
       return;
     }
@@ -275,6 +415,7 @@ export class PiRpcProcess {
     if (this.#child === child) {
       this.#child = null;
       this.#started = false;
+      this.#startPromise = null;
     }
   }
 
@@ -305,7 +446,7 @@ export class PiRpcProcess {
     if (record.type === "extension_ui_request") {
       if (record.method === "notify") {
         const level = record.notifyType === "warning" || record.notifyType === "error" ? record.notifyType : "info";
-        this.emit({
+        this.#emit({
           type: "notice",
           chatId: this.chatId,
           message: typeof record.message === "string" ? record.message : "",
@@ -319,24 +460,25 @@ export class PiRpcProcess {
       return;
     }
     if (record.type === "agent_start") {
-      this.emit({ type: "status", chatId: this.chatId, busy: true });
+      this.#emit({ type: "status", chatId: this.chatId, busy: true });
       return;
     }
     if (record.type === "agent_settled") {
-      this.emit({ type: "status", chatId: this.chatId, busy: false });
+      this.#emit({ type: "status", chatId: this.chatId, busy: false });
+      this.#activeTurnAttempt = null;
       return;
     }
     if (record.type === "message_update" && record.assistantMessageEvent?.type === "text_delta") {
-      this.emit({ type: "delta", chatId: this.chatId, text: record.assistantMessageEvent.delta ?? "" });
+      this.#emit({ type: "delta", chatId: this.chatId, text: record.assistantMessageEvent.delta ?? "" });
       return;
     }
     if (record.type === "message_update" && record.assistantMessageEvent?.type === "thinking_delta") {
-      this.emit({ type: "thinking", chatId: this.chatId, text: record.assistantMessageEvent.delta ?? "" });
+      this.#emit({ type: "thinking", chatId: this.chatId, text: record.assistantMessageEvent.delta ?? "" });
       return;
     }
     if (record.type === "tool_execution_start" && record.toolCallId !== undefined) {
       const args = JSON.stringify(record.args ?? {}).slice(0, 600);
-      this.emit({
+      this.#emit({
         type: "tool",
         chatId: this.chatId,
         toolCallId: record.toolCallId,
@@ -352,7 +494,7 @@ export class PiRpcProcess {
         .map((block) => block.text ?? "")
         .join("\n")
         .slice(0, 2000);
-      this.emit({
+      this.#emit({
         type: "tool",
         chatId: this.chatId,
         toolCallId: record.toolCallId,
@@ -369,7 +511,7 @@ export class PiRpcProcess {
         .map((block) => block.text ?? "")
         .join("\n")
         .slice(0, 2000);
-      this.emit({
+      this.#emit({
         type: "tool",
         chatId: this.chatId,
         toolCallId: record.toolCallId,
@@ -384,14 +526,14 @@ export class PiRpcProcess {
     if (record.type === "message_end" && typeof record.message === "object" && record.message !== null) {
       const agentMessage = record.message as AgentMessage;
       if (agentMessage.role === "assistant" && agentMessage.stopReason === "error") {
-        this.emit({
+        this.#emit({
           type: "error",
           chatId: this.chatId,
           message: agentMessage.errorMessage ?? "The model returned an error",
         });
       }
       const message = mapLiveAgentMessage(agentMessage, `live-${this.#messageSequence++}`);
-      if (message !== null) this.emit({ type: "message", chatId: this.chatId, message });
+      if (message !== null) this.#emit({ type: "message", chatId: this.chatId, message });
     }
   }
 
@@ -421,7 +563,7 @@ export class PiRpcProcess {
     }, effectiveExtensionUiTimeoutMs(request.timeout));
     timer.unref?.();
     this.#pendingUi.set(request.id, { request, timer });
-    this.emit({ type: "ui_request", chatId: this.chatId, request });
+    this.#emit({ type: "ui_request", chatId: this.chatId, request });
   }
 
   #removePendingUi(requestId: string): void {
@@ -432,7 +574,7 @@ export class PiRpcProcess {
   }
 
   #emitUiResolved(requestId: string, reason: "answered" | ExtensionUiCancelReason | "timeout"): void {
-    this.emit({ type: "ui_resolved", chatId: this.chatId, requestId, reason });
+    this.#emit({ type: "ui_resolved", chatId: this.chatId, requestId, reason });
   }
 
   #emitWarning(key: TranslationKey): void {
@@ -442,23 +584,36 @@ export class PiRpcProcess {
     } catch {
       locale = DEFAULT_LOCALE;
     }
-    this.emit({ type: "notice", chatId: this.chatId, message: translate(locale, key), level: "warning" });
+    this.#emit({ type: "notice", chatId: this.chatId, message: translate(locale, key), level: "warning" });
   }
 
   #requestId(): string {
     return `${this.chatId}-${randomUUID()}`;
   }
 
-  private request(command: Record<string, unknown>): Promise<unknown> {
+  private request(
+    command: Record<string, unknown>,
+    options?: { isCancelled?: () => boolean; onWritten?: () => void },
+  ): Promise<unknown> {
     const id = this.#requestId();
     return new Promise((resolvePromise, rejectPromise) => {
+      if (options?.isCancelled?.() === true) {
+        rejectPromise(promptCancelledError());
+        return;
+      }
       const timer = setTimeout(() => {
         this.#pending.delete(id);
         rejectPromise(new AppError("pi_rpc_timeout", "Pi RPC command timed out", 504));
       }, 30_000);
+      timer.unref?.();
       this.#pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer });
-      this.#write({ ...command, id });
+      const written = this.#write({ ...command, id });
+      if (written) options?.onWritten?.();
     });
+  }
+
+  #emit(event: ChatEvent): void {
+    this.emit(event, this.#activeTurnAttempt);
   }
 
   #write(record: Record<string, unknown>): boolean {
@@ -479,7 +634,9 @@ export class PiRpcProcess {
     return true;
   }
 
-  #fail(error: Error): void {
+  #fail(error: Error, keepChild = false): void {
+    const token = this.#activeTurnAttempt;
+    this.#activeTurnAttempt = null;
     for (const pending of this.#pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(error);
@@ -489,9 +646,12 @@ export class PiRpcProcess {
       this.#removePendingUi(requestId);
       this.#emitUiResolved(requestId, "process_stopped");
     }
-    this.emit({ type: "status", chatId: this.chatId, busy: false });
-    this.emit({ type: "error", chatId: this.chatId, message: error.message });
-    this.#child = null;
-    this.#started = false;
+    this.emit({ type: "status", chatId: this.chatId, busy: false }, token);
+    this.emit({ type: "error", chatId: this.chatId, message: error.message }, token);
+    if (!keepChild) {
+      this.#child = null;
+      this.#started = false;
+      this.#startPromise = null;
+    }
   }
 }
