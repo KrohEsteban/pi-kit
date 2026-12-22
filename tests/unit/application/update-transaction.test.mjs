@@ -92,16 +92,21 @@ function setup(t, overrides = {}) {
     engineHealthy: async () => {
       events.push("engine-health");
       if (overrides.engineHealthyError !== undefined) throw overrides.engineHealthyError;
+      if (typeof overrides.engineHealthy === "function") return await overrides.engineHealthy();
       return overrides.engineHealthy ?? true;
     },
     webServiceRunning: async () => {
       webServiceProbeCalls += 1;
       events.push("web-running");
+      if (overrides.webServiceRunningError !== undefined) throw overrides.webServiceRunningError;
+      if (typeof overrides.webServiceRunning === "function") return await overrides.webServiceRunning();
       return overrides.webServiceRunning ?? true;
     },
     webHealthy: async () => {
       webHealthCalls += 1;
       events.push("web-health");
+      if (overrides.webHealthyError !== undefined) throw overrides.webHealthyError;
+      if (typeof overrides.webHealthy === "function") return await overrides.webHealthy();
       return overrides.webHealthy ?? true;
     },
   };
@@ -264,11 +269,193 @@ test("verify times out with update_verify_failed and skips nothing after the fai
   );
 });
 
-test("verify skips the web health probe when the web service is not running", async (t) => {
-  const context = setup(t, { webServiceRunning: false, webHealthy: false });
+test("verify fails update_verify_failed when the web service is running but web health is unhealthy", async (t) => {
+  const context = setup(t, { webServiceRunning: true, webHealthy: false });
   const result = await context.transaction.run(OPERATION_ID);
-  assert.equal(result.exitCode, 0);
-  assert.equal(context.webHealthCalls, 0);
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.status, "failed");
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "update_verify_failed");
+  assert.equal(operation.activeKey, null);
+  assert.match(operation.errorMessage, /timed out after 100ms/);
+  assert.match(operation.errorMessage, /web service=running/);
+  assert.match(operation.errorMessage, /web health=failed/);
+  assert.ok(context.webHealthCalls > 0);
+  const steps = context.store.listSteps(OPERATION_ID);
+  assert.deepEqual(steps.map((step) => step.status), ["succeeded", "succeeded", "succeeded", "failed"]);
+  assert.equal(steps[3].exitCode, 1);
+  assert.ok(context.logs.some((record) => record.event === "update_failed" && record.step === "verify"));
+  assert.ok(!context.logs.some((record) => record.event === "update_succeeded"));
+});
+
+test("verify fails update_verify_failed when the web service is not running even if web health would pass", async (t) => {
+  const context = setup(t, { webServiceRunning: false, webHealthy: true });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "update_verify_failed");
+  assert.equal(operation.activeKey, null);
+  assert.equal(context.webHealthCalls, 0, "web health is skipped while Compose does not list web");
+  assert.match(operation.errorMessage, /web service=not running or not listed/);
+  assert.match(operation.errorMessage, /web health=not checked/);
+  const steps = context.store.listSteps(OPERATION_ID);
+  assert.deepEqual(steps.map((step) => step.status), ["succeeded", "succeeded", "succeeded", "failed"]);
+  assert.equal(steps[3].exitCode, 1);
+});
+
+test("verify captures Compose web-service probe errors with bounded redacted diagnostics", async (t) => {
+  const long = "x".repeat(2_000);
+  const context = setup(t, {
+    webServiceRunningError: new Error(
+      `docker compose ps failed: TOKEN=super-secret https://user:pass@example.test/x ${long}`,
+    ),
+  });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "update_verify_failed");
+  assert.equal(operation.activeKey, null);
+  assert.ok(operation.errorMessage.length <= 500);
+  assert.match(operation.errorMessage, /web service=probe error: docker compose ps failed/);
+  assert.match(operation.errorMessage, /web health=not checked/);
+  assert.ok(!operation.errorMessage.includes("super-secret"));
+  assert.ok(!operation.errorMessage.includes("user:pass"));
+  assert.match(operation.errorMessage, /redacted/);
+  const steps = context.store.listSteps(OPERATION_ID);
+  assert.deepEqual(steps.map((step) => step.status), ["succeeded", "succeeded", "succeeded", "failed"]);
+  assert.equal(steps[3].exitCode, 1);
+  assert.ok(steps.every((step) => step.summary.length <= 500));
+  assert.ok(context.logs.every((record) => !JSON.stringify(record).includes("super-secret")));
+  assert.ok(!context.logs.some((record) => record.event === "update_succeeded"));
+});
+
+test("verify captures engine unit probe errors without treating the engine as checked", async (t) => {
+  const context = setup(t, {
+    kind: "update",
+    engineUnitActiveError: new Error(
+      `systemctl is-active failed TOKEN=unit-secret https://user:pass@host/u ${"u".repeat(2_000)}`,
+    ),
+  });
+  prepareUpdateActivation(context);
+  const result = await context.transaction.activate(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  assert.ok(!context.events.includes("engine-health"));
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "update_verify_failed");
+  assert.equal(operation.activeKey, null);
+  assert.ok(operation.errorMessage.length <= 500);
+  assert.match(operation.errorMessage, /engine unit=probe error: systemctl is-active failed/);
+  assert.match(operation.errorMessage, /engine health=not checked/);
+  assert.ok(!operation.errorMessage.includes("unit-secret"));
+  assert.ok(!operation.errorMessage.includes("user:pass"));
+  assert.match(operation.errorMessage, /redacted/);
+  const steps = context.store.listSteps(OPERATION_ID);
+  assert.deepEqual(steps.map((step) => step.status), [
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "succeeded",
+    "failed",
+  ]);
+  assert.equal(steps[7].exitCode, 1);
+  assert.ok(context.logs.every((record) => !JSON.stringify(record).includes("unit-secret")));
+  assert.ok(!context.logs.some((record) => record.event === "update_succeeded"));
+});
+
+test("verify reports inactive engine unit and not-checked engine health diagnostics", async (t) => {
+  const context = setup(t, { kind: "update", unitActive: false });
+  prepareUpdateActivation(context);
+  const result = await context.transaction.activate(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.status, "failed");
+  assert.ok(!context.events.includes("engine-health"));
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "update_verify_failed");
+  assert.equal(operation.activeKey, null);
+  assert.match(operation.errorMessage, /timed out after 100ms/);
+  assert.match(operation.errorMessage, /engine unit=inactive/);
+  assert.match(operation.errorMessage, /engine health=not checked/);
+  const steps = context.store.listSteps(OPERATION_ID);
+  assert.deepEqual(
+    steps.map((step) => step.status),
+    ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "failed"],
+  );
+  assert.equal(steps[7].exitCode, 1);
+  assert.ok(!context.logs.some((record) => record.event === "update_succeeded"));
+});
+
+test("verify captures engine health probe errors with bounded redacted diagnostics", async (t) => {
+  const context = setup(t, {
+    engineHealthyError: new Error(
+      `engine healthz failed TOKEN=health-secret https://user:pass@host/h ${"h".repeat(2_000)}`,
+    ),
+  });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "update_verify_failed");
+  assert.equal(operation.activeKey, null);
+  assert.ok(operation.errorMessage.length <= 500);
+  assert.match(operation.errorMessage, /engine unit=active/);
+  assert.match(operation.errorMessage, /engine health=probe error: engine healthz failed/);
+  assert.ok(!operation.errorMessage.includes("health-secret"));
+  assert.ok(!operation.errorMessage.includes("user:pass"));
+  assert.match(operation.errorMessage, /redacted/);
+  const steps = context.store.listSteps(OPERATION_ID);
+  assert.deepEqual(steps.map((step) => step.status), ["succeeded", "succeeded", "succeeded", "failed"]);
+  assert.equal(steps[3].exitCode, 1);
+  assert.ok(context.logs.every((record) => !JSON.stringify(record).includes("health-secret")));
+  assert.ok(!context.logs.some((record) => record.event === "update_succeeded"));
+});
+
+test("verify captures web health errors with bounded redacted diagnostics", async (t) => {
+  const context = setup(t, {
+    webServiceRunning: true,
+    webHealthyError: new Error(
+      `web health failed TOKEN=web-secret https://user:pass@host/y ${"y".repeat(2_000)}`,
+    ),
+  });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "update_verify_failed");
+  assert.equal(operation.activeKey, null);
+  assert.ok(operation.errorMessage.length <= 500);
+  assert.match(operation.errorMessage, /web health=probe error: web health failed/);
+  assert.ok(!operation.errorMessage.includes("web-secret"));
+  assert.ok(!operation.errorMessage.includes("user:pass"));
+  assert.match(operation.errorMessage, /redacted/);
+  const steps = context.store.listSteps(OPERATION_ID);
+  assert.deepEqual(steps.map((step) => step.status), ["succeeded", "succeeded", "succeeded", "failed"]);
+  assert.equal(steps[3].exitCode, 1);
+  assert.ok(context.logs.every((record) => !JSON.stringify(record).includes("web-secret")));
+  assert.ok(!context.logs.some((record) => record.event === "update_succeeded"));
+});
+
+test("verify re-probes Compose web status and recovers after a transient probe error", async (t) => {
+  let probes = 0;
+  const context = setup(t, {
+    webProbeIntervalMs: 30,
+    webServiceRunning: () => {
+      probes += 1;
+      if (probes === 1) throw new Error("docker compose ps failed: transient");
+      return true;
+    },
+  });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.deepEqual(result, { exitCode: 0, operationId: OPERATION_ID, status: "succeeded" });
+  assert.ok(context.webServiceProbeCalls >= 2);
+  assert.ok(context.webHealthCalls >= 1);
   assert.equal(context.store.findById(OPERATION_ID).status, "succeeded");
 });
 
