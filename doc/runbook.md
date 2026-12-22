@@ -876,9 +876,9 @@ Backup runs online while the engine is active:
 
 Guarantees and limits: SQLite data is a consistent snapshot at backup time, including committed
 WAL content; no production `PRAGMA integrity_check` is run during backup. Non-database files are
-staged as best-effort copies while the engine runs: rename-based writes (including attachments)
-are atomic, append-only session/history files may be captured as a prefix, and `.tmp` files are
-excluded. Stop the engine only if a completely quiescent copy of every non-database file is
+staged as best-effort copies while the engine runs: link/rename-based writes (including
+attachments) are atomic, append-only session/history files may be captured as a prefix, and `.tmp`
+files are excluded. Stop the engine only if a completely quiescent copy of every non-database file is
 required. The archive keeps the top-level `<basename(PI_KIT_HOME)>` directory.
 
 Restore into a fresh directory, never over a running live `PI_KIT_HOME`, then verify before
@@ -1066,6 +1066,31 @@ affect a newer attempt. Cancelling a cold start that spawned a process solely fo
 stops and removes it; a process already shared by another concurrent lease is retained warm, so no
 child is ever orphaned. Existing running-prompt abort, idle-cancel, delete/stop, shutdown, and
 process-exit behavior are preserved.
+
+## Prompt validation and attachment staging
+
+Chat prompt user text is trimmed and limited to 32,000 UTF-16 code units
+(`String.length`, so a surrogate pair counts as two), returning `413 prompt_too_long` above the
+limit and `400 empty_prompt` when no attachments are present. Non-web `runTurn`/job prompts use the
+same domain rule. Generated `Attached file: <path>` lines and the localized image-only
+`chat.attachment_image_prompt` fallback are appended after user-text validation, are exempt from
+the 32,000 limit, and are never truncated. The web textarea `maxlength` uses the same shared
+constant, which guards the raw browser value (leading/trailing whitespace counts there) while the
+server checks trimmed text.
+
+The presentation layer only validates the HTTP request shape; `ChatService` checks chat
+existence, busy state, empty text, length, and the required localized image-only fallback before
+any attachment staging, then writes files
+through `PromptAttachmentStore` with collision-resistant unique names, mode-600 exclusive `.tmp`
+files, and an atomic exclusive hard-link commit that refuses to overwrite an existing target under
+`PI_KIT_HOME/uploads/<chat-id>/`. Staging tracks exact files, temps,
+and whether the request created the directory; cleanup removes only those exact artifacts and
+empty directories created by the request, never recursively deleting `uploads/<chat-id>/` and
+preserving pre-existing uploads byte-for-byte. Definite pre-send rejections (including
+`409 prompt_cancelled`) discard staged attachments; accepted prompts and ambiguous post-dispatch
+outcomes (timeouts, process exit, running cancellation, or stdin loss reported as
+`pi_not_running`) retain them. Cleanup failures log
+`prompt_attachment_cleanup_failed` without masking the primary error.
 
 ## Chat rename and delete
 

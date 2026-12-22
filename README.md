@@ -57,7 +57,13 @@ grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
 ```
 
 Open <http://127.0.0.1:7777> and sign in with that token. The engine validates the token and issues an opaque server-side session: the browser receives only a random session id in an `HttpOnly`, `SameSite=Strict` cookie with a 7-day absolute lifetime, and the session row is stored hashed in SQLite. Sessions survive engine and web restarts until they expire, logout or `pi-kit rotate-secrets` revokes them, and failed logins are throttled to 5 attempts per 15 minutes per client key with `429` and `Retry-After`. The web container never receives `PI_KIT_WEB_TOKEN`; only the engine reads it from `~/.pi-kit/.env`. Cookies get `Secure` behind HTTPS (`x-forwarded-proto: https`) or when `PI_KIT_WEB_SECURE_COOKIES=1`; enable `PI_KIT_WEB_TRUST_PROXY=1` only behind Cloudflare Tunnel so throttling uses `cf-connecting-ip`/`X-Forwarded-For` instead of the Astro peer address. The chat composer supports image and
-file attachments (up to 10 files, 10 MiB each, 25 MiB total), streams assistant text, thinking,
+file attachments (up to 10 files, 10 MiB each, 25 MiB total), limits trimmed user prompt text to
+32,000 UTF-16 code units (`413 prompt_too_long`; generated attachment lines and the image-only
+fallback are appended after validation and never truncated; the textarea `maxlength` shares the
+same constant as a raw-value browser guard), stages uploads transactionally after chat/busy/length
+validation with exact cleanup on definite pre-send rejection (including `prompt_cancelled`) and
+retention on accepted or ambiguous post-dispatch outcomes while preserving pre-existing uploads,
+streams assistant text, thinking,
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,

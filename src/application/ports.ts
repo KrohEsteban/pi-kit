@@ -12,6 +12,7 @@ import type {
   PromptDisposition,
 } from "../domain/chat.js";
 import type { ChatHistoryEntry } from "../domain/chat-history.js";
+import type { PromptAttachmentInput } from "./prompt-attachments.js";
 import type { DelegationBaseRecord } from "../domain/delegation-base.js";
 import type {
   DreamLockClaimOutcome,
@@ -53,6 +54,18 @@ export interface ChatBackend {
 
 export interface ChatArtifacts {
   remove(chatId: string): void;
+}
+
+export interface StagedPromptAttachments {
+  readonly images: ImageAttachment[];
+  readonly fileLines: string[];
+  readonly paths: string[];
+  /** Removes only the exact files/temp files and empty directories created by this request. */
+  cleanup(): void;
+}
+
+export interface PromptAttachmentStore {
+  stage(chatId: string, attachments: readonly PromptAttachmentInput[]): StagedPromptAttachments;
 }
 
 export type SessionHistoryReadResult =

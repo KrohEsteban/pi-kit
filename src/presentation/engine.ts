@@ -1,8 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
 import { BackupService } from "../application/backup-service.js";
 import { ChatJobActionRunner } from "../application/chat-job-action-runner.js";
 import { ChatService } from "../application/chat-service.js";
@@ -15,7 +13,7 @@ import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
 import { OperationService } from "../application/operation-service.js";
 import { WebAuthService } from "../application/web-auth-service.js";
-import type { ChatEvent, ChatListQuery, ImageAttachment } from "../domain/chat.js";
+import type { ChatEvent, ChatListQuery } from "../domain/chat.js";
 import type { ChatHistoryQuery } from "../domain/chat-history.js";
 import type { OperationEvent } from "../domain/operation.js";
 import { JOB_POLL_INTERVAL_MS } from "../domain/job.js";
@@ -25,12 +23,8 @@ import type {
   NotificationQuery,
   NotificationReadAllQuery,
 } from "../domain/notification.js";
-import {
-  MAX_ATTACHMENTS,
-  MAX_ATTACHMENT_BYTES,
-  MAX_PROMPT_BODY_BYTES,
-  MAX_TOTAL_ATTACHMENT_BYTES,
-} from "../domain/attachments.js";
+import { MAX_PROMPT_BODY_BYTES } from "../domain/attachments.js";
+import { parsePromptAttachments } from "../application/prompt-attachments.js";
 import type { RuntimePaths } from "../domain/config.js";
 import {
   MAX_EXTENSION_UI_REQUEST_ID_CHARS,
@@ -39,6 +33,7 @@ import {
 } from "../domain/extension-ui.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { ChatArtifacts } from "../infrastructure/chat-artifacts.js";
+import { PromptAttachmentStore } from "../infrastructure/prompt-attachment-store.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { JobRepository } from "../infrastructure/job-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
@@ -152,73 +147,6 @@ function parseAuthString(value: unknown, field: string): string {
   return value;
 }
 
-const MAX_ATTACHMENT_MIB = MAX_ATTACHMENT_BYTES / (1024 * 1024);
-const MAX_TOTAL_MIB = MAX_TOTAL_ATTACHMENT_BYTES / (1024 * 1024);
-
-interface PendingAttachment {
-  index: number;
-  name: string;
-  mimeType: string;
-  data: string;
-  buffer: Buffer;
-}
-
-function parseAttachments(raw: unknown, paths: RuntimePaths, chatId: string): { images: ImageAttachment[]; fileLines: string[] } {
-  if (raw === undefined || raw === null) return { images: [], fileLines: [] };
-  if (!Array.isArray(raw)) throw new AppError("invalid_attachments", "attachments must be an array", 400);
-  if (raw.length > MAX_ATTACHMENTS) {
-    throw new AppError("too_many_attachments", `At most ${MAX_ATTACHMENTS} attachments are allowed`, 413);
-  }
-  const validated: PendingAttachment[] = [];
-  let totalBytes = 0;
-  for (const [index, item] of raw.entries()) {
-    if (typeof item !== "object" || item === null || Array.isArray(item)) {
-      throw new AppError("invalid_attachment", "Each attachment must be an object", 400);
-    }
-    const record = item as Record<string, unknown>;
-    if (typeof record.name !== "string" || typeof record.mimeType !== "string" || typeof record.data !== "string") {
-      throw new AppError("invalid_attachment", "Each attachment needs name, mimeType, and data strings", 400);
-    }
-    let data = record.data;
-    if (data.startsWith("data:")) {
-      const comma = data.indexOf(",");
-      if (comma > 0) data = data.slice(comma + 1);
-    }
-    data = data.replace(/\s+/g, "");
-    if (data.length === 0 || !/^[A-Za-z0-9+/]+=*$/.test(data)) {
-      throw new AppError("invalid_attachment", `Attachment "${record.name}" is not valid base64`, 400);
-    }
-    const buffer = Buffer.from(data, "base64");
-    if (buffer.length === 0) throw new AppError("invalid_attachment", `Attachment "${record.name}" is empty`, 400);
-    if (buffer.length > MAX_ATTACHMENT_BYTES) {
-      throw new AppError("attachment_too_large", `Attachment "${record.name}" exceeds ${MAX_ATTACHMENT_MIB} MiB`, 413);
-    }
-    totalBytes += buffer.length;
-    if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
-      throw new AppError("attachments_too_large", `Attachments exceed ${MAX_TOTAL_MIB} MiB total`, 413);
-    }
-    validated.push({ index, name: record.name, mimeType: record.mimeType, data, buffer });
-  }
-  if (validated.length === 0) return { images: [], fileLines: [] };
-  const directory = join(paths.home, "uploads", chatId);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const images: ImageAttachment[] = [];
-  const fileLines: string[] = [];
-  for (const attachment of validated) {
-    const safeName = basename(attachment.name).replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120) || "file";
-    const target = join(directory, `${Date.now()}-${attachment.index}-${safeName}`);
-    const temporary = `${target}.${process.pid}.tmp`;
-    writeFileSync(temporary, attachment.buffer, { mode: 0o600 });
-    renameSync(temporary, target);
-    if (attachment.mimeType.startsWith("image/")) {
-      images.push({ type: "image", data: attachment.data, mimeType: attachment.mimeType });
-    } else {
-      fileLines.push(`Attached file: ${target}`);
-    }
-  }
-  return { images, fileLines };
-}
-
 async function body(request: IncomingMessage, limit = 1_000_000): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -302,6 +230,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     new ChatArtifacts(paths),
     () => new Date(),
     new PiSessionHistory(paths),
+    new PromptAttachmentStore(paths),
   );
   const jobScheduler = new JobScheduler(jobsRepository, new ChatJobActionRunner(chats), notifications, {
     runTimeoutMs: jobTimeoutMs,
@@ -575,13 +504,13 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           if (input.text !== undefined && typeof input.text !== "string") {
             throw new AppError("invalid_prompt", "text must be a string", 400);
           }
-          const { images, fileLines } = parseAttachments(input.attachments, paths, chatId);
-          const text = typeof input.text === "string" ? input.text.trim() : "";
-          const promptText = [text, ...fileLines].filter((part) => part.length > 0).join("\n\n");
-          const finalText = promptText.length > 0
-            ? promptText
-            : (images.length > 0 ? translate(readConfiguredLocale(paths), "chat.attachment_image_prompt") : "");
-          await chats.prompt(chatId, finalText, images.length > 0 ? images : undefined);
+          const attachments = parsePromptAttachments(input.attachments);
+          const text = typeof input.text === "string" ? input.text : "";
+          await chats.promptWithAttachments(chatId, {
+            text,
+            attachments,
+            imageOnlyFallback: translate(readConfiguredLocale(paths), "chat.attachment_image_prompt"),
+          });
           return json(response, 202, { accepted: true });
         }
         if (action === "commands" && request.method === "GET") {

@@ -4,6 +4,7 @@ import InstallPrompt from "../components/install-prompt.astro";
 import { isAuthenticated } from "../lib/auth";
 import { getLocale } from "../lib/locale";
 import { translate } from "../i18n/catalogs";
+import { MAX_PROMPT_CHARS } from "../../src/domain/prompt.js";
 
 if (!(await isAuthenticated(Astro.request))) return Astro.redirect("/login");
 const locale = await getLocale(Astro.request);
@@ -118,7 +119,7 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
           <textarea
             id="prompt-input"
             rows="1"
-            maxlength="32000"
+            maxlength={MAX_PROMPT_CHARS}
             placeholder={translate(locale, "chat.input")}
             aria-controls="slash-menu"
             aria-haspopup="listbox"

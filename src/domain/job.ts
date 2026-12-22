@@ -1,4 +1,5 @@
 import { AppError } from "./errors.js";
+import { MAX_PROMPT_CHARS } from "./prompt.js";
 import {
   countMissedCronOccurrences,
   nextCronOccurrence,
@@ -18,7 +19,7 @@ export const MAX_CONCURRENT_JOB_RUNS = 4;
 export const JOB_POLL_INTERVAL_MS = 15_000;
 export const JOB_LATE_GRACE_MS = 60_000;
 export const MAX_JOB_NAME_CHARS = 200;
-export const MAX_JOB_MESSAGE_CHARS = 32_000;
+export const MAX_JOB_MESSAGE_CHARS = MAX_PROMPT_CHARS;
 export const MAX_JOB_SUMMARY_CHARS = 4_000;
 export const MAX_JOB_ERROR_CHARS = 2_000;
 export const MAX_JOB_HISTORY_LIMIT = 100;
