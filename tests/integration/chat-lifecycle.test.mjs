@@ -106,8 +106,13 @@ async function startEngine(t, options = {}) {
   const pidLog = join(root, "pids.log");
   mkdirSync(bin, { recursive: true });
   writeFileSync(pidLog, "");
-  const script = options.hold === true ? join(bin, "hold-pi.mjs") : join(bin, "fake-pi.mjs");
+  const script = options.hold === true
+    ? join(bin, "hold-pi.mjs")
+    : options.scriptSource !== undefined
+      ? join(bin, "custom-pi.mjs")
+      : join(bin, "fake-pi.mjs");
   if (options.hold === true) writeFileSync(script, HOLD_PI);
+  else if (options.scriptSource !== undefined) writeFileSync(script, options.scriptSource);
   else copyFileSync(resolve("tests/integration/fake-pi.mjs"), script);
   const wrapper = join(bin, "pi");
   writeFileSync(
@@ -131,6 +136,7 @@ async function startEngine(t, options = {}) {
       FAKE_PI_HISTORY: history,
       FAKE_PI_PID_LOG: pidLog,
       FAKE_RELEASE_FILE: releaseFile,
+      ...(options.extraEnv ?? {}),
     },
     stdio: ["ignore", "ignore", "ignore"],
   });
@@ -400,4 +406,107 @@ test("allows rename while busy but rejects delete with chat_busy until cancelled
   assert.equal((await fetch(`${baseUrl}/v1/sessions/${chatId}`, { headers })).status, 404);
   assert.equal(existsSync(join(home, "uploads", chatId)), false);
   assert.equal(existsSync(join(home, "sessions", `2026-12-14T12-00-00-000Z_${chatId}.jsonl`)), false);
+});
+
+const GATED_ENGINE_PI = `
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+const decoder = new StringDecoder("utf8");
+let buffer = "";
+function write(record) { process.stdout.write(JSON.stringify(record) + "\\n"); }
+function response(command, data = null) {
+  write({ type: "response", id: command.id, command: command.type, success: true, data });
+}
+process.stdin.on("data", (chunk) => {
+  buffer += decoder.write(chunk);
+  const lines = buffer.split("\\n");
+  buffer = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let command;
+    try { command = JSON.parse(line); } catch { continue; }
+    if (command.type === "get_state") {
+      const marker = process.env.FAKE_GET_STATE_MARKER;
+      if (marker && !existsSync(marker)) {
+        writeFileSync(marker, String(process.pid));
+        continue;
+      }
+      response(command, { sessionId: "engine-gated", isStreaming: false });
+    } else if (command.type === "get_messages") response(command, { messages: [] });
+    else if (command.type === "get_commands") response(command, { commands: [] });
+    else if (command.type === "prompt") {
+      const log = process.env.FAKE_PROMPT_LOG;
+      if (log) appendFileSync(log, JSON.stringify({ message: command.message ?? "" }) + "\\n");
+      response(command, { disposition: "started" });
+      write({ type: "agent_start" });
+      write({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "engine reply" }] } });
+      write({ type: "agent_settled", aborted: false });
+    } else response(command);
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`;
+
+test("cancelled cold-start prompt returns typed prompt_cancelled without mutating chat metadata", { timeout: 45_000 }, async (t) => {
+  const marker = join(tmpdir(), `pi-kit-gated-${Date.now()}-${Math.random().toString(16).slice(2)}.marker`);
+  const promptLog = join(tmpdir(), `pi-kit-gated-${Date.now()}-${Math.random().toString(16).slice(2)}.prompts`);
+  t.after(() => {
+    rmSync(marker, { force: true });
+    rmSync(promptLog, { force: true });
+  });
+  const engine = await startEngine(t, {
+    scriptSource: GATED_ENGINE_PI,
+    extraEnv: { FAKE_GET_STATE_MARKER: marker, FAKE_PROMPT_LOG: promptLog },
+  });
+  const { baseUrl, headers } = engine;
+  const createdResponse = await fetch(`${baseUrl}/v1/sessions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({}),
+  });
+  assert.equal(createdResponse.status, 201);
+  const created = (await createdResponse.json()).session;
+  assert.equal(created.title, "New chat");
+
+  const promptResponse = fetch(`${baseUrl}/v1/sessions/${created.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "cancelled title" }),
+  });
+  await waitFor(() => existsSync(marker), "engine cold start reaches get_state");
+  const cancel = await fetch(`${baseUrl}/v1/sessions/${created.id}/cancel`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(cancel.status, 200);
+  assert.deepEqual(await cancel.json(), { cancelled: true });
+  const response = await promptResponse;
+  assert.equal(response.status, 409);
+  assert.equal(response.headers.get("retry-after"), null);
+  const error = await response.json();
+  assert.equal(error.code, "prompt_cancelled");
+
+  const snapshotResponse = await fetch(`${baseUrl}/v1/sessions/${created.id}`, { headers });
+  assert.equal(snapshotResponse.status, 200);
+  const snapshot = await snapshotResponse.json();
+  assert.equal(snapshot.summary.title, "New chat");
+  assert.equal(snapshot.summary.updatedAt, created.updatedAt);
+  assert.equal(snapshot.summary.busy, false);
+  assert.equal(existsSync(promptLog), false, "cancelled pre-send prompt sends no prompt RPC");
+
+  const accepted = await fetch(`${baseUrl}/v1/sessions/${created.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "accepted title" }),
+  });
+  assert.equal(accepted.status, 202);
+  await waitFor(async () => {
+    const current = await (await fetch(`${baseUrl}/v1/sessions/${created.id}`, { headers })).json();
+    return current.summary.title === "accepted title" && current.summary.busy === false ? current : null;
+  }, "accepted prompt updates title and settles");
+  assert.deepEqual(
+    readLines(promptLog).map((line) => JSON.parse(line).message),
+    ["accepted title"],
+  );
 });

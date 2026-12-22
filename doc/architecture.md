@@ -345,6 +345,25 @@ until `agent_settled`, while `handled` means an extension command or input handl
 prompt without starting a run, so the engine clears busy and arms idle reaping immediately instead
 of waiting for an `agent_settled` event that never arrives.
 
+Each backend prompt owns a per-chat attempt token and abort signal. The attempt is checked before
+and after allocation-lock waits, capacity/context evictions and victim stops, process startup, and
+immediately before the `prompt` RPC write. Cancelling invalidates the current attempt, wakes pending
+allocation/startup waits, is idempotent for repeated calls, and clears busy once; only the current
+non-cancelled attempt may apply busy, status, message/tool, or error events. Late settlement,
+rejection, `agent_start`, or `agent_settled` from an older or cancelled attempt cannot raise or
+clear busy for a newer prompt. `PiRpcProcess.start()` is single-flight with one shared `get_state`
+readiness promise and handles process exit during startup. Cancellation never waits for an abort RPC
+that may hang: it writes the best-effort abort and settles local state immediately. A prompt
+cancelled before its RPC is written rejects with typed `prompt_cancelled` (HTTP 409) and sends no
+prompt RPC or `agent_start`; `ChatService` touches the derived title and `updated_at` only after the
+backend accepts the prompt, so the cancelled pre-send prompt leaves chat metadata unchanged.
+Cancellation after the prompt RPC was dispatched is ambiguous and is not reported as
+`prompt_cancelled`: the running turn is aborted locally and its process is retired before the next
+lease so stale events cannot affect the next attempt. A process cold-started solely for a cancelled
+pre-send attempt is stopped and removed; if another concurrent lease attached it first, it is
+retained warm. Existing running-prompt abort, idle reaping, delete/stop, shutdown, and unexpected
+process-exit behavior are unchanged.
+
 A conversation is restored after an engine restart by reopening the same session id through a new
 Pi RPC process. The engine does not copy session content into SQLite.
 
