@@ -114,10 +114,11 @@ wide operations tables scroll inside their wrapper, and Markdown tables scroll i
 touch momentum, 8rem minimum columns, break-word wrapping, and an 18rem cap on header and body cells
 so tables stay readable without overflowing the page at 320/390/768/1280. Composer focus keeps the normal border, background, and
 caret and removes only the composer textarea outline; other buttons, selects, inputs, textareas,
-and the attach control keep their focus rings. On mobile or coarse-pointer devices Enter inserts a
-newline (IME composition and keyCode 229 are ignored when the slash menu is closed) and grows the
-textarea while the send button still submits; on desktop Enter sends and Shift+Enter inserts a
-newline, with slash-menu selection always taking precedence. The **Jump to latest message** control renders in flow below the messages
+and the attach control keep their focus rings. While the slash menu is open, Arrow/Enter/Tab/Escape
+select or hide options without submitting, but IME composition (`isComposing` or `keyCode === 229`)
+always takes precedence over slash-menu handling and Enter submission, both with the menu open and
+closed. On mobile or coarse-pointer devices Enter inserts a newline and grows the textarea while the
+send button still submits; on desktop Enter sends and Shift+Enter inserts a newline. The **Jump to latest message** control renders in flow below the messages
 (no absolute overlay) above the composer, clears unseen state before scrolling to the bottom, and
 restores prompt focus when it disappears. The composer input is visually hidden rather than
 `hidden`, keeping the attach control keyboard-focusable.

@@ -4747,7 +4747,7 @@ test("desktop Enter submits while Shift+Enter and IME composition do not", { tim
   assert.equal(bodies[0].text, "desktop draft");
 });
 
-test("open slash-menu selection wins over the IME guard while closed-menu composition is ignored", { timeout: 20_000 }, async (t) => {
+test("IME composition takes precedence over open slash-menu handling while closed-menu composition is ignored", { timeout: 20_000 }, async (t) => {
   const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
   const chat = await mountChat(t, {
     sessions,
@@ -4764,6 +4764,7 @@ test("open slash-menu selection wins over the IME guard while closed-menu compos
   });
   const input = chat.elements["prompt-input"];
   const menu = chat.elements["slash-menu"];
+  const optionElements = () => menu.querySelectorAll(".slash-item");
   const promptRequests = () => chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length;
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
@@ -4772,21 +4773,43 @@ test("open slash-menu selection wins over the IME guard while closed-menu compos
   input.dispatchEvent("input");
   await flush();
   assert.equal(menu.hidden, false);
-  const composingEnter = input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
-  assert.equal(composingEnter.defaultPrevented, true, "composing Enter still selects an open slash option");
-  assert.equal(input.value, "/pi-kit ");
+  const initialOptions = optionElements();
+  assert.equal(initialOptions.length, 14);
+  assert.equal(initialOptions[0].getAttribute("aria-selected"), "true");
+
+  for (const [label, event] of [
+    ["composing ArrowDown", { key: "ArrowDown", isComposing: true }],
+    ["keyCode 229 ArrowUp", { key: "ArrowUp", keyCode: 229 }],
+    ["composing Escape", { key: "Escape", isComposing: true }],
+    ["keyCode 229 Tab", { key: "Tab", keyCode: 229 }],
+    ["composing Enter", { key: "Enter", isComposing: true }],
+    ["keyCode 229 Enter", { key: "Enter", keyCode: 229 }],
+  ]) {
+    const result = input.dispatchEvent("keydown", event);
+    assert.equal(result.defaultPrevented, false, `${label} is left to the IME`);
+    assert.equal(input.value, "/", `${label} does not insert a command`);
+    assert.equal(menu.hidden, false, `${label} does not hide the menu`);
+    assert.equal(menu.children.length, 14, `${label} keeps the menu open`);
+    assert.equal(optionElements()[0].getAttribute("aria-selected"), "true", `${label} does not move selection`);
+  }
+  assert.equal(promptRequests(), 0, "composing slash-menu keys must not submit");
+
+  const arrow = input.dispatchEvent("keydown", { key: "ArrowDown" });
+  assert.equal(arrow.defaultPrevented, true, "non-composing ArrowDown still navigates the menu");
+  assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
+  const plainEscape = input.dispatchEvent("keydown", { key: "Escape" });
+  assert.equal(plainEscape.defaultPrevented, true, "non-composing Escape still hides the menu");
   assert.equal(menu.hidden, true);
-  assert.equal(promptRequests(), 0, "open slash-menu composing Enter must not submit");
 
   input.value = "/";
   input.dispatchEvent("input");
   await flush();
   assert.equal(menu.hidden, false);
-  const imeKeyCode = input.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
-  assert.equal(imeKeyCode.defaultPrevented, true, "keyCode 229 Enter still selects an open slash option");
+  const enter = input.dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, true, "non-composing Enter still selects an open slash option");
   assert.equal(input.value, "/pi-kit ");
   assert.equal(menu.hidden, true);
-  assert.equal(promptRequests(), 0, "open slash-menu keyCode 229 Enter must not submit");
+  assert.equal(promptRequests(), 0, "open slash-menu selection must not submit");
 
   input.value = "composition draft";
   const closedComposing = input.dispatchEvent("keydown", { key: "Enter", isComposing: true });

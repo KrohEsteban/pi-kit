@@ -309,12 +309,13 @@ them per chat, deduplicates in-flight requests, retries failures, and invalidate
 so selecting a chat does not fetch commands or spawn Pi. All matching commands render without a
 cap, with source badges, in a bounded internal-scroll list; keyboard navigation and touch
 selection stay DOM-only, and Enter/Tab/click/tap insert `/name` followed by a space without
-submitting. Slash-menu handling runs before prompt submission: while the menu is open,
-Arrow/Enter/Tab/Escape consume the key without submitting. When the menu is closed, an IME guard
-(`isComposing` or `keyCode === 229`) ignores Enter; mobile and coarse-pointer environments (with
-`innerWidth < 768` fallback and `navigator.maxTouchPoints > 0` only when width is unknown) leave
-Enter to insert a newline and auto-grow the textarea, while desktop Enter submits and Shift+Enter
-inserts a newline. Sending it uses the normal prompt route, so Pi expands skills and prompt templates
+submitting. The IME guard (`isComposing` or `keyCode === 229`) runs before all slash-menu and Enter
+handling, so composition keys are never intercepted whether the menu is open or closed. When
+composition is not active, slash-menu handling runs before prompt submission: while the menu is
+open, Arrow/Enter/Tab/Escape consume the key without submitting. When the menu is closed, mobile and
+coarse-pointer environments (with `innerWidth < 768` fallback and `navigator.maxTouchPoints > 0`
+only when width is unknown) leave Enter to insert a newline and auto-grow the textarea, while desktop
+Enter submits and Shift+Enter inserts a newline. Sending it uses the normal prompt route, so Pi expands skills and prompt templates
 itself; TUI built-in commands are out of scope. Extension notifications are
 streamed as `notice` SSE events and rendered inline. Interactive extension dialogs (`select`,
 `confirm`, `input`, `editor`) are delivered to the browser over an authenticated per-chat SSE stream
