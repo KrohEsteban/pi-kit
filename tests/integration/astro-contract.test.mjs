@@ -469,7 +469,7 @@ test("live transcript filtering, mobile tables, composer focus, and jump-latest 
   assert.match(script, /\(pointer: coarse\)/);
   assert.match(script, /matchesMediaQuery/);
   assert.match(script, /prefersMobileEnter/);
-  assert.match(script, /event\.isComposing === true \|\| event\.keyCode === 229/);
+  assert.match(script, /if \(event\.isComposing === true \|\| event\.keyCode === 229\) return;[\s\S]*const menuOpen = !slashMenu\.hidden/);
   assert.match(script, /navigator\.maxTouchPoints/);
   assert.match(script, /hasUnseenContent = false;\s*updateJumpLatestState\(\);\s*scrollToBottom\(\);/s);
   assert.doesNotMatch(script, /innerHTML/);

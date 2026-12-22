@@ -2216,6 +2216,9 @@ promptForm.addEventListener("submit", (event) => {
 });
 
 promptInput.addEventListener("keydown", (event) => {
+  // IME composition takes precedence over every slash-menu shortcut so candidate
+  // confirmation keys (Enter/Tab/Arrow/Escape) never select, hide, or submit.
+  if (event.isComposing === true || event.keyCode === 229) return;
   const menuOpen = !slashMenu.hidden && slashItems.length > 0;
   if (menuOpen && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
     event.preventDefault();
@@ -2236,7 +2239,6 @@ promptInput.addEventListener("keydown", (event) => {
     hideSlashMenu();
     return;
   }
-  if (event.isComposing === true || event.keyCode === 229) return;
   if (event.key === "Enter") {
     if (prefersMobileEnter()) return;
     if (!event.shiftKey) {
