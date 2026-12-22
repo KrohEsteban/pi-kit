@@ -120,6 +120,10 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
             rows="1"
             maxlength="32000"
             placeholder={translate(locale, "chat.input")}
+            aria-controls="slash-menu"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-autocomplete="list"
           ></textarea>
           <button id="cancel-run" class="icon-button stop-button" type="button" title={translate(locale, "chat.stop_label")} aria-label={translate(locale, "chat.stop_label")} hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" /></svg>

@@ -38,8 +38,33 @@ test("slash palette renders all discovered commands with bounded scroll, keyboar
   await input.fill("/");
   await expect(page).toHaveURL(/[?&]chat=[a-f0-9-]+/);
   await expect(menu).toBeVisible();
+  await expect(menu).toHaveAttribute("id", "slash-menu");
+  await expect(menu).toHaveAttribute("role", "listbox");
   await expect(menu).toHaveAttribute("aria-label", "Commands");
   await expect(items).toHaveCount(14);
+  await expect(input).toHaveAttribute("aria-controls", "slash-menu");
+  await expect(input).toHaveAttribute("aria-haspopup", "listbox");
+  await expect(input).toHaveAttribute("aria-autocomplete", "list");
+  await expect(input).toHaveAttribute("aria-expanded", "true");
+
+  const initialActiveId = await input.getAttribute("aria-activedescendant");
+  expect(initialActiveId).not.toBeNull();
+  const ariaState = await menu.evaluate((element, activeId) => {
+    const options = Array.from(element.querySelectorAll<HTMLElement>(".slash-item"));
+    const ids = options.map((option) => option.id);
+    const active = options.find((option) => option.id === activeId) ?? null;
+    return {
+      ids,
+      unique: new Set(ids).size === ids.length,
+      prefixed: ids.every((id) => id.startsWith(`${element.id}-option-`)),
+      selectedCount: options.filter((option) => option.getAttribute("aria-selected") === "true").length,
+      activeSelected: active?.getAttribute("aria-selected") === "true",
+    };
+  }, initialActiveId);
+  expect(ariaState.unique).toBe(true);
+  expect(ariaState.prefixed).toBe(true);
+  expect(ariaState.selectedCount).toBe(1);
+  expect(ariaState.activeSelected).toBe(true);
 
   const sourceCounts = await menu.locator(".slash-source").evaluateAll((elements) => (
     elements.reduce<Record<string, number>>((counts, element) => {
@@ -85,6 +110,7 @@ test("slash palette renders all discovered commands with bounded scroll, keyboar
   for (let step = 0; step < 13; step += 1) await page.keyboard.press("ArrowDown");
   await expect(items.last()).toHaveAttribute("aria-selected", "true");
   await expect(menu.locator('.slash-item[aria-selected="true"]')).toHaveCount(1);
+  expect(await input.getAttribute("aria-activedescendant")).toBe(await items.last().getAttribute("id"));
   const selectedMetrics = await menu.evaluate((element) => {
     const menuElement = element as HTMLElement;
     const selected = menuElement.querySelector<HTMLElement>('.slash-item[aria-selected="true"]');
@@ -106,26 +132,39 @@ test("slash palette renders all discovered commands with bounded scroll, keyboar
 
   await page.keyboard.press("ArrowDown");
   await expect(items.first()).toHaveAttribute("aria-selected", "true");
+  expect(await input.getAttribute("aria-activedescendant")).toBe(await items.first().getAttribute("id"));
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
+  await expect(input).toHaveAttribute("aria-expanded", "false");
+  expect(await input.getAttribute("aria-activedescendant")).toBeNull();
+  await expect(input).toBeFocused();
   expect(readPromptLog(app)).toHaveLength(0);
 
   await input.fill("");
   await input.fill("/");
   await expect(menu).toBeVisible();
+  await expect(input).toHaveAttribute("aria-expanded", "true");
   await input.fill("/skill:");
   await expect(items).toHaveCount(12);
   expect(await menu.locator(".slash-source").allTextContents()).toEqual(Array(12).fill("skill"));
+  expect(await input.getAttribute("aria-activedescendant")).toBe(await items.first().getAttribute("id"));
   await input.fill("/nomatch");
   await expect(menu).toBeHidden();
+  await expect(input).toHaveAttribute("aria-expanded", "false");
+  expect(await input.getAttribute("aria-activedescendant")).toBeNull();
   await input.fill("/skill:testing");
   await expect(items).toHaveCount(1);
   await expect(items.first().locator(".slash-name")).toHaveText("/skill:testing");
   await expect(items.first().locator(".slash-source")).toHaveText("skill");
   await expect(items.first()).toHaveAttribute("aria-selected", "true");
+  await expect(input).toHaveAttribute("aria-expanded", "true");
+  expect(await input.getAttribute("aria-activedescendant")).toBe(await items.first().getAttribute("id"));
   await page.keyboard.press("Enter");
   await expect(input).toHaveValue("/skill:testing ");
   await expect(menu).toBeHidden();
+  await expect(input).toHaveAttribute("aria-expanded", "false");
+  expect(await input.getAttribute("aria-activedescendant")).toBeNull();
+  await expect(input).toBeFocused();
   expect(readPromptLog(app)).toHaveLength(0);
 
   await page.locator("#send-prompt").click();
@@ -142,6 +181,9 @@ test("slash palette renders all discovered commands with bounded scroll, keyboar
   await items.first().click();
   await expect(input).toHaveValue("/pi-kit ");
   await expect(menu).toBeHidden();
+  await expect(input).toHaveAttribute("aria-expanded", "false");
+  expect(await input.getAttribute("aria-activedescendant")).toBeNull();
+  await expect(input).toBeFocused();
   await page.locator("#send-prompt").click();
   await expect(page.locator("#messages .notice").last()).toContainText("pi-kit doctor: ok");
   await expect.poll(() => readPromptLog(app).length).toBe(2);
@@ -162,6 +204,8 @@ test.describe("slash palette on touch mobile", () => {
     await expect(page).toHaveURL(/[?&]chat=[a-f0-9-]+/);
     await expect(menu).toBeVisible();
     await expect(items).toHaveCount(14);
+    await expect(input).toHaveAttribute("aria-expanded", "true");
+    expect(await input.getAttribute("aria-activedescendant")).toBe(await items.first().getAttribute("id"));
 
     const layout = await menu.evaluate((element) => {
       const menuElement = element as HTMLElement;
@@ -225,6 +269,9 @@ test.describe("slash palette on touch mobile", () => {
     await items.last().tap();
     await expect(input).toHaveValue("/skill:testing ");
     await expect(menu).toBeHidden();
+    await expect(input).toHaveAttribute("aria-expanded", "false");
+    expect(await input.getAttribute("aria-activedescendant")).toBeNull();
+    await expect(input).toBeFocused();
     expect(readPromptLog(app)).toHaveLength(0);
 
     await page.locator("#send-prompt").tap();
@@ -238,9 +285,13 @@ test.describe("slash palette on touch mobile", () => {
     await expect(items).toHaveCount(14);
     await page.keyboard.press("ArrowDown");
     await expect(items.nth(1)).toHaveAttribute("aria-selected", "true");
+    expect(await input.getAttribute("aria-activedescendant")).toBe(await items.nth(1).getAttribute("id"));
     await page.keyboard.press("Enter");
     await expect(input).toHaveValue("/pi-kit-status ");
     await expect(menu).toBeHidden();
+    await expect(input).toHaveAttribute("aria-expanded", "false");
+    expect(await input.getAttribute("aria-activedescendant")).toBeNull();
+    await expect(input).toBeFocused();
     expect(readPromptLog(app)).toHaveLength(1);
   });
 });

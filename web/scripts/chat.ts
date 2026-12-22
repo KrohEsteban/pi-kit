@@ -167,6 +167,7 @@ const sendButton = requiredElement<HTMLButtonElement>("#send-prompt");
 const fileInput = requiredElement<HTMLInputElement>("#file-input");
 const attachmentsBox = requiredElement<HTMLElement>("#attachments");
 const slashMenu = requiredElement<HTMLElement>("#slash-menu");
+const SLASH_OPTION_ID_PREFIX = `${slashMenu.id}-option-`;
 const composerError = requiredElement<HTMLElement>("#composer-error");
 const connectionError = requiredElement<HTMLElement>("#connection-error");
 const loadOlderButton = requiredElement<HTMLButtonElement>("#load-older");
@@ -1125,6 +1126,7 @@ function resyncAfterReconnect(): Promise<void> {
         if (currentChatId !== null) {
           const chatId = currentChatId;
           invalidateCommands(chatId);
+          hideSlashMenu();
           await selectChat(chatId, { history: "none" });
         }
         await loadSessions();
@@ -1544,12 +1546,29 @@ extensionUiDialog.addEventListener("keydown", (event) => {
   cancelActiveExtensionUi();
 });
 
+function syncSlashMenuAria(): void {
+  slashOptionElements.forEach((option, optionIndex) => {
+    const selected = optionIndex === slashIndex;
+    option.dataset.selected = String(selected);
+    option.setAttribute("aria-selected", String(selected));
+  });
+  const activeOption = slashMenu.hidden ? undefined : slashOptionElements[slashIndex];
+  if (activeOption === undefined) {
+    promptInput.setAttribute("aria-expanded", "false");
+    promptInput.removeAttribute("aria-activedescendant");
+    return;
+  }
+  promptInput.setAttribute("aria-expanded", "true");
+  promptInput.setAttribute("aria-activedescendant", activeOption.id);
+}
+
 function hideSlashMenu(): void {
   slashMenu.hidden = true;
   slashMenu.replaceChildren();
   slashOptionElements = [];
   slashItems = [];
   slashIndex = 0;
+  syncSlashMenuAria();
 }
 
 function slashRank(command: PiCommand, query: string): number {
@@ -1604,9 +1623,8 @@ function renderSlashMenu(): void {
     item.className = "slash-item";
     item.tabIndex = -1;
     item.setAttribute("tabindex", "-1");
-    item.dataset.selected = String(index === slashIndex);
     item.setAttribute("role", "option");
-    item.setAttribute("aria-selected", String(index === slashIndex));
+    item.setAttribute("id", `${SLASH_OPTION_ID_PREFIX}${index}`);
     const name = document.createElement("span");
     name.className = "slash-name";
     name.textContent = `/${command.name}`;
@@ -1623,16 +1641,13 @@ function renderSlashMenu(): void {
     slashMenu.append(item);
   });
   slashMenu.scrollTop = 0;
+  syncSlashMenuAria();
 }
 
 function updateSlashSelection(index: number, options: { scroll: boolean }): void {
   if (slashItems.length === 0 || slashOptionElements.length === 0) return;
   slashIndex = Math.max(0, Math.min(index, slashItems.length - 1));
-  slashOptionElements.forEach((option, optionIndex) => {
-    const selected = optionIndex === slashIndex;
-    option.dataset.selected = String(selected);
-    option.setAttribute("aria-selected", String(selected));
-  });
+  syncSlashMenuAria();
   if (!options.scroll) return;
   const selected = slashOptionElements[slashIndex];
   if (selected !== undefined && typeof selected.scrollIntoView === "function") {

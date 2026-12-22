@@ -264,11 +264,16 @@ selection; commands are cached per chat, in-flight requests deduplicate, failure
 so they retry, and resync/delete invalidate the cache. It renders every matching extension,
 prompt, or skill command without a 12-item cap, sorted deterministically by rank and locale with a
 source badge; the list scrolls internally within `max-height: min(320px, 50dvh)` (320px fallback,
-`overflow-y: auto`, `overflow-x: hidden`, `overscroll-behavior: contain`), and keyboard/touch
-selection keeps focus in the textarea (`tabindex="-1"` options, `aria-selected` updated in place,
-`scrollIntoView({ block: "nearest" })` when supported, index clamped on filter). Enter/Tab/click/tap
-fill `/name` followed by a space without submitting; Escape only hides; TUI built-in commands
-are out of scope.
+`overflow-y: auto`, `overflow-x: hidden`, `overscroll-behavior: contain`). The native multi-line
+textarea keeps its textbox role (no `role="combobox"`) and points at the `role="listbox"` menu via
+`aria-controls`, `aria-haspopup="listbox"`, and `aria-autocomplete="list"`; every option gets a
+stable deterministic `slash-menu-option-<index>` id, exactly one active option carries
+`aria-selected="true"`, and open state synchronizes `aria-expanded` with `aria-activedescendant`
+(or removes it) across render, filter, clamp, arrow wrap, selection, Escape, no-match, command
+failure, chat switch/delete/resync, and prompt submission. Keyboard/touch selection keeps focus in
+the textarea (`tabindex="-1"` options, `scrollIntoView({ block: "nearest" })` when supported, index
+clamped on filter). Enter/Tab/click/tap fill `/name` followed by a space without submitting; Escape
+only hides; TUI built-in commands are out of scope.
 
 Web routing keeps the canonical deep link `/?chat=<id>` (compatible with notification and job
 links), preserving unrelated query parameters and hash when writing. `chatIdFromLocation` reads
@@ -309,7 +314,10 @@ them per chat, deduplicates in-flight requests, retries failures, and invalidate
 so selecting a chat does not fetch commands or spawn Pi. All matching commands render without a
 cap, with source badges, in a bounded internal-scroll list; keyboard navigation and touch
 selection stay DOM-only, and Enter/Tab/click/tap insert `/name` followed by a space without
-submitting. The IME guard (`isComposing` or `keyCode === 229`) runs before all slash-menu and Enter
+submitting. The composer textarea remains a native textbox associated with the `#slash-menu`
+listbox via `aria-controls`/`aria-haspopup`/`aria-autocomplete`, with `aria-expanded` and
+`aria-activedescendant` synchronized to the unique active option id whenever the menu opens, moves,
+filters, or closes. The IME guard (`isComposing` or `keyCode === 229`) runs before all slash-menu and Enter
 handling, so composition keys are never intercepted whether the menu is open or closed. When
 composition is not active, slash-menu handling runs before prompt submission: while the menu is
 open, Arrow/Enter/Tab/Escape consume the key without submitting. When the menu is closed, mobile and

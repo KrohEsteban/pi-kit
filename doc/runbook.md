@@ -115,8 +115,9 @@ preservation, structured transcript filtering with desktop live/reload parity, m
 and Markdown 5-column table rendering, streaming follow-tail versus detached jump-latest behavior
 and in-flow jump geometry/focus restore, command palette lazy
 loading plus the desktop 1280x800 and touch mobile 390x844 slash-menu spec (14 commands, source
-counts, bounded internal scroll, `scrollIntoView`/`aria-selected`, filtering, Enter/Tab/click/tap
-fill without submit, Escape hide, normal prompt and extension notice execution, and 44px mobile
+counts, bounded internal scroll, `scrollIntoView`/`aria-selected`, listbox association and
+`aria-expanded`/`aria-activedescendant` synchronization, filtering, Enter/Tab/click/tap fill without
+submit, Escape hide, normal prompt and extension notice execution, and 44px mobile
 options), desktop Enter send/Shift+Enter newline versus mobile/coarse-pointer Enter newline with
 auto-grow and send button submission, composer focus border/background stability with textarea
 outline removal and retained button focus rings, table overflow at 320/390/768/1280, and
@@ -1144,9 +1145,13 @@ slash input per chat, caches successful results in memory, deduplicates in-fligh
 retries after failures, and invalidates the chat cache on resync or delete; selecting a chat no
 longer fetches commands or spawns Pi. It shows all matching extension, prompt, and skill commands
 with source badges in a bounded scrollable menu (`max-height: min(320px, 50dvh)` with contained
-overscroll and no horizontal overflow); ArrowUp/ArrowDown wrap and update `aria-selected` with
-`scrollIntoView({ block: "nearest" })`, Enter/Tab/click/tap fill `/name` followed by a space
-without submitting, Escape only hides, and TUI built-in commands are out of scope. Use `?limit=30&cursor=<nextCursor>`
+overscroll and no horizontal overflow). The native textarea keeps its textbox semantics and tracks
+the listbox through `aria-controls`/`aria-haspopup="listbox"`/`aria-autocomplete="list"`,
+`aria-expanded`, and `aria-activedescendant` pointing at the unique selected option id (cleared on
+close, no match, failure, chat switch/delete/resync, choose, or submit); ArrowUp/ArrowDown wrap and
+update `aria-selected` with `scrollIntoView({ block: "nearest" })`, Enter/Tab/click/tap fill
+`/name` followed by a space without submitting, Escape only hides, and TUI built-in commands are
+out of scope. Use `?limit=30&cursor=<nextCursor>`
 to page older messages when inspecting history manually or in logs.
 
 ## Services
