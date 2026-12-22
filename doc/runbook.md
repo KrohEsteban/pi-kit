@@ -425,13 +425,18 @@ uses the same engine services and auth as the CLI.
   detail; overall status fails only on required checks. Results are cached for 10 s and each
   external command is bounded to 5 s; press `Re-run checks` to bypass the cache (`?refresh=1`).
 - **Backup**: optionally enter a destination; leave it empty for the default
-  `~/pi-kit-backups/pi-kit-<timestamp>.tar.gz`. Prefer an absolute path. Paths inside
-  `PI_KIT_HOME` or empty/oversized destinations fail immediately with `invalid_backup_path`
+  `<runtime userHome>/pi-kit-backups/pi-kit-<timestamp>.tar.gz` under the runtime user home
+  (`userHome`, resolved from `HOME` at engine/CLI startup, not an ambient OS account home). Prefer
+  an absolute path. Paths inside `PI_KIT_HOME` (including a default when `userHome` is inside
+  `PI_KIT_HOME`) or empty/oversized destinations fail immediately with `invalid_backup_path`
   without starting `tar`. Relative paths keep CLI semantics (resolved against the engine working
-  directory). Existing destination files are overwritten and old backups are not deleted
-  automatically. SQLite is snapshotted consistently into a private staging tree before tar runs;
-  the form warns that archives contain credentials and runtime secrets (including `run/`); results
-  show the absolute path and size.
+  directory). Existing destination files are replaced atomically only after `tar` succeeds: the
+  archive is built in a same-directory hidden mode-600 `.pi-kit-backup-<pid>-<random>.tmp`, set to
+  mode 600, sized, and renamed over the target; failed, aborted, or timed-out runs remove the temp
+  and leave any previous target untouched, and old backups are not deleted automatically. SQLite is
+  snapshotted consistently into a private staging tree before tar runs; the form warns that
+  archives contain credentials and runtime secrets (including `run/`); results show the absolute
+  path and size.
 
 Dream and backup requests are single-flight per kind (`dream_running` / `backup_running`, HTTP
 409); Dream is additionally serialized against CLI, chat extension, and timer callers by the
@@ -796,15 +801,26 @@ private, link-local, and cloud-metadata addresses on every hop.
 ## Backup and restore
 
 ```bash
-pi-kit backup                      # ~/pi-kit-backups/pi-kit-<timestamp>.tar.gz
+pi-kit backup                      # <runtime userHome>/pi-kit-backups/pi-kit-<timestamp>.tar.gz
 pi-kit backup /safe/path/state.tar.gz
 ```
 
-The destination must be outside `PI_KIT_HOME`; the archive is created with mode 600 and overwrites
-an explicit existing destination (there is no automatic retention). Relative destinations resolve
-against the engine or CLI working directory. Backups contain credentials and runtime secrets,
-including `.env` and the `run/` directory (local delegation credential, rotated on engine start),
-so store archives securely; `run/` stays in the archive as before.
+The default destination is rooted at the runtime `userHome` (`paths.userHome`, resolved from `HOME`
+when the engine or CLI starts), never an ambient OS account home lookup, so a service or command
+launched with a different `HOME` writes under that runtime home. A default whose `userHome` lies
+inside `PI_KIT_HOME` is rejected with `invalid_backup_path`. Explicit destinations must also be
+outside `PI_KIT_HOME`; relative destinations resolve against the engine or CLI working directory.
+Backups contain credentials and runtime secrets, including `.env` and the `run/` directory (local
+delegation credential, rotated on engine start), so store archives securely; `run/` stays in the
+archive as before.
+
+The archive is written to a hidden same-directory temporary file
+`.pi-kit-backup-<pid>-<random>.tmp` (created mode 600), set to mode 600, sized, and atomically
+renamed over the destination only after `tar` exits 0; explicit existing destinations are therefore
+replaced atomically and old backups are not removed automatically (no retention). Failed, aborted,
+or timed-out runs remove the temporary archive and leave any previous destination byte-for-byte
+unchanged. Temporary cleanup failures log `backup_temp_cleanup_failed` without masking the backup
+outcome or leaving the previous target replaced.
 
 ### How the backup is built
 
@@ -820,9 +836,16 @@ Backup runs online while the engine is active:
    `tasks/pi-kit.sqlite`, its `-wal`/`-shm`/`-journal` sidecars, and files or directories ending in
    `.tmp` (including atomic-write temporaries). The SQLite snapshot is installed in the staged tree
    at `tasks/pi-kit.sqlite`.
-3. Portable `tar -czf <target> -C <staging> <basename(PI_KIT_HOME)>` archives the staged tree. The
-   staging directory is always removed afterwards. Staging uses temporary disk and I/O roughly
-   equal to the non-database state so tar reads stable independent copies rather than live files.
+3. Portable `tar -czf <temp> -C <staging> <basename(PI_KIT_HOME)>` archives the staged tree into
+   the hidden same-directory temporary file `<dir>/.pi-kit-backup-<pid>-<random>.tmp`, never
+   directly into the final target. After `tar` exits 0 the service verifies the temp file exists
+   and is non-empty, rechecks for abort, enforces mode 600, reads its size, and atomically renames
+   it onto `<target>`; the previous target stays untouched until that rename succeeds. Non-zero
+   exit, empty or missing archive, abort, timeout, or finalization failure removes the temp in a
+   separate cleanup path and publishes a failed outcome; temp cleanup failures log
+   `backup_temp_cleanup_failed` without masking the primary error. The staging directory is always
+   removed afterwards. Staging uses temporary disk and I/O roughly equal to the non-database state
+   so tar reads stable independent copies rather than live files.
 
 Guarantees and limits: SQLite data is a consistent snapshot at backup time, including committed
 WAL content; no production `PRAGMA integrity_check` is run during backup. Non-database files are

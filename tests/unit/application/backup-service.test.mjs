@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { BackupService } from "../../../dist/application/backup-service.js";
@@ -11,24 +11,45 @@ import { openSqliteDatabase } from "../../../dist/infrastructure/sqlite-database
 class FakeRunner {
   calls = [];
   result = { code: 0, stdout: "", stderr: "" };
+  skipWrite = false;
   onRun = undefined;
 
   async run(command, args, timeoutMs, options) {
     const call = { command, args, timeoutMs, options };
     this.calls.push(call);
     if (this.onRun !== undefined) await this.onRun(call);
-    if (this.result.code === 0) writeFileSync(args[1], "tarball\n");
+    if (this.result.code === 0 && !this.skipWrite) writeFileSync(args[1], "tarball\n");
     return this.result;
+  }
+}
+
+function assertArchiveTemp(path, target) {
+  assert.notEqual(path, target);
+  assert.equal(dirname(path), dirname(target));
+  const name = basename(path);
+  assert.ok(name.startsWith(`.pi-kit-backup-${process.pid}-`), `unexpected temp name ${name}`);
+  assert.match(name, /^\.pi-kit-backup-\d+-[0-9a-f-]+\.tmp$/);
+}
+
+function archiveTemps(directory) {
+  try {
+    return readdirSync(directory).filter((name) => name.startsWith(".pi-kit-backup-") && name.endsWith(".tmp"));
+  } catch {
+    return [];
   }
 }
 
 function fixture(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-backup-test-"));
   const home = join(root, options.homeName ?? "state");
+  const userHome = join(root, "user-home");
+  const ambientHome = join(root, "ambient-home");
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  mkdirSync(userHome, { recursive: true, mode: 0o700 });
+  mkdirSync(ambientHome, { recursive: true, mode: 0o700 });
   const previousHome = process.env.HOME;
-  process.env.HOME = root;
-  const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
+  process.env.HOME = ambientHome;
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: home, HOME: userHome });
   const runner = new FakeRunner();
   const service = new BackupService(
     paths,
@@ -42,31 +63,44 @@ function fixture(t, options = {}) {
     else process.env.HOME = previousHome;
     rmSync(root, { recursive: true, force: true });
   });
-  return { root, home, paths, runner, service };
+  return { root, home, userHome, ambientHome, paths, runner, service };
 }
 
 test("creates a tar.gz from a staged PI_KIT_HOME with an explicit or default destination", async (t) => {
-  const { root, runner, service } = fixture(t);
+  const { root, userHome, ambientHome, runner, service } = fixture(t);
   const target = join(root, "backups", "state.tar.gz");
   assert.equal(service.destinationPath(target), target);
   const result = await service.create(target);
   assert.equal(result.path, target);
   assert.equal(result.bytes, 8);
+  assert.equal(readFileSync(target, "utf8"), "tarball\n");
   assert.equal(statSync(target).mode & 0o777, 0o600);
   assert.ok(existsSync(target));
+  assert.deepEqual(archiveTemps(dirname(target)), []);
   const call = runner.calls[0];
   assert.equal(call.command, "tar");
   assert.equal(call.timeoutMs, 300_000);
   assert.equal(call.args[0], "-czf");
-  assert.equal(call.args[1], target);
+  assertArchiveTemp(call.args[1], target);
   assert.equal(call.args[2], "-C");
   assert.equal(call.args[4], "state");
   assert.match(call.args[3], /pi-kit-backup-/);
   assert.equal(existsSync(call.args[3]), false, "staging root is removed after success");
 
   const defaults = await service.create();
-  assert.match(defaults.path, /pi-kit-2026-12-14T12-00-00-000Z\.tar\.gz$/);
+  const expectedDefault = join(
+    userHome,
+    "pi-kit-backups",
+    "pi-kit-2026-12-14T12-00-00-000Z.tar.gz",
+  );
+  assert.equal(defaults.path, expectedDefault);
+  assert.equal(defaults.bytes, 8);
+  assert.ok(existsSync(expectedDefault));
+  assert.equal(statSync(expectedDefault).mode & 0o777, 0o600);
+  assert.equal(existsSync(join(ambientHome, "pi-kit-backups")), false);
+  assert.deepEqual(archiveTemps(dirname(expectedDefault)), []);
   assert.equal(runner.calls.length, 2);
+  assertArchiveTemp(runner.calls[1].args[1], expectedDefault);
   assert.equal(existsSync(runner.calls[1].args[3]), false);
 });
 
@@ -85,9 +119,13 @@ test("rejects destinations inside PI_KIT_HOME and propagates tar failures after 
   }
   assert.equal(runner.calls.length, 0);
   runner.result = { code: 2, stdout: "", stderr: "tar failed\n" };
-  await assert.rejects(() => service.create(join(root, "x.tar.gz")), /tar failed/);
+  const failingTarget = join(root, "x.tar.gz");
+  await assert.rejects(() => service.create(failingTarget), /tar failed/);
   assert.equal(runner.calls.length, 1);
+  assertArchiveTemp(runner.calls[0].args[1], failingTarget);
   assert.equal(existsSync(runner.calls[0].args[3]), false, "staging root is removed after failure");
+  assert.equal(existsSync(failingTarget), false);
+  assert.deepEqual(archiveTemps(dirname(failingTarget)), []);
 });
 
 test("trims surrounding whitespace from explicit destinations once", async (t) => {
@@ -102,18 +140,24 @@ test("trims surrounding whitespace from explicit destinations once", async (t) =
   assert.equal(result.path, target);
   assert.equal(result.bytes, 8);
   const call = runner.calls[0];
-  assert.deepEqual(call.args.slice(0, 3), ["-czf", target, "-C"]);
+  assert.equal(call.args[0], "-czf");
+  assertArchiveTemp(call.args[1], target);
+  assert.equal(call.args[2], "-C");
   assert.equal(call.args[4], "state");
   assert.equal(existsSync(call.args[3]), false);
+  assert.deepEqual(archiveTemps(dirname(target)), []);
   assert.ok(existsSync(target));
 });
 
 test("forwards an abort signal to tar and rejects a pre-aborted signal before staging", async (t) => {
   const { root, runner, service } = fixture(t);
   const controller = new AbortController();
-  await service.create(join(root, "signal.tar.gz"), { signal: controller.signal });
+  const signaledTarget = join(root, "signal.tar.gz");
+  await service.create(signaledTarget, { signal: controller.signal });
   assert.equal(runner.calls.length, 1);
   assert.equal(runner.calls[0].options.signal, controller.signal);
+  assert.ok(existsSync(signaledTarget));
+  assert.deepEqual(archiveTemps(dirname(signaledTarget)), []);
 
   const aborted = new AbortController();
   aborted.abort();
@@ -121,6 +165,7 @@ test("forwards an abort signal to tar and rejects a pre-aborted signal before st
   await assert.rejects(() => service.create(target, { signal: aborted.signal }), /Command aborted/);
   assert.equal(runner.calls.length, 1);
   assert.equal(existsSync(target), false);
+  assert.deepEqual(archiveTemps(dirname(target)), []);
 });
 
 test("removes staging and propagates Command aborted when the runner aborts", async (t) => {
@@ -142,6 +187,7 @@ test("removes staging and propagates Command aborted when the runner aborts", as
   assert.ok(stagingRoot !== undefined);
   assert.equal(existsSync(stagingRoot), false, "staging root is removed after abort");
   assert.equal(existsSync(target), false);
+  assert.deepEqual(archiveTemps(dirname(target)), []);
 });
 
 test("preserves relative symlink targets when staging", async (t) => {
@@ -261,6 +307,7 @@ test("maps staging failures to backup_failed and removes the staging directory",
   assert.equal(runner.calls.length, 0);
   assert.deepEqual(readdirSync(privateTmp), []);
   assert.equal(existsSync(join(root, "broken.tar.gz")), false);
+  assert.deepEqual(archiveTemps(root), []);
 });
 
 test("maps snapshot installation failures to backup_failed", async (t) => {
@@ -288,6 +335,7 @@ test("maps snapshot installation failures to backup_failed", async (t) => {
   );
   assert.equal(runner.calls.length, 0);
   assert.equal(existsSync(join(root, "install-failure.tar.gz")), false);
+  assert.deepEqual(archiveTemps(root), []);
 });
 
 test("does not filter out a PI_KIT_HOME whose basename ends in .tmp", async (t) => {
@@ -334,6 +382,304 @@ test("logs staging cleanup failures without masking the primary error", async (t
   assert.equal(entry.level, "error");
   assert.equal(entry.code, "backup_staging_cleanup_failed");
   assert.equal(entry.message, "staging cleanup failed");
+  assert.deepEqual(archiveTemps(root), []);
+});
+
+test("rejects a default destination whose runtime userHome is inside PI_KIT_HOME", async (t) => {
+  const notifications = fakePublisher();
+  const { home, paths, runner } = fixture(t, { notifications });
+  const service = new BackupService(
+    { ...paths, userHome: join(home, "user-home") },
+    runner,
+    () => new Date("2026-12-14T12:00:00.000Z"),
+    undefined,
+    notifications,
+  );
+  assert.throws(
+    () => service.destinationPath(),
+    (error) => (
+      error.code === "invalid_backup_path"
+      && error.httpStatus === 400
+      && /outside PI_KIT_HOME/.test(error.message)
+    ),
+  );
+  await assert.rejects(
+    () => service.create(),
+    (error) => error.code === "invalid_backup_path" && error.httpStatus === 400,
+  );
+  assert.equal(runner.calls.length, 0);
+  assert.equal(notifications.published.length, 0);
+});
+
+test("writes through a same-directory mode-600 temp archive and atomically replaces the target", async (t) => {
+  const { root, home, runner, service } = fixture(t);
+  writeFileSync(join(home, "marker.txt"), "state\n");
+  const targetDirectory = join(root, "backups");
+  mkdirSync(targetDirectory, { recursive: true, mode: 0o700 });
+  const target = join(targetDirectory, "state.tar.gz");
+  const sentinel = "old-backup\n";
+  writeFileSync(target, sentinel, { mode: 0o640 });
+  chmodSync(target, 0o640);
+  let observedTemp;
+  runner.onRun = ({ args }) => {
+    observedTemp = args[1];
+    assertArchiveTemp(observedTemp, target);
+    assert.ok(existsSync(observedTemp));
+    assert.equal(statSync(observedTemp).mode & 0o777, 0o600, "tar must see a private temp archive");
+    assert.equal(readFileSync(observedTemp, "utf8"), "");
+    assert.equal(readFileSync(target, "utf8"), sentinel, "target stays untouched while tar runs");
+    assert.equal(statSync(target).mode & 0o777, 0o640);
+    chmodSync(observedTemp, 0o644);
+  };
+  const result = await service.create(target);
+  assert.ok(observedTemp !== undefined);
+  assert.equal(result.path, target);
+  assert.equal(result.bytes, 8);
+  assert.equal(readFileSync(target, "utf8"), "tarball\n");
+  assert.equal(statSync(target).mode & 0o777, 0o600);
+  assert.deepEqual(archiveTemps(targetDirectory), []);
+  assert.equal(existsSync(runner.calls[0].args[3]), false);
+});
+
+test("preserves an existing target on non-zero tar and publishes one failure", async (t) => {
+  const notifications = fakePublisher();
+  const { root, home, runner, service } = fixture(t, { notifications });
+  writeFileSync(join(home, "marker.txt"), "state\n");
+  const targetDirectory = join(root, "backups");
+  mkdirSync(targetDirectory, { recursive: true, mode: 0o700 });
+  const target = join(targetDirectory, "failed.tar.gz");
+  const sentinel = "previous-backup\n";
+  writeFileSync(target, sentinel, { mode: 0o640 });
+  chmodSync(target, 0o640);
+  runner.result = { code: 2, stdout: "", stderr: "tar failed TOKEN=secret-value" };
+  runner.onRun = ({ args }) => {
+    assertArchiveTemp(args[1], target);
+    writeFileSync(args[1], "partial archive bytes\n");
+    chmodSync(args[1], 0o644);
+  };
+  await assert.rejects(
+    () => service.create(target, { runId: "run-failed-existing" }),
+    (error) => (
+      error.code === "backup_failed"
+      && error.httpStatus === 500
+      && /tar failed/.test(error.message)
+    ),
+  );
+  assert.equal(readFileSync(target, "utf8"), sentinel);
+  assert.equal(statSync(target).mode & 0o777, 0o640);
+  assert.deepEqual(archiveTemps(targetDirectory), []);
+  assert.equal(existsSync(runner.calls[0].args[3]), false);
+  assert.equal(notifications.published.length, 1);
+  const [notification] = notifications.published;
+  assert.equal(notification.level, "error");
+  assert.equal(notification.title, "Backup failed");
+  assert.equal(notification.dedupeKey, "backup:run-failed-existing:outcome");
+  assert.match(notification.body, /tar failed/);
+  assert.ok(!notification.body.includes("secret-value"));
+});
+
+test("abort during tar cleans the partial temp and preserves the existing target", async (t) => {
+  const notifications = fakePublisher();
+  const { root, home, runner, service } = fixture(t, { notifications });
+  writeFileSync(join(home, "marker.txt"), "state\n");
+  const targetDirectory = join(root, "backups");
+  mkdirSync(targetDirectory, { recursive: true, mode: 0o700 });
+  const target = join(targetDirectory, "aborted.tar.gz");
+  const sentinel = "previous-backup\n";
+  writeFileSync(target, sentinel, { mode: 0o640 });
+  chmodSync(target, 0o640);
+  const controller = new AbortController();
+  runner.onRun = ({ args }) => {
+    assertArchiveTemp(args[1], target);
+    writeFileSync(args[1], "partial archive bytes\n");
+    chmodSync(args[1], 0o644);
+    controller.abort();
+    throw new Error("Command aborted");
+  };
+  await assert.rejects(
+    () => service.create(target, { signal: controller.signal, runId: "run-abort-partial" }),
+    /Command aborted/,
+  );
+  assert.equal(readFileSync(target, "utf8"), sentinel);
+  assert.equal(statSync(target).mode & 0o777, 0o640);
+  assert.deepEqual(archiveTemps(targetDirectory), []);
+  assert.equal(existsSync(runner.calls[0].args[3]), false);
+  assert.equal(notifications.published.length, 1);
+  assert.equal(notifications.published[0].level, "error");
+  assert.match(notifications.published[0].body, /Command aborted/);
+});
+
+test("rechecks abort after a zero-exit tar and removes temp without publishing completion", async (t) => {
+  const notifications = fakePublisher();
+  const { root, home, runner, service } = fixture(t, { notifications });
+  writeFileSync(join(home, "marker.txt"), "state\n");
+  const targetDirectory = join(root, "backups");
+  mkdirSync(targetDirectory, { recursive: true, mode: 0o700 });
+  const target = join(targetDirectory, "aborted-before-commit.tar.gz");
+  const sentinel = "previous-backup\n";
+  writeFileSync(target, sentinel, { mode: 0o640 });
+  chmodSync(target, 0o640);
+  const controller = new AbortController();
+  runner.onRun = ({ args }) => {
+    assertArchiveTemp(args[1], target);
+    writeFileSync(args[1], "partial archive bytes\n");
+    controller.abort();
+  };
+  await assert.rejects(
+    () => service.create(target, { signal: controller.signal, runId: "run-abort-zero" }),
+    /Command aborted/,
+  );
+  assert.equal(readFileSync(target, "utf8"), sentinel);
+  assert.equal(statSync(target).mode & 0o777, 0o640);
+  assert.deepEqual(archiveTemps(targetDirectory), []);
+  assert.equal(existsSync(runner.calls[0].args[3]), false);
+  assert.equal(notifications.published.length, 1);
+  assert.equal(notifications.published[0].level, "error");
+  assert.equal(notifications.published[0].title, "Backup failed");
+  assert.equal(notifications.published[0].dedupeKey, "backup:run-abort-zero:outcome");
+});
+
+test("cleans temp and preserves the target on tar timeout with one failed notification", async (t) => {
+  const notifications = fakePublisher();
+  const { root, home, runner, service } = fixture(t, { notifications });
+  writeFileSync(join(home, "marker.txt"), "state\n");
+  const targetDirectory = join(root, "backups");
+  mkdirSync(targetDirectory, { recursive: true, mode: 0o700 });
+  const target = join(targetDirectory, "timed-out.tar.gz");
+  const sentinel = "previous-backup\n";
+  writeFileSync(target, sentinel, { mode: 0o640 });
+  chmodSync(target, 0o640);
+  runner.onRun = ({ args }) => {
+    assertArchiveTemp(args[1], target);
+    writeFileSync(args[1], "partial archive bytes\n");
+    chmodSync(args[1], 0o644);
+    throw new Error("Command timed out: tar");
+  };
+  await assert.rejects(
+    () => service.create(target, { runId: "run-timeout" }),
+    /Command timed out: tar/,
+  );
+  assert.equal(readFileSync(target, "utf8"), sentinel);
+  assert.equal(statSync(target).mode & 0o777, 0o640);
+  assert.deepEqual(archiveTemps(targetDirectory), []);
+  assert.equal(existsSync(runner.calls[0].args[3]), false);
+  assert.equal(notifications.published.length, 1);
+  assert.equal(notifications.published[0].level, "error");
+  assert.equal(notifications.published[0].title, "Backup failed");
+  assert.match(notifications.published[0].body, /Command timed out: tar/);
+});
+
+test("fails when tar exits 0 without writing, preserving an existing target", async (t) => {
+  const notifications = fakePublisher();
+  const { root, home, runner, service } = fixture(t, { notifications });
+  writeFileSync(join(home, "marker.txt"), "state\n");
+  const targetDirectory = join(root, "backups");
+  mkdirSync(targetDirectory, { recursive: true, mode: 0o700 });
+  const target = join(targetDirectory, "empty.tar.gz");
+  const sentinel = "previous-backup\n";
+  writeFileSync(target, sentinel, { mode: 0o640 });
+  chmodSync(target, 0o640);
+  runner.skipWrite = true;
+  await assert.rejects(
+    () => service.create(target, { runId: "run-empty-existing" }),
+    (error) => (
+      error.code === "backup_failed"
+      && error.httpStatus === 500
+      && /empty/.test(error.message)
+    ),
+  );
+  assert.equal(readFileSync(target, "utf8"), sentinel);
+  assert.equal(statSync(target).mode & 0o777, 0o640);
+  assert.deepEqual(archiveTemps(targetDirectory), []);
+  assert.equal(existsSync(runner.calls[0].args[3]), false);
+  assert.equal(notifications.published.length, 1);
+  assert.equal(notifications.published[0].level, "error");
+  assert.equal(notifications.published[0].title, "Backup failed");
+  assert.equal(notifications.published[0].dedupeKey, "backup:run-empty-existing:outcome");
+});
+
+test("fails when tar exits 0 without writing and leaves an absent target absent", async (t) => {
+  const notifications = fakePublisher();
+  const { root, home, runner, service } = fixture(t, { notifications });
+  writeFileSync(join(home, "marker.txt"), "state\n");
+  const target = join(root, "backups", "empty-absent.tar.gz");
+  runner.skipWrite = true;
+  await assert.rejects(
+    () => service.create(target, { runId: "run-empty-absent" }),
+    (error) => (
+      error.code === "backup_failed"
+      && error.httpStatus === 500
+      && /empty/.test(error.message)
+    ),
+  );
+  assert.equal(existsSync(target), false);
+  assert.deepEqual(archiveTemps(dirname(target)), []);
+  assert.equal(existsSync(runner.calls[0].args[3]), false);
+  assert.equal(notifications.published.length, 1);
+  assert.equal(notifications.published[0].level, "error");
+  assert.equal(notifications.published[0].title, "Backup failed");
+  assert.equal(notifications.published[0].dedupeKey, "backup:run-empty-absent:outcome");
+});
+
+test("maps finalization failures to backup_failed, removes temp, and publishes one failure", async (t) => {
+  const notifications = fakePublisher();
+  const { root, home, runner, service } = fixture(t, { notifications });
+  writeFileSync(join(home, "marker.txt"), "state\n");
+  const target = join(root, "blocked.tar.gz");
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  writeFileSync(join(target, "keep.txt"), "keep\n");
+  await assert.rejects(
+    () => service.create(target, { runId: "run-finalize-failed" }),
+    (error) => (
+      error.code === "backup_failed"
+      && error.httpStatus === 500
+      && /Failed to finalize backup/.test(error.message)
+    ),
+  );
+  assert.ok(statSync(target).isDirectory());
+  assert.equal(readFileSync(join(target, "keep.txt"), "utf8"), "keep\n");
+  assert.deepEqual(archiveTemps(root), []);
+  assert.equal(existsSync(runner.calls[0].args[3]), false);
+  assert.equal(notifications.published.length, 1);
+  assert.equal(notifications.published[0].level, "error");
+  assert.equal(notifications.published[0].title, "Backup failed");
+  assert.equal(notifications.published[0].dedupeKey, "backup:run-finalize-failed:outcome");
+  assert.match(notifications.published[0].body, /Failed to finalize backup/);
+});
+
+test("logs temp cleanup failures without masking the backup failure", async (t) => {
+  const notifications = fakePublisher();
+  const { root, home, runner, service } = fixture(t, { notifications });
+  writeFileSync(join(home, "marker.txt"), "state\n");
+  const target = join(root, "temp-cleanup-failure.tar.gz");
+  let replacedTemp;
+  runner.result = { code: 2, stdout: "", stderr: "tar failed\n" };
+  runner.onRun = ({ args }) => {
+    replacedTemp = args[1];
+    assertArchiveTemp(replacedTemp, target);
+    rmSync(replacedTemp, { force: true });
+    mkdirSync(replacedTemp, { recursive: true });
+    writeFileSync(join(replacedTemp, "keep.txt"), "keep\n");
+  };
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => { logs.push(args.map(String).join(" ")); };
+  t.after(() => {
+    console.error = originalError;
+    if (replacedTemp !== undefined) rmSync(replacedTemp, { recursive: true, force: true });
+  });
+  await assert.rejects(
+    () => service.create(target, { runId: "run-temp-cleanup-failed" }),
+    (error) => error.code === "backup_failed" && /tar failed/.test(error.message),
+  );
+  const cleanupLog = logs.find((line) => line.includes("backup_temp_cleanup_failed"));
+  assert.ok(cleanupLog, "temp cleanup failure must be logged");
+  const entry = JSON.parse(cleanupLog);
+  assert.equal(entry.level, "error");
+  assert.equal(entry.code, "backup_temp_cleanup_failed");
+  assert.equal(existsSync(target), false);
+  assert.equal(notifications.published.length, 1);
+  assert.equal(notifications.published[0].level, "error");
 });
 
 function fakePublisher({ fail = false } = {}) {
