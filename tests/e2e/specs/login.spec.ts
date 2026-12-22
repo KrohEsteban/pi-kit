@@ -37,3 +37,37 @@ test("redirects unauthenticated users, rejects invalid tokens, and manages the l
   await signIn(page, app);
   await expect(page.locator("#chat-title")).toHaveText("New chat");
 });
+
+test("immediate locale switch keeps the login path, query, and hash", async ({ page, app }) => {
+  await page.goto(`${app.webUrl}/login?error=1#token`);
+  await expect(page.locator("#locale-login")).toHaveValue("en");
+  await page.locator("#locale-login").selectOption("es");
+  await expect(page).toHaveURL(`${app.webUrl}/login?error=1#token`);
+  await expect(page.locator("#locale-login")).toHaveValue("es");
+  await expect(page.locator("form.login-form button[type=submit]")).toHaveText("Ingresar");
+  await expect(page.locator("form.login-form .form-error")).toHaveText("El token no es válido");
+
+  await page.locator("#locale-login").selectOption("en");
+  await expect(page).toHaveURL(`${app.webUrl}/login?error=1#token`);
+  await expect(page.locator("#locale-login")).toHaveValue("en");
+  await expect(page.locator("form.login-form button[type=submit]")).toHaveText("Sign in");
+});
+
+test("immediate locale switch in chat preserves the active chat query", async ({ page, app }) => {
+  await signIn(page, app);
+  const chat = await app.createChat("Locale chat");
+  await page.goto(`${app.webUrl}/?chat=${chat.id}`);
+  await expect(page.locator("#chat-title")).toHaveText("Locale chat");
+  await expect(page.locator("#locale-switch")).toHaveValue("en");
+
+  await page.locator("#locale-switch").selectOption("es");
+  await expect(page).toHaveURL(`${app.webUrl}/?chat=${chat.id}`);
+  await expect(page.locator("#locale-switch")).toHaveValue("es");
+  await expect(page.locator("#chat-status-text")).toHaveText("Listo");
+  await expect(page.locator("#chat-title")).toHaveText("Locale chat");
+
+  await page.locator("#locale-switch").selectOption("en");
+  await expect(page).toHaveURL(`${app.webUrl}/?chat=${chat.id}`);
+  await expect(page.locator("#locale-switch")).toHaveValue("en");
+  await expect(page.locator("#chat-status-text")).toHaveText("Ready");
+});

@@ -11,6 +11,8 @@ const ICONS = [
   { file: "icon-512.png", size: 512, glyphScale: 1 },
   { file: "icon-maskable-512.png", size: 512, glyphScale: 0.8 },
   { file: "apple-touch-icon.png", size: 180, glyphScale: 1 },
+  { file: "favicon-16.png", size: 16, glyphScale: 1 },
+  { file: "favicon-32.png", size: 32, glyphScale: 1 },
 ];
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);

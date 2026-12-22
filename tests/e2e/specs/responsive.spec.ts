@@ -476,10 +476,26 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
     badge.textContent = "3";
     const rect = (element: HTMLElement) => element.getBoundingClientRect();
     const cards = [...document.querySelectorAll<HTMLElement>(".thinking-text, .compaction-summary, .tool-args, .tool-output pre")];
+    const messagesStyle = getComputedStyle(messages);
+    const messagesRect = rect(messages);
+    const contentLeft = messagesRect.left + parseFloat(messagesStyle.paddingLeft);
+    const contentRight = messagesRect.right - parseFloat(messagesStyle.paddingRight);
+    const activityCards = [".thinking-panel", ".history-compaction", ".tool-card"].map((selector) => {
+      const element = document.querySelector<HTMLElement>(selector);
+      if (!element) throw new Error(`missing ${selector}`);
+      const cardRect = rect(element);
+      return {
+        selector,
+        leftGap: cardRect.left - contentLeft,
+        rightGap: contentRight - cardRect.right,
+        width: cardRect.width,
+      };
+    });
     return {
       overflowX: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - document.documentElement.clientWidth,
       documentScroll: document.scrollingElement?.scrollHeight ?? 0,
       innerHeight: window.innerHeight,
+      activityCards,
       sidebar: {
         inert: sidebar.inert,
         ariaHidden: sidebar.hasAttribute("aria-hidden"),
@@ -522,6 +538,10 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
 
   expect(metrics.overflowX).toBeLessThanOrEqual(1);
   expect(metrics.documentScroll).toBeLessThanOrEqual(metrics.innerHeight + 1);
+  for (const card of metrics.activityCards) {
+    expect(Math.abs(card.leftGap - card.rightGap), `${card.selector} must center within 1px`).toBeLessThanOrEqual(1);
+    expect(card.width).toBeLessThanOrEqual(821);
+  }
   expect(metrics.nav.notificationDisplay).toBe("flex");
   expect(metrics.nav.operationsDisplay).toBe("flex");
   expect(metrics.nav.badgeRightGap).toBeGreaterThanOrEqual(6);

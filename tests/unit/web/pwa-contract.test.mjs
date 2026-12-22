@@ -12,6 +12,8 @@ const ICON_FILES = [
   { file: "icon-512.png", size: 512 },
   { file: "icon-maskable-512.png", size: 512 },
   { file: "apple-touch-icon.png", size: 180 },
+  { file: "favicon-16.png", size: 16 },
+  { file: "favicon-32.png", size: 32 },
 ];
 const MANIFEST_PATH = resolve("web/public/manifest.webmanifest");
 const ICONS_DIRECTORY = resolve("web/public/icons");
@@ -154,10 +156,15 @@ test("web app manifest is installable, same-origin, and avoids related apps or s
 
 test("base layout exposes shared PWA metadata on all pages", () => {
   const base = readFileSync(resolve("web/layouts/base.astro"), "utf8");
-  assert.match(base, /<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" \/>/);
+  assert.match(
+    base,
+    /<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" \/>/,
+  );
   assert.match(base, /<meta name="color-scheme" content="dark" \/>/);
   assert.match(base, /<meta name="theme-color" content="#141414" \/>/);
   assert.match(base, /<link rel="manifest" href="\/manifest\.webmanifest" \/>/);
+  assert.match(base, /<link rel="icon" type="image\/png" sizes="32x32" href="\/icons\/favicon-32\.png" \/>/);
+  assert.match(base, /<link rel="icon" type="image\/png" sizes="16x16" href="\/icons\/favicon-16\.png" \/>/);
   assert.match(base, /<link rel="apple-touch-icon" sizes="180x180" href="\/icons\/apple-touch-icon\.png" \/>/);
   assert.match(base, /<meta name="mobile-web-app-capable" content="yes" \/>/);
   assert.match(base, /<meta name="apple-mobile-web-app-capable" content="yes" \/>/);
@@ -252,10 +259,19 @@ test("web app ships no service worker, registration, or offline cache", () => {
 test("standalone CSS uses safe-area insets without regressing the mobile shell", () => {
   const css = readFileSync(resolve("web/styles/app.css"), "utf8");
   assert.match(css, /body\.chat-page \{[^}]*height: 100dvh;/s);
-  assert.ok(css.includes("env(safe-area-inset-top)"));
-  assert.ok(css.includes("env(safe-area-inset-bottom)"));
-  assert.ok(css.includes("env(safe-area-inset-left)"));
-  assert.ok(css.includes("env(safe-area-inset-right)"));
+  assert.ok(css.includes("env(safe-area-inset-top"));
+  assert.ok(css.includes("env(safe-area-inset-bottom"));
+  assert.ok(css.includes("env(safe-area-inset-left"));
+  assert.ok(css.includes("env(safe-area-inset-right"));
+  assert.match(css, /--safe-top:\s*env\(safe-area-inset-top/);
+  assert.match(css, /--safe-bottom:\s*env\(safe-area-inset-bottom/);
+  assert.match(css, /@media \(display-mode: standalone\) and \(max-width: 767px\)/);
+  assert.match(css, /@media \(display-mode: standalone\) and \(max-width: 767px\)[\s\S]*--safe-bottom:\s*max\(env\(safe-area-inset-bottom, 0px\), 3rem\)/);
+  const standaloneBlock = /@media \(display-mode: standalone\) and \(max-width: 767px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+  assert.match(standaloneBlock, /body\.chat-page\s*\{[^}]*--safe-bottom:\s*max\(env\(safe-area-inset-bottom, 0px\), 3rem\)/s);
+  assert.doesNotMatch(standaloneBlock, /:root\s*\{/);
+  assert.doesNotMatch(standaloneBlock, /\.composer-wrap\s*\{/);
+  assert.doesNotMatch(standaloneBlock, /\.sidebar\s*\{/);
   assert.match(css, /@media \(min-width: 768px\)/);
 
   const blocks = new Map();
@@ -265,17 +281,45 @@ test("standalone CSS uses safe-area insets without regressing the mobile shell",
     assert.ok(match, `missing CSS block for ${selector}`);
     blocks.set(selector, match[1]);
   }
-  for (const [selector, block] of blocks) {
-    if (selector === ".composer-wrap") {
-      assert.match(block, /padding:[^;]*max\([^)]*env\(safe-area-inset-bottom\)\)/s, selector);
-      continue;
-    }
+  assert.match(blocks.get(".sidebar"), /max\(0rem, var\(--safe-top\)\)/);
+  assert.match(blocks.get(".sidebar"), /max\(0rem, var\(--safe-bottom\)\)/);
+  assert.match(blocks.get(".chat-header"), /max\(\.65rem, var\(--safe-top\)\)/);
+  assert.match(blocks.get(".composer-wrap"), /padding:[^;]*max\(\.75rem, var\(--safe-bottom\)\)/s);
+  for (const side of ["top", "right", "left"]) {
+    assert.match(blocks.get(".composer-wrap"), new RegExp(`var\\(--safe-${side}\\)`), `composer ${side}`);
+  }
+  const header = blocks.get(".chat-header");
+  for (const side of ["top", "right", "left"]) {
+    assert.match(header, new RegExp(`var\\(--safe-${side}\\)`), `header ${side}`);
+  }
+  assert.doesNotMatch(header, /safe-area-inset-bottom|--safe-bottom/);
+  assert.match(header, /\.65rem max\(\.85rem, var\(--safe-left\)\)/);
+  for (const selector of [".login-shell", ".notifications-shell", ".operations-shell"]) {
+    const block = blocks.get(selector);
     for (const side of ["top", "right", "bottom", "left"]) {
-      assert.match(block, new RegExp(`max\\([^,)]*,\\s*env\\(safe-area-inset-${side}\\)\\)`), `${selector} ${side}`);
+      assert.match(block, new RegExp(`var\\(--safe-${side}\\)`), `${selector} ${side}`);
     }
   }
-  assert.match(blocks.get(".sidebar"), /max\(0rem, env\(safe-area-inset-top\)\)/);
-  assert.match(blocks.get(".chat-header"), /max\(\.65rem, env\(safe-area-inset-top\)\)/);
+  const centeredRules = new Map();
+  for (const selector of [".tool-card", ".thinking-panel", ".history-compaction"]) {
+    const escaped = selector.replaceAll(".", "\\.");
+    const match = new RegExp(`${escaped} \\{([^}]*)\\}`).exec(css);
+    assert.ok(match, `missing CSS block for ${selector}`);
+    centeredRules.set(selector, match[1]);
+  }
+  for (const [selector, block] of centeredRules) {
+    assert.match(block, /margin:[^;]*auto/, `${selector} must center horizontally`);
+  }
+});
+
+test("/api/events propagates abort signals and no-transform streaming headers", () => {
+  const events = readFileSync(resolve("web/pages/api/events.ts"), "utf8");
+  assert.match(events, /engineFetch\("\/v1\/events",\s*\{\s*signal:\s*request\.signal\s*\}\)/s);
+  assert.match(events, /text\/event-stream/);
+  assert.match(events, /"cache-control":\s*"no-cache, no-transform"/);
+  assert.match(events, /connection:\s*"keep-alive"/);
+  assert.match(events, /"x-accel-buffering":\s*"no"/);
+  assert.match(events, /await isAuthenticated\(request\)/);
 });
 
 test("Astro CSP, static public assets, package files, and web Dockerfile cover the PWA shell", () => {

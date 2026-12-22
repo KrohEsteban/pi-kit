@@ -10,6 +10,7 @@ export interface EngineProxy {
   url: string;
   activeEventStreams(): number;
   cutEvents(): number;
+  setEventsHeld(held: boolean): void;
   close(): Promise<void>;
 }
 
@@ -25,8 +26,29 @@ function isEventStreamRequest(method: string | undefined, url: string | undefine
 
 export async function startEngineProxy(options: EngineProxyOptions): Promise<EngineProxy> {
   const activeStreams = new Set<ActiveEventStream>();
+  // Held SSE responses bypass activeStreams, so activeEventStreams() only tracks proxied streams.
+  const heldStreams = new Set<import("node:http").ServerResponse>();
+  let eventsHeld = false;
+
+  const endHeldStreams = (): void => {
+    for (const response of heldStreams) {
+      if (!response.writableEnded) response.end();
+    }
+    heldStreams.clear();
+  };
 
   const server: Server = createServer((request, response) => {
+    if (eventsHeld && isEventStreamRequest(request.method, request.url)) {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+      });
+      response.write(": held\n\n");
+      heldStreams.add(response);
+      response.once("close", () => { heldStreams.delete(response); });
+      return;
+    }
     const upstreamRequest = httpRequest({
       host: options.targetHost,
       port: options.targetPort,
@@ -97,7 +119,12 @@ export async function startEngineProxy(options: EngineProxyOptions): Promise<Eng
       }
       return streams.length;
     },
+    setEventsHeld(held: boolean): void {
+      eventsHeld = held;
+      if (!held) endHeldStreams();
+    },
     async close(): Promise<void> {
+      endHeldStreams();
       for (const { downstream, upstreamRequest } of activeStreams) {
         if (!downstream.writableEnded) downstream.end();
         if (!upstreamRequest.destroyed) upstreamRequest.destroy();

@@ -159,8 +159,11 @@ existing chat; focus moves to the close button on open, stays trapped in the dra
 Shift+Tab cycles, and returns to the toggle on close (new chat still focuses the prompt). The closed
 mobile drawer is `inert` and `aria-hidden`, while the desktop sidebar is an in-flow 286px column with
 the toggle and backdrop hidden. The chat page locks document scroll to a single internal
-`#messages` scroll and uses a `100dvh` shell; the composer follows `1rem` desktop and
-`max(.75rem, env(safe-area-inset-bottom))` mobile bottom insets. Thinking, compaction, and tool
+`#messages` scroll and uses a `100dvh` shell; the composer follows safe-area variables with
+`1rem` desktop and `max(.75rem, var(--safe-bottom))` mobile bottom insets whose base inset remains
+the `max()` floor, and mobile standalone raises `--safe-bottom` only inside the chat shell so the
+sidebar and composer fall back to a `3rem` (`48px`) bottom inset when
+`env(safe-area-inset-bottom)` is zero. Thinking, compaction, and tool
 outputs wrap instead of scrolling internally, while code blocks and operations tables scroll inside
 their own wrappers; Markdown tables scroll inside `.table-wrap` with touch momentum, 8rem minimum
 columns, break-word wrapping, an 18rem cap on header and body cells, and no document overflow at 320/390/768/1280.
@@ -180,15 +183,22 @@ responsive spec.
 ## PWA installation and offline policy
 
 The web UI exposes a stable same-origin `/manifest.webmanifest` and `/icons/` assets (192/512 `any`,
-512 `maskable` with the glyph inside the central 80% safe circle, and an opaque 180
-`apple-touch-icon`) plus shared head metadata (`theme-color #141414`, manifest link, apple-touch-icon,
-mobile-web-app-capable, and apple-mobile-web-app tags). Permissions are intentionally minimal:
-there is no service worker, offline cache, background sync, push subscription, Trusted Web Activity,
-app-store package, or new auth flow. Every launch, deep link (`/?chat=<id>`), reload, and API/SSE
-request reaches the running web container and validates the existing `HttpOnly`, `SameSite=Strict`
-session cookie against the engine. Standalone layout uses `max(existing, env(safe-area-inset-*))`
-padding on the sidebar, chat header, composer, login, notifications, and operations shells; the
-composer keeps its existing bottom inset, and desktop breakpoints keep their original geometry.
+512 `maskable` with the glyph inside the central 80% safe circle, an opaque 180
+`apple-touch-icon`, and opaque 16/32 favicons) plus shared head metadata (`theme-color #141414`,
+manifest link, rel=icon PNG links, apple-touch-icon, mobile-web-app-capable, and
+apple-mobile-web-app tags) and an `interactive-widget=resizes-content` viewport. Permissions are
+intentionally minimal: there is no service worker, offline cache, background sync, push
+subscription, Trusted Web Activity, app-store package, or new auth flow. Every launch, deep link
+(`/?chat=<id>`), reload, and API/SSE request reaches the running web container and validates the
+existing `HttpOnly`, `SameSite=Strict` session cookie against the engine. Standalone layout uses
+root safe-area variables with `env(safe-area-inset-*)` padding on the sidebar, chat header
+(top/horizontal only), composer, login, notifications, and operations shells. Under
+`display-mode: standalone` at `max-width: 767px`, only `body.chat-page` raises `--safe-bottom` to
+`max(env(safe-area-inset-bottom, 0px), 3rem)`, so the sidebar and composer get the 48px fallback when
+`env()` is zero while the composer's `max(.75rem, var(--safe-bottom))` mobile and
+`max(1rem, var(--safe-bottom))` desktop rules keep the `.75rem`/`1rem` base inset as the `max()`
+floor; login, notifications, and operations keep the root `env()` values and desktop breakpoints
+keep their original geometry.
 
 The manifest and icons are baked into the web image from `web/public`, so applying a code, manifest,
 icon, or stylesheet change uses the normal web rebuild/restart path from an external host terminal:
@@ -275,8 +285,10 @@ back to `es`; malformed JSON fails loudly in the engine config reader). No resta
 page loads read the authenticated engine `GET /v1/locale` route, which rereads `config.json` on each
 request, so the next page load uses the new default. The UI language selector sets the per-browser
 `pi_kit_locale` cookie, which takes precedence over `config.json`; clear that cookie to return to
-the configured default. Image-only prompts use the configured `config.json` locale for the stored
-fallback text because the engine has no browser cookie context.
+the configured default. Selecting a language applies immediately and preserves the current path,
+query (including `?chat=<id>`), and hash via the validated `return_to` parameter; the submit button
+remains available without JavaScript. Image-only prompts use the configured `config.json` locale
+for the stored fallback text because the engine has no browser cookie context.
 
 ## Memory
 

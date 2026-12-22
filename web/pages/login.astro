@@ -9,6 +9,7 @@ const locale = await getLocale(Astro.request);
 const error = Astro.url.searchParams.get("error");
 const invalid = error === "1";
 const rateLimited = error === "rate";
+const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
 ---
 <Base locale={locale} title="auth.login">
   <main class="login-shell">
@@ -31,10 +32,11 @@ const rateLimited = error === "rate";
         {invalid && <p class="form-error" role="alert">{translate(locale, "auth.invalid")}</p>}
         <button type="submit" class="primary">{translate(locale, "auth.login")}</button>
       </form>
-      <form method="post" action="/api/locale" class="locale-form">
+      <form method="post" action="/api/locale" class="locale-form" data-locale-form>
+        <input type="hidden" name="return_to" value={returnTo} />
         <label for="locale-login">{translate(locale, "language.label")}</label>
         <div class="locale-controls">
-          <select id="locale-login" name="locale">
+          <select id="locale-login" name="locale" data-locale-select>
             <option value="es" selected={locale === "es"}>{translate(locale, "language.spanish")}</option>
             <option value="en" selected={locale === "en"}>{translate(locale, "language.english")}</option>
           </select>

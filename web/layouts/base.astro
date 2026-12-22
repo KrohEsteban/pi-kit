@@ -14,7 +14,7 @@ const { locale, title, bodyClass } = Astro.props;
 <html lang={locale}>
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#141414" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -22,10 +22,15 @@ const { locale, title, bodyClass } = Astro.props;
     <meta name="apple-mobile-web-app-title" content="pi-kit" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
     <title>{translate(locale, title)}</title>
   </head>
   <body class={bodyClass}>
     <slot />
+    <script>
+      import "../scripts/locale";
+    </script>
   </body>
 </html>

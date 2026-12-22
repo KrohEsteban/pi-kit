@@ -389,7 +389,10 @@ test("mobile-first chat layout, drawer accessibility, and safe-area contracts ar
   assert.doesNotMatch(css, /max-width:\s*800px/);
   assert.match(css, /grid-template-rows: minmax\(0, 1fr\)/);
   assert.match(css, /min\(380px, calc\(100vw - 40px\)\)/);
-  assert.match(css, /env\(safe-area-inset-bottom\)/);
+  assert.match(css, /env\(safe-area-inset-bottom/);
+  assert.match(css, /--safe-bottom:\s*env\(safe-area-inset-bottom/);
+  assert.match(css, /@media \(display-mode: standalone\) and \(max-width: 767px\)/);
+  assert.match(css, /@media \(display-mode: standalone\) and \(max-width: 767px\)\s*\{\s*body\.chat-page\s*\{[^}]*3rem/s);
   assert.match(css, /overscroll-behavior: contain/);
   assert.match(css, /\.history-region \{[^}]*min-height: 0;[^}]*overflow: hidden;/s);
   assert.match(css, /\.messages \{[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overflow-y: auto;/s);
@@ -522,4 +525,84 @@ test("task pages, endpoints, and navigation are removed", () => {
   assert.doesNotMatch(page, /href="\/tasks"/);
   const keys = [...Object.keys(catalogs.en), ...Object.keys(catalogs.es)];
   assert.equal(keys.some((key) => key === "nav.tasks" || key.startsWith("tasks.")), false);
+});
+
+
+test("locale switch forms, shared client script, and BFF preserve safe return paths", () => {
+  const login = readFileSync(resolve("web/pages/login.astro"), "utf8");
+  const index = readFileSync(resolve("web/pages/index.astro"), "utf8");
+  const base = readFileSync(resolve("web/layouts/base.astro"), "utf8");
+  const script = readFileSync(resolve("web/scripts/locale.ts"), "utf8");
+  const route = readFileSync(resolve("web/pages/api/locale.ts"), "utf8");
+  const returnTo = readFileSync(resolve("web/lib/return-to.ts"), "utf8");
+
+  for (const page of [login, index]) {
+    assert.match(page, /const returnTo = `\$\{Astro\.url\.pathname\}\$\{Astro\.url\.search\}`;/);
+    assert.match(page, /<form[^>]*action="\/api\/locale"[^>]*data-locale-form/);
+    assert.match(page, /<input type="hidden" name="return_to" value=\{returnTo\} \/>/);
+    assert.match(page, /<select[^>]*name="locale"[^>]*data-locale-select/);
+    assert.match(page, /<button type="submit"/);
+  }
+  assert.match(index, /<Base locale=\{locale\} title="app\.title" bodyClass="chat-page">/);
+  assert.match(base, /import "\.\.\/scripts\/locale";/);
+  assert.equal((base.match(/scripts\/locale/g) ?? []).length, 1, "locale script must load once from the base layout");
+  assert.doesNotMatch(login, /import "\.\.\/scripts\/locale"/);
+  assert.doesNotMatch(index, /import "\.\.\/scripts\/locale"/);
+
+  assert.doesNotMatch(script, /innerHTML/);
+  assert.match(script, /querySelectorAll<HTMLFormElement>\("\[data-locale-form\]"\)/);
+  assert.match(script, /data-locale-select/);
+  assert.match(script, /name="return_to"/);
+  assert.match(script, /location\.pathname/);
+  assert.match(script, /location\.search/);
+  assert.match(script, /location\.hash/);
+  assert.match(script, /requestSubmit\(\)/);
+  assert.match(script, /form\.submit\(\)/);
+  assert.match(script, /addEventListener\("submit"/);
+  assert.match(script, /addEventListener\("pageshow"/);
+  assert.match(script, /dataset\.submitting/);
+
+  assert.match(route, /safeReturnTo\(form\.get\("return_to"\)\)/);
+  assert.match(route, /"cache-control":\s*"no-store"/);
+  assert.match(route, /status:\s*303/);
+  assert.match(route, /cookieOptions\(request\)/);
+  assert.match(route, /isLocale\(requested\)/);
+  assert.doesNotMatch(route, /isAuthenticated|engineFetch/);
+
+  assert.match(returnTo, /MAX_RETURN_TO_LENGTH = 2048/);
+  assert.match(returnTo, /new URL\(value,\s*RETURN_TO_ORIGIN\)/);
+  assert.match(returnTo, /parsed\.origin !== RETURN_TO_ORIGIN/);
+  assert.match(returnTo, /startsWith\("\/\/"\)/);
+  assert.match(returnTo, /decodeURIComponent/);
+});
+
+test("standalone layout contract wires the viewport, favicon, aligned cards, and SSE abort", () => {
+  const base = readFileSync(resolve("web/layouts/base.astro"), "utf8");
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+  const events = readFileSync(resolve("web/pages/api/events.ts"), "utf8");
+  const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+
+  assert.match(base, /viewport-fit=cover, interactive-widget=resizes-content/);
+  assert.match(base, /<link rel="icon" type="image\/png" sizes="16x16" href="\/icons\/favicon-16\.png" \/>/);
+  assert.match(base, /<link rel="icon" type="image\/png" sizes="32x32" href="\/icons\/favicon-32\.png" \/>/);
+  for (const selector of [".tool-card", ".thinking-panel", ".history-compaction"]) {
+    const escaped = selector.replaceAll(".", "\\.");
+    const block = new RegExp(`${escaped} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    assert.match(block, /margin:[^;]*auto/, selector);
+  }
+  const header = /\.chat-header \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.doesNotMatch(header, /safe-area-inset-bottom|--safe-bottom/);
+  const composer = /\.composer-wrap \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(composer, /width: min\(820px, calc\(100% - 1\.5rem\)\)/);
+  assert.match(composer, /padding:[^;]*--safe-left/s);
+  assert.match(composer, /padding:[^;]*--safe-right/s);
+  assert.doesNotMatch(composer, /position:\s*(?:fixed|sticky)/);
+  assert.match(events, /engineFetch\("\/v1\/events",\s*\{\s*signal:\s*request\.signal\s*\}\)/s);
+  assert.match(events, /"cache-control":\s*"no-cache, no-transform"/);
+  assert.match(events, /connection:\s*"keep-alive"/);
+  assert.match(script, /CONNECTION_GRACE_MS = 5_000/);
+  assert.match(script, /function openEventStream\(/);
+  assert.match(script, /addEventListener\("online", handleAppResume\)/);
+  assert.match(script, /function handlePageShow\(event: PageTransitionEvent\): void \{\s*if \(!event\.persisted\) return;\s*handleAppResume\(\);\s*\}/s);
+  assert.match(script, /addEventListener\("pageshow", handlePageShow\)/);
 });

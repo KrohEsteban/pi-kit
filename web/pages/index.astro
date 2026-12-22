@@ -6,6 +6,7 @@ import { translate } from "../i18n/catalogs";
 
 if (!(await isAuthenticated(Astro.request))) return Astro.redirect("/login");
 const locale = await getLocale(Astro.request);
+const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
 ---
 <Base locale={locale} title="app.title" bodyClass="chat-page">
   <div class="app-shell">
@@ -52,9 +53,10 @@ const locale = await getLocale(Astro.request);
       </button>
       <p id="session-error" class="form-error sidebar-error" role="alert" hidden></p>
       <footer class="sidebar-footer">
-        <form method="post" action="/api/locale" class="locale-inline">
+        <form method="post" action="/api/locale" class="locale-inline" data-locale-form>
+          <input type="hidden" name="return_to" value={returnTo} />
           <label class="sr-only" for="locale-switch">{translate(locale, "language.label")}</label>
-          <select id="locale-switch" name="locale" aria-label={translate(locale, "language.label")}>
+          <select id="locale-switch" name="locale" data-locale-select aria-label={translate(locale, "language.label")}>
             <option value="es" selected={locale === "es"}>{translate(locale, "language.spanish")}</option>
             <option value="en" selected={locale === "en"}>{translate(locale, "language.english")}</option>
           </select>

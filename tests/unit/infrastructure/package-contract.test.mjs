@@ -73,6 +73,13 @@ test("offline npm pack dry-run ships required files and resolves README links", 
     "doc/architecture.md",
     "doc/runbook.md",
     "doc/workflow-contract.md",
+    "web/public/icons/favicon-16.png",
+    "web/public/icons/favicon-32.png",
+    "web/public/icons/apple-touch-icon.png",
+    "web/public/icons/icon-192.png",
+    "web/public/icons/icon-512.png",
+    "web/public/icons/icon-maskable-512.png",
+    "web/public/manifest.webmanifest",
   ]) {
     assert.ok(packed.has(required), `packed tarball must include ${required}`);
   }

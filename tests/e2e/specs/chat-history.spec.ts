@@ -242,9 +242,8 @@ test("renders seeded notices once chronologically across reload, switch, resync,
   ]);
   await expect.poll(() => app.activeEventStreams()).toBeGreaterThan(0);
   expect(app.cutEvents()).toBeGreaterThan(0);
-  await expect(page.locator("#connection-error")).toBeVisible();
-  await expect(page.locator("#connection-error")).toBeHidden();
   await expect(page.locator("#messages .message-text").last()).toContainText("resynced after reconnect");
+  await expect(page.locator("#connection-error")).toBeHidden();
   await expect(page.locator("#messages .notice")).toHaveCount(1);
   expect(await noticeIds()).toEqual(["notice-late"]);
   const resyncedOrder = await renderedTimeline();

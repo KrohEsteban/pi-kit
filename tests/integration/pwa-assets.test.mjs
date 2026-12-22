@@ -135,6 +135,8 @@ test("built Astro server serves the PWA shell unauthenticated and keeps app page
     imageResponses.push([src, expectedSize]);
   }
   imageResponses.push(["/icons/apple-touch-icon.png", 180]);
+  imageResponses.push(["/icons/favicon-16.png", 16]);
+  imageResponses.push(["/icons/favicon-32.png", 32]);
   for (const [src, expectedSize] of imageResponses) {
     const response = await fetch(`${baseUrl}${src}`, { redirect: "manual" });
     assert.equal(response.status, 200, src);
@@ -159,13 +161,39 @@ test("built Astro server serves the PWA shell unauthenticated and keeps app page
   assert.match(csp, /img-src 'self'/);
   assert.equal(loginResponse.headers.get("set-cookie"), null);
   const html = await loginResponse.text();
-  assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">/);
+  assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">/);
   assert.match(html, /<meta name="theme-color" content="#141414">/);
   assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest">/);
+  assert.match(html, /<link rel="icon" type="image\/png" sizes="32x32" href="\/icons\/favicon-32\.png">/);
+  assert.match(html, /<link rel="icon" type="image\/png" sizes="16x16" href="\/icons\/favicon-16\.png">/);
   assert.match(html, /<link rel="apple-touch-icon" sizes="180x180" href="\/icons\/apple-touch-icon\.png">/);
   assert.match(html, /<meta name="mobile-web-app-capable" content="yes">/);
   assert.match(html, /<meta name="apple-mobile-web-app-capable" content="yes">/);
   assert.match(html, /<meta name="apple-mobile-web-app-title" content="pi-kit">/);
   assert.match(html, /<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">/);
   assert.match(html, /<form method="post" action="\/api\/login"/);
+  assert.match(html, /<form method="post" action="\/api\/locale" class="locale-form" data-locale-form>/);
+  assert.match(html, /<input type="hidden" name="return_to" value="\/login">/);
+  assert.match(html, /<select id="locale-login" name="locale" data-locale-select>/);
+
+  const localeResponse = await fetch(`${baseUrl}/api/locale`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ locale: "en", return_to: "/login?error=1#token" }).toString(),
+  });
+  assert.equal(localeResponse.status, 303);
+  assert.equal(localeResponse.headers.get("location"), "/login?error=1#token");
+  assert.equal(localeResponse.headers.get("cache-control"), "no-store");
+  assert.match(localeResponse.headers.get("set-cookie") ?? "", /pi_kit_locale=en; HttpOnly; SameSite=Strict/);
+
+  const unsafeLocale = await fetch(`${baseUrl}/api/locale`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ locale: "es", return_to: "//evil.example" }).toString(),
+  });
+  assert.equal(unsafeLocale.status, 303);
+  assert.equal(unsafeLocale.headers.get("location"), "/");
+  assert.equal(unsafeLocale.headers.get("cache-control"), "no-store");
 });

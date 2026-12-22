@@ -100,14 +100,19 @@ or the backdrop closes it and restores focus to the toggle. Selecting an existin
 closes the drawer and restores toggle focus (creating a new chat still focuses the prompt), resizing
 to desktop returns the sidebar to its 286px flow column, and the desktop toggle and backdrop stay
 hidden. The chat shell fills `100dvh` with a single internal `#messages` scroll, no document scroll,
-and no nested card scrolling for thinking, compaction, or tool outputs; the composer honours
-`max(.75rem, env(safe-area-inset-bottom))` on mobile and a `1rem` bottom inset on desktop, with
-square 44px mobile / 36px desktop attach/send/stop controls aligned to the textarea. Mobile
-touch targets, login locale select/button alignment, and full-width notifications/operations
-controls keep pages free of horizontal document overflow from 320px upward; wide operations tables
-scroll inside their wrapper, and Markdown tables scroll inside `.table-wrap` with touch momentum,
-8rem minimum columns, break-word wrapping, and an 18rem cap on header and body cells so tables stay readable without
-overflowing the page at 320/390/768/1280. Composer focus keeps the normal border, background, and
+and no nested card scrolling for thinking, compaction, or tool outputs; thinking, compaction, and
+tool cards share the centered 820px message column on desktop while staying full-width on mobile.
+Safe-area variables feed the shell padding: the composer honours
+`max(.75rem, var(--safe-bottom))` on mobile and a `1rem` bottom inset on desktop, the chat header
+only pads top/horizontal safe areas (fixed bottom), and standalone mobile layout raises
+`--safe-bottom` only for the chat shell so the sidebar and composer fall back to a 48px bottom
+inset when `env()` is zero while the `.75rem`/`1rem` composer insets stay as the `max()` floor;
+square 44px mobile / 36px desktop attach/send/stop controls align to the textarea.
+Mobile touch targets, login locale select/button alignment, and full-width
+notifications/operations controls keep pages free of horizontal document overflow from 320px upward;
+wide operations tables scroll inside their wrapper, and Markdown tables scroll inside `.table-wrap` with
+touch momentum, 8rem minimum columns, break-word wrapping, and an 18rem cap on header and body cells
+so tables stay readable without overflowing the page at 320/390/768/1280. Composer focus keeps the normal border, background, and
 caret and removes only the composer textarea outline; other buttons, selects, inputs, textareas,
 and the attach control keep their focus rings. On mobile or coarse-pointer devices Enter inserts a
 newline (IME composition and keyCode 229 are ignored when the slash menu is closed) and grows the
@@ -123,13 +128,16 @@ The web UI ships an installable PWA shell without adding a service worker or off
 `web/public/manifest.webmanifest` is served from the stable same-origin `/manifest.webmanifest` path
 with id/start URL/scope `/`, `pi-kit` name and short name, `standalone` display, `#141414` theme and
 background colors, and 192px/512px `any` plus 512px `maskable` icons; a 180px opaque
-`apple-touch-icon.png` is also served under `/icons/`. All four opaque RGB PNGs are generated
-deterministically from pure Node built-ins by `scripts/generate-pwa-icons.mjs` (`npm run pwa:icons`),
-with the maskable glyph kept inside the central 80% safe circle. `web/layouts/base.astro` adds the
-shared theme-color, manifest, apple-touch-icon, and mobile/apple web-app metadata to every page, and
-the CSP allows same-origin `manifest-src` and `img-src`. Standalone layouts respect top, bottom,
-left, and right `env(safe-area-inset-*)` values with `max(...)` padding while keeping desktop
-geometry and 44px mobile targets unchanged.
+`apple-touch-icon.png` and 16px/32px opaque `favicon-16.png`/`favicon-32.png` are also served under
+`/icons/`. All six opaque RGB PNGs are generated deterministically from pure Node built-ins by
+`scripts/generate-pwa-icons.mjs` (`npm run pwa:icons`), with the maskable glyph kept inside the
+central 80% safe circle. `web/layouts/base.astro` adds the shared theme-color, manifest, favicon,
+apple-touch-icon, and mobile/apple web-app metadata plus the
+`interactive-widget=resizes-content` viewport to every page, and the CSP allows same-origin
+`manifest-src` and `img-src`. Standalone layouts use root safe-area variables with top, bottom,
+left, and right `env(safe-area-inset-*)` values and a chat-shell-scoped mobile standalone 48px
+bottom fallback on the sidebar and composer while keeping desktop geometry and 44px mobile targets
+unchanged.
 
 On Android Chrome or iOS Safari, open the HTTPS web UI (for example through the optional Cloudflare
 Tunnel), sign in, and use the browser's **Add to Home screen** / **Install app** action. The installed
@@ -582,7 +590,10 @@ engine or network failure. The web container does not read `config.json` directl
 request resolves the language through the authenticated engine `GET /v1/locale` route, so editing
 `config.json` takes effect on the next page load without restarting the engine or web processes.
 The language selector writes only the per-browser `pi_kit_locale` cookie, which wins over the
-shared `config.json` default until the cookie is cleared.
+shared `config.json` default until the cookie is cleared. Selecting a language submits immediately
+while preserving the current path, query (including `?chat=<id>` and login errors), and hash through
+`safeReturnTo`; same-origin relative return paths are validated and the submit button remains the
+no-JavaScript fallback.
 
 Memory context is capped by `memory_context_max_chars` in `config.json` (default 8000). The
 orchestrator can read memory with `memory_search` and stage notes under `memory/staging/` with
