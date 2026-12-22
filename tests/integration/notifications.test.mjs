@@ -269,10 +269,19 @@ test("notification routes, cross-process writes, and extension tools share one W
   assert.equal(notified.details.ref, "/?chat=chat-1");
   assert.match(notified.content[0].text, /Source: orchestrator/);
 
-  await tools.get("notify").execute("1", {
+  const firstCreatedAt = Date.parse(notified.details.createdAt);
+  // notify uses the real wall clock while storage orders by created_at DESC, id DESC;
+  // waiting past the first timestamp's millisecond makes the second row strictly newer
+  // regardless of the random UUID tie-break.
+  await waitFor(() => Date.now() > firstCreatedAt, "next millisecond boundary");
+  const secondNotified = await tools.get("notify").execute("1", {
     title: "Second agent notice",
     body: "Info body",
   });
+  assert.ok(
+    Date.parse(secondNotified.details.createdAt) > firstCreatedAt,
+    "second agent notice must have a strictly later created timestamp",
+  );
 
   const latest = await tools.get("notifications_list").execute("1", { unread: true, limit: 1 });
   assert.equal(latest.details.notifications.length, 1);
