@@ -1226,9 +1226,12 @@ rejected); each step records start/end/exit/summary and updates `current_step`. 
 `refresh-links` (runtime config, `current` link, launcher, shared instructions), `compose-up`
 (Docker Compose `up -d --build`, preserving tunnel profile when requested), `restart-engine`
 (requires an active unit and runs `systemctl --user restart pi-kit-engine.service`), then
-`verify` (bounded polling of the active engine unit, engine `/healthz`, and web `/healthz` when
-Compose reports the web service running, probing Compose web-service status once and then only at
-a coarser interval; timeout fails with `update_verify_failed`).
+`verify` (bounded polling that always requires the active engine unit, engine `/healthz`, Compose
+reporting the `web` service running, and web `/healthz`; Compose web-service status is probed once
+and then at a coarser interval, web health is skipped only until Compose confirms web running,
+probe errors (Compose failures and unreachable, timed-out, or non-JSON health endpoints) are
+reported distinctly from not-running/not-listed and unhealthy HTTP responses, and failure or
+timeout uses `update_verify_failed` with bounded sanitized diagnostics).
 
 `update` is a two-phase transaction across `execve`. The old CLI prep phase runs `stop-engine`
 (stops the active unit and waits for inactivity; failure `systemd_stop_failed`, leaving the engine
@@ -1249,7 +1252,9 @@ new CLI activation phase validates owner/state and prior succeeded steps, writes
 summary with marker `pi-kit-update-activate-v1`, `version`, `root`, and `revision` proving the
 updated code is executing, then completes `refresh-links` (`update_refresh_failed`),
 `compose-up` (`compose_start_failed`, tunnel profile when requested), `start-engine`
-(`systemd_start_failed`), and `verify` (`update_verify_failed`).
+(`systemd_start_failed`), and `verify` (`update_verify_failed`; always requires the active engine
+unit, engine `/healthz`, running Compose `web`, and web `/healthz`, with bounded sanitized
+diagnostics that distinguish probe errors from unhealthy responses and no conditional web skip).
 
 Failure policy is fail-loud with no automatic rollback: a failed step marks remaining steps
 `skipped`, finalizes `failed`, releases `active_key`, and never reports success; previous/current

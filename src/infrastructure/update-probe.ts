@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import type { ProcessRunner } from "../application/ports.js";
+import type { CommandResult, ProcessRunner } from "../application/ports.js";
 import type { UpdateReadinessProbe } from "../application/update-transaction.js";
 import type { EngineSettings, RuntimePaths } from "../domain/config.js";
+import { errorMessage } from "../domain/errors.js";
+import { MAX_UPDATE_ERROR_CHARS, boundDiagnostic } from "../domain/update.js";
 import { readEnvValues } from "./env-file.js";
 import { engineUrlHost } from "./runtime-config.js";
 
@@ -28,9 +30,15 @@ export class SystemUpdateReadinessProbe implements UpdateReadinessProbe {
   }
 
   public async webServiceRunning(): Promise<boolean> {
-    if (!existsSync(this.paths.envFile)) return false;
+    if (!existsSync(this.paths.envFile)) {
+      throw new Error(boundDiagnostic(
+        `Runtime environment file not found: ${this.paths.envFile}`,
+        MAX_UPDATE_ERROR_CHARS,
+      ));
+    }
+    let result: CommandResult;
     try {
-      const result = await this.runner.run(
+      result = await this.runner.run(
         "docker",
         [
           "compose",
@@ -47,11 +55,20 @@ export class SystemUpdateReadinessProbe implements UpdateReadinessProbe {
         ],
         10_000,
       );
-      if (result.code !== 0) return false;
-      return result.stdout.split(/\r?\n/).some((line) => line.trim() === "web");
-    } catch {
-      return false;
+    } catch (error) {
+      throw new Error(boundDiagnostic(
+        `docker compose ps failed: ${boundDiagnostic(errorMessage(error), MAX_UPDATE_ERROR_CHARS)}`,
+        MAX_UPDATE_ERROR_CHARS,
+      ));
     }
+    if (result.code !== 0) {
+      const stderr = boundDiagnostic(result.stderr, MAX_UPDATE_ERROR_CHARS);
+      const message = stderr.length > 0
+        ? `docker compose ps exited with code ${result.code}: ${stderr}`
+        : `docker compose ps exited with code ${result.code}`;
+      throw new Error(boundDiagnostic(message, MAX_UPDATE_ERROR_CHARS));
+    }
+    return result.stdout.split(/\r?\n/).some((line) => line.trim() === "web");
   }
 
   public async webHealthy(): Promise<boolean> {
@@ -68,16 +85,32 @@ export class SystemUpdateReadinessProbe implements UpdateReadinessProbe {
   }
 
   async #probeHealth(url: string, requireOkBody: boolean): Promise<boolean> {
+    let response: Response;
     try {
-      const response = await this.#fetch(url, {
+      response = await this.#fetch(url, {
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       });
-      if (!response.ok) return false;
-      if (!requireOkBody) return true;
-      const body = await response.json() as { ok?: unknown };
-      return body.ok === true;
-    } catch {
-      return false;
+    } catch (error) {
+      throw this.#probeError(`request to ${url} failed`, error);
     }
+    if (!response.ok) return false;
+    if (!requireOkBody) return true;
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch (error) {
+      throw this.#probeError(`response from ${url} was not valid JSON`, error);
+    }
+    return typeof body === "object"
+      && body !== null
+      && (body as { ok?: unknown }).ok === true;
+  }
+
+  #probeError(detail: string, error: unknown): Error {
+    const cause = boundDiagnostic(errorMessage(error), MAX_UPDATE_ERROR_CHARS);
+    return new Error(boundDiagnostic(
+      `Health probe ${detail}: ${cause}`,
+      MAX_UPDATE_ERROR_CHARS,
+    ));
   }
 }

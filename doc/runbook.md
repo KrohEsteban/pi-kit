@@ -1305,8 +1305,18 @@ The durable operation has `kind = update` and eight ordered steps in `~/.pi-kit/
    profile only when requested; failures use `compose_start_failed`.
 7. `start-engine` starts `pi-kit-engine.service`; missing unit or start errors use
    `systemd_start_failed`.
-8. `verify` polls the active engine unit, engine `/healthz`, and web `/healthz` when Compose
-   reports the web service running; timeout uses `update_verify_failed`.
+8. `verify` always requires all four readiness checks to pass together: the active
+   `pi-kit-engine.service` unit, engine `/healthz`, Compose reporting the `web` service running from
+   `docker compose ps --status running --services`, and web `/healthz`. Web readiness is never
+   omitted from the success condition; `webHealthy()` is not called until Compose confirms the `web`
+   service running, so a not-running/not-listed or Compose probe-error result still fails
+   verification with web health reported as `not checked`. Compose web status is probed once and
+   then re-probed at the coarse interval. Probe errors are reported distinctly from
+   not-running/not-listed and unhealthy HTTP responses: Compose errors include exit status/stderr,
+   while unreachable, timed-out, or non-JSON engine/web `/healthz` probes report a bounded
+   sanitized `probe error` cause; non-2xx or unhealthy health responses report `failed`. Failure or
+   timeout raises `update_verify_failed` with bounded, sanitized diagnostics naming the current
+   failed checks and probes.
 
 The failure matrix is strict: a failed step records its status, marks every remaining step
 `skipped`, finalizes the operation `failed`, releases `active_key`, and never reports success.
@@ -1397,17 +1407,20 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
   (dispatched via `systemd-run --user --collect --service-type=exec`), in this order:
   `refresh-links` (runtime config, `current` link, launcher, shared instructions), `compose-up`
   (`docker compose up -d --build` plus the tunnel profile when requested), `restart-engine`
-  (`systemctl --user restart pi-kit-engine.service`), and `verify` (bounded polling of the active
-  engine unit, engine `/healthz`, and web `/healthz` when Compose reports the web service running).
+  (`systemctl --user restart pi-kit-engine.service`), and `verify` (bounded polling that always
+  requires the active engine unit, engine `/healthz`, Compose reporting the `web` service running,
+  and web `/healthz`; no web check is skipped, probe errors (Compose failures and unreachable,
+  timed-out, or non-JSON health endpoints) are distinct from not-running/not-listed and unhealthy
+  HTTP responses, and timeout diagnostics are bounded and sanitized).
 - A Compose failure skips restart and verify and fails the operation with `compose_start_failed`,
   so a failed update never restarts the engine into a half-updated host. A restart failure fails
   the operation with an actionable error instead of reporting success. Dispatch preflight requires
   an active `pi-kit-engine.service` unit, and that requirement is checked again at `restart-engine`:
   if the unit becomes inactive mid-flight (for example an operator stops it while `compose-up`
   runs), the step fails with `systemd_restart_failed` and the operation is marked failed rather
-  than skipping the restart and claiming success. A verification timeout fails with
-  `update_verify_failed`. There is no automatic rollback of links, images, or config after a
-  failure; inspect the steps and fix the reported cause before retrying.
+  than skipping the restart and claiming success. A verification failure or timeout fails with
+  `update_verify_failed` and bounded, sanitized reasons. There is no automatic rollback of links,
+  images, or config after a failure; inspect the steps and fix the reported cause before retrying.
 - The operation and its four steps are durable rows in `~/.pi-kit/tasks/pi-kit.sqlite`
   (`update_operations` and `update_steps`, schema v8; restart rows are `kind = restart`). Inspect
   them with `sqlite3` or via the optional `update-operation` check in `pi-kit doctor` (which

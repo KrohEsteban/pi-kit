@@ -18,12 +18,23 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { UpdateTransaction } from "../../dist/application/update-transaction.js";
+import { AppError } from "../../dist/domain/errors.js";
 import { ChatRepository } from "../../dist/infrastructure/chat-repository.js";
+import { ComposeManager } from "../../dist/infrastructure/compose-manager.js";
 import { NotificationRepository } from "../../dist/infrastructure/notification-repository.js";
+import { describeActivatedCli } from "../../dist/infrastructure/package-update-runner.js";
 import { SystemProcessLiveness } from "../../dist/infrastructure/process-liveness.js";
-import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
+import { SystemProcessRunner } from "../../dist/infrastructure/process-runner.js";
+import {
+  ensureRuntimeConfig,
+  loadEngineSettings,
+  resolveRuntimePaths,
+} from "../../dist/infrastructure/runtime-config.js";
+import { SystemdManager } from "../../dist/infrastructure/systemd-manager.js";
 import { readEnvValues, writeEnvFileAtomic } from "../../dist/infrastructure/env-file.js";
 import { UpdateRepository } from "../../dist/infrastructure/update-repository.js";
+import { SystemUpdateReadinessProbe } from "../../dist/infrastructure/update-probe.js";
 import {
   CODE_UPDATE_STEPS,
   UPDATE_RUNNER_MARKER,
@@ -223,6 +234,10 @@ if (args[0] === "compose" && args[1] === "version") {
 }
 append({ kind: "docker", args });
 if (args.includes("ps")) {
+  if (config.psFail === true) {
+    process.stderr.write("simulated compose ps failure TOKEN=ps-secret https://user:pass@host/x\\n");
+    process.exit(1);
+  }
   if (config.webRunning !== false) process.stdout.write("web\\n");
   process.exit(0);
 }
@@ -662,6 +677,136 @@ async function waitForTerminal(updates, operationId, timeoutMs = 25_000) {
   }, `operation ${operationId} completion`, timeoutMs);
 }
 
+const TEST_RUNNER_IDENTITY = { pid: 777, starttime: "1", bootId: "boot-a" };
+
+function prepareUpdateActivation(context, operationId) {
+  const updates = new UpdateRepository(context.paths.databaseFile);
+  try {
+    updates.insertScheduled({
+      operationId,
+      kind: "update",
+      tunnel: false,
+      packageRoot: context.packageRoot,
+      chatId: "chat-1",
+      sessionId: "chat-1",
+      createdAt: "2026-12-14T12:00:00.000Z",
+    });
+    const startedAt = "2026-12-14T12:00:01.000Z";
+    assert.equal(updates.markRunning(operationId, TEST_RUNNER_IDENTITY, startedAt), true);
+    for (const step of ["stop-engine", "package-update", "reconcile-lockfile"]) {
+      updates.startStep(operationId, step, startedAt);
+      updates.finishStep(operationId, step, {
+        status: "succeeded",
+        finishedAt: startedAt,
+        exitCode: 0,
+        summary: `${step} ok`,
+      });
+    }
+    updates.setCurrentStep(operationId, "reload-cli");
+    updates.startStep(operationId, "reload-cli", startedAt);
+    updates.setRevisions(operationId, {
+      previousRevision: "rev-old",
+      currentRevision: "rev-new",
+    });
+  } finally {
+    updates.close();
+  }
+}
+
+function createRealUpdateTransaction(context) {
+  const runner = new SystemProcessRunner();
+  const packageRoot = context.packageRoot;
+  const compose = new ComposeManager(packageRoot, context.paths, runner);
+  const systemd = new SystemdManager(packageRoot, context.paths, runner, compose);
+  const settings = loadEngineSettings(context.paths, context.env);
+  const probe = new SystemUpdateReadinessProbe(packageRoot, context.paths, settings, runner);
+  const store = new UpdateRepository(context.paths.databaseFile);
+  const transaction = new UpdateTransaction({
+    store,
+    probe,
+    host: {
+      refreshLinks: () => systemd.refreshLinks(),
+      composeUp: async (tunnel, runSignal) => {
+        await compose.start(tunnel, runSignal);
+      },
+      engineUnitActive: () => systemd.engineActive(),
+      restartEngine: async (runSignal) => {
+        const result = await systemd.restartEngineOnly(runSignal);
+        if (!result.restarted) {
+          throw new AppError(
+            "systemd_restart_failed",
+            "pi-kit-engine.service is not active; start it with pi-kit service install or run pi-kit restart from an external terminal",
+            500,
+          );
+        }
+      },
+      stopEngine: (runSignal) => systemd.stopEngine(runSignal),
+      startEngine: async (runSignal) => {
+        await systemd.startEngineOnly(runSignal);
+      },
+      readRevision: async () => null,
+      runPackageUpdate: async () => {},
+      reconcileLockfile: async () => "package-lock.json clean",
+      validateNewEntrypoint: () => {},
+      activateCli: async (operationId) => {
+        throw new AppError(
+          "update_activate_failed",
+          `unexpected CLI activation for ${operationId}`,
+          500,
+        );
+      },
+      describeActivatedCli: (operation) => describeActivatedCli(
+        packageRoot,
+        operation.currentRevision,
+      ),
+    },
+    selfIdentity: () => TEST_RUNNER_IDENTITY,
+    verifyTimeoutMs: 400,
+    verifyIntervalMs: 25,
+    webProbeIntervalMs: 100,
+  });
+  return { transaction, store };
+}
+
+async function withRealHostEnv(context, run) {
+  const previousPath = process.env.PATH;
+  const previousWebPort = process.env.PI_KIT_WEB_PORT;
+  process.env.PATH = `${context.localBin}:${previousPath ?? "/usr/local/bin:/usr/bin:/bin"}`;
+  delete process.env.PI_KIT_WEB_PORT;
+  try {
+    return await run();
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    if (previousWebPort === undefined) delete process.env.PI_KIT_WEB_PORT;
+    else process.env.PI_KIT_WEB_PORT = previousWebPort;
+  }
+}
+
+async function assertFailedUpdateDelivery(context, t, store, operationId) {
+  const chats = new ChatRepository(context.paths.databaseFile);
+  t.after(() => chats.close());
+  await startEngine(t, context);
+  await waitFor(
+    () => store.findById(operationId).noticeDelivery === "delivered",
+    "failed update notice delivered",
+  );
+  const notices = chats.listNotices("chat-1", 10);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].operationId, operationId);
+  assert.equal(notices[0].title, "Host update failed");
+  assert.equal(notices[0].level, "error");
+  assert.match(notices[0].body, /update_verify_failed/);
+  assert.ok(!/succeeded/i.test(notices[0].title));
+  const published = notifications(context).filter((notification) => notification.source === "update");
+  assert.equal(published.length, 1);
+  assert.equal(published[0].title, "Host update failed");
+  assert.equal(published[0].level, "error");
+  assert.equal(published[0].ref, "/?chat=chat-1");
+  assert.match(published[0].body, /update_verify_failed/);
+  assert.ok(!/succeeded/i.test(published[0].title));
+}
+
 async function stopChild(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   child.kill("SIGTERM");
@@ -927,6 +1072,169 @@ test("detached /pi-kit update without --tunnel omits the tunnel profile and repo
   assert.equal(dockerUp[0].tunnel, false);
   assert.ok(!dockerUp[0].args.includes("--profile"));
   assert.ok(!dockerUp[0].args.includes("tunnel"));
+});
+
+test("real readiness verification requires active engine and healthy running web for restart and update activation", { timeout: 120_000 }, async (t) => {
+  await t.test("restart fails update_verify_failed when web health is unhealthy and delivers one failed outcome", async (t) => {
+    const context = await setup(t, { webHealthy: false });
+    seedChat(context);
+    const operationId = "88888888-8888-4888-8888-888888888888";
+    seedOperation(context, { operationId, kind: "restart", chatId: "chat-1" });
+    const { transaction, store } = createRealUpdateTransaction(context);
+    t.after(() => store.close());
+
+    const result = await withRealHostEnv(context, () => transaction.run(operationId));
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.status, "failed");
+    const operation = store.findById(operationId);
+    assert.equal(operation.status, "failed");
+    assert.equal(operation.errorCode, "update_verify_failed");
+    assert.equal(operation.activeKey, null);
+    assert.ok(operation.errorMessage.length <= 500);
+    assert.match(operation.errorMessage, /web service=running/);
+    assert.match(operation.errorMessage, /web health=failed/);
+    const steps = store.listSteps(operationId);
+    assert.deepEqual(
+      steps.map((step) => step.name),
+      ["refresh-links", "compose-up", "restart-engine", "verify"],
+    );
+    assert.deepEqual(
+      steps.map((step) => step.status),
+      ["succeeded", "succeeded", "succeeded", "failed"],
+    );
+    assert.equal(steps[3].exitCode, 1);
+
+    await assertFailedUpdateDelivery(context, t, store, operationId);
+  });
+
+  await t.test("restart fails update_verify_failed when Compose does not list web and delivers one failed outcome", async (t) => {
+    const context = await setup(t);
+    seedChat(context);
+    setConfig(context, { webRunning: false });
+    const operationId = "99999999-9999-4999-8999-999999999999";
+    seedOperation(context, { operationId, kind: "restart", chatId: "chat-1" });
+    const { transaction, store } = createRealUpdateTransaction(context);
+    t.after(() => store.close());
+
+    const result = await withRealHostEnv(context, () => transaction.run(operationId));
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.status, "failed");
+    const operation = store.findById(operationId);
+    assert.equal(operation.status, "failed");
+    assert.equal(operation.errorCode, "update_verify_failed");
+    assert.equal(operation.activeKey, null);
+    assert.ok(operation.errorMessage.length <= 500);
+    assert.match(operation.errorMessage, /web service=not running or not listed/);
+    assert.match(operation.errorMessage, /web health=not checked/);
+    const steps = store.listSteps(operationId);
+    assert.deepEqual(
+      steps.map((step) => step.status),
+      ["succeeded", "succeeded", "succeeded", "failed"],
+    );
+    assert.equal(steps[3].exitCode, 1);
+
+    await assertFailedUpdateDelivery(context, t, store, operationId);
+  });
+
+  await t.test("update activation fails update_verify_failed when compose ps fails without a success notice", async (t) => {
+    const context = await setup(t);
+    seedChat(context);
+    setConfig(context, { psFail: true });
+    const operationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    prepareUpdateActivation(context, operationId);
+    const { transaction, store } = createRealUpdateTransaction(context);
+    t.after(() => store.close());
+
+    const result = await withRealHostEnv(context, () => transaction.activate(operationId));
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.status, "failed");
+    const operation = store.findById(operationId);
+    assert.equal(operation.status, "failed");
+    assert.equal(operation.errorCode, "update_verify_failed");
+    assert.equal(operation.activeKey, null);
+    assert.ok(operation.errorMessage.length <= 500);
+    assert.match(operation.errorMessage, /web service=probe error: docker compose ps exited with code 1/);
+    assert.match(operation.errorMessage, /web health=not checked/);
+    assert.ok(!operation.errorMessage.includes("ps-secret"));
+    assert.ok(!operation.errorMessage.includes("user:pass"));
+    const steps = store.listSteps(operationId);
+    assert.deepEqual(
+      steps.map((step) => step.name),
+      [...CODE_UPDATE_STEPS],
+    );
+    assert.deepEqual(
+      steps.map((step) => step.status),
+      ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "failed"],
+    );
+    assert.equal(steps.at(-1).exitCode, 1);
+
+    await assertFailedUpdateDelivery(context, t, store, operationId);
+  });
+
+  await t.test("update activation fails update_verify_failed when web health is unhealthy without a success notice", async (t) => {
+    const context = await setup(t, { webHealthy: false });
+    seedChat(context);
+    const operationId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    prepareUpdateActivation(context, operationId);
+    const { transaction, store } = createRealUpdateTransaction(context);
+    t.after(() => store.close());
+
+    const result = await withRealHostEnv(context, () => transaction.activate(operationId));
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.status, "failed");
+    const operation = store.findById(operationId);
+    assert.equal(operation.status, "failed");
+    assert.equal(operation.errorCode, "update_verify_failed");
+    assert.equal(operation.activeKey, null);
+    assert.ok(operation.errorMessage.length <= 500);
+    assert.match(operation.errorMessage, /web service=running/);
+    assert.match(operation.errorMessage, /web health=failed/);
+    const steps = store.listSteps(operationId);
+    assert.deepEqual(
+      steps.map((step) => step.status),
+      ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "failed"],
+    );
+    assert.equal(steps.at(-1).exitCode, 1);
+
+    await assertFailedUpdateDelivery(context, t, store, operationId);
+  });
+
+  await t.test("restart reports unreachable engine and web health endpoints as probe errors", async (t) => {
+    const context = await setup(t);
+    const unusedPort = await freePort();
+    const envValues = readEnvValues(context.paths.envFile);
+    envValues.set("PI_KIT_ENGINE_PORT", String(unusedPort));
+    envValues.set("PI_KIT_WEB_PORT", String(unusedPort));
+    writeEnvFileAtomic(context.paths.envFile, envValues);
+    seedChat(context);
+    const operationId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    seedOperation(context, { operationId, kind: "restart", chatId: "chat-1" });
+    const { transaction, store } = createRealUpdateTransaction(context);
+    t.after(() => store.close());
+
+    const result = await withRealHostEnv(context, () => transaction.run(operationId));
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.status, "failed");
+    const operation = store.findById(operationId);
+    assert.equal(operation.status, "failed");
+    assert.equal(operation.errorCode, "update_verify_failed");
+    assert.equal(operation.activeKey, null);
+    assert.ok(operation.errorMessage.length <= 500);
+    assert.match(operation.errorMessage, /engine unit=active/);
+    assert.match(operation.errorMessage, /engine health=probe error: Health probe request to http:\/\/127\.0\.0\.1:/);
+    assert.match(operation.errorMessage, /web service=running/);
+    assert.match(operation.errorMessage, /web health=probe error: Health probe request to http:\/\/127\.0\.0\.1:/);
+    assert.ok(!/engine health=failed/.test(operation.errorMessage));
+    assert.ok(!/web health=failed/.test(operation.errorMessage));
+    const steps = store.listSteps(operationId);
+    assert.deepEqual(
+      steps.map((step) => step.status),
+      ["succeeded", "succeeded", "succeeded", "failed"],
+    );
+    assert.equal(steps.at(-1).exitCode, 1);
+
+    await assertFailedUpdateDelivery(context, t, store, operationId);
+  });
 });
 
 test("update failure boundaries preserve step state, release the lock, record revisions, and never report success", { timeout: 300_000 }, async (t) => {

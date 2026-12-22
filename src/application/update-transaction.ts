@@ -446,37 +446,75 @@ export class UpdateTransaction {
 
   async #verify(signal: AbortSignal): Promise<void> {
     const deadlineMs = this.#now().getTime() + this.#verifyTimeoutMs;
-    let webRunning: boolean | null = null;
+    let webProbe: { running: boolean; reason: string } | null = null;
     let webProbeAtMs = Number.NEGATIVE_INFINITY;
+    const detail = (error: unknown): string => boundDiagnostic(errorMessage(error), 120);
     while (true) {
       if (signal.aborted) throw new Error(ABORT_MESSAGE);
       const nowMs = this.#now().getTime();
-      if (webRunning === null || nowMs - webProbeAtMs >= this.#webProbeIntervalMs) {
-        webRunning = await this.#safe(async () => this.#probe.webServiceRunning());
+      if (webProbe === null || nowMs - webProbeAtMs >= this.#webProbeIntervalMs) {
+        try {
+          const running = await this.#probe.webServiceRunning();
+          webProbe = {
+            running,
+            reason: running ? "running" : "not running or not listed",
+          };
+        } catch (error) {
+          webProbe = { running: false, reason: `probe error: ${detail(error)}` };
+        }
         webProbeAtMs = nowMs;
       }
-      const unitActive = await this.#safe(async () => this.#host.engineUnitActive());
-      const engineHealthy = unitActive && await this.#safe(async () => this.#probe.engineHealthy());
-      const webHealthy = !webRunning || await this.#safe(async () => this.#probe.webHealthy());
+      const webRunning = webProbe.running;
+
+      let unitActive = false;
+      let unitReason = "inactive";
+      try {
+        unitActive = await this.#host.engineUnitActive();
+        unitReason = unitActive ? "active" : "inactive";
+      } catch (error) {
+        unitReason = `probe error: ${detail(error)}`;
+      }
+
+      let engineHealthy = false;
+      let engineHealthReason = "not checked";
+      if (unitActive) {
+        try {
+          engineHealthy = await this.#probe.engineHealthy();
+          engineHealthReason = engineHealthy ? "healthy" : "failed";
+        } catch (error) {
+          engineHealthReason = `probe error: ${detail(error)}`;
+        }
+      }
+
+      let webHealthy = false;
+      let webHealthReason = "not checked";
+      if (webRunning) {
+        try {
+          webHealthy = await this.#probe.webHealthy();
+          webHealthReason = webHealthy ? "healthy" : "failed";
+        } catch (error) {
+          webHealthReason = `probe error: ${detail(error)}`;
+        }
+      }
+
       if (signal.aborted) throw new Error(ABORT_MESSAGE);
-      if (engineHealthy && webHealthy) return;
+      if (unitActive && engineHealthy && webRunning && webHealthy) return;
       const afterMs = this.#now().getTime();
       if (afterMs >= deadlineMs) {
+        const summary = [
+          `Update verification timed out after ${this.#verifyTimeoutMs}ms`,
+          `engine unit=${unitReason}`,
+          `engine health=${engineHealthReason}`,
+          `web service=${webProbe.reason}`,
+          `web health=${webHealthReason}`,
+        ].join("; ");
         throw new AppError(
           "update_verify_failed",
-          `Update verification timed out after ${this.#verifyTimeoutMs}ms: engine unit/responsiveness and web health checks did not all pass`,
+          boundDiagnostic(summary, MAX_UPDATE_ERROR_CHARS),
           500,
         );
       }
       await this.#sleep(Math.min(this.#verifyIntervalMs, Math.max(1, deadlineMs - afterMs)), signal);
-    }
-  }
-
-  async #safe(check: () => Promise<boolean>): Promise<boolean> {
-    try {
-      return await check();
-    } catch {
-      return false;
     }
   }
 
