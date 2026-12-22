@@ -855,6 +855,52 @@ test("activation failure skips pending steps and keeps revisions for manual reco
   );
 });
 
+test("failed start-engine records systemd_start_failed, releases the lock, skips verify, and allows a new operation", async (t) => {
+  const context = setup(t, {
+    kind: "update",
+    startError: new AppError(
+      "systemd_start_failed",
+      "systemctl --user start pi-kit-engine.service failed: Failed to connect to user bus (XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS missing)",
+      500,
+    ),
+  });
+  prepareUpdateActivation(context);
+  const result = await context.transaction.activate(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.status, "failed");
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "systemd_start_failed");
+  assert.equal(operation.activeKey, null);
+  assert.equal(operation.previousRevision, "rev-old");
+  assert.equal(operation.currentRevision, "rev-new");
+  assert.match(operation.errorMessage, /Failed to connect to user bus/);
+  assert.ok(context.events.includes("start-engine"));
+  assert.ok(!context.events.includes("engine-health"));
+  assert.ok(!context.events.includes("web-running"));
+  const steps = context.store.listSteps(OPERATION_ID);
+  assert.deepEqual(
+    steps.map((step) => step.status),
+    ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "failed", "skipped"],
+  );
+  assert.equal(steps[6].exitCode, 1);
+  assert.ok(context.logs.some((record) => (
+    record.event === "update_failed" && record.step === "start-engine" && record.code === "systemd_start_failed"
+  )));
+
+  const nextOperationId = "22222222-2222-4222-8222-222222222222";
+  context.store.insertScheduled({
+    operationId: nextOperationId,
+    kind: "update",
+    tunnel: false,
+    packageRoot: "/pkg",
+    chatId: null,
+    sessionId: null,
+    createdAt: new Date(context.nowMs + 1_000).toISOString(),
+  });
+  assert.equal(context.store.findById(nextOperationId).activeKey, "update");
+});
+
 test("activation cancellation records update_cancelled, skips pending steps, and exits 143", async (t) => {
   let composeStarted;
   const started = new Promise((resolvePromise) => { composeStarted = resolvePromise; });

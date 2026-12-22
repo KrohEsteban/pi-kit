@@ -1,7 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { CommandResult, ProcessRunner } from "../application/ports.js";
-import { sanitizeHostEnvironment } from "../application/host-environment.js";
+import {
+  sanitizeHostEnvironment,
+  systemdUserBusEnv,
+} from "../application/host-environment.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import {
@@ -17,6 +20,7 @@ import { inspectPackageLock } from "./package-lock.js";
 
 export interface PackageUpdateRunnerOptions {
   execve?: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => never;
+  env?: NodeJS.ProcessEnv;
 }
 
 export function sanitizedUpdateEnv(
@@ -31,6 +35,7 @@ export function sanitizedUpdateEnv(
     HOME: paths.userHome,
     PI_KIT_HOME: paths.home,
     PI_CODING_AGENT_DIR: paths.agentDirectory,
+    ...systemdUserBusEnv(env),
   });
 }
 
@@ -73,6 +78,7 @@ export class PackageUpdateRunner {
   readonly #paths: RuntimePaths;
   readonly #runner: ProcessRunner;
   readonly #execve: ((file: string, args: readonly string[], env: NodeJS.ProcessEnv) => never) | undefined;
+  readonly #env: NodeJS.ProcessEnv;
 
   public constructor(
     packageRoot: string,
@@ -84,10 +90,11 @@ export class PackageUpdateRunner {
     this.#paths = paths;
     this.#runner = runner;
     this.#execve = options.execve ?? process.execve;
+    this.#env = options.env ?? process.env;
   }
 
   public sanitizedEnv(): Record<string, string> {
-    return sanitizedUpdateEnv(this.#paths);
+    return sanitizedUpdateEnv(this.#paths, this.#env);
   }
 
   public async readRevision(signal?: AbortSignal): Promise<string | null> {

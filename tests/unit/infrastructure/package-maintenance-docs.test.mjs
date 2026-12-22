@@ -512,3 +512,58 @@ test("CHANGELOG and maintenance skill record issue #146 with canonical commands 
   assert.match(maintenanceSkill, /previous\/current revisions/);
   assert.match(maintenanceSkill, /package_lock_dirty/);
 });
+
+test("docs, skill, and changelog document optional systemd user-bus forwarding and immutable failed retry semantics (issue #193)", () => {
+  const updating = section(readme, "## Updating");
+  assert.match(updating, /XDG_RUNTIME_DIR/);
+  assert.match(updating, /DBUS_SESSION_BUS_ADDRESS/);
+  assert.match(updating, /systemd-run --setenv/);
+  assert.match(updating, /never synthesizes them when\s+absent/);
+  assert.match(updating, /terminal failed rows are immutable/i);
+  assert.match(updating, /creates a new\s+operation row/);
+  assert.match(updating, /`previous_revision` equal to `current_revision`/);
+  assert.match(updating, /external `pi-kit restart` does not create a transaction row/);
+  assert.match(
+    section(readme, "## Configuration and secrets"),
+    /optional non-secret systemd user-bus variables[\s\S]*systemd-run --setenv/,
+  );
+
+  const upgrades = section(runbook, "## Upgrades");
+  assert.match(upgrades, /XDG_RUNTIME_DIR/);
+  assert.match(upgrades, /DBUS_SESSION_BUS_ADDRESS/);
+  assert.match(upgrades, /systemd-run --setenv/);
+  assert.match(upgrades, /no\s+fallback bus path is synthesized/);
+  assert.match(upgrades, /Terminal failed rows are immutable/);
+  assert.match(upgrades, /create a new operation row/);
+  assert.match(upgrades, /clearing an\s+earlier failure from that latest view/);
+  assert.match(upgrades, /`previous_revision` equal to `current_revision`/);
+  assert.match(upgrades, /External terminal `pi-kit restart`[\s\S]*does not create an `update_operations`/);
+  assert.match(upgrades, /both optional systemd user-bus variables are absent[\s\S]*systemd_start_failed/);
+  const restart = upgrades.slice(upgrades.indexOf("### Restart semantics"));
+  assert.match(restart, /XDG_RUNTIME_DIR/);
+  assert.match(restart, /DBUS_SESSION_BUS_ADDRESS/);
+  assert.match(restart, /does not create an `update_operations`\s+row/);
+
+  assert.match(architecture, /optional non-secret systemd user-bus variables/);
+  assert.match(architecture, /--setenv=XDG_RUNTIME_DIR=<value>/);
+  assert.match(architecture, /--setenv=DBUS_SESSION_BUS_ADDRESS=<value>/);
+  assert.match(architecture, /never synthesizing bus paths when absent/);
+  assert.match(architecture, /Terminal failed rows are immutable/);
+  assert.match(architecture, /external `pi-kit restart` does not create a row/);
+
+  assert.match(maintenanceSkill, /XDG_RUNTIME_DIR/);
+  assert.match(maintenanceSkill, /DBUS_SESSION_BUS_ADDRESS/);
+  assert.match(maintenanceSkill, /systemd-run --setenv/);
+  assert.match(maintenanceSkill, /Terminal failed rows are immutable/);
+  assert.match(maintenanceSkill, /`previous_revision` equal to `current_revision`/);
+  assert.match(maintenanceSkill, /external `pi-kit restart` does not create a row/);
+
+  const unreleased = section(changelog, "## [Unreleased]");
+  assert.match(unreleased, /\(issue #193\)/);
+  assert.match(unreleased, /SYSTEMD_USER_BUS_ENV_KEYS/);
+  assert.match(unreleased, /systemdUserBusEnv/);
+  assert.match(unreleased, /XDG_RUNTIME_DIR/);
+  assert.match(unreleased, /DBUS_SESSION_BUS_ADDRESS/);
+  assert.match(unreleased, /previous_revision == current_revision/);
+  assert.match(unreleased, /no new dependencies, schema, or lockfile changes/);
+});

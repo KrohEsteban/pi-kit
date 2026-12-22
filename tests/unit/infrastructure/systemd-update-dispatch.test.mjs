@@ -22,12 +22,12 @@ class FakeRunner {
   }
 }
 
-function fixture(t) {
+function fixture(t, env = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-systemd-update-"));
   const paths = resolveRuntimePaths({ PI_KIT_HOME: join(root, "state"), HOME: root });
   const runner = new FakeRunner();
   const compose = new ComposeManager(process.cwd(), paths, runner);
-  const manager = new SystemdManager(process.cwd(), paths, runner, compose);
+  const manager = new SystemdManager(process.cwd(), paths, runner, compose, env);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return { root, paths, runner, manager };
 }
@@ -61,6 +61,46 @@ test("detachUpdateTransaction runs systemd-run with an exact transient exec serv
   ]);
   assert.ok(!call.args.includes("--no-block"));
   assert.ok(!call.args.includes("--wait"));
+});
+
+test("detachUpdateTransaction appends deterministic trimmed systemd user-bus --setenv args before the entrypoint and never forwards secrets", async (t) => {
+  const { paths, runner, manager } = fixture(t, {
+    DBUS_SESSION_BUS_ADDRESS: "  unix:path=/run/user/1000/bus  ",
+    XDG_RUNTIME_DIR: "  /run/user/1000  ",
+    PI_KIT_ENGINE_TOKEN: "engine-secret",
+    PI_KIT_WEB_TOKEN: "web-secret",
+    SEARXNG_SECRET: "search-secret",
+    CLOUDFLARED_TOKEN: "cloudflare-secret",
+    PI_KIT_DELEGATION_TOKEN: "delegation-secret",
+    OPERATOR_VARIABLE: "operator-value",
+  });
+  const operationId = "123e4567-e89b-42d3-a456-426614174000";
+  await manager.detachUpdateTransaction(operationId);
+  const [call] = runner.calls;
+  const expectedPath = `${dirname(process.execPath)}:${dirname(paths.launcherFile)}:/usr/local/bin:/usr/bin:/bin`;
+  assert.deepEqual(call.args, [
+    "--user",
+    "--collect",
+    "--quiet",
+    "--service-type=exec",
+    "--unit=pi-kit-update-123e4567e89b42d3a456426614174000",
+    `--working-directory=${paths.home}`,
+    `--setenv=HOME=${paths.userHome}`,
+    `--setenv=PI_KIT_HOME=${paths.home}`,
+    `--setenv=PI_CODING_AGENT_DIR=${paths.agentDirectory}`,
+    `--setenv=PATH=${expectedPath}`,
+    "--setenv=XDG_RUNTIME_DIR=/run/user/1000",
+    "--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+    process.execPath,
+    resolve(process.cwd(), "bin", "pi-kit.mjs"),
+    "internal",
+    "update-run",
+    operationId,
+  ]);
+  const serialized = call.args.join(" ");
+  for (const secret of ["engine-secret", "web-secret", "search-secret", "cloudflare-secret", "delegation-secret", "operator-value"]) {
+    assert.ok(!serialized.includes(secret), `${secret} must not appear in systemd-run args`);
+  }
 });
 
 test("detachUpdateTransaction maps bus failures to typed update_dispatch_unavailable with an actionable hint", async (t) => {

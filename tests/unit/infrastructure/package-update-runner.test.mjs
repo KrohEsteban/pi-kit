@@ -52,8 +52,10 @@ function fixture(t, options = {}) {
       execveCalls.push({ file, args, env });
       return undefined;
     };
+  const environment = options.env ?? { PATH: "/usr/local/bin:/usr/bin:/bin" };
   const packageUpdate = new PackageUpdateRunner(packageRoot, paths, runner, {
     ...(options.noExecve === true ? {} : { execve }),
+    env: environment,
   });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return { root, packageRoot, paths, runner, packageUpdate, execveCalls };
@@ -101,7 +103,7 @@ test("runPackageUpdate invokes canonical pi update non-interactively with saniti
   assert.equal(call.options.inheritEnv, false);
   assert.equal(call.options.signal, controller.signal);
   assert.deepEqual(call.options.env, {
-    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    PATH: "/usr/local/bin:/usr/bin:/bin",
     HOME: paths.userHome,
     PI_KIT_HOME: paths.home,
     PI_CODING_AGENT_DIR: paths.agentDirectory,
@@ -219,7 +221,7 @@ test("activateCli validates the new entrypoint and execve replaces the same proc
     operationId,
   ]);
   assert.deepEqual(call.env, {
-    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    PATH: "/usr/local/bin:/usr/bin:/bin",
     HOME: paths.userHome,
     PI_KIT_HOME: paths.home,
     PI_CODING_AGENT_DIR: paths.agentDirectory,
@@ -234,6 +236,57 @@ test("activateCli validates the new entrypoint and execve replaces the same proc
       && /missing/.test(error.message),
   );
   assert.equal(missing.execveCalls.length, 0);
+});
+
+test("runPackageUpdate and activateCli forward present systemd user-bus variables and still exclude secrets and arbitrary vars", async (t) => {
+  const { packageRoot, paths, runner, packageUpdate, execveCalls } = fixture(t, {
+    env: {
+      PATH: "  /opt/bin:/usr/bin:/bin  ",
+      XDG_RUNTIME_DIR: "  /run/user/1000  ",
+      DBUS_SESSION_BUS_ADDRESS: "  unix:path=/run/user/1000/bus  ",
+      PI_KIT_ENGINE_TOKEN: "engine-secret",
+      PI_KIT_WEB_TOKEN: "web-secret",
+      SEARXNG_SECRET: "search-secret",
+      CLOUDFLARED_TOKEN: "cloudflare-secret",
+      PI_KIT_DELEGATION_TOKEN: "delegation-secret",
+      HTTP_PROXY: "http://proxy.test:8080",
+      OPERATOR_VARIABLE: "operator-value",
+    },
+  });
+  const expectedEnv = {
+    PATH: "/opt/bin:/usr/bin:/bin",
+    HOME: paths.userHome,
+    PI_KIT_HOME: paths.home,
+    PI_CODING_AGENT_DIR: paths.agentDirectory,
+    XDG_RUNTIME_DIR: "/run/user/1000",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+  };
+
+  runner.queue.push(ok("updated"));
+  await packageUpdate.runPackageUpdate(new AbortController().signal);
+  assert.deepEqual(runner.calls[0].options.env, expectedEnv);
+
+  const operationId = "123e4567-e89b-42d3-a456-426614174000";
+  assert.throws(
+    () => packageUpdate.activateCli(operationId),
+    (error) => error instanceof AppError
+      && error.code === "update_activate_failed"
+      && /returned without replacing/.test(error.message),
+  );
+  const [call] = execveCalls;
+  assert.equal(call.file, process.execPath);
+  assert.deepEqual(call.args, [
+    process.execPath,
+    resolve(packageRoot, "bin", "pi-kit.mjs"),
+    "internal",
+    "update-activate",
+    operationId,
+  ]);
+  assert.deepEqual(call.env, expectedEnv);
+  const serialized = JSON.stringify(call.env);
+  for (const secret of ["engine-secret", "web-secret", "search-secret", "cloudflare-secret", "delegation-secret", "proxy.test", "operator-value"]) {
+    assert.ok(!serialized.includes(secret), `${secret} must not be present`);
+  }
 });
 
 test("describeActivatedCli includes the new-code marker, version, root, and revision", (t) => {

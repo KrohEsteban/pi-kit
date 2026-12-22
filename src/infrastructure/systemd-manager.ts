@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { CommandResult, ProcessRunner } from "../application/ports.js";
+import { systemdUserBusEnv } from "../application/host-environment.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { ENGINE_SERVICE_UNIT } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
@@ -22,6 +23,7 @@ export class SystemdManager {
     private readonly paths: RuntimePaths,
     private readonly runner: ProcessRunner,
     private readonly compose: ComposeManager,
+    private readonly env: NodeJS.ProcessEnv = process.env,
   ) {}
 
   public async install(): Promise<{ installed: boolean; service: string; timer: string }> {
@@ -166,6 +168,8 @@ export class SystemdManager {
     const unit = `pi-kit-update-${operationId.replaceAll("-", "")}`;
     const entrypoint = resolve(this.packageRoot, "bin", "pi-kit.mjs");
     const path = `${dirname(process.execPath)}:${dirname(this.paths.launcherFile)}:/usr/local/bin:/usr/bin:/bin`;
+    const busArgs = Object.entries(systemdUserBusEnv(this.env))
+      .map(([key, value]) => `--setenv=${key}=${value}`);
     const args = [
       "--user",
       "--collect",
@@ -177,6 +181,7 @@ export class SystemdManager {
       `--setenv=PI_KIT_HOME=${this.paths.home}`,
       `--setenv=PI_CODING_AGENT_DIR=${this.paths.agentDirectory}`,
       `--setenv=PATH=${path}`,
+      ...busArgs,
       process.execPath,
       entrypoint,
       "internal",
