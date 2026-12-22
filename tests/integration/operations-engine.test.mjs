@@ -436,6 +436,7 @@ test("engine backup validates destinations, runs asynchronously, and notifies wi
   assert.ok(existsSync(destination));
   assert.equal(statSync(destination).mode & 0o777, 0o600);
   assert.equal(statSync(destination).size, completed.result.bytes);
+  assert.deepEqual(readdirSync(join(context.directory, "backups")), ["state.tar.gz"]);
 
   const page = await waitFor(async () => {
     const list = await (await fetch(`${context.baseUrl}/v1/notifications`, { headers })).json();
@@ -516,6 +517,7 @@ test("engine backup restores a consistent SQLite snapshot while chats are writte
     return body.operation.status === "completed" ? body.operation : null;
   }, "backup completion");
   assert.equal(statSync(destination).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(join(context.directory, "backups")), ["consistent.tar.gz"]);
   await stopEngine(context.children[0]);
 
   const restoreDirectory = join(context.directory, "restore");
@@ -562,7 +564,7 @@ test("engine backup failures produce exactly one error notification", { timeout:
   const context = createContext(t);
   writeExecutable(
     join(context.directory, "tar"),
-    "#!/bin/sh\necho 'tar disk full TOKEN=secret-value' >&2\nexit 2\n",
+    "#!/bin/sh\nprintf 'partial archive bytes' > \"$2\"\necho 'tar disk full TOKEN=secret-value' >&2\nexit 2\n",
   );
   seedMemory(context, true);
   await startEngine(context);
@@ -585,6 +587,8 @@ test("engine backup failures produce exactly one error notification", { timeout:
   );
   const failed = events.findOperation(accepted.operation.id, "failed").operation;
   assert.equal(failed.error.code, "backup_failed");
+  assert.equal(existsSync(destination), false);
+  assert.deepEqual(readdirSync(join(context.directory, "backups")), []);
 
   const page = await waitFor(async () => {
     const list = await (await fetch(`${context.baseUrl}/v1/notifications`, { headers })).json();
@@ -597,6 +601,58 @@ test("engine backup failures produce exactly one error notification", { timeout:
   assert.equal(notification.ref, "/operations");
   assert.match(notification.body, /tar disk full/);
   assert.match(notification.body, /credentials and runtime secrets/);
+  assert.ok(!notification.body.includes("secret-value"));
+
+  const repeated = await (await fetch(`${context.baseUrl}/v1/notifications`, { headers })).json();
+  assert.equal(repeated.notifications.length, 1, "backup failure must publish exactly one row");
+});
+
+test("engine backup failure preserves an existing destination and publishes one error notification", { timeout: 45_000 }, async (t) => {
+  const context = createContext(t);
+  writeExecutable(
+    join(context.directory, "tar"),
+    "#!/bin/sh\nprintf 'partial archive bytes' > \"$2\"\necho 'tar disk full TOKEN=secret-value' >&2\nexit 2\n",
+  );
+  seedMemory(context, true);
+  const backupDirectory = join(context.directory, "backups");
+  mkdirSync(backupDirectory, { recursive: true, mode: 0o700 });
+  const destination = join(backupDirectory, "sentinel.tar.gz");
+  const sentinel = "previous archive\n";
+  writeFileSync(destination, sentinel, { mode: 0o640 });
+  chmodSync(destination, 0o640);
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}` };
+  const jsonHeaders = { ...headers, "content-type": "application/json" };
+  const events = await openEvents(context, headers);
+  t.after(() => events.close());
+
+  const response = await fetch(`${context.baseUrl}/v1/backup`, {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ destination }),
+  });
+  assert.equal(response.status, 202);
+  const accepted = await response.json();
+  await waitFor(
+    () => events.findOperation(accepted.operation.id, "failed"),
+    "SSE backup failure with existing destination",
+  );
+  const failed = events.findOperation(accepted.operation.id, "failed").operation;
+  assert.equal(failed.error.code, "backup_failed");
+
+  assert.equal(readFileSync(destination, "utf8"), sentinel);
+  assert.equal(statSync(destination).mode & 0o777, 0o640);
+  assert.deepEqual(readdirSync(backupDirectory), ["sentinel.tar.gz"]);
+
+  const page = await waitFor(async () => {
+    const list = await (await fetch(`${context.baseUrl}/v1/notifications`, { headers })).json();
+    return list.notifications.length === 1 ? list : null;
+  }, "backup failure notification with existing destination");
+  const [notification] = page.notifications;
+  assert.equal(notification.source, "backup");
+  assert.equal(notification.level, "error");
+  assert.equal(notification.title, "Backup failed");
+  assert.match(notification.body, /tar disk full/);
   assert.ok(!notification.body.includes("secret-value"));
 
   const repeated = await (await fetch(`${context.baseUrl}/v1/notifications`, { headers })).json();

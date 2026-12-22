@@ -1118,13 +1118,28 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   mutating files or precedence; extra host-only skills are ignored, and project-local skills or
   custom settings roots remain covered by Pi's startup collision warning. Optional failure does
   not change required-only overall `ok` or CLI exit status.
-- `BackupService` (`pi-kit backup [path]`) snapshots SQLite online with `VACUUM INTO` into a private
-  mode-700 staging directory outside `PI_KIT_HOME`, copies the rest of the state into a filtered
-  staging tree excluding the live database, its `-wal`/`-shm`/`-journal` sidecars, and `*.tmp`
-  files, then runs portable `tar -czf <target> -C <staging> <basename(PI_KIT_HOME)>` and always
-  removes staging. Destinations inside the state directory are rejected, archives are created mode
-  600, explicit destinations keep CLI overwrite semantics, relative paths resolve against the
-  engine working directory, and the archive top-level directory plus `run/` contents are unchanged.
+- `BackupService` (`pi-kit backup [path]`) resolves the default destination under the runtime
+  `paths.userHome` (`join(paths.userHome, "pi-kit-backups", "pi-kit-<timestamp>.tar.gz")`) rather
+  than an ambient OS account-home lookup, while explicit destinations keep trim/validate/resolve
+  semantics; any destination inside `PI_KIT_HOME` (including a default when `userHome` is inside
+  it) is rejected with `invalid_backup_path`. It snapshots SQLite online with `VACUUM INTO` into a
+  private mode-700 staging directory outside `PI_KIT_HOME`, copies the rest of the state into a
+  filtered staging tree excluding the live database, its `-wal`/`-shm`/`-journal` sidecars, and
+  `*.tmp` files, then creates a hidden same-directory `.pi-kit-backup-<pid>-<uuid>.tmp` archive temp
+  with exclusive mode-600 file creation and descriptor permission enforcement to mode 600 before
+  running portable
+  `tar -czf <temp> -C <staging> <basename(PI_KIT_HOME)>`. The final target stays untouched until
+  commit: after exit 0 and a non-empty temp check it rechecks abort, enforces temp mode 600, reads
+  size, and atomically renames the temp over the destination (marking committed); staged cleanup is
+  logged as `backup_staging_cleanup_failed`, and a separate finally removes any uncommitted temp
+  and logs cleanup failures as `backup_temp_cleanup_failed` without masking the primary error or
+  success. Non-zero tar, empty or missing archive, abort, timeout, and finalization failures leave
+  any previous destination unchanged, map validation/finalization errors to bounded sanitized
+  outcomes, keep one
+  completed/failed notification per started run with no notification for validation or pre-abort,
+  and always remove staging. Explicit destinations keep atomic overwrite semantics, relative paths
+  resolve against the engine working directory, and the archive format, top-level directory, `run/`
+  contents, routes, retention, and notification schema are unchanged.
 - `.github/workflows/release.yml` creates a GitHub release for `v*.*.*` tags.
 - Dream change history/restore (`/dream-log`, `/dream-restore`) remains a documented follow-up.
 

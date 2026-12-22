@@ -6,11 +6,12 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { BackupService } from "../../dist/application/backup-service.js";
 import { DoctorService } from "../../dist/application/doctor-service.js";
@@ -411,7 +412,18 @@ test("backup tar subprocess strips engine secrets and preserves host environment
   assertNoSecrets(entry.env);
   assertNoSecretValues(entry.env);
   assertFunctional(entry.env, fixture);
-  assert.deepEqual(entry.args.slice(0, 2), ["-czf", target]);
+  assert.equal(entry.args[0], "-czf");
+  const temporary = entry.args[1];
+  assert.notEqual(temporary, target);
+  assert.equal(dirname(temporary), dirname(target));
+  assert.ok(basename(temporary).startsWith(`.pi-kit-backup-${process.pid}-`));
+  assert.match(basename(temporary), /^\.pi-kit-backup-\d+-[0-9a-f-]+\.tmp$/);
+  assert.equal(entry.args[2], "-C");
+  assert.equal(
+    readdirSync(fixture.root).filter((name) => name.startsWith(".pi-kit-backup-")).length,
+    0,
+    "archive temp must be removed after commit",
+  );
 });
 
 test("update readiness probe compose ps strips engine secrets and uses --env-file", { timeout: 30_000 }, async (t) => {
