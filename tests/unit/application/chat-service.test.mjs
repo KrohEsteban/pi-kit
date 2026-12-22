@@ -189,6 +189,25 @@ test("prompts persist messages and derive the title", async (t) => {
   assert.deepEqual(snapshot.messages.map((message) => message.role), ["user", "assistant"]);
 });
 
+test("returns backend prompt dispositions for started, queued, handled, and legacy void results", async (t) => {
+  const { service, backend } = fixture(t);
+  const created = await service.createChat();
+  for (const disposition of ["started", "queued", "handled"]) {
+    backend.prompt = async () => disposition;
+    assert.equal(await service.prompt(created.id, `prompt ${disposition}`), disposition);
+    assert.equal(
+      await service.promptWithAttachments(created.id, {
+        text: `attachments ${disposition}`,
+        attachments: [],
+        imageOnlyFallback: "Attached image",
+      }),
+      disposition,
+    );
+  }
+  backend.prompt = async () => {};
+  assert.equal(await service.prompt(created.id, "legacy void backend"), "started");
+});
+
 test("cancelled pre-send prompts do not mutate chat title or updated_at", async (t) => {
   const { backend, repository, artifacts } = fixture(t);
   let now = Date.parse("2026-12-14T12:00:00.000Z");

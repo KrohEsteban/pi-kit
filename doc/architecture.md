@@ -372,7 +372,33 @@ payloads warn and are ignored, while `notify` remains unchanged.
 Every `prompt` RPC response carries `data.disposition`. `started` and `queued` keep the chat busy
 until `agent_settled`, while `handled` means an extension command or input handler consumed the
 prompt without starting a run, so the engine clears busy and arms idle reaping immediately instead
-of waiting for an `agent_settled` event that never arrives.
+of waiting for an `agent_settled` event that never arrives. `ChatService.prompt`/
+`promptWithAttachments` propagate that backend disposition (defaulting legacy `void` adapters to
+`started`), and the engine `POST /v1/sessions/:id/prompt` route responds `202
+{accepted:true, disposition}` while keeping validation order, transactional attachment cleanup, and
+busy/error semantics unchanged; the Astro BFF still proxies the body unchanged.
+
+The web composer sends optimistically (#195A): before awaiting chat creation or POST it captures
+the text/attachment snapshot plus the originating chat id and selection sequence, renders one
+pending user bubble through the existing message renderer (marked with `data-pending`, `aria-busy`,
+and a localized pending label), clears the composer text/height/attachments/file input, hides the
+slash menu/error, and enters busy state. A per-chat pending lock blocks rapid duplicate submits, and
+chat creation is single-flight across submit, the new-chat button, and slash-command session
+creation so racing callers share one `POST /api/sessions`; late responses only mutate the DOM/state
+when their captured chat and selection epoch still match. `api()` supports bounded request timeouts
+sized for 40 MiB attachment payloads plus abort signals and safe non-JSON/empty response handling
+(no raw `SyntaxError`); prompt outcomes are classified as deterministic 4xx (rollback, restore the
+draft/attachments only when the composer revision is untouched, focus, localized `role="alert"`
+error) versus uncertain timeout/network/non-JSON/5xx (keep and mark the pending bubble, restore an
+untouched draft, never auto-retry, and reconcile through the chat snapshot and session list).
+SSE/chat-snapshot user messages reconcile the optimistic node in place (assign canonical id, clear
+markers, update canonical text including attachment lines) and dedupe by message id; `handled`
+removes the bubble while preserving notices/extension UI; busy-false settlement reconciles or
+removes an unreconciled ghost through the snapshot. Cancel is guarded per chat, disables repeated
+clicks, and never clears busy locally—`setBusy(false)` comes from SSE/snapshot state; malformed SSE
+JSON or payloads are ignored. This contract intentionally leaves per-chat drafts/ownership,
+switch/resync pending matrices, delete-pending guards, force follow-tail, and attachment ingestion
+queues to follow-ups (#205/#197/#196).
 
 Each backend prompt owns a per-chat attempt token and abort signal. The attempt is checked before
 and after allocation-lock waits, capacity/context evictions and victim stops, process startup, and

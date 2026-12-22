@@ -301,28 +301,31 @@ export class ChatService {
     };
   }
 
-  public async prompt(chatId: string, text: string): Promise<void>;
+  public async prompt(chatId: string, text: string): Promise<PromptDisposition>;
   public async prompt(
     chatId: string,
     text: string,
     images: ImageAttachment[],
     imageOnlyFallback: string,
-  ): Promise<void>;
+  ): Promise<PromptDisposition>;
   public async prompt(
     chatId: string,
     text: string,
     images?: ImageAttachment[],
     imageOnlyFallback?: string,
-  ): Promise<void> {
-    await this.#dispatchPrompt(chatId, {
+  ): Promise<PromptDisposition> {
+    return await this.#dispatchPrompt(chatId, {
       text,
       ...(images === undefined ? {} : { images }),
       ...(imageOnlyFallback === undefined ? {} : { imageOnlyFallback }),
     });
   }
 
-  public async promptWithAttachments(chatId: string, submission: PromptSubmission): Promise<void> {
-    await this.#dispatchPrompt(chatId, submission);
+  public async promptWithAttachments(
+    chatId: string,
+    submission: PromptSubmission,
+  ): Promise<PromptDisposition> {
+    return await this.#dispatchPrompt(chatId, submission);
   }
 
   /**
@@ -491,7 +494,7 @@ export class ChatService {
   async #dispatchPrompt(
     chatId: string,
     submission: DispatchPromptInput,
-  ): Promise<PromptDisposition | undefined> {
+  ): Promise<PromptDisposition> {
     const summary = this.repository.require(chatId);
     const providedImages = submission.images ?? [];
     const attachments = submission.attachments ?? [];
@@ -534,7 +537,7 @@ export class ChatService {
       // cancelled-before-dispatch prompt never mutates the chat title or updated_at.
       const disposition = await this.backend.prompt(chatId, finalText, hasImages ? images : undefined);
       this.repository.touch(chatId, this.now().toISOString(), title);
-      return disposition ?? undefined;
+      return disposition ?? "started";
     } catch (error) {
       if (staged !== undefined && isDefinitePreSendRejection(error)) {
         try {

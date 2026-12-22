@@ -5025,3 +5025,1181 @@ test("mobile Enter uses maxTouchPoints only when width is unknown", { timeout: 2
   const enter = chat.elements["prompt-input"].dispatchEvent("keydown", { key: "Enter" });
   assert.equal(enter.defaultPrevented, false);
 });
+test("optimistic send renders, clears, locks double submit, and reconciles in place before the prompt response settles", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let releasePrompt;
+  const promptGate = new Promise((resolvePromise) => { releasePrompt = resolvePromise; });
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        await promptGate;
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  const composerError = chat.elements["composer-error"];
+  menu.hidden = false;
+  composerError.hidden = false;
+  composerError.textContent = "old error";
+  input.value = "Optimistic hello";
+  input.style.height = "44px";
+  chat.elements["prompt-form"].requestSubmit();
+
+  assert.equal(promptCalls, 1, "prompt POST starts immediately");
+  assert.equal(input.value, "");
+  assert.equal(input.style.height, "auto");
+  assert.equal(menu.hidden, true);
+  assert.equal(composerError.hidden, true);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true");
+  assert.equal(chat.elements["send-prompt"].hidden, true);
+  assert.equal(chat.elements["cancel-run"].hidden, false);
+  const optimistic = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(optimistic.length, 1);
+  const optimisticNode = optimistic[0];
+  assert.equal(optimisticNode.dataset.pending, "true");
+  assert.equal(optimisticNode.getAttribute("aria-busy"), "true");
+  assert.equal(optimisticNode.querySelector(".message-text").textContent, "Optimistic hello");
+  assert.equal(optimisticNode.querySelector(".message-pending-label").textContent, "Sending message…");
+
+  chat.elements["prompt-form"].requestSubmit();
+  input.dispatchEvent("keydown", { key: "Enter" });
+  await flush();
+  assert.equal(promptCalls, 1, "rapid duplicate submits are locked while pending");
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 1);
+
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "message",
+    chatId: "chat-a",
+    message: { id: "u-1", role: "user", text: "Optimistic  hello" },
+  });
+  await flush();
+  const reconciled = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(reconciled.length, 1, "SSE reconciles without duplicating");
+  assert.equal(reconciled[0], optimisticNode, "the existing optimistic node is reused in place");
+  assert.equal(reconciled[0].dataset.messageId, "u-1");
+  assert.equal(reconciled[0].dataset.pending, undefined);
+  assert.equal(reconciled[0].getAttribute("aria-busy"), null);
+  assert.equal(reconciled[0].classList.contains("message-pending"), false);
+  assert.equal(reconciled[0].querySelector(".message-text").textContent, "Optimistic  hello");
+  assert.equal(reconciled[0].querySelector(".message-pending-label"), null);
+
+  events.emit({
+    type: "message",
+    chatId: "chat-a",
+    message: { id: "u-1", role: "user", text: "Optimistic  hello" },
+  });
+  await flush();
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 1, "duplicate SSE user messages are deduped");
+
+  releasePrompt();
+  await flush();
+  assert.equal(promptCalls, 1);
+  events.emit({ type: "status", chatId: "chat-a", busy: false });
+  await flush();
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+
+  input.value = "second message";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 2, "the pending lock releases after settlement");
+});
+
+test("SSE user message arriving after an accepted prompt response reconciles the optimistic bubble", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        return jsonResponse({ accepted: true, disposition: "queued" });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "Queued message";
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  const pending = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].dataset.pending, "true");
+  assert.equal(pending[0].dataset.messageId.startsWith("pending-user-"), true);
+
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "message",
+    chatId: "chat-a",
+    message: { id: "u-queued", role: "user", text: "Queued message" },
+  });
+  await flush();
+  const reconciled = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(reconciled.length, 1);
+  assert.equal(reconciled[0], pending[0]);
+  assert.equal(reconciled[0].dataset.messageId, "u-queued");
+  assert.equal(reconciled[0].dataset.pending, undefined);
+});
+
+test("handled prompt disposition removes the optimistic bubble while keeping notices and extension UI", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let releasePrompt;
+  const promptGate = new Promise((resolvePromise) => { releasePrompt = resolvePromise; });
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        await promptGate;
+        return jsonResponse({ accepted: true, disposition: "handled" });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "/pi-kit doctor";
+  chat.elements["prompt-form"].requestSubmit();
+  const [events] = chat.eventSources;
+  const uiSource = chat.eventSources.find((source) => source.url === "/api/sessions/chat-a/ui-events");
+  assert.ok(uiSource);
+  uiSource.emit({
+    type: "ui_request",
+    chatId: "chat-a",
+    request: { id: "handled-select", method: "select", title: "Keep me", options: ["Yes"] },
+  });
+  events.emit({
+    type: "notice",
+    chatId: "chat-a",
+    message: "handled notice",
+    level: "info",
+    noticeId: "handled-notice-1",
+  });
+  await flush();
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 1);
+  assert.equal(chat.elements["extension-ui-dialog"].open, true);
+  assert.ok(chat.elements.messages.querySelector(".notice") !== null);
+
+  releasePrompt();
+  await flush(20);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0, "handled removes the optimistic bubble");
+  assert.ok(chat.elements.messages.textContent.includes("handled notice"), "notices remain");
+  assert.equal(chat.elements["extension-ui-dialog"].open, true, "extension UI remains open");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+});
+
+test("deterministic prompt failures roll back the optimistic bubble, restore untouched drafts, focus, and classify localized errors", { timeout: 30_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const failures = [
+    { status: 409, code: "chat_busy", expected: "This chat already has an active run. Wait for it to finish or stop it.", resync: true },
+    { status: 400, code: "empty_prompt", expected: "Write a message or attach a file." },
+    { status: 400, code: "invalid_prompt", expected: "Could not send this message. Check the text and attachments and try again." },
+    { status: 413, code: "prompt_too_long", expected: "Message exceeds 32,000 characters." },
+    { status: 413, code: "too_many_attachments", expected: "At most 10 attachments." },
+    { status: 413, code: "attachment_too_large", expected: "An attachment exceeds 10 MiB." },
+    { status: 413, code: "attachments_too_large", expected: "Attachments exceed 25 MiB total." },
+    { status: 400, code: "invalid_attachment", expected: "One or more attachments are invalid." },
+    { status: 404, code: "chat_not_found", expected: "Chat not found. It may have been deleted." },
+  ];
+  let promptCalls = 0;
+  let failureIndex = 0;
+  let snapshotCalls = 0;
+  let sessionListCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions" && (init.method ?? "GET") === "GET") {
+        sessionListCalls += 1;
+        return jsonResponse({ sessions });
+      }
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        return jsonResponse({ summary: { ...sessions[0], busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        const failure = failures[failureIndex];
+        failureIndex += 1;
+        return jsonResponse({ code: failure.code, message: "server detail" }, false, failure.status);
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  const error = chat.elements["composer-error"];
+  for (const [index, failure] of failures.entries()) {
+    const draft = `failed draft ${index}`;
+    input.value = draft;
+    input.dispatchEvent("input");
+    const promptBefore = promptCalls;
+    const snapshotBefore = snapshotCalls;
+    const listBefore = sessionListCalls;
+    const focusBefore = input.focusCount;
+    chat.elements["prompt-form"].requestSubmit();
+    await flush(20);
+    assert.equal(promptCalls, promptBefore + 1, `${failure.code}: one attempt, no automatic retry`);
+    assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0, `${failure.code}: optimistic bubble rolled back`);
+    assert.equal(input.value, draft, `${failure.code}: untouched draft restored`);
+    assert.equal(error.hidden, false, `${failure.code}: error shown`);
+    assert.equal(error.getAttribute("role"), "alert");
+    assert.equal(error.textContent, failure.expected, `${failure.code}: localized classification`);
+    assert.ok(input.focusCount > focusBefore, `${failure.code}: prompt focused`);
+    assert.equal(chat.elements["chat-status"].dataset.busy, "false", `${failure.code}: busy clears after deterministic rejection`);
+    if (failure.resync === true) {
+      assert.ok(sessionListCalls > listBefore, "chat_busy refreshes the session list");
+      assert.ok(snapshotCalls > snapshotBefore, "chat_busy refreshes the chat snapshot");
+    }
+  }
+});
+
+test("deterministic failure restores attached files only when the composer is untouched", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let releasePrompt;
+  const promptGate = new Promise((resolvePromise) => { releasePrompt = resolvePromise; });
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        await promptGate;
+        return jsonResponse({ code: "invalid_prompt", message: "bad" }, false, 400);
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  const file = new File(["restore me"], "restore.txt", { type: "text/plain" });
+  chat.elements["file-input"].files = [file];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+  input.value = "restore draft";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(input.value, "");
+  assert.equal(chat.elements.attachments.children.length, 0);
+  releasePrompt();
+  await flush(20);
+  assert.equal(input.value, "restore draft");
+  assert.equal(chat.elements.attachments.children.length, 1);
+  assert.ok(chat.elements.attachments.textContent.includes("restore.txt"));
+  assert.equal(chat.elements["composer-error"].hidden, false);
+});
+
+test("deterministic failure does not overwrite a composer edited while the send was pending", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let releasePrompt;
+  const promptGate = new Promise((resolvePromise) => { releasePrompt = resolvePromise; });
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        await promptGate;
+        return jsonResponse({ code: "invalid_prompt", message: "bad" }, false, 400);
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "original draft";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  input.value = "new typing";
+  input.dispatchEvent("input");
+  releasePrompt();
+  await flush(20);
+  assert.equal(input.value, "new typing", "edited composer draft is not overwritten");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0);
+});
+
+test("uncertain network failure preserves and marks the pending bubble until snapshot reconciliation without retrying", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let releaseSnapshot;
+  const snapshotGate = new Promise((resolvePromise) => { releaseSnapshot = resolvePromise; });
+  let promptCalls = 0;
+  let snapshotCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) return jsonResponse({ summary: sessions[0], messages: [] });
+        await snapshotGate;
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        throw new TypeError("Failed to fetch");
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "uncertain draft";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(20);
+  assert.equal(promptCalls, 1, "uncertain failures are never retried automatically");
+  assert.equal(snapshotCalls, 2, "basic snapshot refresh starts");
+  const pending = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(pending.length, 1, "optimistic bubble stays pending");
+  assert.equal(pending[0].dataset.pending, "true");
+  assert.equal(pending[0].dataset.uncertain, "true");
+  assert.equal(input.value, "uncertain draft", "draft is restored while reconciliation is pending");
+  assert.equal(chat.elements["composer-error"].textContent, "Could not reach the server. The message may still be delivered; check the conversation before retrying.");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true", "busy is not blindly cleared while unresolved");
+
+  releaseSnapshot();
+  await flush(20);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0, "snapshot proves the message was not delivered and removes the ghost");
+  assert.equal(input.value, "uncertain draft", "draft remains available");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.equal(promptCalls, 1);
+});
+
+test("prompt timeout aborts safely, restores the draft, and reconciles a delivered snapshot message", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let releaseSnapshot;
+  const snapshotGate = new Promise((resolvePromise) => { releaseSnapshot = resolvePromise; });
+  let promptCalls = 0;
+  let snapshotCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return jsonResponse({ summary: { ...sessions[0], busy: false }, messages: [] });
+        }
+        await snapshotGate;
+        return jsonResponse({
+          summary: { ...sessions[0], busy: false },
+          messages: [{ id: "u-timeout", role: "user", text: "timeout draft\n\nAttached file: /uploads/note.txt" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        return await new Promise(() => {});
+      }
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_TIMEOUT_MS__ = 25;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "timeout draft";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await delay(60);
+  await flush(20);
+  assert.equal(promptCalls, 1);
+  const pending = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].dataset.uncertain, "true");
+  assert.equal(input.value, "timeout draft");
+  assert.equal(chat.elements["composer-error"].textContent, "Sending timed out. The message may still be delivered; check the conversation before retrying.");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true");
+
+  releaseSnapshot();
+  await flush(20);
+  const reconciled = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(reconciled.length, 1);
+  assert.equal(reconciled[0].dataset.messageId, "u-timeout");
+  assert.equal(reconciled[0].dataset.uncertain, undefined);
+  assert.equal(reconciled[0].querySelector(".message-text").textContent, "timeout draft\n\nAttached file: /uploads/note.txt");
+  assert.equal(input.value, "", "draft clears once the snapshot confirms delivery");
+  assert.equal(chat.elements["composer-error"].hidden, true);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.equal(promptCalls, 1);
+});
+
+test("non-JSON responses never surface raw SyntaxError and are classified per outcome", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let mode = 502;
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        return {
+          ok: false,
+          status: mode,
+          text: async () => "<html>gateway failure</html>",
+          json: async () => { throw new SyntaxError("Unexpected token <"); },
+        };
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "uncertain non-json";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(20);
+  assert.equal(promptCalls, 1);
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements["composer-error"].textContent, "The send status is uncertain. Check the conversation before retrying.");
+  assert.equal(chat.elements["composer-error"].textContent.includes("SyntaxError"), false);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0);
+  assert.equal(input.value, "uncertain non-json");
+
+  mode = 400;
+  input.value = "deterministic non-json";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(20);
+  assert.equal(promptCalls, 2);
+  assert.equal(chat.elements["composer-error"].textContent, "Could not send this message. Check the text and attachments and try again.");
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0);
+  assert.equal(input.value, "deterministic non-json");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+});
+
+test("new-chat creation is single-flight across submit, new-chat, and slash-command session creation", { timeout: 20_000 }, async (t) => {
+  let releaseCreate;
+  const createGate = new Promise((resolvePromise) => { releaseCreate = resolvePromise; });
+  let createCalls = 0;
+  const promptBodies = [];
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions" && (init.method ?? "GET") === "POST") {
+        createCalls += 1;
+        await createGate;
+        return jsonResponse({ session: { id: "chat-new", title: "New chat", busy: false } });
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions: [] });
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: { id: "chat-new", title: "New chat", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptBodies.push(JSON.parse(init.body));
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  input.value = "landing prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  assert.equal(createCalls, 1);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 1, "optimistic bubble renders on landing before create resolves");
+  assert.equal(chat.elements.messages.querySelector(".message-text").textContent, "landing prompt");
+  assert.equal(input.value, "");
+
+  chat.elements["new-chat"].click();
+  chat.elements["new-chat"].click();
+  input.value = "/";
+  input.dispatchEvent("input");
+  assert.equal(createCalls, 1, "all chat creation callers share one POST");
+
+  releaseCreate();
+  await flush(30);
+  assert.equal(createCalls, 1);
+  assert.equal(promptBodies.length, 1);
+  assert.equal(promptBodies[0].text, "landing prompt");
+  assert.ok(chat.locationStub.href.includes("chat=chat-new"));
+  const users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 1, "the optimistic bubble is restored on the created chat");
+  assert.equal(users[0].querySelector(".message-text").textContent, "landing prompt");
+  assert.equal(input.value, "/", "new typing after submit is preserved");
+});
+
+test("late failure from a pending chat never mutates another selected chat", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  let releaseA;
+  const aGate = new Promise((resolvePromise) => { releaseA = resolvePromise; });
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({
+          summary: sessions[1],
+          messages: [{ id: "b-1", role: "assistant", text: "from B" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        await aGate;
+        return jsonResponse({ code: "invalid_prompt", message: "bad" }, false, 400);
+      }
+      return undefined;
+    },
+  });
+  const buttons = chat.elements["session-list"].querySelectorAll(".session-item");
+  buttons[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "A draft";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 1);
+  buttons[1].click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  input.value = "B typing";
+  input.dispatchEvent("input");
+  releaseA();
+  await flush(20);
+  assert.equal(promptCalls, 1);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  assert.ok(chat.elements.messages.textContent.includes("from B"));
+  assert.ok(!chat.elements.messages.textContent.includes("A draft"));
+  assert.equal(input.value, "B typing");
+  assert.equal(chat.elements["composer-error"].hidden, true);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+});
+
+test("late handled response from another chat does not clear the selected chat busy state", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: true },
+  ];
+  let releaseA;
+  const aGate = new Promise((resolvePromise) => { releaseA = resolvePromise; });
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ summary: sessions[1], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/prompt") {
+        await aGate;
+        return jsonResponse({ accepted: true, disposition: "handled" });
+      }
+      return undefined;
+    },
+  });
+  const buttons = chat.elements["session-list"].querySelectorAll(".session-item");
+  buttons[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "A prompt";
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  buttons[1].click();
+  await flush();
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true");
+  releaseA();
+  await flush(20);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true", "B busy state is untouched");
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0);
+  assert.equal(chat.elements["composer-error"].hidden, true);
+});
+
+test("cancel guards in-flight and repeated requests and waits for SSE busy state", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let releasePrompt;
+  const promptGate = new Promise((resolvePromise) => { releasePrompt = resolvePromise; });
+  let releaseCancel;
+  const cancelGate = new Promise((resolvePromise) => { releaseCancel = resolvePromise; });
+  let cancelCalls = 0;
+  let snapshotCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) return jsonResponse({ summary: sessions[0], messages: [] });
+        return jsonResponse({
+          summary: { ...sessions[0], busy: false },
+          messages: [{ id: "u-cancel", role: "user", text: "cancel me" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        await promptGate;
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      if (path === "/api/sessions/chat-a/cancel") {
+        cancelCalls += 1;
+        await cancelGate;
+        return jsonResponse({ cancelled: true });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "cancel me";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  const cancelButton = chat.elements["cancel-run"];
+  cancelButton.click();
+  cancelButton.click();
+  assert.equal(cancelCalls, 1, "repeated cancel clicks are guarded");
+  assert.equal(cancelButton.disabled, true);
+  assert.equal(cancelButton.getAttribute("aria-busy"), "true");
+  releaseCancel();
+  await flush(20);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true", "cancel response does not blindly clear busy");
+  assert.equal(chat.elements["cancel-run"].hidden, false);
+  releasePrompt();
+  await flush(20);
+
+  const [events] = chat.eventSources;
+  events.emit({ type: "status", chatId: "chat-a", busy: false });
+  await flush(30);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+  assert.equal(chat.elements["cancel-run"].hidden, true);
+  assert.equal(cancelButton.disabled, false);
+  assert.equal(cancelButton.getAttribute("aria-busy"), null);
+  const users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 1);
+  assert.equal(users[0].dataset.messageId, "u-cancel");
+  assert.equal(users[0].dataset.pending, undefined);
+});
+
+test("openEventStream ignores malformed JSON and malformed event payloads without throwing", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const [events] = chat.eventSources;
+  assert.equal(typeof events.onmessage, "function");
+  assert.doesNotThrow(() => {
+    events.onmessage({ data: "{not valid json" });
+    events.onmessage({ data: "null" });
+    events.onmessage({ data: JSON.stringify({ type: "message", chatId: "chat-a" }) });
+    events.onmessage({ data: JSON.stringify({ type: "message", chatId: "chat-a", message: null }) });
+    events.onmessage({ data: JSON.stringify({ type: "status", chatId: "chat-a", busy: "yes" }) });
+    events.onmessage({ data: JSON.stringify({ type: "tool", chatId: "chat-a" }) });
+  });
+  events.emit({
+    type: "message",
+    chatId: "chat-a",
+    message: { id: "after-malformed", role: "user", text: "valid event still works" },
+  });
+  await flush();
+  assert.ok(chat.elements.messages.textContent.includes("valid event still works"));
+});
+
+test("attachment prompt reconciliation updates the optimistic bubble with canonical attachment lines in place", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let releasePrompt;
+  const promptGate = new Promise((resolvePromise) => { releasePrompt = resolvePromise; });
+  let promptBody;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptBody = JSON.parse(init.body);
+        await promptGate;
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  const file = new File(["attachment"], "notes.txt", { type: "text/plain" });
+  chat.elements["file-input"].files = [file];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+  input.value = "See attachment";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  assert.equal(chat.elements.attachments.children.length, 0);
+  const optimistic = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(optimistic.length, 1);
+  assert.equal(optimistic[0].querySelector(".message-text").textContent, "See attachment");
+  assert.equal(promptBody.attachments.length, 1);
+  assert.equal(promptBody.attachments[0].name, "notes.txt");
+
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "message",
+    chatId: "chat-a",
+    message: {
+      id: "u-attachment",
+      role: "user",
+      text: "See attachment\n\nAttached file: /home/user/uploads/chat-a/1-notes.txt",
+    },
+  });
+  await flush();
+  const reconciled = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(reconciled.length, 1, "canonical attachment message reuses the optimistic node");
+  assert.equal(reconciled[0], optimistic[0]);
+  assert.equal(reconciled[0].dataset.messageId, "u-attachment");
+  assert.equal(reconciled[0].dataset.pending, undefined);
+  assert.equal(
+    reconciled[0].querySelector(".message-text").textContent,
+    "See attachment\n\nAttached file: /home/user/uploads/chat-a/1-notes.txt",
+  );
+  releasePrompt();
+  await flush();
+});
+
+test("uncertain prompt confirmed by a live SSE user message clears the restored draft and uncertainty error", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let releaseSnapshot;
+  const snapshotGate = new Promise((resolvePromise) => { releaseSnapshot = resolvePromise; });
+  let promptCalls = 0;
+  let snapshotCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) return jsonResponse({ summary: sessions[0], messages: [] });
+        await snapshotGate;
+        return jsonResponse({
+          summary: sessions[0],
+          messages: [{ id: "u-confirm", role: "user", text: "uncertain then live" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        throw new TypeError("Failed to fetch");
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "uncertain then live";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(20);
+  assert.equal(promptCalls, 1);
+  assert.equal(snapshotCalls, 2, "snapshot reconciliation is in flight");
+  assert.equal(input.value, "uncertain then live");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "message",
+    chatId: "chat-a",
+    message: { id: "live-confirm", role: "user", text: "uncertain then live" },
+  });
+  await flush();
+  const users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 1);
+  assert.equal(users[0].dataset.messageId, "live-confirm");
+  assert.equal(users[0].dataset.uncertain, undefined);
+  assert.equal(input.value, "", "confirmed live delivery clears the restored draft");
+  assert.equal(chat.elements["composer-error"].hidden, true, "confirmed live delivery clears the uncertainty error");
+
+  releaseSnapshot();
+  await flush(20);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 1);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+});
+
+test("snapshot reconciliation ignores older identical or prefix user messages already rendered before the send", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let promptCalls = 0;
+  const snapshot = {
+    summary: sessions[0],
+    messages: [
+      { id: "old-exact", role: "user", text: "same text" },
+      { id: "old-prefix", role: "user", text: "prefix message with details" },
+    ],
+  };
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        throw new TypeError("Failed to fetch");
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "same text";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(20);
+  assert.equal(promptCalls, 1);
+  let users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 2, "older identical message does not duplicate the optimistic bubble");
+  assert.equal(users[0].dataset.messageId, "old-exact");
+  assert.equal(users[1].dataset.messageId, "old-prefix");
+  assert.equal(input.value, "same text", "older identical message does not confirm the uncertain send");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+
+  input.value = "prefix message";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(20);
+  assert.equal(promptCalls, 2);
+  users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 2, "older prefix message does not duplicate the optimistic bubble");
+  assert.equal(users[0].dataset.messageId, "old-exact");
+  assert.equal(users[1].dataset.messageId, "old-prefix");
+  assert.equal(input.value, "prefix message", "older prefix message does not confirm the uncertain send");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+});
+
+test("snapshot reconciliation ignores older attachment-only messages already rendered before the send", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let promptCalls = 0;
+  const snapshot = {
+    summary: sessions[0],
+    messages: [{ id: "old-file", role: "user", text: "older attachment-only message" }],
+  };
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        throw new TypeError("Failed to fetch");
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const file = new File(["attachment"], "note.txt", { type: "text/plain" });
+  chat.elements["file-input"].files = [file];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+  assert.equal(chat.elements.attachments.children.length, 1);
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(20);
+  assert.equal(promptCalls, 1);
+  const users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 1, "older attachment-only message does not duplicate the optimistic bubble");
+  assert.equal(users[0].dataset.messageId, "old-file");
+  assert.equal(users[0].querySelector(".message-text").textContent, "older attachment-only message");
+  assert.equal(chat.elements.attachments.children.length, 1, "attachment draft is restored");
+  assert.equal(chat.elements.attachments.children[0].querySelector(".attachment-name").textContent, "note.txt");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+});
+
+test("uncertain new-chat creation failure releases the landing lock, restores the draft, and resyncs sessions", { timeout: 20_000 }, async (t) => {
+  let createAttempts = 0;
+  let sessionListCalls = 0;
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions" && (init.method ?? "GET") === "POST") {
+        createAttempts += 1;
+        if (createAttempts === 1) {
+          return {
+            ok: false,
+            status: 500,
+            text: async () => "<html>gateway failure</html>",
+            json: async () => ({}),
+          };
+        }
+        return jsonResponse({ session: { id: "chat-new", title: "New chat", busy: false } });
+      }
+      if (path === "/api/sessions") {
+        sessionListCalls += 1;
+        return jsonResponse({ sessions: [] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: { id: "chat-new", title: "New chat", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptCalls += 1;
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  input.value = "retry landing";
+  input.dispatchEvent("input");
+  const sessionListsBefore = sessionListCalls;
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(30);
+  assert.equal(createAttempts, 1);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0, "failed create removes the optimistic bubble");
+  assert.equal(input.value, "retry landing", "draft is restored");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements["composer-error"].textContent, "The send status is uncertain. Check the conversation before retrying.");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false", "landing busy state is released");
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+  assert.equal(chat.elements["cancel-run"].hidden, true);
+  assert.ok(sessionListCalls > sessionListsBefore, "session list is resynced after uncertain create failure");
+
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(30);
+  assert.equal(createAttempts, 2, "pending lock is released for a retry");
+  assert.equal(promptCalls, 1, "retry sends the prompt once");
+});
+
+test("new-chat send re-arms busy after selection while the prompt is in flight and clears on uncertain failure", { timeout: 20_000 }, async (t) => {
+  let releasePrompt;
+  const promptGate = new Promise((resolvePromise) => { releasePrompt = resolvePromise; });
+  let createCalls = 0;
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions" && (init.method ?? "GET") === "POST") {
+        createCalls += 1;
+        return jsonResponse({ session: { id: "chat-new", title: "New chat", busy: false } });
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions: [] });
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: { id: "chat-new", title: "New chat", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptCalls += 1;
+        await promptGate;
+        throw new TypeError("Failed to fetch");
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  input.value = "new chat prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(30);
+  assert.equal(createCalls, 1);
+  assert.equal(promptCalls, 1);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true", "busy stays armed while prompt POST is in flight");
+  assert.equal(chat.elements["send-prompt"].hidden, true);
+  assert.equal(chat.elements["cancel-run"].hidden, false);
+  const pending = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].dataset.pending, "true");
+  assert.equal(input.value, "");
+
+  releasePrompt();
+  await flush(30);
+  assert.equal(promptCalls, 1);
+  assert.equal(input.value, "new chat prompt", "draft is restored after uncertain failure");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements["composer-error"].textContent, "Could not reach the server. The message may still be delivered; check the conversation before retrying.");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+  assert.equal(chat.elements["cancel-run"].hidden, true);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0, "ghost is removed once the snapshot proves no delivery");
+});
+
+test("snapshot reconciliation does not duplicate a later live SSE user message with a different id", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let snapshotCalls = 0;
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return jsonResponse({ summary: sessions[0], history: { entries: [], nextCursor: null }, notices: [] });
+        }
+        return jsonResponse({
+          summary: sessions[0],
+          history: {
+            entries: [{ type: "message", id: "u-snap:0", role: "user", text: "uncertain live dedupe" }],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        throw new TypeError("Failed to fetch");
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "uncertain live dedupe";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(30);
+  assert.equal(promptCalls, 1);
+  let users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 1);
+  assert.equal(users[0].dataset.messageId, "u-snap:0");
+  assert.equal(users[0].dataset.uncertain, undefined);
+  assert.equal(input.value, "");
+  assert.equal(chat.elements["composer-error"].hidden, true);
+
+  const [events] = chat.eventSources;
+  events.emit({
+    type: "message",
+    chatId: "chat-a",
+    message: { id: "live-7", role: "user", text: "uncertain live dedupe" },
+  });
+  await flush();
+  users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 1, "live SSE echo of the snapshot-reconciled message reuses it instead of duplicating");
+  assert.equal(users[0].dataset.messageId, "live-7");
+  assert.equal(input.value, "");
+
+  events.emit({
+    type: "message",
+    chatId: "chat-a",
+    message: { id: "live-8", role: "user", text: "uncertain live dedupe" },
+  });
+  await flush();
+  users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 2, "a later distinct identical user message is still rendered");
+  assert.equal(users[1].dataset.messageId, "live-8");
+});
+
+test("SSE tool events ignore malformed optional output and duration fields", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const [events] = chat.eventSources;
+  assert.doesNotThrow(() => {
+    events.emit({
+      type: "tool",
+      chatId: "chat-a",
+      toolCallId: "call-bad",
+      name: "read",
+      status: "done",
+      args: "{}",
+      output: { secret: "no" },
+      durationMs: "slow",
+    });
+  });
+  await flush();
+  let card = chat.elements.messages.querySelector(".tool-card");
+  assert.ok(card);
+  assert.equal(card.querySelector(".tool-status").textContent, "Done");
+  const outputSection = card.querySelector(".tool-output");
+  assert.equal(outputSection.hidden, true, "non-string output is ignored instead of reaching the card");
+  assert.equal(outputSection.querySelector("pre").textContent, "");
+  assert.ok(!chat.elements.messages.textContent.includes("[object Object]"));
+
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "call-bad",
+    name: "read",
+    status: "done",
+    args: "",
+    output: "safe output",
+    durationMs: 1500,
+  });
+  await flush();
+  card = chat.elements.messages.querySelector(".tool-card");
+  assert.equal(card.querySelector(".tool-status").textContent, "Done · 1.5s");
+  assert.equal(card.querySelector(".tool-output").hidden, false);
+  assert.equal(card.querySelector(".tool-output").querySelector("pre").textContent, "safe output");
+});

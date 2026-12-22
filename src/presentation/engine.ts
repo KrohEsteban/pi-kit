@@ -506,12 +506,12 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           }
           const attachments = parsePromptAttachments(input.attachments);
           const text = typeof input.text === "string" ? input.text : "";
-          await chats.promptWithAttachments(chatId, {
+          const disposition = await chats.promptWithAttachments(chatId, {
             text,
             attachments,
             imageOnlyFallback: translate(readConfiguredLocale(paths), "chat.attachment_image_prompt"),
           });
-          return json(response, 202, { accepted: true });
+          return json(response, 202, { accepted: true, disposition });
         }
         if (action === "commands" && request.method === "GET") {
           return json(response, 200, { commands: await chats.listCommands(chatId) });

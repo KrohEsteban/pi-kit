@@ -218,7 +218,7 @@ test("accepts max trimmed prompt text with max attachments, full canonical lines
     JSON.stringify({ text: `  ${text}\n`, attachments }),
   );
   assert.equal(response.status, 202, await response.clone().text());
-  assert.deepEqual(await response.json(), { accepted: true });
+  assert.deepEqual(await response.json(), { accepted: true, disposition: "started" });
 
   const prompts = await waitFor(() => {
     const current = engine.readPrompts();
@@ -314,4 +314,57 @@ test("pre-send cancellation rejects prompt_cancelled with zero new upload files 
   assert.equal(response.status, 409);
   assert.equal((await response.json()).code, "prompt_cancelled");
   assert.equal(existsSync(join(engine.home, "uploads")), false);
+});
+
+test("fake Pi prompt failure hook produces an ambiguous backend failure and settles busy", { timeout: 45_000 }, async (t) => {
+  const engine = await startEngine(t, {
+    extraEnv: { FAKE_PROMPT_FAIL: "deterministic fixture failure", FAKE_PROMPT_DELAY_MS: "10" },
+  });
+  const chatId = await engine.createChat();
+  const response = await engine.prompt(chatId, JSON.stringify({ text: "will fail" }));
+  assert.equal(response.status, 502);
+  const body = await response.json();
+  assert.equal(body.code, "pi_rpc_error");
+  assert.match(body.message, /deterministic fixture failure/);
+  await waitFor(() => engine.readPrompts().length >= 1, "failed prompt logged");
+  const snapshot = await waitFor(async () => {
+    const current = await fetch(`${engine.baseUrl}/v1/sessions/${chatId}`, {
+      headers: engine.headers,
+    });
+    const parsed = await current.json();
+    return parsed.summary.busy === false ? parsed : null;
+  }, "failed prompt busy settles");
+  assert.deepEqual(snapshot.messages, []);
+});
+
+test("prompt route returns started and handled dispositions with optional fake Pi hooks", { timeout: 45_000 }, async (t) => {
+  const startedEngine = await startEngine(t);
+  const startedChat = await startedEngine.createChat();
+  const startedResponse = await startedEngine.prompt(
+    startedChat,
+    JSON.stringify({ text: "started disposition" }),
+  );
+  assert.equal(startedResponse.status, 202);
+  assert.deepEqual(await startedResponse.json(), { accepted: true, disposition: "started" });
+  await waitFor(() => startedEngine.readPrompts().length >= 1, "started prompt logged");
+
+  const handledEngine = await startEngine(t, {
+    extraEnv: { FAKE_PROMPT_HANDLED: "1", FAKE_PROMPT_DELAY_MS: "25" },
+  });
+  const handledChat = await handledEngine.createChat();
+  const handledResponse = await handledEngine.prompt(
+    handledChat,
+    JSON.stringify({ text: "handled disposition" }),
+  );
+  assert.equal(handledResponse.status, 202);
+  assert.deepEqual(await handledResponse.json(), { accepted: true, disposition: "handled" });
+  await waitFor(() => handledEngine.readPrompts().length >= 1, "handled prompt logged");
+  const snapshot = await waitFor(async () => {
+    const response = await fetch(`${handledEngine.baseUrl}/v1/sessions/${handledChat}`, {
+      headers: handledEngine.headers,
+    });
+    const body = await response.json();
+    return body.summary.busy === false ? body : null;
+  }, "handled chat settles");
+  assert.deepEqual(snapshot.messages, []);
 });

@@ -63,6 +63,19 @@ fallback are appended after validation and never truncated; the textarea `maxlen
 same constant as a raw-value browser guard), stages uploads transactionally after chat/busy/length
 validation with exact cleanup on definite pre-send rejection (including `prompt_cancelled`) and
 retention on accepted or ambiguous post-dispatch outcomes while preserving pre-existing uploads,
+`POST /v1/sessions/:id/prompt` returns `202 {accepted:true, disposition}` (`started`, `queued`, or
+`handled`) from the backend, and the web composer sends optimistically: it renders a marked pending
+user bubble and clears the composer/slash menu immediately, locks duplicate sends per chat and
+single-flights new-chat creation, reconciles the bubble in place when the canonical SSE user
+message arrives (including generated attachment lines), removes it for `handled` commands, rejects
+duplicate SSE events, and guards against late responses after switching chats. Deterministic 4xx
+prompt errors roll back the bubble and restore an untouched draft/attachments with a localized
+`role="alert"` composer error and prompt focus; timeout, network, non-JSON, and 5xx outcomes are
+uncertain, never auto-retry, keep the pending marker/draft until snapshot or SSE reconciliation, and
+resync chat/session state; cancel is single-flight and waits for server/SSE busy state rather than
+clearing busy locally; malformed SSE JSON/payloads are ignored. Full per-chat drafts, switch/resync
+pending reconciliation, delete-pending guards, force follow-tail on send, and attachment ingestion
+queues remain follow-ups (#205/#197/#196).
 streams assistant text, thinking,
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)

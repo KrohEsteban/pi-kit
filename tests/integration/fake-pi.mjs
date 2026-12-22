@@ -516,6 +516,25 @@ function requestChatUi(entry, index) {
   });
 }
 
+function promptDelayMs() {
+  const raw = process.env.FAKE_PROMPT_DELAY_MS;
+  if (raw === undefined || raw === "") return 0;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+}
+
+async function waitPromptDelay() {
+  const delayMs = promptDelayMs();
+  if (delayMs > 0) await new Promise((resolvePromise) => setTimeout(resolvePromise, delayMs));
+}
+
+function failPromptCommand(command) {
+  const error = process.env.FAKE_PROMPT_FAIL;
+  if (error === undefined || error === "") return false;
+  write({ type: "response", id: command.id, command: "prompt", success: false, error });
+  return true;
+}
+
 async function handleChatPrompt(command) {
   const script = loadChatScript();
   if (script !== null) {
@@ -525,16 +544,18 @@ async function handleChatPrompt(command) {
   const history = loadHistory();
   const user = promptMessage(command);
   const assistant = message("assistant", `Fake response \u2028 ${history.length / 2 + 1}`);
-  history.push(user, assistant);
-  saveHistory(history);
-  appendSessionMessage(user);
-  appendSessionMessage(assistant);
   if (process.env.FAKE_PROMPT_LOG) {
     appendFileSync(
       process.env.FAKE_PROMPT_LOG,
       `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
     );
   }
+  await waitPromptDelay();
+  if (failPromptCommand(command)) return;
+  history.push(user, assistant);
+  saveHistory(history);
+  appendSessionMessage(user);
+  appendSessionMessage(assistant);
   response(command, { disposition: "started" });
   write({ type: "agent_start" });
   const uiScript = loadChatUiScript();
@@ -642,6 +663,8 @@ async function handleScriptedChatPrompt(command, script) {
       `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
     );
   }
+  await waitPromptDelay();
+  if (failPromptCommand(command)) return;
   appendSessionMessage(promptMessage(command));
   response(command, { disposition: "started" });
   const run = { aborted: false, settled: false, waiters: new Set() };
@@ -680,6 +703,46 @@ function abortActiveScriptRun() {
   return true;
 }
 
+
+function handleHandledPromptHook(command) {
+  if (process.env.FAKE_PROMPT_LOG) {
+    appendFileSync(
+      process.env.FAKE_PROMPT_LOG,
+      `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
+    );
+  }
+  void (async () => {
+    await waitPromptDelay();
+    if (failPromptCommand(command)) return;
+    response(command, { disposition: "handled" });
+    write({
+      type: "extension_ui_request",
+      id: "ui-notify-1",
+      method: "notify",
+      message: "fake handled prompt",
+      notifyType: "info",
+    });
+  })();
+}
+
+function handlePiKitHandledPrompt(command) {
+  if (process.env.FAKE_PROMPT_LOG) {
+    appendFileSync(process.env.FAKE_PROMPT_LOG, `${JSON.stringify({ message: command.message, images: 0 })}\n`);
+  }
+  void (async () => {
+    await waitPromptDelay();
+    if (failPromptCommand(command)) return;
+    response(command, { disposition: "handled" });
+    write({
+      type: "extension_ui_request",
+      id: "ui-notify-1",
+      method: "notify",
+      message: "pi-kit doctor: ok",
+      notifyType: "info",
+    });
+  })();
+}
+
 function handleChatCommand(command) {
   if (command.type === "get_state") {
     response(command, { sessionId: "fake-session", isStreaming: false });
@@ -704,18 +767,10 @@ function handleChatCommand(command) {
         { name: "skill:testing", description: "Testing strategy for any stack", source: "skill", sourceInfo: {} },
       ],
     });
+  } else if (command.type === "prompt" && process.env.FAKE_PROMPT_HANDLED === "1") {
+    void handleHandledPromptHook(command);
   } else if (command.type === "prompt" && command.message.startsWith("/pi-kit")) {
-    if (process.env.FAKE_PROMPT_LOG) {
-      appendFileSync(process.env.FAKE_PROMPT_LOG, `${JSON.stringify({ message: command.message, images: 0 })}\n`);
-    }
-    response(command, { disposition: "handled" });
-    write({
-      type: "extension_ui_request",
-      id: "ui-notify-1",
-      method: "notify",
-      message: "pi-kit doctor: ok",
-      notifyType: "info",
-    });
+    void handlePiKitHandledPrompt(command);
   } else if (command.type === "prompt") {
     void handleChatPrompt(command);
   } else if (command.type === "abort") {

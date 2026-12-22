@@ -1092,6 +1092,30 @@ outcomes (timeouts, process exit, running cancellation, or stdin loss reported a
 `pi_not_running`) retain them. Cleanup failures log
 `prompt_attachment_cleanup_failed` without masking the primary error.
 
+## Optimistic web prompt sending
+
+`POST /v1/sessions/<id>/prompt` returns `202 {accepted:true, disposition}` where `disposition` is
+`started`, `queued`, or `handled`. The browser renders the user bubble and clears the composer/slash
+menu immediately, disables duplicate sends per chat, and shares one single-flight new-chat creation
+across submit/new-chat/slash-command races. SSE user messages reconcile that node in place using
+the canonical server text (including generated `Attached file:` lines) and dedupe repeated ids;
+`handled` commands remove the optimistic bubble while leaving notices/extension UI intact. Late
+responses from another chat or selection epoch are ignored.
+
+Deterministic 4xx prompt failures (`409 chat_busy`/`prompt_cancelled`, `400
+empty_prompt`/`invalid_prompt`, `413 prompt_too_long` and attachment errors, `404 chat_not_found`)
+roll back the bubble, restore the draft/attachments only if the composer was untouched, focus the
+prompt, and show a localized `role="alert"` error near the composer; `409` also refreshes the chat
+snapshot and session list. Timeout, network, non-JSON, and 5xx outcomes are uncertain: the pending
+bubble stays marked, the untouched draft is preserved, the request is never retried automatically,
+and a recent chat snapshot (busy flag plus user-message lookup) reconciles or removes the ghost
+when available. Prompt POST timeouts are bounded and scale with body size for 40 MiB attachment
+payloads; `api()` never leaks raw non-JSON `SyntaxError` messages. Cancel requests are single-flight
+and keep waiting for SSE/snapshot `busy:false` instead of clearing busy locally, and malformed SSE
+JSON/payloads are ignored. Full per-chat draft ownership, switch/resync pending reconciliation,
+delete-pending guards, forced follow-tail on send, and attachment ingestion queues are intentionally
+out of this slice (#205/#197/#196).
+
 ## Chat rename and delete
 
 The chat sidebar exposes inline rename and confirmed delete for every conversation. Titles are

@@ -479,7 +479,7 @@ test("live transcript filtering, mobile tables, composer focus, and jump-latest 
   assert.match(script, /isLiveVisibleMessage/);
   assert.match(script, /message\.role !== "user" && message\.role !== "assistant"/);
   assert.match(script, /\[tool:/);
-  assert.match(script, /event\.type === "message"[\s\S]*isLiveVisibleMessage\(event\.message\)/);
+  assert.match(script, /event\.type === "message"[\s\S]*typeof payload !== "object"[\s\S]*isLiveVisibleMessage\(message\)[\s\S]*handleIncomingLiveMessage\(message\)/);
   assert.match(script, /for \(const message of legacyMessages\) appendMessage\(message\)/);
   assert.match(script, /content\.args\.trim\(\)\.length > 0/);
   assert.match(script, /\(pointer: coarse\)/);

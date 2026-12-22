@@ -1,7 +1,7 @@
 import { test as base, expect, type Page } from "@playwright/test";
 import { startStack, type Stack } from "./support/stack.js";
 
-export const test = base.extend<{ app: Stack; browserGuard: void }>({
+export const test = base.extend<{ app: Stack; expectedConsoleErrors: RegExp[]; browserGuard: void }>({
   app: async ({}, use, testInfo) => {
     const app = await startStack();
     try {
@@ -17,7 +17,11 @@ export const test = base.extend<{ app: Stack; browserGuard: void }>({
     }
   },
 
-  browserGuard: [async ({ page, context, app }, use, testInfo) => {
+  expectedConsoleErrors: async ({}, use) => {
+    await use([]);
+  },
+
+  browserGuard: [async ({ page, context, app, expectedConsoleErrors }, use, testInfo) => {
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
     const blockedRequests: string[] = [];
@@ -31,7 +35,9 @@ export const test = base.extend<{ app: Stack; browserGuard: void }>({
       const where = location.url.length > 0
         ? ` (${location.url}:${location.lineNumber}:${location.columnNumber})`
         : "";
-      consoleErrors.push(`${message.text()}${where}`);
+      const entry = `${message.text()}${where}`;
+      if (expectedConsoleErrors.some((pattern) => pattern.test(entry))) return;
+      consoleErrors.push(entry);
     });
 
     const appOrigin = new URL(app.webUrl).origin;

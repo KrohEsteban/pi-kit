@@ -110,6 +110,48 @@ interface PendingAttachment {
   size: number;
 }
 
+type PromptDisposition = "started" | "queued" | "handled";
+
+interface SnapshotReconciledUserMessage {
+  element: HTMLElement;
+  capturedText: string;
+  hadAttachments: boolean;
+  snapshotText: string;
+  snapshotMessageId: string;
+}
+
+type ApiFailureReason = "timeout" | "network" | "invalid_response" | "aborted" | "http";
+
+interface ApiError extends Error {
+  code?: string;
+  status?: number;
+  reason?: ApiFailureReason;
+}
+
+interface ApiInit extends RequestInit {
+  timeoutMs?: number;
+}
+
+interface PendingSend {
+  clientId: string;
+  chatId: string | null;
+  selectionSequence: number;
+  text: string;
+  attachments: PendingAttachment[];
+  preexistingMessageIds: Set<string>;
+  element: HTMLElement | null;
+  composerRevisionAfterClear: number;
+  composerRevisionAfterRestore: number;
+  restoredDraft: boolean;
+  postSettled: boolean;
+  busySettled: boolean;
+  uncertain: boolean;
+  reconciled: boolean;
+  disposition: PromptDisposition | null;
+  snapshotInFlight: boolean;
+  finished: boolean;
+}
+
 interface PiCommand {
   name: string;
   description: string;
@@ -190,8 +232,22 @@ const MAX_TOOL_ARGS_CHARS = 600;
 const MAX_TOOL_OUTPUT_CHARS = 2000;
 
 const FILTER_DEBOUNCE_MS = 250;
+const PROMPT_SEND_BASE_TIMEOUT_MS = 30_000;
+const PROMPT_SEND_TIMEOUT_PER_MIB_MS = 2_000;
+const PROMPT_SEND_MAX_TIMEOUT_MS = 180_000;
+const PROMPT_SNAPSHOT_TIMEOUT_MS = 15_000;
+const CANCEL_REQUEST_TIMEOUT_MS = 30_000;
 
 let currentChatId: string | null = null;
+let pendingNewChatSend: PendingSend | null = null;
+const pendingSends = new Map<string, PendingSend>();
+let pendingClientSequence = 0;
+let composerRevision = 0;
+let renderedLiveMessageIds = new Set<string>();
+const snapshotReconciledUserMessages = new Map<string, SnapshotReconciledUserMessage[]>();
+let creatingChat: Promise<ChatSummary> | null = null;
+const cancelInFlight = new Set<string>();
+const cancelRequested = new Set<string>();
 let sessions: ChatSummary[] = [];
 let sessionNextCursor: string | null = null;
 let sessionFilterValue = "";
@@ -488,16 +544,187 @@ function formatMessage(key: TranslationKey, values: Record<string, string | numb
   return message;
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init);
-  const body = await response.json() as { message?: string; code?: string } & T;
-  if (!response.ok) {
-    const error = new Error(body.message ?? t("chat.error")) as Error & { code?: string; status?: number };
-    if (body.code !== undefined) error.code = body.code;
-    error.status = response.status;
-    throw error;
+function apiError(
+  message: string,
+  reason: ApiFailureReason,
+  status?: number,
+  code?: string,
+): ApiError {
+  const error = new Error(message) as ApiError;
+  error.reason = reason;
+  if (status !== undefined) error.status = status;
+  if (code !== undefined) error.code = code;
+  return error;
+}
+
+function apiErrorMessageForStatus(_status: number): string {
+  return t("chat.error");
+}
+
+async function readApiPayload(response: Response): Promise<unknown> {
+  if (typeof response.text === "function") {
+    const text = await response.text();
+    if (text.trim().length === 0) throw new Error("empty response body");
+    return JSON.parse(text) as unknown;
   }
-  return body;
+  if (typeof response.json === "function") return await response.json();
+  throw new Error("unreadable response body");
+}
+
+async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
+  const { timeoutMs, ...fetchInit } = init;
+  const externalSignal = init.signal ?? undefined;
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const onExternalAbort = (): void => { controller.abort(); };
+  if (externalSignal !== undefined) {
+    if (externalSignal.aborted) controller.abort();
+    else if (typeof externalSignal.addEventListener === "function") {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+  const abortFailure = (): ApiError => (
+    timedOut ? apiError(t("chat.prompt_timeout"), "timeout") : apiError(t("chat.error"), "aborted")
+  );
+  const raceWithAbort = <Value>(promise: Promise<Value>): Promise<Value> => (
+    new Promise<Value>((resolvePromise, rejectPromise) => {
+      let settled = false;
+      const finish = (action: () => void): void => {
+        if (settled) return;
+        settled = true;
+        controller.signal.removeEventListener("abort", onAbort);
+        action();
+      };
+      const onAbort = (): void => { finish(() => rejectPromise(abortFailure())); };
+      if (controller.signal.aborted) {
+        onAbort();
+        return;
+      }
+      controller.signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => { finish(() => resolvePromise(value)); },
+        (error: unknown) => { finish(() => rejectPromise(error)); },
+      );
+    })
+  );
+  try {
+    let response: Response;
+    try {
+      response = await raceWithAbort(fetch(path, { ...fetchInit, signal: controller.signal }));
+    } catch (error) {
+      if (error instanceof Error && (error as ApiError).reason !== undefined) throw error;
+      if (timedOut || controller.signal.aborted) throw abortFailure();
+      throw apiError(t("chat.prompt_network"), "network");
+    }
+    let body: unknown;
+    let parseFailed = false;
+    try {
+      body = await raceWithAbort(readApiPayload(response));
+    } catch (error) {
+      if (error instanceof Error && (error as ApiError).reason !== undefined) throw error;
+      if (timedOut || controller.signal.aborted) throw abortFailure();
+      parseFailed = true;
+    }
+    const record = typeof body === "object" && body !== null && !Array.isArray(body)
+      ? body as Record<string, unknown>
+      : undefined;
+    if (!response.ok) {
+      const code = typeof record?.code === "string" && record.code.length > 0 ? record.code : undefined;
+      const message = typeof record?.message === "string" && record.message.trim().length > 0
+        ? record.message
+        : apiErrorMessageForStatus(response.status);
+      throw apiError(message, "http", response.status, code);
+    }
+    if (parseFailed) {
+      throw apiError(t("chat.error"), "invalid_response", response.status);
+    }
+    return body as T;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (externalSignal !== undefined && typeof externalSignal.removeEventListener === "function") {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+function promptSendTimeoutMs(bodyChars: number): number {
+  if (typeof window !== "undefined") {
+    const override = (window as Window & { __PI_KIT_PROMPT_TIMEOUT_MS__?: unknown }).__PI_KIT_PROMPT_TIMEOUT_MS__;
+    if (typeof override === "number" && Number.isFinite(override) && override > 0) return override;
+  }
+  const estimatedMiB = Math.ceil(Math.max(0, bodyChars) / (1024 * 1024));
+  return Math.min(
+    PROMPT_SEND_MAX_TIMEOUT_MS,
+    PROMPT_SEND_BASE_TIMEOUT_MS + estimatedMiB * PROMPT_SEND_TIMEOUT_PER_MIB_MS,
+  );
+}
+
+function isDeterministicPromptFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const typed = error as ApiError;
+  if (
+    typed.reason === "timeout"
+    || typed.reason === "network"
+    || typed.reason === "invalid_response"
+    || typed.reason === "aborted"
+  ) {
+    return false;
+  }
+  if (typeof typed.status !== "number") return false;
+  return typed.status >= 400
+    && typed.status < 500
+    && typed.status !== 408
+    && typed.status !== 425
+    && typed.status !== 429;
+}
+
+function localizedPromptError(error: unknown): string {
+  const typed = error instanceof Error ? error as ApiError : undefined;
+  if (typed?.reason === "timeout") return t("chat.prompt_timeout");
+  if (typed?.reason === "network") return t("chat.prompt_network");
+  if (typed?.reason === "invalid_response") return t("chat.prompt_uncertain");
+  switch (typed?.code) {
+    case "empty_prompt":
+      return t("chat.empty_prompt");
+    case "prompt_too_long":
+      return t("chat.prompt_too_long");
+    case "invalid_prompt":
+      return t("chat.prompt_invalid");
+    case "chat_busy":
+      return t("chat.prompt_busy");
+    case "prompt_cancelled":
+      return t("chat.prompt_cancelled");
+    case "too_many_attachments":
+      return formatMessage("chat.attachment_count", { count: MAX_ATTACHMENTS });
+    case "attachment_too_large":
+      return t("chat.attachment_too_large");
+    case "attachments_too_large":
+      return t("chat.attachment_total");
+    case "invalid_attachment":
+    case "invalid_attachments":
+      return t("chat.attachment_invalid");
+    case "chat_not_found":
+    case "not_found":
+      return t("chat.not_found");
+    default:
+      break;
+  }
+  if (typed?.status === 404) return t("chat.not_found");
+  if (typed?.status === 409) return t("chat.prompt_busy");
+  if (typed?.status === 400 || typed?.status === 413) return t("chat.prompt_invalid");
+  if (typed?.reason === "http") {
+    if (typed.status === 408 || typed.status === 504) return t("chat.prompt_timeout");
+    if (typeof typed.status === "number" && typed.status >= 500) return t("chat.prompt_uncertain");
+    return t("chat.error");
+  }
+  return t("chat.prompt_uncertain");
 }
 
 function chatIdFromLocation(): string | null {
@@ -561,12 +788,26 @@ function setBusy(busy: boolean): void {
   cancelButton.hidden = !busy;
   fileInput.disabled = busy;
   if (!busy) {
+    if (currentChatId !== null) cancelRequested.delete(currentChatId);
+    cancelButton.disabled = false;
+    cancelButton.removeAttribute("aria-busy");
     clearLiveRenderTimer();
     liveAssistant = null;
     liveAssistantText = "";
     lastLiveRenderAt = 0;
     thinkingPanel = null;
+  } else {
+    const waiting = currentChatId !== null && cancelRequested.has(currentChatId);
+    cancelButton.disabled = waiting;
+    if (waiting) cancelButton.setAttribute("aria-busy", "true");
+    else cancelButton.removeAttribute("aria-busy");
   }
+}
+
+function clearCancelState(): void {
+  cancelRequested.clear();
+  cancelButton.disabled = false;
+  cancelButton.removeAttribute("aria-busy");
 }
 
 function clearLiveRenderTimer(): void {
@@ -628,6 +869,478 @@ function renderMessage(message: ChatMessage): HTMLElement {
   body.append(role, text);
   article.append(avatar, body);
   return article;
+}
+
+function nextPendingClientId(): string {
+  pendingClientSequence += 1;
+  return `pending-user-${Date.now()}-${pendingClientSequence}`;
+}
+
+function isElementMountedInMessages(element: HTMLElement | null): boolean {
+  if (element === null) return false;
+  return element.parentNode === messages && Array.from(messages.children).includes(element);
+}
+
+function pendingOptimisticText(pending: PendingSend): string {
+  const trimmed = pending.text.trim();
+  if (trimmed.length > 0) return trimmed;
+  return pending.attachments.map((attachment) => attachment.name).join("\n");
+}
+
+function mountOptimisticMessage(pending: PendingSend): HTMLElement {
+  if (isElementMountedInMessages(pending.element)) return pending.element as HTMLElement;
+  const element = renderMessage({
+    id: pending.clientId,
+    role: "user",
+    text: pendingOptimisticText(pending),
+  });
+  element.dataset.clientId = pending.clientId;
+  element.dataset.pending = "true";
+  element.classList.add("message-pending");
+  element.setAttribute("aria-busy", "true");
+  const body = element.querySelector<HTMLElement>(".message-body");
+  if (body !== null) {
+    const label = document.createElement("span");
+    label.className = "sr-only message-pending-label";
+    label.textContent = t("chat.sending");
+    body.append(label);
+  }
+  const stick = isNearBottom();
+  if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+  messages.append(element);
+  pending.element = element;
+  applyNewContent(stick);
+  return element;
+}
+
+function removeOptimisticMessage(pending: PendingSend): boolean {
+  const element = pending.element;
+  const mounted = isElementMountedInMessages(element);
+  if (mounted && element !== null) element.remove();
+  pending.element = null;
+  if (mounted && messages.children.length === 0 && messages.querySelector(".empty-state") === null) {
+    renderEmptyState();
+  }
+  return mounted;
+}
+
+function markPendingUncertain(pending: PendingSend): void {
+  if (!isElementMountedInMessages(pending.element) || pending.element === null) return;
+  pending.element.dataset.pending = "true";
+  pending.element.dataset.uncertain = "true";
+  pending.element.classList.add("message-pending");
+  pending.element.setAttribute("aria-busy", "true");
+}
+
+function reconcileOptimisticMessage(pending: PendingSend, message: ChatMessage): void {
+  let element = pending.element;
+  if (!isElementMountedInMessages(element)) {
+    if (pending.chatId === currentChatId && pending.selectionSequence === selectionSequence) {
+      element = mountOptimisticMessage(pending);
+    } else {
+      element = null;
+    }
+  }
+  if (element !== null) {
+    element.dataset.messageId = message.id;
+    delete element.dataset.pending;
+    delete element.dataset.uncertain;
+    element.classList.remove("message-pending");
+    element.removeAttribute("aria-busy");
+    const label = element.querySelector(".message-pending-label");
+    if (label !== null) label.remove();
+    const text = element.querySelector(".message-text");
+    if (text !== null && text.textContent !== message.text) text.textContent = message.text;
+  }
+  pending.reconciled = true;
+  pending.uncertain = false;
+  if (message.id.length > 0) renderedLiveMessageIds.add(message.id);
+}
+
+function attachPendingSendToChat(pending: PendingSend, chatId: string): void {
+  if (pendingNewChatSend === pending) pendingNewChatSend = null;
+  pending.chatId = chatId;
+  pendingSends.set(chatId, pending);
+}
+
+function finishPendingSend(pending: PendingSend): void {
+  if (pending.finished) return;
+  pending.finished = true;
+  if (pending.chatId === null) {
+    if (pendingNewChatSend === pending) pendingNewChatSend = null;
+    return;
+  }
+  if (pendingSends.get(pending.chatId) === pending) pendingSends.delete(pending.chatId);
+}
+
+function activePendingSendForCurrent(): PendingSend | null {
+  if (currentChatId === null) return pendingNewChatSend;
+  return pendingSends.get(currentChatId) ?? null;
+}
+
+function isPendingTargetCurrent(pending: PendingSend): boolean {
+  return pending.chatId === currentChatId && pending.selectionSequence === selectionSequence;
+}
+
+function clearComposerAfterSubmit(pending: PendingSend): void {
+  promptInput.value = "";
+  promptInput.style.height = "auto";
+  fileInput.value = "";
+  pendingAttachments.length = 0;
+  renderAttachments();
+  composerRevision += 1;
+  pending.composerRevisionAfterClear = composerRevision;
+}
+
+function restoreComposerIfUntouched(pending: PendingSend): boolean {
+  if (composerRevision !== pending.composerRevisionAfterClear) return false;
+  if (promptInput.value.length > 0 || pendingAttachments.length > 0) return false;
+  composerRevision += 1;
+  promptInput.value = pending.text;
+  promptInput.style.height = "auto";
+  if (promptInput.scrollHeight > 0) {
+    promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
+  }
+  pendingAttachments.length = 0;
+  for (const attachment of pending.attachments) pendingAttachments.push({ ...attachment });
+  renderAttachments();
+  pending.restoredDraft = true;
+  pending.composerRevisionAfterRestore = composerRevision;
+  return true;
+}
+
+function clearRestoredDraftIfUntouched(pending: PendingSend): void {
+  if (!pending.restoredDraft) return;
+  if (composerRevision !== pending.composerRevisionAfterRestore) return;
+  if (promptInput.value !== pending.text || pendingAttachments.length !== pending.attachments.length) return;
+  composerRevision += 1;
+  promptInput.value = "";
+  promptInput.style.height = "auto";
+  fileInput.value = "";
+  pendingAttachments.length = 0;
+  renderAttachments();
+  pending.restoredDraft = false;
+}
+
+function extractSnapshotUserMessages(snapshot: ChatSnapshot): ChatMessage[] {
+  if (Array.isArray(snapshot.messages)) {
+    return snapshot.messages.filter((message) => message.role === "user");
+  }
+  const entries = snapshot.history?.entries ?? [];
+  const users: ChatMessage[] = [];
+  for (const entry of entries) {
+    if (entry.type === "message" && entry.role === "user") {
+      users.push({ id: entry.id, role: "user", text: entry.text });
+    }
+  }
+  return users;
+}
+
+function messageMatchesCaptured(capturedRaw: string, hasAttachments: boolean, text: string): boolean {
+  const captured = capturedRaw.trim();
+  const trimmed = text.trim();
+  if (captured.length > 0) return trimmed === captured || trimmed.startsWith(captured);
+  return hasAttachments && trimmed.length > 0;
+}
+
+function pendingMatchesMessage(pending: PendingSend, message: ChatMessage): boolean {
+  return messageMatchesCaptured(pending.text, pending.attachments.length > 0, message.text);
+}
+
+function snapshotReconciledMatchesMessage(record: SnapshotReconciledUserMessage, message: ChatMessage): boolean {
+  if (message.role !== "user") return false;
+  return messageMatchesCaptured(record.capturedText, record.hadAttachments, message.text)
+    || messageMatchesCaptured(record.snapshotText, false, message.text);
+}
+
+function removeSnapshotReconciledRecord(chatId: string, index: number): SnapshotReconciledUserMessage | undefined {
+  const entries = snapshotReconciledUserMessages.get(chatId);
+  if (entries === undefined || index < 0 || index >= entries.length) return undefined;
+  const [entry] = entries.splice(index, 1);
+  if (entries.length === 0) snapshotReconciledUserMessages.delete(chatId);
+  return entry;
+}
+
+function rememberSnapshotReconciledUserMessage(chatId: string, pending: PendingSend, message: ChatMessage): void {
+  const element = pending.element;
+  if (element === null || !isElementMountedInMessages(element)) return;
+  const entries = (snapshotReconciledUserMessages.get(chatId) ?? [])
+    .filter((entry) => isElementMountedInMessages(entry.element));
+  entries.push({
+    element,
+    capturedText: pending.text,
+    hadAttachments: pending.attachments.length > 0,
+    snapshotText: message.text,
+    snapshotMessageId: message.id,
+  });
+  snapshotReconciledUserMessages.set(chatId, entries);
+}
+
+function dropSnapshotReconciledMessageById(message: ChatMessage): void {
+  if (currentChatId === null) return;
+  const entries = snapshotReconciledUserMessages.get(currentChatId);
+  if (entries === undefined) return;
+  const index = entries.findIndex((entry) => (
+    entry.snapshotMessageId === message.id && isElementMountedInMessages(entry.element)
+  ));
+  if (index >= 0) removeSnapshotReconciledRecord(currentChatId, index);
+}
+
+function consumeSnapshotReconciledLiveMessage(message: ChatMessage): boolean {
+  if (currentChatId === null) return false;
+  const entries = snapshotReconciledUserMessages.get(currentChatId);
+  if (entries === undefined || entries.length === 0) return false;
+  const index = entries.findIndex((entry) => (
+    isElementMountedInMessages(entry.element)
+    && snapshotReconciledMatchesMessage(entry, message)
+  ));
+  if (index < 0) return false;
+  const entry = removeSnapshotReconciledRecord(currentChatId, index);
+  if (entry === undefined) return false;
+  if (message.id.length > 0) {
+    entry.element.dataset.messageId = message.id;
+    renderedLiveMessageIds.add(message.id);
+  }
+  return true;
+}
+
+async function fetchChatSnapshot(chatId: string): Promise<ChatSnapshot> {
+  return await api<ChatSnapshot>(
+    `/api/sessions/${encodeURIComponent(chatId)}?limit=30`,
+    { timeoutMs: PROMPT_SNAPSHOT_TIMEOUT_MS },
+  );
+}
+
+async function refreshPendingAgainstSnapshot(
+  pending: PendingSend,
+  options: { removeGhostIfMissing: boolean; restoreIfMissing: boolean },
+): Promise<void> {
+  if (pending.finished || pending.chatId === null || pending.snapshotInFlight) return;
+  const chatId = pending.chatId;
+  const sequence = pending.selectionSequence;
+  pending.snapshotInFlight = true;
+  try {
+    let snapshot: ChatSnapshot;
+    try {
+      snapshot = await fetchChatSnapshot(chatId);
+    } catch {
+      return;
+    }
+    const currentTarget = currentChatId === chatId
+      && pending.selectionSequence === sequence
+      && !pending.finished;
+    if (!currentTarget) {
+      finishPendingSend(pending);
+      return;
+    }
+    const users = extractSnapshotUserMessages(snapshot);
+    let matched: ChatMessage | undefined;
+    for (let index = users.length - 1; index >= 0; index -= 1) {
+      const candidate = users[index];
+      if (candidate === undefined) continue;
+      if (candidate.id.length > 0 && pending.preexistingMessageIds.has(candidate.id)) continue;
+      if (pendingMatchesMessage(pending, candidate)) {
+        matched = candidate;
+        break;
+      }
+    }
+    if (matched !== undefined) {
+      reconcileOptimisticMessage(pending, matched);
+      rememberSnapshotReconciledUserMessage(chatId, pending, matched);
+      clearRestoredDraftIfUntouched(pending);
+      setComposerError(null);
+    } else if (options.removeGhostIfMissing) {
+      removeOptimisticMessage(pending);
+      if (options.restoreIfMissing) restoreComposerIfUntouched(pending);
+    }
+    if (typeof snapshot.summary?.busy === "boolean") setBusy(snapshot.summary.busy);
+    finishPendingSend(pending);
+  } finally {
+    pending.snapshotInFlight = false;
+  }
+}
+
+async function resyncAfterChatFailure(chatId: string, sequence: number): Promise<void> {
+  try {
+    await loadSessions();
+  } catch {
+    // Session list refresh is best effort; the prompt error remains visible.
+  }
+  if (currentChatId !== chatId || sequence !== selectionSequence) return;
+  try {
+    const snapshot = await fetchChatSnapshot(chatId);
+    if (currentChatId !== chatId || sequence !== selectionSequence) return;
+    if (typeof snapshot.summary?.busy === "boolean") setBusy(snapshot.summary.busy);
+  } catch {
+    // Keep current busy state when the resync snapshot itself fails.
+  }
+}
+
+function handleBusySettledForPending(chatId: string): void {
+  const pending = pendingSends.get(chatId);
+  if (pending === undefined || pending.finished) return;
+  pending.busySettled = true;
+  if (!pending.postSettled && !pending.uncertain) return;
+  if (!isPendingTargetCurrent(pending)) {
+    finishPendingSend(pending);
+    return;
+  }
+  if (pending.reconciled || pending.disposition === "handled") {
+    finishPendingSend(pending);
+    return;
+  }
+  void refreshPendingAgainstSnapshot(pending, {
+    removeGhostIfMissing: true,
+    restoreIfMissing: pending.uncertain,
+  });
+}
+
+function handleIncomingLiveMessage(message: ChatMessage): void {
+  if (message.id.length > 0 && renderedLiveMessageIds.has(message.id)) {
+    if (message.role === "user") dropSnapshotReconciledMessageById(message);
+    return;
+  }
+  if (message.role === "user" && consumeSnapshotReconciledLiveMessage(message)) return;
+  if (message.role === "user" && currentChatId !== null) {
+    const pending = pendingSends.get(currentChatId);
+    if (pending !== undefined && !pending.finished && !pending.reconciled) {
+      if (pending.selectionSequence !== selectionSequence) {
+        finishPendingSend(pending);
+        appendMessage(message);
+        return;
+      }
+      const wasUncertain = pending.uncertain;
+      reconcileOptimisticMessage(pending, message);
+      if (wasUncertain) {
+        clearRestoredDraftIfUntouched(pending);
+        setComposerError(null);
+      }
+      if (pending.busySettled && pending.postSettled) finishPendingSend(pending);
+      return;
+    }
+  }
+  appendMessage(message);
+}
+
+function handleAcceptedPromptDisposition(pending: PendingSend, disposition: PromptDisposition): void {
+  pending.postSettled = true;
+  pending.disposition = disposition;
+  if (!isPendingTargetCurrent(pending)) {
+    finishPendingSend(pending);
+    return;
+  }
+  if (disposition === "handled") {
+    removeOptimisticMessage(pending);
+    finishPendingSend(pending);
+    setBusy(false);
+    return;
+  }
+  if (pending.busySettled) {
+    if (pending.reconciled) finishPendingSend(pending);
+    else {
+      void refreshPendingAgainstSnapshot(pending, {
+        removeGhostIfMissing: true,
+        restoreIfMissing: false,
+      });
+    }
+  }
+}
+
+function handleDeterministicPromptFailure(pending: PendingSend, error: unknown): void {
+  const current = isPendingTargetCurrent(pending);
+  removeOptimisticMessage(pending);
+  if (current) {
+    restoreComposerIfUntouched(pending);
+    setComposerError(localizedPromptError(error));
+    promptInput.focus();
+    const typed = error as ApiError;
+    if (typed.code === "chat_busy" || typed.status === 409) {
+      const chatId = pending.chatId;
+      if (chatId !== null) void resyncAfterChatFailure(chatId, pending.selectionSequence);
+    } else {
+      setBusy(false);
+    }
+  }
+  finishPendingSend(pending);
+}
+
+function handleUncertainPromptFailure(pending: PendingSend, error: unknown): void {
+  pending.postSettled = true;
+  pending.uncertain = true;
+  if (pending.chatId === null) {
+    const current = isPendingTargetCurrent(pending);
+    removeOptimisticMessage(pending);
+    if (current) {
+      restoreComposerIfUntouched(pending);
+      setComposerError(localizedPromptError(error));
+      promptInput.focus();
+      setBusy(false);
+    }
+    void loadSessions().catch(() => undefined);
+    finishPendingSend(pending);
+    return;
+  }
+  markPendingUncertain(pending);
+  if (!isPendingTargetCurrent(pending)) {
+    finishPendingSend(pending);
+    return;
+  }
+  restoreComposerIfUntouched(pending);
+  setComposerError(localizedPromptError(error));
+  promptInput.focus();
+  void loadSessions().catch(() => undefined);
+  void refreshPendingAgainstSnapshot(pending, {
+    removeGhostIfMissing: true,
+    restoreIfMissing: true,
+  });
+}
+
+async function sendPendingPrompt(pending: PendingSend): Promise<void> {
+  try {
+    if (pending.chatId === null) {
+      const session = await createChat();
+      if (pending.finished) return;
+      attachPendingSendToChat(pending, session.id);
+      if (currentChatId === session.id) {
+        pending.selectionSequence = selectionSequence;
+        mountOptimisticMessage(pending);
+      }
+    }
+    if (pending.finished) return;
+    const chatId = pending.chatId;
+    if (chatId === null) throw apiError(t("chat.prompt_invalid"), "network");
+    if (isPendingTargetCurrent(pending)) setBusy(true);
+    const body = JSON.stringify({
+      text: pending.text,
+      attachments: pending.attachments.map((attachment) => ({
+        name: attachment.name,
+        mimeType: attachment.mimeType,
+        data: attachment.data,
+      })),
+    });
+    const data = await api<{ accepted?: boolean; disposition?: string }>(
+      `/api/sessions/${encodeURIComponent(chatId)}/prompt`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        timeoutMs: promptSendTimeoutMs(body.length),
+      },
+    );
+    const disposition: PromptDisposition = data.disposition === "handled"
+      ? "handled"
+      : data.disposition === "queued"
+        ? "queued"
+        : "started";
+    handleAcceptedPromptDisposition(pending, disposition);
+  } catch (error) {
+    if (pending.finished) return;
+    if (isDeterministicPromptFailure(error)) {
+      handleDeterministicPromptFailure(pending, error);
+    } else {
+      handleUncertainPromptFailure(pending, error);
+    }
+  }
 }
 
 function truncateText(value: string, maxChars: number): string {
@@ -830,6 +1543,7 @@ function reserveHistoryEntryRender(entry: ChatHistoryEntry): boolean {
   }
   renderedHistoryEntryIds.add(entry.id);
   if (entry.type === "notice") renderedNoticeIds.add(entry.id);
+  if (entry.type === "message") renderedLiveMessageIds.add(entry.id);
   return true;
 }
 
@@ -990,6 +1704,8 @@ function handleMessagesScroll(): void {
 }
 
 function appendMessage(message: ChatMessage): void {
+  if (message.id.length > 0 && renderedLiveMessageIds.has(message.id)) return;
+  if (message.id.length > 0) renderedLiveMessageIds.add(message.id);
   const stick = isNearBottom();
   if (message.role === "assistant") {
     if (liveAssistant !== null) liveAssistant.remove();
@@ -1656,6 +2372,7 @@ function updateSlashSelection(index: number, options: { scroll: boolean }): void
 }
 
 function chooseSlashCommand(command: PiCommand): void {
+  composerRevision += 1;
   promptInput.value = `/${command.name} `;
   promptInput.style.height = "auto";
   promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
@@ -1747,6 +2464,7 @@ function renderAttachments(): void {
     remove.addEventListener("click", () => {
       pendingAttachments.splice(index, 1);
       fileInput.value = "";
+      composerRevision += 1;
       renderAttachments();
     });
     chip.append(name, remove);
@@ -1756,6 +2474,7 @@ function renderAttachments(): void {
 
 async function addFiles(files: FileList | File[]): Promise<void> {
   setComposerError(null);
+  let added = false;
   for (const file of Array.from(files)) {
     if (pendingAttachments.length >= MAX_ATTACHMENTS) {
       setComposerError(formatMessage("chat.attachment_count", { count: MAX_ATTACHMENTS }));
@@ -1777,7 +2496,9 @@ async function addFiles(files: FileList | File[]): Promise<void> {
       data: toBase64(buffer),
       size: file.size,
     });
+    added = true;
   }
+  if (added) composerRevision += 1;
   renderAttachments();
 }
 
@@ -2037,6 +2758,9 @@ function resetSelectedChat(options: { history?: "replace" | "none" } = {}): void
   historyLoading = false;
   renderedHistoryEntryIds = new Set<string>();
   renderedNoticeIds = new Set<string>();
+  renderedLiveMessageIds = new Set<string>();
+  snapshotReconciledUserMessages.clear();
+  clearCancelState();
   resetScrollState();
   clearHistoryError();
   updateHistoryLoadOlderState();
@@ -2092,6 +2816,9 @@ async function selectChat(
   resetLiveState();
   renderedNoticeIds = new Set<string>();
   renderedHistoryEntryIds = new Set<string>();
+  renderedLiveMessageIds = new Set<string>();
+  snapshotReconciledUserMessages.clear();
+  clearCancelState();
   historyNextCursor = null;
   historyLoading = false;
   thinkingPanel = null;
@@ -2147,11 +2874,21 @@ async function restoreSelectionFromLocation(): Promise<void> {
   }
 }
 
-async function createChat(): Promise<void> {
-  const data = await api<{ session: ChatSummary }>("/api/sessions", { method: "POST" });
-  await loadSessions();
-  await selectChat(data.session.id);
-  promptInput.focus();
+function createChat(): Promise<ChatSummary> {
+  if (creatingChat !== null) return creatingChat;
+  const request = (async () => {
+    const data = await api<{ session: ChatSummary }>("/api/sessions", { method: "POST" });
+    await loadSessions();
+    await selectChat(data.session.id);
+    promptInput.focus();
+    return data.session;
+  })();
+  creatingChat = request;
+  request.then(
+    () => { if (creatingChat === request) creatingChat = null; },
+    () => { if (creatingChat === request) creatingChat = null; },
+  );
+  return request;
 }
 
 function ensureThinkingPanel(): HTMLDetailsElement {
@@ -2194,40 +2931,41 @@ function handleToolEvent(event: Extract<ChatEvent, { type: "tool" }>): void {
 promptForm.addEventListener("submit", (event) => {
   event.preventDefault();
   if (sendButton.hidden) return;
-  void (async () => {
-    try {
-      const text = promptInput.value;
-      if (text.trim().length === 0 && pendingAttachments.length === 0) {
-        setComposerError(t("chat.empty_prompt"));
-        promptInput.focus();
-        return;
-      }
-      setComposerError(null);
-      if (currentChatId === null) await createChat();
-      if (currentChatId === null) return;
-      hideSlashMenu();
-      const attachments = pendingAttachments.map((attachment) => ({
-        name: attachment.name,
-        mimeType: attachment.mimeType,
-        data: attachment.data,
-      }));
-      setBusy(true);
-      await api(`/api/sessions/${encodeURIComponent(currentChatId)}/prompt`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text, attachments }),
-      });
-      promptInput.value = "";
-      promptInput.style.height = "auto";
-      fileInput.value = "";
-      pendingAttachments.length = 0;
-      renderAttachments();
-    } catch (error) {
-      setBusy(false);
-      const message = error instanceof Error ? error.message : t("chat.error");
-      setComposerError(message);
-    }
-  })();
+  const existing = activePendingSendForCurrent();
+  if (existing !== null && !existing.finished) return;
+  const text = promptInput.value;
+  if (text.trim().length === 0 && pendingAttachments.length === 0) {
+    setComposerError(t("chat.empty_prompt"));
+    promptInput.focus();
+    return;
+  }
+  setComposerError(null);
+  const pending: PendingSend = {
+    clientId: nextPendingClientId(),
+    chatId: currentChatId,
+    selectionSequence,
+    text,
+    attachments: pendingAttachments.map((attachment) => ({ ...attachment })),
+    preexistingMessageIds: new Set(renderedLiveMessageIds),
+    element: null,
+    composerRevisionAfterClear: composerRevision,
+    composerRevisionAfterRestore: composerRevision,
+    restoredDraft: false,
+    postSettled: false,
+    busySettled: false,
+    uncertain: false,
+    reconciled: false,
+    disposition: null,
+    snapshotInFlight: false,
+    finished: false,
+  };
+  if (pending.chatId === null) pendingNewChatSend = pending;
+  else pendingSends.set(pending.chatId, pending);
+  hideSlashMenu();
+  mountOptimisticMessage(pending);
+  clearComposerAfterSubmit(pending);
+  setBusy(true);
+  void sendPendingPrompt(pending);
 });
 
 promptInput.addEventListener("keydown", (event) => {
@@ -2263,6 +3001,7 @@ promptInput.addEventListener("keydown", (event) => {
   }
 });
 promptInput.addEventListener("input", () => {
+  composerRevision += 1;
   promptInput.style.height = "auto";
   promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
   updateSlashMenu();
@@ -2309,9 +3048,25 @@ jumpLatestButton.addEventListener("click", () => {
 messages.addEventListener("scroll", handleMessagesScroll, { passive: true });
 cancelButton.addEventListener("click", () => {
   if (currentChatId === null) return;
-  void api(`/api/sessions/${encodeURIComponent(currentChatId)}/cancel`, { method: "POST" })
-    .then(() => setBusy(false))
-    .catch(showError);
+  const chatId = currentChatId;
+  if (cancelInFlight.has(chatId) || cancelRequested.has(chatId)) return;
+  cancelRequested.add(chatId);
+  cancelInFlight.add(chatId);
+  cancelButton.disabled = true;
+  cancelButton.setAttribute("aria-busy", "true");
+  const sequence = selectionSequence;
+  void api(`/api/sessions/${encodeURIComponent(chatId)}/cancel`, {
+    method: "POST",
+    timeoutMs: CANCEL_REQUEST_TIMEOUT_MS,
+  }).catch((error: unknown) => {
+    if (currentChatId !== chatId || sequence !== selectionSequence) return;
+    cancelRequested.delete(chatId);
+    cancelButton.disabled = false;
+    cancelButton.removeAttribute("aria-busy");
+    showError(error);
+  }).finally(() => {
+    cancelInFlight.delete(chatId);
+  });
 });
 
 function globalEventStreamNeedsReopen(): boolean {
@@ -2338,7 +3093,13 @@ function openEventStream(): EventSource {
   };
   source.onmessage = (message) => {
     if (eventStream !== source) return;
-    const event = JSON.parse(message.data as string) as ChatEvent;
+    let event: ChatEvent;
+    try {
+      event = JSON.parse(message.data as string) as ChatEvent;
+    } catch {
+      return;
+    }
+    if (typeof event !== "object" || event === null || typeof event.type !== "string") return;
     if (event.type === "ready") {
       const shouldResync = streamNeedsResync;
       clearConnectionGraceTimer();
@@ -2349,17 +3110,44 @@ function openEventStream(): EventSource {
     }
     if (event.chatId !== currentChatId) return;
     if (event.type === "status") {
+      if (typeof event.busy !== "boolean") return;
       setBusy(event.busy);
-      if (!event.busy) refreshSessions();
+      if (!event.busy) {
+        refreshSessions();
+        handleBusySettledForPending(event.chatId);
+      }
     } else if (event.type === "thinking") {
+      if (typeof event.text !== "string") return;
       const stick = isNearBottom();
       const details = ensureThinkingPanel();
       const text = details.querySelector<HTMLElement>(".thinking-text");
       if (text !== null) appendText(text, event.text);
       applyNewContent(stick);
     } else if (event.type === "tool") {
-      handleToolEvent(event);
+      if (
+        typeof event.toolCallId !== "string"
+        || typeof event.name !== "string"
+        || typeof event.args !== "string"
+        || (event.status !== "running" && event.status !== "done" && event.status !== "error")
+      ) {
+        return;
+      }
+      const output = typeof event.output === "string" ? event.output : undefined;
+      const durationMs = typeof event.durationMs === "number" && Number.isFinite(event.durationMs)
+        ? event.durationMs
+        : undefined;
+      handleToolEvent({
+        type: "tool",
+        chatId: event.chatId,
+        toolCallId: event.toolCallId,
+        name: event.name,
+        status: event.status,
+        args: event.args,
+        ...(output === undefined ? {} : { output }),
+        ...(durationMs === undefined ? {} : { durationMs }),
+      });
     } else if (event.type === "delta") {
+      if (typeof event.text !== "string") return;
       const stick = isNearBottom();
       let firstChunk = false;
       if (liveAssistant === null) {
@@ -2376,10 +3164,23 @@ function openEventStream(): EventSource {
       applyNewContent(stick);
       scheduleLiveRender(firstChunk);
     } else if (event.type === "message") {
-      if (isLiveVisibleMessage(event.message)) appendMessage(event.message);
+      const payload = (event as { message?: unknown }).message;
+      if (typeof payload !== "object" || payload === null) return;
+      const message = payload as ChatMessage;
+      if (
+        typeof message.id !== "string"
+        || (message.role !== "user" && message.role !== "assistant" && message.role !== "tool")
+        || typeof message.text !== "string"
+      ) {
+        return;
+      }
+      if (isLiveVisibleMessage(message)) handleIncomingLiveMessage(message);
     } else if (event.type === "notice") {
+      if (typeof event.message !== "string") return;
+      if (event.level !== "info" && event.level !== "warning" && event.level !== "error") return;
       showNotice(event.message, event.level, event.noticeId);
     } else if (event.type === "error") {
+      if (typeof event.message !== "string") return;
       setBusy(false);
       showError(new Error(event.message));
     }
