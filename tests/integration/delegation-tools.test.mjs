@@ -148,8 +148,14 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
   assert.equal(escalated.details.review.action, "escalate");
   assert.equal(escalated.details.review.escalationReason, "comment");
 
+  const planWithBase = await tools.get("developer").execute(
+    "call-2c",
+    { directory: "/projects/demo", mode: "plan", task: "Add the feature with a captured base.", baseSha: "abc1234" },
+  );
+  assert.match(planWithBase.content[0].text, /Base commit: abc1234/);
+
   const delegationRequests = requests.filter((request) => request.url === "/v1/delegations");
-  assert.equal(delegationRequests.length, 3);
+  assert.equal(delegationRequests.length, 4);
   assert.equal(delegationRequests[0].authorization, "Bearer chat-token");
   assert.deepEqual(delegationRequests[0].body, {
     role: "developer",
@@ -169,10 +175,21 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
     task: "escalate",
     plan: "# Plan",
   });
+  assert.deepEqual(delegationRequests[3].body, {
+    role: "developer",
+    directory: "/projects/demo",
+    mode: "plan",
+    task: "Add the feature with a captured base.",
+    baseSha: "abc1234",
+  });
 
   await assert.rejects(
     () => tools.get("developer").execute("call-4", { directory: "/projects/demo", mode: "build", task: "fail" }),
-    /plan required/,
+    (error) => {
+      assert.equal(error.code, "plan_required");
+      assert.match(error.message, /plan required/);
+      return true;
+    },
   );
 
   delete process.env.PI_KIT_DELEGATION_TOKEN;

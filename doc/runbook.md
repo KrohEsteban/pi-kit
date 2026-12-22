@@ -602,8 +602,11 @@ then does it act as the git and `gh` hands following `roles/AGENTS.md` and `crea
 descriptive branch from the base, commit the built working-tree changes, push, and open a draft PR
 with `gh pr create --draft` before requesting review. `developer` and `reviewer` never commit,
 push, post comments, or call `gh`.
-After the draft PR is open, the orchestrator calls `reviewer` read-only once on its diff against
-the captured base and approved plan, with the issue or request and without implementer narrative.
+After the draft PR is open, the orchestrator calls `reviewer` read-only once on the full change since
+the task's base commit and approved plan, with the issue or request and without implementer
+narrative. The reviewer prompt always shows `Base commit: <sha>` and reviews committed changes with
+`git diff <base>..HEAD` plus uncommitted changes with `git diff <base>` and `git status`; it never
+infers the base from HEAD.
 The reviewer call returns a structured review result and its engine loop may internally auto-rework
 in-scope blocking findings from `REQUEST CHANGES` by calling `developer` rework and re-running
 `reviewer` up to `review_rework_rounds` in `config.json` (default 3 rework rounds); default 3
@@ -638,6 +641,35 @@ engine does not require restarting a terminal `pi` session. The local credential
 not a sandbox. Missing engine or credential produces an actionable error; `pi-kit doctor` reports a
 `delegation-credential` check. Both paths share the same single-flight lock, artifacts, timeouts and
 cancellation semantics.
+
+Base commits are captured, persisted, and recovered per task rather than per chat session or
+directory. A task key hashes the chat id, resolved directory, and normalized task (NFC, trimmed,
+collapsed whitespace, case preserved) together with the task fingerprint. `developer` returns its
+resolved `baseSha` (the new task's repository `HEAD`, or `null` in a non-git directory, which has no
+captured base and stores no record) and stores it; the orchestrator passes that captured `baseSha` to
+`developer` build and `reviewer` calls for the same task when available. An explicit `baseSha` on
+`developer` or `reviewer` always wins and
+updates the persisted record for the task. Otherwise the persisted record is reused across commits,
+engine or Pi restarts, reviewer rounds, rework, and review loops; a review loop resolves the base
+once and passes it to every reviewer and rework invocation. Two consecutive tasks in the same chat
+and directory get separate records and fresh bases, and the same task in a different chat gets a
+separate record and fresh base. Corrupt, wrong-version, oversized, non-regular, invalid, or evicted
+records are treated as absent. A `reviewer` call requires an explicit or persisted base and fails
+closed with `delegation_base_required` before any child spawn or artifact, never falling back to
+`HEAD` (including non-git directories with no captured base). `/v1/delegations` opens the
+HTTP 200 NDJSON stream before running the delegation, so the failure is reported as an in-stream
+error record `{type:"error", code:"delegation_base_required", message}` rather than an HTTP 400,
+and the extension includes the code in the tool error; recover by passing the task's captured base
+commit as `baseSha` or by running `developer` for the same chat, directory, and task first.
+Records live in `PI_KIT_HOME/delegation/bases.json`
+(mode 0600 in a mode 0700 directory; schema version 1 `{version, entries}`, bounded to 256 entries
+and 262144 bytes, atomic sibling temporary file plus rename) and contain only hashed
+`contextKey`/`taskFingerprint` values plus `baseSha` and `updatedAt`; raw task text, directories,
+and chat ids are never stored or used in filenames. Store writes are an unlocked
+read-modify-write: the atomic rename prevents torn files but not lost updates, so the supported
+deployment is one engine process per `PI_KIT_HOME`; multiple engine instances sharing a home are
+outside supported deployment and could lose entries. The extension `developer` and `reviewer` tools
+accept optional `baseSha` and forward it only when supplied.
 
 Delegation uses the target project directory passed to the tool; `projects.json` and the old task
 subsystem are removed. Delegated runs use the shared RPC child runner (`pi --mode rpc`, prompts on
@@ -705,7 +737,8 @@ Drift supervision applies only to writing invocations (developer build, includin
 rework builds) inside a git repository with a captured `baseSha`. Developer plan, reviewer, Dream,
 and non-git directories skip drift and only report changed files. Changed files count tracked,
 untracked, staged, and committed changes since `baseSha`, including pre-existing uncommitted
-working-tree changes. Crossing the soft limit records `drift_warning` and sends exactly one bounded
+working-tree changes. Because `baseSha` is the per-task base, prior committed tasks already in the
+new base are excluded while pre-existing uncommitted working-tree changes remain counted. Crossing the soft limit records `drift_warning` and sends exactly one bounded
 RPC `steer` asking the child to stop expanding scope, wrap up, and report; it never asks for a
 revert. If a later tick drops back to the soft limit or below, the warning/grace episode resets but
 no second steer is sent. Otherwise the child is aborted after the grace period with failure reason

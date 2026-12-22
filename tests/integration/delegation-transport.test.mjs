@@ -133,6 +133,103 @@ test("delegation client ignores Pi's global fetch HTTP idle timeout", { timeout:
   assert.equal(fetchCalls, 0);
 });
 
+test("NDJSON stream errors preserve the engine error code in the thrown tool error", { timeout: 30_000 }, async (t) => {
+  const server = createServer(async (request, response) => {
+    const body = request.method === "POST" ? await readBody(request) : {};
+    response.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8" });
+    if (body.task === "missing base") {
+      response.write(`${JSON.stringify({
+        type: "error",
+        code: "delegation_base_required",
+        message: "No base commit is recorded for this reviewer task.",
+      })}\n`);
+    } else {
+      response.write(`${JSON.stringify({ type: "error", message: "plain stream failure" })}\n`);
+    }
+    response.end();
+  });
+  await new Promise((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
+  const address = server.address();
+  const url = `http://127.0.0.1:${address.port}`;
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolvePromise) => server.close(resolvePromise));
+  });
+  const tools = await loadExtensionTools(t, url);
+  await assert.rejects(
+    () => tools.get("reviewer").execute(
+      "call-missing-base",
+      { directory: "/projects/demo", task: "missing base", plan: "# Plan" },
+    ),
+    (error) => {
+      assert.equal(error.code, "delegation_base_required");
+      assert.match(error.message, /delegation_base_required/);
+      assert.match(error.message, /No base commit is recorded/);
+      return true;
+    },
+  );
+  await assert.rejects(
+    () => tools.get("developer").execute(
+      "call-plain",
+      { directory: "/projects/demo", mode: "plan", task: "plain failure" },
+    ),
+    (error) => {
+      assert.equal(error.code, undefined);
+      assert.equal(error.message, "plain stream failure");
+      return true;
+    },
+  );
+});
+
+test("HTTP non-2xx engine errors preserve the error code in the thrown tool error", { timeout: 30_000 }, async (t) => {
+  const failures = {
+    invalid_base_sha: {
+      code: "invalid_base_sha",
+      message: "baseSha must be a hexadecimal git revision",
+    },
+    plan_required: {
+      code: "plan_required",
+      message: "developer build requires the approved plan in plan",
+    },
+    invalid_directory: {
+      code: "invalid_directory",
+      message: "Delegation target must be an existing directory: /projects/missing",
+    },
+  };
+  const server = createServer(async (request, response) => {
+    const body = request.method === "POST" ? await readBody(request) : {};
+    const failure = failures[body.task] ?? { code: "unexpected", message: "unexpected failure" };
+    response.writeHead(400, { "content-type": "application/json; charset=utf-8" });
+    response.end(JSON.stringify(failure));
+  });
+  await new Promise((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
+  const address = server.address();
+  const url = `http://127.0.0.1:${address.port}`;
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise((resolvePromise) => server.close(resolvePromise));
+  });
+  const tools = await loadExtensionTools(t, url);
+  for (const [task, failure] of Object.entries(failures)) {
+    await assert.rejects(
+      () => tools.get("developer").execute(
+        `call-${task}`,
+        {
+          directory: "/projects/demo",
+          mode: task === "plan_required" ? "build" : "plan",
+          task,
+          ...(task === "invalid_base_sha" ? { baseSha: "not-a-sha" } : {}),
+        },
+      ),
+      (error) => {
+        assert.equal(error.code, failure.code);
+        assert.equal(error.message, `${failure.code}: ${failure.message}`);
+        return true;
+      },
+    );
+  }
+});
+
 test("errors thrown by the progress callback reject the tool instead of crashing", { timeout: 30_000 }, async (t) => {
   let responseClosed;
   const closed = new Promise((resolvePromise) => { responseClosed = resolvePromise; });

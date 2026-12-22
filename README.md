@@ -404,10 +404,11 @@ not yet implemented.
   comments, or open pull requests.
 - `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search`), where `bash`
   is restricted mechanically to read-only git commands. It receives the issue or request, the
-  approved plan, and the opened draft pull request diff against the base commit captured at the
-  start of the delegated task, without implementer narrative; its first non-empty line must be a
-  verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES` or `VERDICT: REQUEST_CHANGES`, or
-  `VERDICT: COMMENT`, with case/markdown emphasis normalized), followed by Blocking findings,
+  approved plan, and the full change since the task's base commit (committed changes with
+  `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and `git status`), without
+  implementer narrative; its prompt always shows `Base commit: <sha>`, and its first non-empty line
+  must be a verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES` or `VERDICT: REQUEST_CHANGES`,
+  or `VERDICT: COMMENT`, with case/markdown emphasis normalized), followed by Blocking findings,
   Non-blocking findings, and Out-of-scope findings sections.
 - The reviewer delegation call returns a structured review result and its engine loop may internally
   auto-rework in-scope blocking findings by calling `developer` in build mode with those findings
@@ -436,6 +437,29 @@ not yet implemented.
   is empty. Branch updates amend the single PR commit with `git commit --amend` and use `git push
   --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own branch
   only, never a shared or base branch and never a plain `--force`.
+
+Base commit resolution is durable and per task, keyed by the hash of the chat id, resolved
+directory, and normalized task (NFC, trimmed, single-spaced whitespace, case preserved), with
+task fingerprints stored as hashes. An explicit `baseSha` always wins for both `developer` and
+`reviewer` and updates the persisted record for that task; otherwise the persisted record is
+reused. A new `developer` task captures repository `HEAD` (non-git directories record none); a
+`reviewer` call with no explicit or persisted base fails before spawning and never falls back to
+`HEAD`. `/v1/delegations` opens an HTTP 200 NDJSON stream before running the delegation, so the
+engine reports the failure as an in-stream `{type:"error", code:"delegation_base_required",
+message}` record rather than an HTTP 400; the extension preserves that code in the tool error.
+Records survive commits, engine or Pi restarts, reviewer rounds, rework, and review loops, and one
+resolved base is passed to every reviewer and rework invocation in a review loop. Persisted
+records live in `PI_KIT_HOME/delegation/bases.json` (mode 0600 in a mode 0700 directory) as schema
+version 1 `{version, entries}` bounded to 256 entries and 262144 bytes, storing only `contextKey`,
+`taskFingerprint`, `baseSha`, and `updatedAt` with no raw task, directory, or chat id stored in
+the file or used in filenames; malformed, wrong-version, oversized, non-regular, invalid, or
+evicted records are treated as absent. Store writes are an unlocked read-modify-write under a
+single-writer engine process per `PI_KIT_HOME`; multiple engine instances sharing a home are
+outside supported deployment and could lose entries. Explicit `baseSha` remains syntax-validated only (7-64 hex
+characters). The `developer` and `reviewer` tools accept optional `baseSha` and forward it only
+when provided. Drift probes are unchanged and count tracked, untracked, staged, and committed
+changes since the per-task base, so prior committed tasks captured in a new base are excluded
+while pre-existing uncommitted changes remain counted.
 
 Delegation tools are backed by the engine through an authenticated local channel. A web chat's Pi
 RPC child receives its own per-chat token in `PI_KIT_DELEGATION_URL`/`PI_KIT_DELEGATION_TOKEN`;
@@ -500,6 +524,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | --- | --- |
 | `.env` | Generated tokens and service settings, mode 600; `PI_KIT_WEB_TOKEN` is read by the engine only, with optional `PI_KIT_WEB_SECURE_COOKIES` and `PI_KIT_WEB_TRUST_PROXY` flags |
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
+| `delegation/bases.json` | Durable per-task base commit records under `PI_KIT_HOME/delegation/bases.json`: schema version 1 `{version, entries}`, bounded to 256 entries and 262144 bytes, mode 600 in a mode 700 directory; stores hashed `contextKey`/`taskFingerprint` values and no raw task, directory, or chat id |
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
 | `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
 | `sessions/` | Pi session JSONL files |

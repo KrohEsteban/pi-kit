@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import {
   delegationCredentialStatus,
@@ -42,6 +42,8 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.match(env, /PI_KIT_WEB_TOKEN=[a-f0-9]{64}/);
   assert.equal(statSync(paths.envFile).mode & 0o777, 0o600);
   assert.equal(statSync(paths.agentRunsDirectory).mode & 0o777, 0o700);
+  assert.equal(paths.delegationBaseFile, join(paths.home, "delegation", "bases.json"));
+  assert.equal(statSync(dirname(paths.delegationBaseFile)).mode & 0o777, 0o700);
   assert.equal(existsSync(join(paths.home, "projects.json")), false, "task project allowlist is no longer seeded");
   for (const file of ["SOUL.md", "USER.md", "AGENTS.md", "memory/MEMORY.md", "memory/wiki/index.md", "memory/history.jsonl"]) {
     assert.ok(existsSync(join(paths.home, file)), `expected ${file}`);

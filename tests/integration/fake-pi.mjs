@@ -250,6 +250,14 @@ function roleOutput(commandMessage) {
           "delegated-feature.txt",
           process.env.FAKE_COUNTER_DIR ? `built pass ${count}\n` : "built by developer\n",
         );
+        if (process.env.FAKE_DELEGATION_COMMIT_BUILDS === "1") {
+          try {
+            execFileSync("git", ["add", "--", "delegated-feature.txt"], { cwd: process.cwd(), stdio: "ignore" });
+            execFileSync("git", ["commit", "-m", `fake build commit ${count}`], { cwd: process.cwd(), stdio: "ignore" });
+          } catch {
+            // Tests without a git identity can still exercise build output.
+          }
+        }
       }
       return "implemented delegated feature";
     }

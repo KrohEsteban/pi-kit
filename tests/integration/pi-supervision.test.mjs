@@ -203,7 +203,7 @@ test("reviewer and Dream stall map to typed errors while Dream timeout maps to d
   setEnv(t, "FAKE_ROLE_HANG", "1");
   setEnv(t, "FAKE_ROLE_PARTIAL_OUTPUT", "partial stalled work");
   setEnv(t, "FAKE_ROLE_PID_FILE", pidFile);
-  initGitProject(context.project);
+  const initialSha = initGitProject(context.project);
   const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
   ensureRuntimeConfig(paths);
   const childRunner = new RpcPiChildRunner(new SystemProcessRunner(), {
@@ -232,6 +232,7 @@ test("reviewer and Dream stall map to typed errors while Dream timeout maps to d
         directory: context.project,
         task: "Review the delegated change.",
         plan: "# Plan\n\n1. Implement the change.",
+        baseSha: initialSha,
       }),
       (message, meta) => progress.push({ message, ...meta }),
     ),
@@ -527,7 +528,7 @@ test("rejected steer records drift_steer_failed once and never retries", { timeo
 
 test("read-only roles skip drift supervision but still report changed files", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);
-  initGitProject(context.project);
+  const initialSha = initGitProject(context.project);
   for (let index = 0; index < 3; index += 1) {
     writeFileSync(join(context.project, `existing-${index}.txt`), "existing\n");
   }
@@ -577,6 +578,7 @@ test("read-only roles skip drift supervision but still report changed files", { 
       directory: context.project,
       task: "Review the change.",
       plan: "# Plan\n\n1. Implement the change.",
+      baseSha: initialSha,
     }),
     (message, meta) => reviewerProgress.push({ message, ...meta }),
   );
@@ -689,7 +691,7 @@ test("disabled drift does not trigger drift events in a git repository", { timeo
 
 test("rework build gets drift supervision and events merge into the final reviewer result", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);
-  initGitProject(context.project);
+  const initialSha = initGitProject(context.project);
   writeFileSync(join(context.project, "pre-existing-a.txt"), "a\n");
   writeFileSync(join(context.project, "pre-existing-b.txt"), "b\n");
   const outputsFile = join(context.root, "review-outputs.json");
@@ -730,6 +732,7 @@ test("rework build gets drift supervision and events merge into the final review
       directory: context.project,
       task: "Review the delegated change.",
       plan: "# Plan\n\n1. Implement and verify the change.",
+      baseSha: initialSha,
     }),
   );
   assert.equal(result.review?.action, "approved");

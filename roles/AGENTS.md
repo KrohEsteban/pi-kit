@@ -23,10 +23,14 @@ operator opts in.
 
 For coding work in a project directory, delegate instead of editing code yourself:
 
-1. Call `developer` with `mode=plan`, the directory, and the task. Present the plan and open
-   questions and wait for explicit operator approval or feedback; revise plan mode on feedback and
-   never approve a plan on the operator's behalf.
-2. After explicit operator approval, call `developer` with `mode=build` and the approved plan.
+1. Call `developer` with `mode=plan`, the directory, and the task. Record the task base commit
+   (`baseSha`) returned by `developer` and pass it to later `developer` and `reviewer` calls for the
+   same task when available; an explicit `baseSha` wins and is recorded for that chat, directory,
+   and task, while a new task captures a fresh base commit. Present the plan and open questions and
+   wait for explicit operator approval or feedback; revise plan mode on feedback and never approve
+   a plan on the operator's behalf.
+2. After explicit operator approval, call `developer` with `mode=build`, the approved plan, and the
+   task's captured `baseSha` when available.
 3. After the build finishes, show the result and ask for explicit operator confirmation to deliver.
    Under the opt-in strict PR policy, or when the operator requests a pull request, only after that
    confirmation act as the git and `gh` hands following the `create-pr` skill: check status and
@@ -34,8 +38,11 @@ For coding work in a project directory, delegate instead of editing code yoursel
    the built working-tree changes, push, and open a draft pull request with
    `gh pr create --draft`. Restore the original branch if pull request creation fails. `developer`
    and `reviewer` never commit, push, post comments, or call `gh`.
-4. Call `reviewer` read-only once on the draft pull request diff with the issue or request, the
-   approved plan, and the base ref, without implementer narrative. It returns a structured review
+4. Call `reviewer` read-only once on the full change since the task's base commit with the issue
+   or request, the approved plan, and the task's captured `baseSha` when available, without
+   implementer narrative. `reviewer` remains a separate clean-context read-only process; when it
+   returns `delegation_base_required`, resolve it by passing the captured task base commit, never by
+   assuming HEAD. It returns a structured review
    result; the engine may internally auto-rework in-scope blocking findings up to the configured
    limit, but you still relay every reviewer finding/comment as a pull request comment. Reviewer
    policy: blocking findings are bugs, security risks, unmet acceptance criteria, or failing checks

@@ -117,14 +117,11 @@ async function postToEngine(
       if (statusCode < 200 || statusCode >= 300) {
         res.on("data", (chunk: string) => { responseBody += chunk; });
         res.once("end", () => {
-          let message = `Engine request failed with status ${statusCode}`;
-          try {
-            const data = JSON.parse(responseBody) as { message?: unknown };
-            if (typeof data.message === "string" && data.message.length > 0) message = data.message;
-          } catch {
-            // Keep the generic status message when the body is not JSON.
-          }
-          finish(new Error(message));
+          const parsed = parseEngineErrorPayload(
+            responseBody,
+            `Engine request failed with status ${statusCode}`,
+          );
+          finish(delegationEngineError(parsed.message, parsed.code));
         });
         res.once("error", (error) => finish(unreachableEngineError(channel, error)));
         return;
@@ -145,26 +142,28 @@ async function postToEngine(
       }
       let buffer = "";
       let result: unknown;
-      let streamError: string | null = null;
+      let streamError: Error | null = null;
       const processLine = (line: string): void => {
         if (line.trim() === "") return;
-        let record: { type?: unknown; message?: unknown; result?: unknown };
+        let record: { type?: unknown; code?: unknown; message?: unknown; result?: unknown };
         try {
-          record = JSON.parse(line) as { type?: unknown; message?: unknown; result?: unknown };
+          record = JSON.parse(line) as { type?: unknown; code?: unknown; message?: unknown; result?: unknown };
         } catch {
-          streamError = "Engine returned an invalid stream record";
+          streamError = new Error("Engine returned an invalid stream record");
           return;
         }
         if (record.type === "progress" && typeof record.message === "string") {
           try {
             onProgress?.(record.message);
           } catch (error) {
-            streamError = error instanceof Error ? error.message : String(error);
+            streamError = new Error(error instanceof Error ? error.message : String(error));
           }
         } else if (record.type === "result") {
           result = record.result;
         } else if (record.type === "error") {
-          streamError = typeof record.message === "string" ? record.message : "Delegated run failed";
+          const message = typeof record.message === "string" ? record.message : "Delegated run failed";
+          const code = typeof record.code === "string" && record.code.length > 0 ? record.code : undefined;
+          streamError = delegationEngineError(message, code);
         }
       };
       res.on("data", (chunk: string) => {
@@ -176,14 +175,14 @@ async function postToEngine(
           if (streamError !== null) break;
         }
         if (streamError !== null) {
-          finish(new Error(streamError));
+          finish(streamError);
           res.destroy();
           req.destroy();
         }
       });
       res.once("end", () => {
         if (streamError === null && buffer.trim() !== "") processLine(buffer);
-        if (streamError !== null) finish(new Error(streamError));
+        if (streamError !== null) finish(streamError);
         else if (result === undefined) finish(new Error("Engine did not return a result"));
         else finish(undefined, result);
       });
@@ -243,6 +242,37 @@ interface DelegationResultRecord {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function delegationEngineError(message: string, code?: string): Error {
+  if (code === undefined) return new Error(message);
+  const error = new Error(`${code}: ${message}`) as Error & { code?: string };
+  error.code = code;
+  return error;
+}
+
+function parseEngineErrorPayload(
+  responseBody: string,
+  fallbackMessage: string,
+): { message: string; code?: string } {
+  try {
+    const data = JSON.parse(responseBody) as { message?: unknown; code?: unknown };
+    const message = typeof data.message === "string" && data.message.length > 0
+      ? data.message
+      : fallbackMessage;
+    const code = typeof data.code === "string" && data.code.length > 0 ? data.code : undefined;
+    return code === undefined ? { message } : { message, code };
+  } catch {
+    // Keep the generic fallback message when the body is not JSON.
+    return { message: fallbackMessage };
+  }
+}
+
+function throwDelegationToolError(error: unknown): never {
+  const failure = new Error(errorMessage(error)) as Error & { code?: string };
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === "string" && code.length > 0) failure.code = code;
+  throw failure;
 }
 
 function formatFindings(label: string, findings: string[]): string[] {
@@ -752,10 +782,11 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "developer",
     label: "Developer Agent",
-    description: "Delegate planning or implementation to the developer agent in a project directory. Plan mode is read-only; build mode writes code and runs checks using the operator-approved plan.",
+    description: "Delegate planning or implementation to the developer agent in a project directory. Plan mode is read-only; build mode writes code and runs checks using the operator-approved plan. Captures or uses the task base commit and returns it.",
     promptSnippet: "Delegate plan or build work to the developer agent",
     promptGuidelines: [
       "Call developer with mode=plan first, present the plan to the operator, and call mode=build only after the operator approves it.",
+      "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task, while a new task captures a fresh base commit from repository HEAD.",
       "For plan revisions, call developer with mode=plan and pass the operator's feedback.",
       "After the build finishes, show the result and wait for explicit operator confirmation; only then follow the create-pr skill to create a branch, commit the built working-tree changes, push, and open a draft pull request with gh pr create --draft.",
       "Relay every reviewer finding/comment as a pull request comment, send every comment back to developer in build mode to fix in the working tree, update the pull request branch, and re-run reviewer until a review round has zero comments; only then mark the pull request ready with gh pr ready and stop for operator review and merge.",
@@ -767,6 +798,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       task: Type.String({ description: "Task description and constraints", minLength: 1 }),
       plan: Type.Optional(Type.String({ description: "Approved plan; required for mode=build" })),
       feedback: Type.Optional(Type.String({ description: "Operator feedback for a plan revision or review findings for build rework" })),
+      baseSha: Type.Optional(Type.String({ description: "Optional base git commit for this task; overrides and records the task base" })),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       try {
@@ -779,6 +811,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
             task: params.task,
             ...(params.plan === undefined ? {} : { plan: params.plan }),
             ...(params.feedback === undefined ? {} : { feedback: params.feedback }),
+            ...(params.baseSha === undefined ? {} : { baseSha: params.baseSha }),
           }, ctx),
           signal,
           (message) => onUpdate?.({
@@ -792,7 +825,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
           details: delegation,
         };
       } catch (error) {
-        throw new Error(errorMessage(error));
+        throwDelegationToolError(error);
       }
     },
   });
@@ -800,10 +833,11 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "reviewer",
     label: "Reviewer Agent",
-    description: "Delegate a clean-context read-only review of working-tree changes against the approved plan and captured base commit.",
+    description: "Delegate a clean-context read-only review of the full change since the base commit (committed and uncommitted) against the approved plan.",
     promptSnippet: "Delegate a read-only review to the reviewer agent",
     promptGuidelines: [
       "After explicit operator confirmation opens the draft pull request, call reviewer read-only once on its diff and pass the operator-approved plan.",
+      "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task. Reviewer requires an explicit or persisted base for the task and returns delegation_base_required instead of assuming HEAD; reviewer remains a separate clean-context read-only process.",
       "The reviewer call returns a structured review result; its engine loop may internally auto-rework in-scope blocking findings through developer build mode up to the configured limit, but you still relay every reviewer finding/comment as a pull request comment and send every comment back to developer in build mode.",
       "If the structured review action is escalate, stop and ask the operator the explicit review.question included in the result; never widen scope, retry, or deliver on your own.",
       "Update the pull request branch after developer rework and re-run reviewer until a review round has zero comments; only then mark the pull request ready with gh pr ready and stop for operator review and merge. Use git commit --amend and git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch> on the pull request's own branch only, never a shared/base branch or plain --force; developer and reviewer never commit, push, post comments, or call gh.",
@@ -812,7 +846,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       directory: Type.String({ description: "Project directory whose working tree was changed", minLength: 1 }),
       task: Type.String({ description: "Task description and constraints", minLength: 1 }),
       plan: Type.String({ description: "The operator-approved plan", minLength: 1 }),
-      baseSha: Type.Optional(Type.String({ description: "Optional base git commit; the engine uses the captured base SHA by default" })),
+      baseSha: Type.Optional(Type.String({ description: "Optional base git commit for this task; overrides and records the task base" })),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       try {
@@ -837,7 +871,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
           details: delegation,
         };
       } catch (error) {
-        throw new Error(errorMessage(error));
+        throwDelegationToolError(error);
       }
     },
   });

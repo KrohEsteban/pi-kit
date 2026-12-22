@@ -14,7 +14,7 @@ import type {
   PiChildSupervisionInput,
 } from "../application/pi-child.js";
 import { buildRoleRunRequest } from "../application/role-spec.js";
-import type { ProcessRunner } from "../application/ports.js";
+import type { DelegationBaseStore, ProcessRunner } from "../application/ports.js";
 import {
   escalationQuestion,
   evaluateReview,
@@ -26,8 +26,15 @@ import {
   DEFAULT_REVIEW_REWORK_ROUNDS,
   type RuntimePaths,
 } from "../domain/config.js";
+import {
+  delegationBaseContextKey,
+  delegationTaskFingerprint,
+  validateDelegationBaseRecord,
+  type DelegationBaseRecord,
+} from "../domain/delegation-base.js";
 import { AppError } from "../domain/errors.js";
 import type { RoleDefinition, RoleId, RoleRegistry } from "../domain/role.js";
+import { FileDelegationBaseStore } from "./delegation-base-store.js";
 import { RpcPiChildRunner } from "./pi-child-runner.js";
 import { loadRoleRegistry, requireRoleDefinition } from "./role-registry.js";
 import { TERMINATE_GRACE_MS } from "./subprocess.js";
@@ -153,7 +160,6 @@ export class PiDelegationRuntime {
   readonly #activeByChat = new Map<string, Set<ActiveDelegation>>();
   readonly #chatTokens = new Map<string, string>();
   readonly #tokensToChat = new Map<string, string>();
-  readonly #baseShas = new Map<string, string>();
   readonly #locks: DirectoryLocks;
   readonly #roles: RoleRegistry;
   readonly #timeoutOverrideMs: number | undefined;
@@ -163,6 +169,7 @@ export class PiDelegationRuntime {
   readonly #now: () => Date;
   readonly #baseEnv: NodeJS.ProcessEnv;
   readonly #childRunner: PiChildRunner;
+  readonly #baseStore: DelegationBaseStore;
 
   public constructor(
     private readonly packageRoot: string,
@@ -177,6 +184,7 @@ export class PiDelegationRuntime {
       baseEnv?: NodeJS.ProcessEnv;
       locks?: DirectoryLocks;
       childRunner?: PiChildRunner;
+      baseStore?: DelegationBaseStore;
     } = {},
   ) {
     this.#roles = loadRoleRegistry(packageRoot);
@@ -192,6 +200,7 @@ export class PiDelegationRuntime {
     this.#now = options.now ?? (() => new Date());
     this.#baseEnv = options.baseEnv ?? process.env;
     this.#childRunner = options.childRunner ?? new RpcPiChildRunner(runner, { now: this.#now });
+    this.#baseStore = options.baseStore ?? new FileDelegationBaseStore(paths.delegationBaseFile);
   }
 
   public issueChatToken(chatId: string): string {
@@ -247,19 +256,7 @@ export class PiDelegationRuntime {
     this.#activeByChat.set(chatId, chatEntries);
     try {
       if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
-      const key = `${chatId}\0${directory}`;
-      let baseSha = request.baseSha;
-      if (request.role === "developer") {
-        if (!this.#baseShas.has(key)) {
-          const head = await this.#resolveHead(directory);
-          if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
-          if (head !== null) this.#baseShas.set(key, head);
-        }
-        baseSha = this.#baseShas.get(key) ?? null;
-      } else {
-        baseSha = request.baseSha ?? this.#baseShas.get(key) ?? await this.#resolveHead(directory);
-        if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
-      }
+      const baseSha = await this.#resolveTaskBase(entry, chatId, request);
       if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
       const definition = this.#definitionFor(request);
       if (definition.loop === "review-rework") {
@@ -326,7 +323,7 @@ export class PiDelegationRuntime {
           mode: "build",
           plan: request.plan,
           feedback: reworkFeedback(parsed),
-          baseSha: null,
+          baseSha,
         };
         const reworkRun = await this.#invoke(entry, chatId, developerRequest, baseSha, onProgress, origin);
         reworkRunIds.push(reworkRun.runId);
@@ -487,6 +484,68 @@ export class PiDelegationRuntime {
     entry.controller?.abort();
   }
 
+  async #resolveTaskBase(
+    entry: ActiveDelegation,
+    chatId: string,
+    request: DelegationRequest,
+  ): Promise<string | null> {
+    const contextKey = delegationBaseContextKey({
+      chatId,
+      directory: request.directory,
+      task: request.task,
+    });
+    const taskFingerprint = delegationTaskFingerprint(request.task);
+    if (request.baseSha !== null) {
+      this.#persistBase(contextKey, taskFingerprint, request.baseSha);
+      return request.baseSha;
+    }
+    const persisted = this.#loadPersistedBase(contextKey, taskFingerprint);
+    if (persisted !== null) return persisted;
+    if (request.role === "developer") {
+      const head = await this.#resolveHead(request.directory);
+      if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
+      // Intentional fail-closed behavior (AC-3): non-git directories have no captured base, so
+      // developer returns null and records no base; reviewer never assumes HEAD or a marker and
+      // requires an explicit or persisted base, otherwise returning delegation_base_required.
+      if (head === null) return null;
+      this.#persistBase(contextKey, taskFingerprint, head);
+      return head;
+    }
+    throw new AppError(
+      "delegation_base_required",
+      "No base commit is recorded for this reviewer task. Pass the task's base commit as baseSha or run developer for the same chat, directory, and task first; reviewer delegation never assumes HEAD.",
+      400,
+    );
+  }
+
+  #loadPersistedBase(contextKey: string, taskFingerprint: string): string | null {
+    const stored = this.#baseStore.get(contextKey);
+    if (stored === null) return null;
+    const record = validateDelegationBaseRecord(stored);
+    if (
+      record === null
+      || record.contextKey !== contextKey
+      || record.taskFingerprint !== taskFingerprint
+    ) {
+      return null;
+    }
+    return record.baseSha;
+  }
+
+  #persistBase(contextKey: string, taskFingerprint: string, baseSha: string): void {
+    const record: DelegationBaseRecord = {
+      contextKey,
+      taskFingerprint,
+      baseSha,
+      updatedAt: this.#now().toISOString(),
+    };
+    const validated = validateDelegationBaseRecord(record);
+    if (validated === null) {
+      throw new AppError("invalid_delegation_base", "Delegation base record is invalid", 500);
+    }
+    this.#baseStore.put(validated);
+  }
+
   #definitionFor(request: DelegationRequest): RoleDefinition {
     const id: RoleId = request.role === "developer"
       ? (request.mode === "build" ? "developer-build" : "developer-plan")
@@ -533,8 +592,9 @@ export class PiDelegationRuntime {
       "Approved plan:",
       request.plan,
       "",
-      `Base commit: ${baseSha ?? "not available (directory may not be a git repository)"}`,
-      "Inspect the working-tree changes against the base commit and the approved plan using read-only commands.",
+      `Base commit: ${baseSha ?? "not available"}`,
+      "Review the full change since the base commit (committed and uncommitted) against the approved plan using read-only commands.",
+      "Use git diff <base>..HEAD for committed changes and git diff <base> plus git status for uncommitted changes; never infer the base commit from HEAD.",
       "Start your answer with exactly one verdict line: VERDICT: APPROVE, VERDICT: REQUEST CHANGES, or VERDICT: COMMENT.",
       "Then list Blocking findings and Non-blocking findings with file and line references, and list out-of-scope findings separately. Do not edit files.",
     );

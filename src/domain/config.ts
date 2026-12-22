@@ -42,6 +42,7 @@ export interface RuntimePaths {
   launcherFile: string;
   runDirectory: string;
   delegationCredentialFile: string;
+  delegationBaseFile: string;
 }
 
 export interface EngineSettings {

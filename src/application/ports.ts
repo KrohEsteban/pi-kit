@@ -12,6 +12,7 @@ import type {
   PromptDisposition,
 } from "../domain/chat.js";
 import type { ChatHistoryEntry } from "../domain/chat-history.js";
+import type { DelegationBaseRecord } from "../domain/delegation-base.js";
 import type {
   DreamLockClaimOutcome,
   DreamLockClassification,
@@ -29,6 +30,11 @@ import type {
   UpdateStepRecord,
   UpdateStepStatus,
 } from "../domain/update.js";
+
+export interface DelegationBaseStore {
+  get(contextKey: string): DelegationBaseRecord | null;
+  put(record: DelegationBaseRecord): void;
+}
 
 export interface ChatBackend {
   createChat(summary: ChatSummary): Promise<void>;
