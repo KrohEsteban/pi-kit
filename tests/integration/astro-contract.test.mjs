@@ -606,3 +606,65 @@ test("standalone layout contract wires the viewport, favicon, aligned cards, and
   assert.match(script, /function handlePageShow\(event: PageTransitionEvent\): void \{\s*if \(!event\.persisted\) return;\s*handleAppResume\(\);\s*\}/s);
   assert.match(script, /addEventListener\("pageshow", handlePageShow\)/);
 });
+
+test("mobile web install prompt component, controller, and in-flow styles are wired without unsafe APIs", () => {
+  const component = readFileSync(resolve("web/components/install-prompt.astro"), "utf8");
+  const login = readFileSync(resolve("web/pages/login.astro"), "utf8");
+  const index = readFileSync(resolve("web/pages/index.astro"), "utf8");
+  const script = readFileSync(resolve("web/scripts/install-prompt.ts"), "utf8");
+  const helper = readFileSync(resolve("web/lib/install-prompt.ts"), "utf8");
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+
+  assert.match(component, /id="install-prompt"/);
+  assert.match(component, /class="install-prompt"/);
+  assert.match(component, /aria-labelledby="install-prompt-title"/);
+  assert.match(component, /<img[\s\S]*src="\/icons\/icon-192\.png"[\s\S]*width="48"[\s\S]*height="48"[\s\S]*alt=""/);
+  for (const key of [
+    "install.title",
+    "install.description",
+    "install.action",
+    "install.dismiss",
+    "install.ios_instructions",
+  ]) {
+    assert.match(component, new RegExp(`translate\\(locale, "${key.replaceAll(".", "\\.")}"\\)`), `component missing ${key}`);
+  }
+  assert.equal((component.match(/scripts\/install-prompt/g) ?? []).length, 1);
+  assert.doesNotMatch(component, /innerHTML|onclick=|onerror=|https?:\/\//);
+
+  for (const page of [login, index]) {
+    assert.equal((page.match(/<InstallPrompt locale=\{locale\} \/>/g) ?? []).length, 1);
+  }
+  const loginCard = /<section class="login-card">([\s\S]*?)<\/section>/.exec(login)?.[1] ?? "";
+  assert.match(loginCard, /<InstallPrompt locale=\{locale\} \/>/);
+  const betweenHeaderAndError = /<header class="chat-header">[\s\S]*?<\/header>([\s\S]*?)<p id="connection-error"/.exec(index)?.[1] ?? "";
+  assert.match(betweenHeaderAndError, /<InstallPrompt locale=\{locale\} \/>/);
+
+  for (const source of [script, helper]) {
+    assert.doesNotMatch(source, /innerHTML|eval\(|new Function|serviceWorker/);
+    assert.doesNotMatch(source, /https?:\/\//);
+  }
+  assert.match(helper, /INSTALL_PROMPT_SUPPRESSION_KEY = "pi_kit_install_prompt_suppressed"/);
+  assert.match(helper, /display-mode: standalone/);
+  assert.match(helper, /display-mode: minimal-ui/);
+  assert.match(helper, /navigator\?\.standalone/);
+  assert.match(helper, /userAgentData\?\.mobile/);
+  assert.match(helper, /pointer: coarse/);
+  assert.match(helper, /\(hover: none\)/);
+  assert.match(helper, /Macintosh/);
+  assert.match(helper, /maxTouchPoints/);
+  assert.match(script, /beforeinstallprompt/);
+  assert.match(script, /preventDefault\(\)/);
+  assert.match(script, /appinstalled/);
+  assert.match(script, /addEventListener\("storage"/);
+  assert.match(script, /userChoice/);
+  assert.match(script, /actionButton\.disabled = true/);
+
+  const installRule = /\.install-prompt \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(installRule, /display: flex/);
+  assert.match(installRule, /flex-wrap: wrap/);
+  assert.match(installRule, /min-width: 0/);
+  assert.doesNotMatch(installRule, /position:\s*(?:fixed|absolute)/);
+  assert.match(css, /\.chat-panel > \.install-prompt \{[^}]*width: min\(820px, calc\(100% - 1\.5rem\)\)/s);
+  assert.match(css, /\.install-prompt-action, \.install-prompt-dismiss \{[^}]*min-height: 2\.75rem;/s);
+  assert.match(css, /\.install-prompt-description, \.install-prompt-ios \{[^}]*overflow-wrap: anywhere;/s);
+});

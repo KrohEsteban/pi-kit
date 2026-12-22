@@ -1,5 +1,6 @@
 ---
 import Base from "../layouts/base.astro";
+import InstallPrompt from "../components/install-prompt.astro";
 import { isAuthenticated } from "../lib/auth";
 import { getLocale } from "../lib/locale";
 import { translate } from "../i18n/catalogs";
@@ -43,6 +44,7 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
           <button type="submit" class="quiet">{translate(locale, "language.label")}</button>
         </div>
       </form>
+      <InstallPrompt locale={locale} />
     </section>
   </main>
 </Base>
