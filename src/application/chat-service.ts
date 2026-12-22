@@ -23,7 +23,7 @@ import {
   type ChatHistorySnapshot,
 } from "../domain/chat-history.js";
 import type { ExtensionUiReply, ExtensionUiRequest } from "../domain/extension-ui.js";
-import { AppError } from "../domain/errors.js";
+import { AppError, errorMessage } from "../domain/errors.js";
 import {
   DEFAULT_CHAT_TITLE,
   deriveChatTitle,
@@ -35,12 +35,49 @@ import {
   MAX_JOB_SUMMARY_CHARS,
   truncateText,
 } from "../domain/job.js";
-import type { ChatArtifacts, ChatBackend, SessionHistoryReader } from "./ports.js";
+import type {
+  ChatArtifacts,
+  ChatBackend,
+  PromptAttachmentStore,
+  SessionHistoryReader,
+  StagedPromptAttachments,
+} from "./ports.js";
 import type { ChatRepository } from "../infrastructure/chat-repository.js";
 import { MAX_CHAT_NOTICES_PER_SNAPSHOT } from "../domain/update.js";
+import {
+  composePromptText,
+  validateUserPromptText,
+} from "../domain/prompt.js";
+import type { PromptAttachmentInput } from "./prompt-attachments.js";
+import { defaultLogger, type Logger } from "./logger.js";
 
-const MAX_PROMPT_LENGTH = 32_000;
 const MAX_CHAT_CURSOR_CHARS = 512;
+/**
+ * Typed errors that prove a prompt was rejected before the backend dispatched it, so staged
+ * attachment files can be safely removed without risking files referenced by a running turn.
+ * Request validation errors (`empty_prompt`, `prompt_too_long`, `invalid_prompt`) and chat
+ * state errors (`chat_not_found`, `chat_busy`, `chat_capacity`) occur before any prompt RPC is
+ * written; `prompt_cancelled` is emitted only for a typed pre-dispatch cancellation, never after
+ * dispatch.
+ *
+ * Unknown or unlisted failures are intentionally not allowlisted and retain staged files: any
+ * other `AppError` or raw startup/spawn/transport failure (for example `pi_rpc_timeout`,
+ * `pi_process_exited`, `pi_not_running`, `pi_rpc_error`, or a rejected process startup) could have
+ * happened after the prompt was sent or is otherwise ambiguous.
+ */
+const DEFINITE_PRE_SEND_PROMPT_ERRORS = new Set([
+  "prompt_cancelled",
+  "chat_capacity",
+  "chat_busy",
+  "chat_not_found",
+  "empty_prompt",
+  "prompt_too_long",
+  "invalid_prompt",
+]);
+
+function isDefinitePreSendRejection(error: unknown): boolean {
+  return error instanceof AppError && DEFINITE_PRE_SEND_PROMPT_ERRORS.has(error.code);
+}
 
 const FALLBACK_SESSION_HISTORY_READER: SessionHistoryReader = {
   read: () => ({ kind: "fallback" }),
@@ -130,14 +167,47 @@ export interface RunTurnOptions {
   timeoutMs?: number;
 }
 
+export interface PromptSubmission {
+  text: string;
+  attachments?: readonly PromptAttachmentInput[];
+  imageOnlyFallback: string;
+}
+
+export interface ChatServiceOptions {
+  logger?: Logger;
+}
+
+interface DispatchPromptInput {
+  text: string;
+  attachments?: readonly PromptAttachmentInput[];
+  images?: ImageAttachment[];
+  imageOnlyFallback?: string;
+}
+
+function requiresImageOnlyFallback(
+  userText: string,
+  providedImages: readonly ImageAttachment[],
+  attachments: readonly PromptAttachmentInput[],
+): boolean {
+  if (userText.length > 0) return false;
+  if (attachments.some((attachment) => !attachment.isImage)) return false;
+  return providedImages.length > 0 || attachments.some((attachment) => attachment.isImage);
+}
+
 export class ChatService {
+  readonly #logger: Logger;
+
   public constructor(
     private readonly repository: ChatRepository,
     private readonly backend: ChatBackend,
     private readonly artifacts: ChatArtifacts,
     private readonly now: () => Date = () => new Date(),
     private readonly historyReader: SessionHistoryReader = FALLBACK_SESSION_HISTORY_READER,
-  ) {}
+    private readonly attachmentStore?: PromptAttachmentStore,
+    options: ChatServiceOptions = {},
+  ) {
+    this.#logger = options.logger ?? defaultLogger;
+  }
 
   public async createChat(title?: unknown): Promise<ChatSummary> {
     const validatedTitle = title === undefined ? DEFAULT_CHAT_TITLE : validateChatTitle(title);
@@ -231,8 +301,28 @@ export class ChatService {
     };
   }
 
-  public async prompt(chatId: string, text: string, images?: ImageAttachment[]): Promise<void> {
-    await this.#dispatchPrompt(chatId, text, images);
+  public async prompt(chatId: string, text: string): Promise<void>;
+  public async prompt(
+    chatId: string,
+    text: string,
+    images: ImageAttachment[],
+    imageOnlyFallback: string,
+  ): Promise<void>;
+  public async prompt(
+    chatId: string,
+    text: string,
+    images?: ImageAttachment[],
+    imageOnlyFallback?: string,
+  ): Promise<void> {
+    await this.#dispatchPrompt(chatId, {
+      text,
+      ...(images === undefined ? {} : { images }),
+      ...(imageOnlyFallback === undefined ? {} : { imageOnlyFallback }),
+    });
+  }
+
+  public async promptWithAttachments(chatId: string, submission: PromptSubmission): Promise<void> {
+    await this.#dispatchPrompt(chatId, submission);
   }
 
   /**
@@ -345,7 +435,7 @@ export class ChatService {
         }
         signal.addEventListener("abort", onAbort, { once: true });
       }
-      void this.#dispatchPrompt(chatId, message).then(
+      void this.#dispatchPrompt(chatId, { text: message }).then(
         (disposition) => {
           promptSettled = true;
           promptDisposition = disposition;
@@ -400,23 +490,73 @@ export class ChatService {
 
   async #dispatchPrompt(
     chatId: string,
-    text: string,
-    images?: ImageAttachment[],
+    submission: DispatchPromptInput,
   ): Promise<PromptDisposition | undefined> {
     const summary = this.repository.require(chatId);
-    const prompt = text.trim();
-    if (prompt.length === 0 && (images === undefined || images.length === 0)) {
-      throw new AppError("empty_prompt", "Prompt cannot be empty", 400);
-    }
-    if (prompt.length > MAX_PROMPT_LENGTH) throw new AppError("prompt_too_long", "Prompt exceeds 32000 characters", 413);
+    const providedImages = submission.images ?? [];
+    const attachments = submission.attachments ?? [];
+    const hasAttachments = attachments.length > 0 || providedImages.length > 0;
     if (this.backend.isBusy(chatId)) throw new AppError("chat_busy", "This chat already has an active run", 409);
-    const title = summary.title === DEFAULT_CHAT_TITLE
-      ? deriveChatTitle(prompt, images !== undefined && images.length > 0 ? "Image" : DEFAULT_CHAT_TITLE)
-      : undefined;
-    // Metadata changes only after the backend accepts the prompt, so a rejected or
-    // cancelled-before-dispatch prompt never mutates the chat title or updated_at.
-    const disposition = await this.backend.prompt(chatId, prompt, images);
-    this.repository.touch(chatId, this.now().toISOString(), title);
-    return disposition ?? undefined;
+    const userText = validateUserPromptText(submission.text, { hasAttachments });
+    if (
+      requiresImageOnlyFallback(userText, providedImages, attachments)
+      && (submission.imageOnlyFallback === undefined || submission.imageOnlyFallback.length === 0)
+    ) {
+      throw new AppError("invalid_prompt", "Image-only prompts require a localized fallback", 400);
+    }
+
+    let staged: StagedPromptAttachments | undefined;
+    try {
+      let images: ImageAttachment[] = providedImages;
+      let fileLines: string[] = [];
+      if (attachments.length > 0) {
+        if (this.attachmentStore === undefined) {
+          throw new AppError("attachment_store_unavailable", "Prompt attachment store is not configured", 500);
+        }
+        staged = this.attachmentStore.stage(chatId, attachments);
+        images = staged.images;
+        fileLines = staged.fileLines;
+      }
+      const hasImages = images.length > 0;
+      const finalText = composePromptText({
+        text: userText,
+        fileLines,
+        hasImages,
+        ...(hasImages && submission.imageOnlyFallback !== undefined
+          ? { imageOnlyFallback: submission.imageOnlyFallback }
+          : {}),
+      });
+      const titleSource = userText.length > 0 || fileLines.length > 0 ? finalText : "";
+      const title = summary.title === DEFAULT_CHAT_TITLE
+        ? deriveChatTitle(titleSource, hasImages ? "Image" : DEFAULT_CHAT_TITLE)
+        : undefined;
+      // Metadata changes only after the backend accepts the prompt, so a rejected or
+      // cancelled-before-dispatch prompt never mutates the chat title or updated_at.
+      const disposition = await this.backend.prompt(chatId, finalText, hasImages ? images : undefined);
+      this.repository.touch(chatId, this.now().toISOString(), title);
+      return disposition ?? undefined;
+    } catch (error) {
+      if (staged !== undefined && isDefinitePreSendRejection(error)) {
+        try {
+          staged.cleanup();
+        } catch (cleanupError) {
+          this.#logCleanupFailure(chatId, cleanupError);
+        }
+      }
+      throw error;
+    }
+  }
+
+  #logCleanupFailure(chatId: string, error: unknown): void {
+    try {
+      this.#logger({
+        level: "error",
+        code: "prompt_attachment_cleanup_failed",
+        chat_id: chatId,
+        message: errorMessage(error),
+      });
+    } catch {
+      // Logging must never mask the primary prompt rejection.
+    }
   }
 }

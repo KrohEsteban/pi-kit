@@ -291,10 +291,39 @@ rename/delete/reconnect refresh the first page with the active filter. All sideb
 DOM-only.
 
 Prompt requests may include up to 10 base64 attachments (10 MiB each, 25 MiB total) and share a
-40 MiB request-body cap that covers base64 expansion and JSON framing. The engine validates every
-attachment before writing any file and stores them atomically (temp `.tmp` file plus rename) under
-`PI_KIT_HOME/uploads/<chat-id>/` mode 600, sends image attachments to Pi as `images`, and appends
-absolute paths for other files to the prompt text. The chat UI renders sanitized assistant Markdown using a DOM-constructing whitelist renderer
+40 MiB request-body cap that covers base64 expansion and JSON framing. `domain/prompt.ts` stays
+platform-neutral and owns shared prompt constants, validation, and canonical composition: it
+applies `MAX_PROMPT_CHARS` (32,000) to the trimmed user-supplied text measured in UTF-16 code
+units, rejecting over-limit prompts with `413 prompt_too_long` and empty prompts with
+`400 empty_prompt` unless attachments are present; non-web `runTurn`/job prompts use the same rule.
+Request attachment parsing and base64 decoding/byte accounting live at the application boundary in
+`application/prompt-attachments.ts`, preserving the attachment count/size limits and typed error
+codes. Canonical prompt composition appends generated `Attached file: <path>` lines for non-image
+attachments and the localized `chat.attachment_image_prompt` fallback for image-only prompts after
+validation, so generated metadata is exempt from the user limit and is never truncated. The chat
+textarea reuses `MAX_PROMPT_CHARS` as its `maxlength`, which is a browser-side UX guard on the raw
+textarea value (so surrounding whitespace can make the browser stricter than the server's trimmed
+check).
+
+The HTTP presentation layer only parses/validates the request shape and has no filesystem imports.
+`ChatService` validates chat existence, busy state, trimmed empty text, length, and the required
+localized image-only fallback before staging, then stages all attachments through the injected
+`PromptAttachmentStore` port. The infrastructure
+store writes each attachment to a collision-resistant unique name through a mode-600 exclusive
+`.tmp` file and an atomic exclusive hard-link commit that refuses to overwrite an existing target
+under `PI_KIT_HOME/uploads/<chat-id>/`, tracks the exact created
+files/temp files and whether the request created the uploads root/chat directory, and returns
+canonical file lines, image payloads, and a cleanup handle. Staging failures clean up partial
+files/temps and only empty directories the request created, preserving pre-existing uploads
+byte-for-byte and never recursively deleting `uploads/<chat-id>/`; cleanup failures log
+`prompt_attachment_cleanup_failed` without masking the primary error. On definite pre-send
+rejections the staged files are discarded; accepted prompts and ambiguous failures retain them.
+The definite pre-send allowlist in `ChatService` is explicit and conservative: validation and chat
+state errors plus typed `prompt_cancelled` are proven pre-dispatch, while unknown/unlisted typed
+errors and raw startup/spawn/transport failures (timeouts, process exit, running cancellation, or
+stdin loss reported as `pi_not_running`) may have occurred after dispatch and are kept.
+Images are sent to Pi as `images` and non-image absolute paths are appended to the canonical prompt.
+The chat UI renders sanitized assistant Markdown using a DOM-constructing whitelist renderer
 (no model text assigned to `innerHTML`): headings, lists, blockquotes, safe http/https/mailto links
 with `rel="noopener noreferrer"`, inline code, fenced code blocks with language labels and
 scrollable preformatted layout, and tables wrapped in a horizontally scrollable `.table-wrap`

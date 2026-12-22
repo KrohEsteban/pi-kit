@@ -22,9 +22,11 @@ class FakeBackend {
   extensionPending = new Map();
   extensionResponses = [];
   extensionCancellations = [];
+  promptCalls = [];
   async createChat(summary) { this.messages.set(summary.id, []); }
   async getMessages(chatId) { this.getMessagesCalls.push(chatId); return this.messages.get(chatId) ?? []; }
-  async prompt(chatId, text) {
+  async prompt(chatId, text, images) {
+    this.promptCalls.push({ chatId, text, images });
     this.busy.add(chatId);
     this.messages.get(chatId).push({ id: "user-1", role: "user", text });
     this.messages.get(chatId).push({ id: "assistant-1", role: "assistant", text: "done" });
@@ -84,6 +86,56 @@ class TurnBackend {
   async dispose() {}
 }
 
+class FakeAttachmentStore {
+  calls = [];
+  cleanupCalls = 0;
+  cleanupError = undefined;
+  stage(chatId, attachments) {
+    this.calls.push({ chatId, attachments });
+    const images = [];
+    const fileLines = [];
+    const paths = [];
+    for (const [index, attachment] of attachments.entries()) {
+      const path = `/fake/uploads/${chatId}/${index}-${attachment.name}`;
+      paths.push(path);
+      if (attachment.isImage) {
+        images.push({ type: "image", data: attachment.data, mimeType: attachment.mimeType });
+      } else {
+        fileLines.push(`Attached file: ${path}`);
+      }
+    }
+    return {
+      images,
+      fileLines,
+      paths,
+      cleanup: () => {
+        this.cleanupCalls += 1;
+        if (this.cleanupError !== undefined) throw this.cleanupError;
+      },
+    };
+  }
+}
+
+function textAttachment(name = "note.txt", content = "note") {
+  return {
+    name,
+    mimeType: "text/plain",
+    data: Buffer.from(content).toString("base64"),
+    bytes: Buffer.from(content),
+    isImage: false,
+  };
+}
+
+function imageAttachment(name = "pixel.png", content = "pixel") {
+  return {
+    name,
+    mimeType: "image/png",
+    data: Buffer.from(content).toString("base64"),
+    bytes: Buffer.from(content),
+    isImage: true,
+  };
+}
+
 function turnFixture(t, behavior) {
   const directory = mkdtempSync(join(tmpdir(), "pi-kit-turn-test-"));
   const path = join(directory, "state.sqlite");
@@ -98,13 +150,20 @@ function turnFixture(t, behavior) {
   return { service, backend, artifacts };
 }
 
-function fixture(t) {
+function fixture(t, attachmentStore) {
   const directory = mkdtempSync(join(tmpdir(), "pi-kit-chat-test-"));
   const path = join(directory, "state.sqlite");
   const backend = new FakeBackend();
   const repository = new ChatRepository(path);
   const artifacts = new FakeArtifacts();
-  const service = new ChatService(repository, backend, artifacts, () => new Date("2026-12-14T12:00:00.000Z"));
+  const service = new ChatService(
+    repository,
+    backend,
+    artifacts,
+    () => new Date("2026-12-14T12:00:00.000Z"),
+    undefined,
+    attachmentStore,
+  );
   t.after(() => {
     repository.close();
     rmSync(directory, { recursive: true, force: true });
@@ -169,7 +228,12 @@ test("lists the backend's dynamic commands for a chat", async (t) => {
 test("allows image-only prompts and derives an Image title", async (t) => {
   const { service } = fixture(t);
   const created = await service.createChat();
-  await service.prompt(created.id, "", [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }]);
+  await service.prompt(
+    created.id,
+    "",
+    [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+    "Attached image",
+  );
   assert.equal((await service.getChat(created.id)).summary.title, "Image");
 });
 
@@ -526,11 +590,21 @@ test("derives sanitized titles from prompts and falls back for image-only prompt
   assert.equal((await service.getChat(long.id)).summary.title, "x".repeat(80));
 
   const image = await service.createChat();
-  await service.prompt(image.id, "", [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }]);
+  await service.prompt(
+    image.id,
+    "",
+    [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+    "Attached image",
+  );
   assert.equal((await service.getChat(image.id)).summary.title, "Image");
 
   const controlOnly = await service.createChat();
-  await service.prompt(controlOnly.id, "\u0000\u0001", [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }]);
+  await service.prompt(
+    controlOnly.id,
+    "\u0000\u0001",
+    [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+    "Attached image",
+  );
   assert.equal((await service.getChat(controlOnly.id)).summary.title, "Image");
 });
 
@@ -868,4 +942,344 @@ test("getChat structured history caps merged notices at the newest 50 and handle
     "fallback-notice",
   ]);
   assert.equal(fallbackPage.notices.length, 1);
+});
+
+test("validates chat existence, busy state, empty text, and length before staging attachments", async (t) => {
+  const store = new FakeAttachmentStore();
+  const { service, backend } = fixture(t, store);
+  const attachments = [textAttachment()];
+
+  await assert.rejects(
+    service.promptWithAttachments(crypto.randomUUID(), {
+      text: "hello",
+      attachments,
+      imageOnlyFallback: "Attached image",
+    }),
+    (error) => error.code === "chat_not_found" && error.httpStatus === 404,
+  );
+  assert.equal(store.calls.length, 0);
+
+  const created = await service.createChat();
+  backend.busy.add(created.id);
+  await assert.rejects(
+    service.promptWithAttachments(created.id, {
+      text: "hello",
+      attachments,
+      imageOnlyFallback: "Attached image",
+    }),
+    (error) => error.code === "chat_busy" && error.httpStatus === 409,
+  );
+  assert.equal(store.calls.length, 0);
+  backend.busy.delete(created.id);
+
+  await assert.rejects(
+    service.promptWithAttachments(created.id, {
+      text: "x".repeat(32_001),
+      attachments,
+      imageOnlyFallback: "Attached image",
+    }),
+    (error) => error.code === "prompt_too_long" && error.httpStatus === 413,
+  );
+  assert.equal(store.calls.length, 0);
+
+  await assert.rejects(
+    service.promptWithAttachments(created.id, {
+      text: "   ",
+      attachments: [],
+      imageOnlyFallback: "Attached image",
+    }),
+    (error) => error.code === "empty_prompt" && error.httpStatus === 400,
+  );
+  assert.equal(store.calls.length, 0);
+});
+
+test("composes long user text with generated attachment lines without truncation and retains staged files", async (t) => {
+  const store = new FakeAttachmentStore();
+  const { service, backend } = fixture(t, store);
+  const created = await service.createChat();
+  const text = "x".repeat(32_000);
+  const attachments = [imageAttachment(), textAttachment("notes.txt", "content")];
+  await service.promptWithAttachments(created.id, {
+    text,
+    attachments,
+    imageOnlyFallback: "Imagen adjunta",
+  });
+
+  assert.equal(store.calls.length, 1);
+  assert.equal(store.cleanupCalls, 0);
+  const call = backend.promptCalls[0];
+  assert.equal(call.text, `${text}\n\nAttached file: /fake/uploads/${created.id}/1-notes.txt`);
+  assert.ok(call.text.length > 32_000);
+  assert.equal(call.images.length, 1);
+  assert.deepEqual(call.images[0], {
+    type: "image",
+    data: imageAttachment().data,
+    mimeType: "image/png",
+  });
+  const snapshot = await service.getChat(created.id);
+  assert.equal(snapshot.summary.title, "x".repeat(80));
+  assert.equal(snapshot.messages.find((message) => message.role === "user").text, call.text);
+});
+
+test("composes the localized image-only fallback while preserving Image title semantics", async (t) => {
+  const store = new FakeAttachmentStore();
+  const { service, backend } = fixture(t, store);
+  const created = await service.createChat();
+  await service.promptWithAttachments(created.id, {
+    text: "  ",
+    attachments: [imageAttachment()],
+    imageOnlyFallback: "Imagen adjunta",
+  });
+  assert.equal(backend.promptCalls[0].text, "Imagen adjunta");
+  assert.equal((await service.getChat(created.id)).summary.title, "Image");
+  assert.equal(store.cleanupCalls, 0);
+});
+
+test("rejects image-only prompts without a localized fallback before staging", async (t) => {
+  const store = new FakeAttachmentStore();
+  const { service } = fixture(t, store);
+  const created = await service.createChat();
+  await assert.rejects(
+    service.promptWithAttachments(created.id, {
+      text: "  ",
+      attachments: [imageAttachment()],
+    }),
+    (error) => error.code === "invalid_prompt" && error.httpStatus === 400,
+  );
+  await assert.rejects(
+    service.prompt(created.id, "", [imageAttachment()]),
+    (error) => error.code === "invalid_prompt" && error.httpStatus === 400,
+  );
+  assert.equal(store.calls.length, 0);
+  assert.equal(store.cleanupCalls, 0);
+});
+
+test("updates title and updated_at after accepted attachment prompts", async (t) => {
+  const { backend, repository, artifacts } = fixture(t);
+  const store = new FakeAttachmentStore();
+  let now = Date.parse("2026-12-14T12:00:00.000Z");
+  const service = new ChatService(
+    repository,
+    backend,
+    artifacts,
+    () => new Date(now),
+    undefined,
+    store,
+  );
+  const created = await service.createChat();
+  now += 60_000;
+  await service.promptWithAttachments(created.id, {
+    text: "  Accepted prompt  ",
+    attachments: [textAttachment()],
+    imageOnlyFallback: "Attached image",
+  });
+  const after = repository.require(created.id);
+  assert.ok(after.title.startsWith("Accepted prompt  Attached file: /fake/uploads/"));
+  assert.equal(after.title.length, 80);
+  assert.equal(after.updatedAt, new Date(now).toISOString());
+  assert.equal(store.cleanupCalls, 0);
+});
+
+test("cleans staged attachments only on definite pre-send rejection including prompt_cancelled", async (t) => {
+  const { backend, repository } = fixture(t);
+  const store = new FakeAttachmentStore();
+  const service = new ChatService(
+    repository,
+    backend,
+    new FakeArtifacts(),
+    () => new Date("2026-12-14T12:00:05.000Z"),
+    undefined,
+    store,
+  );
+  const created = await service.createChat();
+  const before = repository.require(created.id);
+  backend.prompt = async () => {
+    throw new AppError("prompt_cancelled", "Prompt cancelled before dispatch", 409);
+  };
+  await assert.rejects(
+    service.promptWithAttachments(created.id, {
+      text: "cancelled",
+      attachments: [textAttachment()],
+      imageOnlyFallback: "Attached image",
+    }),
+    (error) => error.code === "prompt_cancelled" && error.httpStatus === 409,
+  );
+  assert.equal(store.cleanupCalls, 1);
+  const after = repository.require(created.id);
+  assert.equal(after.title, before.title);
+  assert.equal(after.updatedAt, before.updatedAt);
+  assert.deepEqual((await service.getChat(created.id)).messages, []);
+
+  backend.prompt = async () => {
+    throw new AppError("chat_capacity", "Maximum resident chat processes reached", 503);
+  };
+  await assert.rejects(
+    service.promptWithAttachments(created.id, {
+      text: "capacity",
+      attachments: [textAttachment()],
+      imageOnlyFallback: "Attached image",
+    }),
+    (error) => error.code === "chat_capacity" && error.httpStatus === 503,
+  );
+  assert.equal(store.cleanupCalls, 2);
+});
+
+test("retains staged attachments on ambiguous post-dispatch timeout, process exit, not-running, unknown typed failures, and running cancel", async (t) => {
+  const store = new FakeAttachmentStore();
+  const { service, backend } = fixture(t, store);
+  const created = await service.createChat();
+  const failures = [
+    new AppError("pi_rpc_timeout", "Pi RPC command timed out", 504),
+    new AppError("pi_process_exited", "Pi exited with code 1", 502),
+    new AppError("pi_not_running", "Pi is not running", 503),
+    new AppError("pi_rpc_error", "Pi RPC command failed", 502),
+    new AppError("pi_process_stopped", "Pi process stopped", 503),
+    new AppError("startup_failure", "Pi failed to start", 500),
+    new Error("socket hang up"),
+  ];
+  for (const [index, failure] of failures.entries()) {
+    backend.prompt = async () => { throw failure; };
+    await assert.rejects(
+      service.promptWithAttachments(created.id, {
+        text: `ambiguous-${index}`,
+        attachments: [textAttachment()],
+        imageOnlyFallback: "Attached image",
+      }),
+      (error) => error === failure,
+    );
+  }
+  assert.equal(store.cleanupCalls, 0);
+
+  backend.prompt = async () => "started";
+  await service.promptWithAttachments(created.id, {
+    text: "running cancel is ambiguous",
+    attachments: [textAttachment()],
+    imageOnlyFallback: "Attached image",
+  });
+  assert.equal(store.cleanupCalls, 0);
+});
+
+test("retains staged attachments when a dispatched prompt rejects after post-dispatch cancellation", async (t) => {
+  const store = new FakeAttachmentStore();
+  const { service, backend } = fixture(t, store);
+  const created = await service.createChat();
+  const before = (await service.getChat(created.id)).summary;
+  const failures = [
+    new AppError("pi_rpc_timeout", "Pi RPC command timed out", 504),
+    new AppError("pi_process_exited", "Pi exited with code 1", 502),
+    new AppError("pi_not_running", "Pi is not running", 503),
+  ];
+  for (const [index, failure] of failures.entries()) {
+    let rejectPrompt;
+    let markDispatched;
+    const dispatched = new Promise((resolvePromise) => { markDispatched = resolvePromise; });
+    backend.prompt = async () => {
+      markDispatched();
+      return await new Promise((_, reject) => { rejectPrompt = reject; });
+    };
+    const pending = service.promptWithAttachments(created.id, {
+      text: `post-dispatch-${index}`,
+      attachments: [textAttachment()],
+      imageOnlyFallback: "Attached image",
+    });
+    await dispatched;
+    await service.cancel(created.id);
+    assert.equal(typeof rejectPrompt, "function");
+    rejectPrompt(failure);
+    await assert.rejects(pending, (error) => error === failure);
+  }
+  assert.equal(store.calls.length, failures.length);
+  assert.equal(store.cleanupCalls, 0);
+  const after = (await service.getChat(created.id)).summary;
+  assert.equal(after.title, before.title);
+  assert.equal(after.updatedAt, before.updatedAt);
+});
+
+test("logs cleanup failure through the injected logger without masking the primary prompt rejection", async (t) => {
+  const store = new FakeAttachmentStore();
+  store.cleanupError = new Error("cleanup exploded");
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-chat-test-"));
+  const path = join(directory, "state.sqlite");
+  const backend = new FakeBackend();
+  const repository = new ChatRepository(path);
+  const logs = [];
+  const service = new ChatService(
+    repository,
+    backend,
+    new FakeArtifacts(),
+    () => new Date("2026-12-14T12:00:00.000Z"),
+    undefined,
+    store,
+    { logger: (entry) => { logs.push(entry); } },
+  );
+  t.after(() => {
+    repository.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const created = await service.createChat();
+  backend.prompt = async () => {
+    throw new AppError("prompt_cancelled", "Prompt cancelled before dispatch", 409);
+  };
+  await assert.rejects(
+    service.promptWithAttachments(created.id, {
+      text: "cancelled with cleanup failure",
+      attachments: [textAttachment()],
+      imageOnlyFallback: "Attached image",
+    }),
+    (error) => error.code === "prompt_cancelled" && error.httpStatus === 409,
+  );
+  assert.equal(store.cleanupCalls, 1);
+  assert.ok(logs.some((entry) => (
+    entry.code === "prompt_attachment_cleanup_failed"
+    && entry.message === "cleanup exploded"
+    && entry.chat_id === created.id
+  )));
+});
+
+test("throwing cleanup logger does not mask the primary prompt rejection", async (t) => {
+  const store = new FakeAttachmentStore();
+  store.cleanupError = new Error("cleanup exploded");
+  const { backend, repository } = fixture(t, store);
+  const loggerService = new ChatService(
+    repository,
+    backend,
+    new FakeArtifacts(),
+    () => new Date("2026-12-14T12:00:00.000Z"),
+    undefined,
+    store,
+    { logger: () => { throw new Error("logger exploded"); } },
+  );
+  const created = await loggerService.createChat();
+  backend.prompt = async () => {
+    throw new AppError("prompt_cancelled", "Prompt cancelled before dispatch", 409);
+  };
+  await assert.rejects(
+    loggerService.promptWithAttachments(created.id, {
+      text: "cancelled with throwing logger",
+      attachments: [textAttachment()],
+      imageOnlyFallback: "Attached image",
+    }),
+    (error) => error.code === "prompt_cancelled" && error.httpStatus === 409,
+  );
+  assert.equal(store.cleanupCalls, 1);
+});
+
+test("runTurn applies the same trimmed prompt length rule before backend dispatch", async (t) => {
+  const { service, backend } = turnFixture(t, {
+    async prompt(chatId, _text, self) {
+      self.emit({ type: "status", chatId, busy: true });
+      return "started";
+    },
+  });
+  const chat = await service.createChat();
+  const before = (await service.getChat(chat.id)).summary;
+  await assert.rejects(
+    service.runTurn(chat.id, "x".repeat(32_001), { signal: new AbortController().signal }),
+    (error) => error.code === "prompt_too_long" && error.httpStatus === 413,
+  );
+  assert.equal(backend.promptCalls.length, 0);
+  assert.equal(backend.listeners.size, 0);
+  const after = (await service.getChat(chat.id)).summary;
+  assert.equal(after.title, before.title);
+  assert.equal(after.updatedAt, before.updatedAt);
 });

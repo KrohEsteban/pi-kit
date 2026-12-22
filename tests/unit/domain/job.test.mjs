@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
 import {
   MAX_JOB_MESSAGE_CHARS,
@@ -13,6 +15,7 @@ import {
   validateJobMessage,
   validateJobName,
 } from "../../../dist/domain/job.js";
+import { MAX_PROMPT_CHARS } from "../../../dist/domain/prompt.js";
 
 function local(year, month, day, hour = 0, minute = 0) {
   return new Date(year, month - 1, day, hour, minute, 0, 0);
@@ -140,6 +143,10 @@ test("validates names, messages, policy lines, and truncation", () => {
     () => validateJobMessage("x".repeat(MAX_JOB_MESSAGE_CHARS + 1)),
     (error) => error.code === "invalid_job_message",
   );
+  assert.equal(MAX_JOB_MESSAGE_CHARS, MAX_PROMPT_CHARS);
+  const source = readFileSync(resolve("src/domain/job.ts"), "utf8");
+  assert.match(source, /MAX_JOB_MESSAGE_CHARS = MAX_PROMPT_CHARS/);
+  assert.doesNotMatch(source, /32_000|32000/);
   assert.equal(catchUpPolicyLine(3), "Catch-up policy: run_once; skipped 3 missed occurrence(s)");
   assert.equal(catchUpPolicyLine(1000, true), "Catch-up policy: run_once; skipped 1000+ missed occurrence(s)");
   assert.equal(catchUpPolicyLine(0), "Catch-up policy: run_once; ran late");
