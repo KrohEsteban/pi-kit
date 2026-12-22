@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ENGINE_SECRET_KEYS,
+  SYSTEMD_USER_BUS_ENV_KEYS,
   sanitizeHostEnvironment,
+  systemdUserBusEnv,
 } from "../../../dist/application/host-environment.js";
 import * as piEnvironment from "../../../dist/application/pi-environment.js";
 import { sanitizedUpdateEnv } from "../../../dist/infrastructure/package-update-runner.js";
@@ -33,6 +35,50 @@ function assertNoSecrets(env) {
 test("ENGINE_SECRET_KEYS is the exact five-key contract", () => {
   assert.deepEqual([...ENGINE_SECRET_KEYS], EXPECTED_SECRET_KEYS);
   assert.equal(ENGINE_SECRET_KEYS.length, 5);
+});
+
+test("SYSTEMD_USER_BUS_ENV_KEYS is the exact two-key contract and returns present trimmed values only", () => {
+  assert.deepEqual([...SYSTEMD_USER_BUS_ENV_KEYS], [
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+  ]);
+  assert.equal(SYSTEMD_USER_BUS_ENV_KEYS.length, 2);
+  assert.deepEqual(systemdUserBusEnv({}), {});
+  const bus = systemdUserBusEnv({
+    DBUS_SESSION_BUS_ADDRESS: "  unix:path=/run/user/1000/bus  ",
+    XDG_RUNTIME_DIR: "  /run/user/1000  ",
+    PI_KIT_ENGINE_TOKEN: "secret",
+    ARBITRARY: "value",
+  });
+  assert.deepEqual(bus, {
+    XDG_RUNTIME_DIR: "/run/user/1000",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+  });
+  assert.deepEqual(Object.keys(bus), ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]);
+});
+
+test("systemdUserBusEnv omits whitespace, empty, undefined, and control-containing values", () => {
+  for (const value of [
+    undefined,
+    "",
+    "   ",
+    "\t\n",
+    "/run/user/\0bad",
+    "/run/user/\nbad",
+    "unix:path=/run\rbus",
+    "/run/user/\t1000",
+    "/run/user/\u001b1000",
+    "unix:path=/run\u007fbus",
+    "unix:path=/run\u0085bus",
+  ]) {
+    assert.deepEqual(systemdUserBusEnv({ XDG_RUNTIME_DIR: value, DBUS_SESSION_BUS_ADDRESS: value }), {});
+  }
+  assert.deepEqual(systemdUserBusEnv({ XDG_RUNTIME_DIR: "  ", DBUS_SESSION_BUS_ADDRESS: " unix:path=/bus " }), {
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/bus",
+  });
+  assert.deepEqual(systemdUserBusEnv({ XDG_RUNTIME_DIR: "/run/user/1000", DBUS_SESSION_BUS_ADDRESS: "  " }), {
+    XDG_RUNTIME_DIR: "/run/user/1000",
+  });
 });
 
 test("sanitizeHostEnvironment strips inherited secrets and preserves functional variable categories", () => {
@@ -171,4 +217,44 @@ test("sanitizedUpdateEnv keeps only the four-variable allowlist and strips all e
     PI_KIT_HOME: "/state/pi-kit",
     PI_CODING_AGENT_DIR: "/home/operator/.pi/agent",
   });
+});
+
+test("sanitizedUpdateEnv adds trimmed optional systemd user-bus variables alongside the four runtime variables and excludes secrets and arbitrary vars", () => {
+  const paths = resolveRuntimePaths({
+    PI_KIT_HOME: "/state/pi-kit",
+    HOME: "/home/operator",
+    PI_CODING_AGENT_DIR: "/home/operator/.pi/agent",
+  });
+  const env = sanitizedUpdateEnv(paths, {
+    PATH: "/usr/bin:/bin",
+    XDG_RUNTIME_DIR: "  /run/user/1000  ",
+    DBUS_SESSION_BUS_ADDRESS: "  unix:path=/run/user/1000/bus  ",
+    ...SECRET_VALUES,
+    HTTP_PROXY: "http://proxy.test:8080",
+    OPERATOR_VARIABLE: "operator-value",
+  });
+  assert.deepEqual(env, {
+    PATH: "/usr/bin:/bin",
+    HOME: "/home/operator",
+    PI_KIT_HOME: "/state/pi-kit",
+    PI_CODING_AGENT_DIR: "/home/operator/.pi/agent",
+    XDG_RUNTIME_DIR: "/run/user/1000",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+  });
+  assert.equal(Object.keys(env).length, 6);
+  assertNoSecrets(env);
+  assert.ok(!("HTTP_PROXY" in env));
+  assert.ok(!("OPERATOR_VARIABLE" in env));
+
+  const invalid = sanitizedUpdateEnv(paths, {
+    PATH: "/usr/bin:/bin",
+    XDG_RUNTIME_DIR: "   ",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run\nbus",
+  });
+  assert.deepEqual(Object.keys(invalid).sort(), [
+    "HOME",
+    "PATH",
+    "PI_CODING_AGENT_DIR",
+    "PI_KIT_HOME",
+  ]);
 });

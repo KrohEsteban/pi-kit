@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { BackupService } from "../../dist/application/backup-service.js";
 import { DoctorService } from "../../dist/application/doctor-service.js";
@@ -212,6 +212,8 @@ function setupHostFixture(t, options = {}) {
     PI_KIT_HOME: state,
     PI_CODING_AGENT_DIR: agentDirectory,
     XDG_CONFIG_HOME: join(root, "xdg-config"),
+    XDG_RUNTIME_DIR: join(root, "xdg-runtime"),
+    DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, "bus")}`,
     DOCKER_HOST: "unix:///sentinel/docker.sock",
     DOCKER_CONTEXT: "sentinel-context",
     HTTP_PROXY: "http://127.0.0.1:18080",
@@ -380,10 +382,26 @@ test("systemd and detached update dispatch subprocesses strip engine secrets", {
   const entries = readLog(fixture.log);
   const systemdEntries = entries.filter((entry) => entry.name === "systemctl" || entry.name === "systemd-run");
   assert.ok(systemdEntries.some((entry) => entry.name === "systemd-run" && entry.args[0] === "--version"));
-  assert.ok(systemdEntries.some((entry) => entry.name === "systemd-run"
-    && entry.args.includes("--unit=pi-kit-update-123e4567e89b42d3a456426614174000")));
+  const dispatch = systemdEntries.find((entry) => entry.name === "systemd-run"
+    && entry.args.includes("--unit=pi-kit-update-123e4567e89b42d3a456426614174000"));
+  assert.ok(dispatch, "expected detached update dispatch");
   assert.ok(systemdEntries.some((entry) => entry.name === "systemctl" && entry.args.includes("restart")));
   assert.ok(systemdEntries.some((entry) => entry.name === "systemctl" && entry.args.includes("stop")));
+  assert.ok(systemdEntries.some((entry) => entry.name === "systemctl" && entry.args.includes("start")));
+
+  const expectedXdg = fixture.expectedEnv.XDG_RUNTIME_DIR;
+  const expectedDbus = fixture.expectedEnv.DBUS_SESSION_BUS_ADDRESS;
+  const xdgArg = `--setenv=XDG_RUNTIME_DIR=${expectedXdg}`;
+  const dbusArg = `--setenv=DBUS_SESSION_BUS_ADDRESS=${expectedDbus}`;
+  const entrypointIndex = dispatch.args.indexOf(resolve(process.cwd(), "bin", "pi-kit.mjs"));
+  assert.ok(dispatch.args.includes(xdgArg), "dispatched update must explicitly set XDG_RUNTIME_DIR");
+  assert.ok(dispatch.args.includes(dbusArg), "dispatched update must explicitly set DBUS_SESSION_BUS_ADDRESS");
+  assert.ok(dispatch.args.indexOf(xdgArg) < dispatch.args.indexOf(dbusArg));
+  assert.ok(dispatch.args.indexOf(dbusArg) < entrypointIndex);
+  for (const entry of systemdEntries) {
+    assert.equal(entry.env.XDG_RUNTIME_DIR, expectedXdg, `${entry.name} must preserve XDG_RUNTIME_DIR`);
+    assert.equal(entry.env.DBUS_SESSION_BUS_ADDRESS, expectedDbus, `${entry.name} must preserve DBUS_SESSION_BUS_ADDRESS`);
+  }
   for (const entry of entries) {
     assertNoSecrets(entry.env);
     assertNoSecretValues(entry.env);

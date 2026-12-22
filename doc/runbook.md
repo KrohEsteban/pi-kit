@@ -1329,9 +1329,13 @@ The durable operation has `kind = update` and eight ordered steps in `~/.pi-kit/
    before any package mutation.
 2. `package-update` records the previous revision, then runs `pi update
    git:github.com/KrohEsteban/pi-kit` only (never `--all`, `--self`, or Pi core) with working
-   directory `PI_KIT_HOME` and a sanitized environment containing only `PATH`, `HOME`,
-   `PI_KIT_HOME`, and `PI_CODING_AGENT_DIR` (no engine, web, SearXNG, Cloudflare, or delegation
-   tokens), then records `current_revision`. Nonzero exit, missing `pi`, or timeout fails with
+   directory `PI_KIT_HOME` and an explicit sanitized environment containing only `PATH`, `HOME`,
+   `PI_KIT_HOME`, and `PI_CODING_AGENT_DIR` plus optional non-secret systemd user-bus variables
+   (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`) when present and valid (no engine, web, SearXNG, Cloudflare, or delegation
+   tokens), then records `current_revision`. Dispatch forwards those bus
+   variables explicitly with `systemd-run --setenv` before the executable so post-`execve`
+   `systemctl`/`systemd-run` calls reach the user bus; absent or invalid values are omitted and no
+   fallback bus path is synthesized. Nonzero exit, missing `pi`, or timeout fails with
    `package_update_failed`.
 3. `reconcile-lockfile` inspects only the tracked package `package-lock.json`: clean or not-a-git
    is a success; `lock_only` restores only the exact lock path with `git -C '<root>' restore
@@ -1341,7 +1345,7 @@ The durable operation has `kind = update` and eight ordered steps in `~/.pi-kit/
    `package_lock_restore_failed`.
 4. `reload-cli` validates the updated `bin/pi-kit.mjs` and `execve`s it in the same transaction
    PID as hidden `pi-kit internal update-activate <operationId>` with the same sanitized
-   environment. The new CLI process validates the operation owner/state, writes the `reload-cli`
+   environment, including the optional systemd user-bus variables. The new CLI process validates the operation owner/state, writes the `reload-cli`
    summary with marker `pi-kit-update-activate-v1`, `version=...`, `root=...`, and
    `revision=...` proving the updated code is running, and then continues the remaining steps.
    Missing entrypoint, unavailable/failing `execve`, or activation validation errors fail with
@@ -1353,7 +1357,9 @@ The durable operation has `kind = update` and eight ordered steps in `~/.pi-kit/
 6. `compose-up` runs `docker compose up -d --build` from the updated package, including the tunnel
    profile only when requested; failures use `compose_start_failed`.
 7. `start-engine` starts `pi-kit-engine.service`; missing unit or start errors use
-   `systemd_start_failed`.
+   `systemd_start_failed`. If both optional systemd user-bus variables are absent and the user bus
+   is unreachable, this fails loudly with `systemd_start_failed` rather than synthesizing a bus
+   path.
 8. `verify` always requires all four readiness checks to pass together: the active
    `pi-kit-engine.service` unit, engine `/healthz`, Compose reporting the `web` service running from
    `docker compose ps --status running --services`, and web `/healthz`. Web readiness is never
@@ -1369,6 +1375,11 @@ The durable operation has `kind = update` and eight ordered steps in `~/.pi-kit/
 
 The failure matrix is strict: a failed step records its status, marks every remaining step
 `skipped`, finalizes the operation `failed`, releases `active_key`, and never reports success.
+Terminal failed rows are immutable; after fixing the cause, rerun `/pi-kit update [--tunnel]` to
+create a new operation row, which becomes the latest operation `pi-kit doctor` reports (clearing an
+earlier failure from that latest view while the old failed row remains queryable in SQLite). A retry
+after a run that already advanced the package to the target revision succeeds with
+`previous_revision` equal to `current_revision`; the old failed row stays unchanged, and
 `previous_revision` and `current_revision` remain stored for manual recovery. There is no
 automatic rollback, no automatic dependency reinstall, and no automatic engine restart after a
 post-stop failure: if `stop-engine` succeeded, the engine stays stopped on a `package-update`,
@@ -1453,7 +1464,9 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
   is unavailable, the request fails with `update_dispatch_unavailable` and an actionable hint,
   leaves the active lock released, and makes no host change.
 - The transaction runs in the transient unit `pi-kit-update-<operation id without dashes>.service`
-  (dispatched via `systemd-run --user --collect --service-type=exec`), in this order:
+  (dispatched via `systemd-run --user --collect --service-type=exec`, including optional
+  `--setenv` forwarding for `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` when present in
+  deterministic order), in this order:
   `refresh-links` (runtime config, `current` link, launcher, shared instructions), `compose-up`
   (`docker compose up -d --build` plus the tunnel profile when requested), `restart-engine`
   (`systemctl --user restart pi-kit-engine.service`), and `verify` (bounded polling that always
@@ -1482,6 +1495,12 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
   sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
     "SELECT name,status,exit_code,summary FROM update_steps WHERE operation_id='<id>' ORDER BY position;"
   ```
+
+  External terminal `pi-kit restart` runs synchronously and does not create an `update_operations`
+  row; only in-chat restart/update transactions record rows. Terminal rows are never rewritten, so a
+  retry creates a new operation row while the old failed row stays unchanged, and `pi-kit doctor`
+  reports the latest operation (a later in-chat operation clears the earlier failure from that
+  view).
 
 - For a deliberate cancel, stop the transient unit:
   `systemctl --user stop pi-kit-update-<operation id without dashes>.service`. SIGTERM marks the

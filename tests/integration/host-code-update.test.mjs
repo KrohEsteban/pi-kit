@@ -175,7 +175,16 @@ const readState = () => {
   }
 };
 const writeState = (value) => fs.writeFileSync(stateFile, value);
-append({ kind: "systemctl", args, state: readState() });
+const hasUserBus = () => {
+  const xdg = (process.env.XDG_RUNTIME_DIR ?? "").trim();
+  const dbus = (process.env.DBUS_SESSION_BUS_ADDRESS ?? "").trim();
+  return xdg.length > 0 || dbus.length > 0;
+};
+const failMissingBus = () => {
+  process.stderr.write("Failed to connect to user bus: both XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS are missing\\n");
+  process.exit(1);
+};
+append({ kind: "systemctl", args, state: readState(), env: { ...process.env } });
 if (args[0] === "--user" && args[1] === "is-active") {
   if (readState() === "active") {
     process.stdout.write("active\\n");
@@ -193,6 +202,7 @@ if (args[0] === "--user" && args[1] === "stop") {
   process.exit(0);
 }
 if (args[0] === "--user" && args[1] === "start") {
+  if (!hasUserBus()) failMissingBus();
   if (config.startFail) {
     process.stderr.write("simulated start failure TOKEN=start-secret\\n");
     process.exit(1);
@@ -201,6 +211,7 @@ if (args[0] === "--user" && args[1] === "start") {
   process.exit(0);
 }
 if (args[0] === "--user" && args[1] === "restart") {
+  if (!hasUserBus()) failMissingBus();
   if (config.restartFail) {
     process.stderr.write("simulated restart failure\\n");
     process.exit(1);
@@ -306,7 +317,11 @@ function performUpdate() {
   const mode = config.piUpdateMode ?? "success";
   const manifestPath = packageRoot + "/package.json";
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  manifest.version = config.nextVersion ?? ${JSON.stringify(NEXT_VERSION)};
+  const nextVersion = config.nextVersion ?? ${JSON.stringify(NEXT_VERSION)};
+  if (manifest.version === nextVersion && fs.existsSync(packageRoot + "/updated-marker.txt")) {
+    process.exit(0);
+  }
+  manifest.version = nextVersion;
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\\n");
   fs.writeFileSync(packageRoot + "/updated-marker.txt", "updated by fake pi\\n");
   const stagedPaths = ["package.json", "updated-marker.txt"];
@@ -421,13 +436,23 @@ async function setup(t, options = {}) {
   writeFileSync(context.paths.serviceFile, "[Unit]\nDescription=test engine\n");
   const baseEnv = { ...process.env };
   for (const key of Object.keys(baseEnv)) {
-    if (key.startsWith("PI_KIT_") || key === "PI_CODING_AGENT_DIR") delete baseEnv[key];
+    if (
+      key.startsWith("PI_KIT_")
+      || key === "PI_CODING_AGENT_DIR"
+      || key === "XDG_RUNTIME_DIR"
+      || key === "DBUS_SESSION_BUS_ADDRESS"
+    ) delete baseEnv[key];
   }
   Object.assign(baseEnv, {
     HOME: root,
     PI_KIT_HOME: home,
     PATH: `${localBin}:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
   });
+  context.busEnv = options.omitBusEnv === true ? {} : {
+    XDG_RUNTIME_DIR: join(root, "xdg-runtime"),
+    DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, "bus")}`,
+  };
+  Object.assign(baseEnv, context.busEnv);
   context.env = baseEnv;
 
   const appendEvent = (event) => appendFileSync(context.eventsLog, `${JSON.stringify(event)}\n`);
@@ -771,8 +796,14 @@ function createRealUpdateTransaction(context) {
 async function withRealHostEnv(context, run) {
   const previousPath = process.env.PATH;
   const previousWebPort = process.env.PI_KIT_WEB_PORT;
+  const previousXdg = process.env.XDG_RUNTIME_DIR;
+  const previousDbus = process.env.DBUS_SESSION_BUS_ADDRESS;
   process.env.PATH = `${context.localBin}:${previousPath ?? "/usr/local/bin:/usr/bin:/bin"}`;
   delete process.env.PI_KIT_WEB_PORT;
+  if (context.busEnv.XDG_RUNTIME_DIR === undefined) delete process.env.XDG_RUNTIME_DIR;
+  else process.env.XDG_RUNTIME_DIR = context.busEnv.XDG_RUNTIME_DIR;
+  if (context.busEnv.DBUS_SESSION_BUS_ADDRESS === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS;
+  else process.env.DBUS_SESSION_BUS_ADDRESS = context.busEnv.DBUS_SESSION_BUS_ADDRESS;
   try {
     return await run();
   } finally {
@@ -780,6 +811,10 @@ async function withRealHostEnv(context, run) {
     else process.env.PATH = previousPath;
     if (previousWebPort === undefined) delete process.env.PI_KIT_WEB_PORT;
     else process.env.PI_KIT_WEB_PORT = previousWebPort;
+    if (previousXdg === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = previousXdg;
+    if (previousDbus === undefined) delete process.env.DBUS_SESSION_BUS_ADDRESS;
+    else process.env.DBUS_SESSION_BUS_ADDRESS = previousDbus;
   }
 }
 
@@ -952,6 +987,16 @@ test("detached /pi-kit update --tunnel updates the package, restores only the lo
   assert.ok(dispatchArgs.includes(`--setenv=PI_KIT_HOME=${context.paths.home}`));
   assert.ok(dispatchArgs.includes(`--setenv=PI_CODING_AGENT_DIR=${context.paths.agentDirectory}`));
   assert.ok(dispatchArgs.some((arg) => arg.startsWith("--setenv=PATH=")));
+  assert.ok(dispatchArgs.includes(`--setenv=XDG_RUNTIME_DIR=${context.busEnv.XDG_RUNTIME_DIR}`));
+  assert.ok(dispatchArgs.includes(`--setenv=DBUS_SESSION_BUS_ADDRESS=${context.busEnv.DBUS_SESSION_BUS_ADDRESS}`));
+  assert.ok(
+    dispatchArgs.indexOf(`--setenv=XDG_RUNTIME_DIR=${context.busEnv.XDG_RUNTIME_DIR}`)
+      < dispatchArgs.indexOf(`--setenv=DBUS_SESSION_BUS_ADDRESS=${context.busEnv.DBUS_SESSION_BUS_ADDRESS}`),
+  );
+  assert.ok(
+    dispatchArgs.indexOf(`--setenv=DBUS_SESSION_BUS_ADDRESS=${context.busEnv.DBUS_SESSION_BUS_ADDRESS}`)
+      < dispatchArgs.indexOf(join(context.packageRoot, "bin", "pi-kit.mjs")),
+  );
   assert.equal(dispatchArgs.at(-4), join(context.packageRoot, "bin", "pi-kit.mjs"));
   assert.deepEqual(dispatchArgs.slice(-3), ["internal", "update-run", response.operationId]);
   assert.ok(events.some((event) => event.kind === "systemd-run" && event.probe === true));
@@ -987,10 +1032,19 @@ test("detached /pi-kit update --tunnel updates the package, restores only the lo
   assert.deepEqual(piCall.args, ["update", UPDATE_SOURCE]);
   assert.ok(!piCall.args.includes("--all") && !piCall.args.includes("--self"));
   assert.equal(piCall.cwd, context.paths.home);
-  assert.deepEqual(Object.keys(piCall.env).sort(), ["HOME", "PATH", "PI_CODING_AGENT_DIR", "PI_KIT_HOME"]);
+  assert.deepEqual(Object.keys(piCall.env).sort(), [
+    "DBUS_SESSION_BUS_ADDRESS",
+    "HOME",
+    "PATH",
+    "PI_CODING_AGENT_DIR",
+    "PI_KIT_HOME",
+    "XDG_RUNTIME_DIR",
+  ]);
   assert.equal(piCall.env.HOME, context.root);
   assert.equal(piCall.env.PI_KIT_HOME, context.paths.home);
   assert.equal(piCall.env.PI_CODING_AGENT_DIR, context.paths.agentDirectory);
+  assert.equal(piCall.env.XDG_RUNTIME_DIR, context.busEnv.XDG_RUNTIME_DIR);
+  assert.equal(piCall.env.DBUS_SESSION_BUS_ADDRESS, context.busEnv.DBUS_SESSION_BUS_ADDRESS);
   const piEnvText = JSON.stringify(piCall.env);
   for (const secret of [ENGINE_TOKEN, WEB_TOKEN, SEARXNG_SECRET, CLOUDFLARE_TOKEN, DELEGATION_TOKEN]) {
     assert.ok(!piEnvText.includes(secret), "pi update must not receive secrets");
@@ -998,6 +1052,29 @@ test("detached /pi-kit update --tunnel updates the package, restores only the lo
   assert.ok(!piEnvText.includes("PI_KIT_ENGINE_TOKEN"));
   assert.ok(!piEnvText.includes("PI_KIT_WEB_TOKEN"));
   assert.ok(!piEnvText.includes("PI_KIT_DELEGATION_TOKEN"));
+
+  const systemctlCalls = events.filter((event) => event.kind === "systemctl");
+  assert.ok(systemctlCalls.some((event) => event.args.includes("start")));
+  for (const call of systemctlCalls) {
+    const text = JSON.stringify(call.env);
+    for (const secret of [ENGINE_TOKEN, WEB_TOKEN, SEARXNG_SECRET, CLOUDFLARE_TOKEN, DELEGATION_TOKEN]) {
+      assert.ok(!text.includes(secret), "systemctl must not receive engine secrets");
+    }
+    for (const key of ["PI_KIT_ENGINE_TOKEN", "PI_KIT_WEB_TOKEN", "SEARXNG_SECRET", "CLOUDFLARED_TOKEN", "PI_KIT_DELEGATION_TOKEN"]) {
+      assert.ok(!(key in call.env), `${key} must not be present in systemctl env`);
+    }
+  }
+  const startCall = systemctlCalls.find((event) => event.args.includes("start"));
+  assert.deepEqual(Object.keys(startCall.env).sort(), [
+    "DBUS_SESSION_BUS_ADDRESS",
+    "HOME",
+    "PATH",
+    "PI_CODING_AGENT_DIR",
+    "PI_KIT_HOME",
+    "XDG_RUNTIME_DIR",
+  ]);
+  assert.equal(startCall.env.XDG_RUNTIME_DIR, context.busEnv.XDG_RUNTIME_DIR);
+  assert.equal(startCall.env.DBUS_SESSION_BUS_ADDRESS, context.busEnv.DBUS_SESSION_BUS_ADDRESS);
 
   const restores = events.filter((event) => event.kind === "git" && event.args.includes("restore"));
   assert.equal(restores.length, 1);
@@ -1048,6 +1125,162 @@ test("detached /pi-kit update --tunnel updates the package, restores only the lo
   t.after(() => notificationRepository.close());
   assert.ok(notificationRepository.findByDedupeKey(`update:${response.operationId}:outcome`));
   assert.equal(engine.baseUrl.startsWith("http://127.0.0.1:"), true);
+});
+
+test("detached restart forwards systemd user-bus variables into the transient unit and succeeds", { timeout: 60_000 }, async (t) => {
+  const context = await setup(t);
+  const result = runPackageCli(context, ["restart"], inChatEnv());
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const response = JSON.parse(result.stdout);
+  assert.equal(response.scheduled, true);
+  assert.match(response.operationId, OPERATION_ID_PATTERN);
+
+  const { updates } = openRepositories(context);
+  t.after(() => updates.close());
+  const operation = await waitForTerminal(updates, response.operationId);
+  assert.equal(operation.status, "succeeded", JSON.stringify({
+    errorCode: operation.errorCode,
+    errorMessage: operation.errorMessage,
+    steps: updates.listSteps(response.operationId),
+  }));
+  assert.deepEqual(
+    updates.listSteps(response.operationId).map((step) => [step.name, step.status]),
+    [
+      ["refresh-links", "succeeded"],
+      ["compose-up", "succeeded"],
+      ["restart-engine", "succeeded"],
+      ["verify", "succeeded"],
+    ],
+  );
+
+  const events = readEvents(context);
+  const dispatch = events.find((event) => event.kind === "systemd-run" && event.probe !== true);
+  assert.ok(dispatch);
+  const xdgArg = `--setenv=XDG_RUNTIME_DIR=${context.busEnv.XDG_RUNTIME_DIR}`;
+  const dbusArg = `--setenv=DBUS_SESSION_BUS_ADDRESS=${context.busEnv.DBUS_SESSION_BUS_ADDRESS}`;
+  assert.ok(dispatch.args.includes(xdgArg));
+  assert.ok(dispatch.args.includes(dbusArg));
+  assert.ok(dispatch.args.indexOf(xdgArg) < dispatch.args.indexOf(dbusArg));
+  assert.ok(dispatch.args.indexOf(dbusArg) < dispatch.args.indexOf(join(context.packageRoot, "bin", "pi-kit.mjs")));
+
+  const restartCall = events.find((event) => (
+    event.kind === "systemctl" && event.args.includes("restart")
+  ));
+  assert.ok(restartCall);
+  assert.equal(restartCall.env.XDG_RUNTIME_DIR, context.busEnv.XDG_RUNTIME_DIR);
+  assert.equal(restartCall.env.DBUS_SESSION_BUS_ADDRESS, context.busEnv.DBUS_SESSION_BUS_ADDRESS);
+  assert.deepEqual(Object.keys(restartCall.env).sort(), [
+    "DBUS_SESSION_BUS_ADDRESS",
+    "HOME",
+    "PATH",
+    "PI_CODING_AGENT_DIR",
+    "PI_KIT_HOME",
+    "XDG_RUNTIME_DIR",
+  ]);
+});
+
+test("detached update fails loudly with systemd_start_failed when both systemd user-bus variables are missing", { timeout: 60_000 }, async (t) => {
+  const context = await setup(t, { omitBusEnv: true });
+  const oldRevision = git(context.packageRoot, ["rev-parse", "HEAD"]).trim();
+  const result = runPackageCli(context, ["update"], inChatEnv());
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const response = JSON.parse(result.stdout);
+  assert.equal(response.scheduled, true);
+
+  const { updates } = openRepositories(context);
+  t.after(() => updates.close());
+  const operation = await waitForTerminal(updates, response.operationId);
+  const newRevision = git(context.packageRoot, ["rev-parse", "HEAD"]).trim();
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "systemd_start_failed");
+  assert.equal(operation.activeKey, null);
+  assert.equal(operation.previousRevision, oldRevision);
+  assert.equal(operation.currentRevision, newRevision);
+  assert.match(operation.errorMessage, /Failed to connect to user bus/);
+  assert.match(operation.errorMessage, /XDG_RUNTIME_DIR/);
+  assert.match(operation.errorMessage, /DBUS_SESSION_BUS_ADDRESS/);
+  assert.deepEqual(
+    updates.listSteps(response.operationId).map((step) => step.status),
+    ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "failed", "skipped"],
+  );
+  assert.equal(updates.listInFlight().length, 0);
+  assert.equal(readFileSync(context.stateFile, "utf8").trim(), "inactive");
+
+  const events = readEvents(context);
+  const dispatch = events.find((event) => event.kind === "systemd-run" && event.probe !== true);
+  assert.ok(dispatch);
+  assert.ok(!dispatch.args.some((arg) => arg.includes("XDG_RUNTIME_DIR") || arg.includes("DBUS_SESSION_BUS_ADDRESS")));
+  const startCall = events.find((event) => event.kind === "systemctl" && event.args.includes("start"));
+  assert.ok(startCall);
+  assert.equal("XDG_RUNTIME_DIR" in startCall.env, false);
+  assert.equal("DBUS_SESSION_BUS_ADDRESS" in startCall.env, false);
+  assert.ok(!events.some((event) => event.kind === "probe-engine"));
+});
+
+test("failed start-engine row stays immutable, releases the lock, retries with the same revision, and replays idempotently", { timeout: 90_000 }, async (t) => {
+  const context = await setup(t);
+  setConfig(context, { startFail: true });
+  const oldRevision = git(context.packageRoot, ["rev-parse", "HEAD"]).trim();
+  const firstRun = runPackageCli(context, ["update"], inChatEnv());
+  assert.equal(firstRun.status, 0, firstRun.stderr || firstRun.stdout);
+  const firstResponse = JSON.parse(firstRun.stdout);
+
+  const { updates } = openRepositories(context);
+  t.after(() => updates.close());
+  const firstOperation = await waitForTerminal(updates, firstResponse.operationId);
+  const updatedRevision = git(context.packageRoot, ["rev-parse", "HEAD"]).trim();
+  assert.notEqual(updatedRevision, oldRevision);
+  assert.equal(firstOperation.status, "failed");
+  assert.equal(firstOperation.errorCode, "systemd_start_failed");
+  assert.equal(firstOperation.activeKey, null);
+  assert.equal(firstOperation.previousRevision, oldRevision);
+  assert.equal(firstOperation.currentRevision, updatedRevision);
+  const firstSteps = updates.listSteps(firstResponse.operationId);
+  assert.deepEqual(
+    firstSteps.map((step) => step.status),
+    ["succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "succeeded", "failed", "skipped"],
+  );
+  assert.equal(firstSteps.find((step) => step.name === "verify").status, "skipped");
+  assert.equal(updates.listInFlight().length, 0);
+  const failedSnapshot = { ...firstOperation };
+  const failedStepsSnapshot = firstSteps.map((step) => ({ ...step }));
+
+  setConfig(context, { startFail: false });
+  setEngineState(context, "active");
+  const retryRun = runPackageCli(context, ["update"], inChatEnv());
+  assert.equal(retryRun.status, 0, retryRun.stderr || retryRun.stdout);
+  const retryResponse = JSON.parse(retryRun.stdout);
+  assert.notEqual(retryResponse.operationId, firstResponse.operationId);
+  const retryOperation = await waitForTerminal(updates, retryResponse.operationId);
+  assert.equal(retryOperation.status, "succeeded", JSON.stringify({
+    errorCode: retryOperation.errorCode,
+    errorMessage: retryOperation.errorMessage,
+    steps: updates.listSteps(retryResponse.operationId),
+  }));
+  assert.equal(retryOperation.errorCode, null);
+  assert.equal(retryOperation.activeKey, null);
+  assert.equal(retryOperation.previousRevision, updatedRevision);
+  assert.equal(retryOperation.currentRevision, updatedRevision);
+  assert.ok(updates.listSteps(retryResponse.operationId).every((step) => step.status === "succeeded"));
+  assert.equal(git(context.packageRoot, ["rev-parse", "HEAD"]).trim(), updatedRevision);
+
+  assert.deepEqual(updates.findById(firstResponse.operationId), failedSnapshot);
+  assert.deepEqual(updates.listSteps(firstResponse.operationId), failedStepsSnapshot);
+
+  const eventsBeforeReplay = readEvents(context).length;
+  const lockBeforeReplay = readFileSync(join(context.packageRoot, "package-lock.json"), "utf8");
+  for (const command of ["update-run", "update-activate"]) {
+    const replay = runPackageCli(context, ["internal", command, firstResponse.operationId]);
+    assert.equal(replay.status, 0, replay.stderr || replay.stdout);
+    assert.deepEqual(JSON.parse(replay.stdout), {
+      exitCode: 0,
+      operationId: firstResponse.operationId,
+      status: "failed",
+    });
+  }
+  assert.equal(readEvents(context).length, eventsBeforeReplay, "terminal replay must not touch the host");
+  assert.equal(git(context.packageRoot, ["rev-parse", "HEAD"]).trim(), updatedRevision);
+  assert.equal(readFileSync(join(context.packageRoot, "package-lock.json"), "utf8"), lockBeforeReplay);
 });
 
 test("detached /pi-kit update without --tunnel omits the tunnel profile and reports tunnel false", { timeout: 60_000 }, async (t) => {

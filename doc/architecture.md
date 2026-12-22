@@ -1205,7 +1205,9 @@ PID before finishing the restart-equivalent steps. An external terminal `pi-kit 
 with `update_requires_host_pi_cli` and guidance to use the canonical external flow. Both restart
 and update share the durable single-flight lock, and neither path has automatic rollback; update
 operations record previous/current revisions for manual recovery and leave the engine stopped
-after a post-stop failure. The same host-terminal rule applies to direct `pi update`/rollback and
+after a post-stop failure. Terminal failed rows are immutable: a retry creates a new operation row,
+`pi-kit doctor` reports the latest operation (so a newer in-chat operation clears an earlier failure
+from that view), and an external `pi-kit restart` does not create a row. The same host-terminal rule applies to direct `pi update`/rollback and
 to `rotate-secrets`, which refuses engine-scoped callers with
 `secret_rotation_requires_host_terminal` (#131). README, runbook, maintenance skill, and this
 architecture document keep install/update prerequisites, canonical commands, optional-tunnel
@@ -1219,8 +1221,11 @@ idempotent, and legacy rows read as `restart`.
 runs `pi update` and lockfile reconciliation, then `reload-cli` validates the new
 `bin/pi-kit.mjs` and `execve`s the updated CLI; the activation phase writes marker
 `pi-kit-update-activate-v1` and completes the restart-equivalent steps. The child runs with only
-`PATH`, `HOME`, `PI_KIT_HOME`, and `PI_CODING_AGENT_DIR` and no engine/web/SearXNG/
-Cloudflare/delegation tokens. A `mixed` lockfile fails `package_lock_dirty` with no restore.
+the four fixed runtime variables (`PATH`, `HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`) plus
+optional non-secret systemd user-bus variables (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`) when
+present and no engine/web/SearXNG/
+Cloudflare/delegation tokens. A `mixed` lockfile fails
+`package_lock_dirty` with no restore.
 Failure policy is fail-loud with no automatic rollback: the engine remains stopped after a
 post-stop failure and previous/current revisions stay recorded. `pi-kit doctor` exposes the latest
 operation as an optional `update-operation` check (status, id, kind, revisions, finish, error,
@@ -1263,8 +1268,10 @@ token/secret/password assignment redaction, and length bounds).
 `update` steps only after preflight, then dispatches `systemd-run --user --collect --quiet
 --service-type=exec --unit=pi-kit-update-<id> --working-directory=<home> --setenv=HOME=<user-home>
 --setenv=PI_KIT_HOME=<home> --setenv=PI_CODING_AGENT_DIR=<agent-dir>
---setenv=PATH=<node-bin>:<local-bin>:/usr/local/bin:/usr/bin:/bin node bin/pi-kit.mjs internal
-update-run <operationId>` with a 30 s timeout, passing no engine, web, or delegation secrets.
+--setenv=PATH=<node-bin>:<local-bin>:/usr/local/bin:/usr/bin:/bin` followed by deterministic
+`--setenv=XDG_RUNTIME_DIR=<value>` and `--setenv=DBUS_SESSION_BUS_ADDRESS=<value>` entries when
+present and valid, then `node bin/pi-kit.mjs internal update-run <operationId>` with a 30 s timeout,
+passing no engine, web, or delegation secrets and never synthesizing bus paths when absent.
 Concurrent schedules fail with typed `409 update_in_progress` (cross-kind); a dispatch failure
 finalizes the operation as failed with `update_dispatch_unavailable`, skips the steps, clears
 `active_key`, mirrors one failed notification/chat notice, and makes no host change. External
@@ -1287,8 +1294,10 @@ timeout uses `update_verify_failed` with bounded sanitized diagnostics).
 (stops the active unit and waits for inactivity; failure `systemd_stop_failed`, leaving the engine
 running and performing no package mutation), `package-update` (records `previous_revision`, runs
 `pi update git:github.com/KrohEsteban/pi-kit` only, never `--all` or Pi core, in `PI_KIT_HOME`
-with only `PATH`, `HOME`, `PI_KIT_HOME`, and `PI_CODING_AGENT_DIR` and no engine/web/SearXNG/
-Cloudflare/delegation tokens; failure `package_update_failed`, then records `current_revision`),
+with only the four fixed runtime variables (`PATH`, `HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`)
+plus optional non-secret systemd user-bus variables (`XDG_RUNTIME_DIR`,
+`DBUS_SESSION_BUS_ADDRESS`) when present and no engine/web/SearXNG/Cloudflare/delegation tokens;
+failure `package_update_failed`, then records `current_revision`),
 `reconcile-lockfile` (clean or skipped succeeds; `lock_only` restores only the exact lock path
 with `git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'`, leaving
 `package.json` and other changes alone; `mixed` fails `package_lock_dirty` with no restore;
@@ -1350,17 +1359,19 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
   mode flags, `PATH`, `HOME`, model provider credentials, and the remaining operator environment
   intact. The chat child then receives only its own per-chat delegation token; the local operator
   credential (`run/delegation.json`, mode 600) stays readable on disk for same-user terminal
-  sessions. The detached update transaction transient unit receives only `HOME`, `PI_KIT_HOME`,
-  `PI_CODING_AGENT_DIR`, and `PATH`, not engine/web/delegation tokens; the `pi update` child and
-  `execve` new CLI reuse the same key list through the four-variable `sanitizedUpdateEnv`
-  allowlist.
+  sessions. The detached update transaction transient unit receives only the four fixed runtime
+  variables (`HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`, `PATH`) plus optional non-secret systemd
+  user-bus variables (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`) forwarded explicitly with
+  `systemd-run --setenv` when present, and never engine/web/delegation tokens; the `pi update` child
+  and `execve` new CLI reuse the same allowlist through `sanitizedUpdateEnv`.
 - Host command subprocesses spawned through `SystemProcessRunner` (doctor command checks, read-only
   `package-lock` git probes, Compose `docker compose`, systemd `systemctl`/`systemd-run`, backup
   `tar`, the update readiness `compose ps` probe, and delegated base-SHA git probes) always pass
   through `sanitizeHostEnvironment` for both inherited environments and `inheritEnv: false`
   explicit-only environments, and their descendants inherit the sanitized result. The host-command
   policy is a denylist boundary that strips only engine secret keys plus any explicit secret
-  override while preserving functional variables (`PATH`, `HOME`, `TMPDIR`/XDG, Docker
+  override while preserving functional variables (`PATH`, `HOME`, `TMPDIR`/XDG, including optional
+  systemd user-bus variables, Docker
   host/context, proxy and CA/TLS variables, locale, provider/operator settings, and test `FAKE_*`
   flags) and explicit non-secret overrides. Because Compose shell environment takes precedence over
   `--env-file` interpolation, stripping inherited engine secrets also prevents stale shell values
