@@ -293,6 +293,13 @@ async function mountChat(t, options = {}) {
     element.setAttribute("id", id);
     elements[id] = element;
   }
+  if (options.notifications === true) {
+    for (const id of ["notification-badge", "notification-badge-label"]) {
+      const element = new FakeElement("span");
+      element.setAttribute("id", id);
+      elements[id] = element;
+    }
+  }
   elements["cancel-run"].hidden = true;
   elements["session-load-more"].hidden = true;
   elements["session-load-more"].type = "button";
@@ -337,10 +344,13 @@ async function mountChat(t, options = {}) {
   const documentElement = new FakeElement("html");
   documentElement.lang = options.locale === "es" ? "es" : "en";
   const bodyElement = new FakeElement("body");
+  const initialVisibility = options.visibilityState ?? "visible";
   const document = {
     documentElement,
     body: bodyElement,
     activeElement: null,
+    visibilityState: initialVisibility,
+    hidden: initialVisibility === "hidden",
     listeners: documentListeners,
     addEventListener(type, listener) {
       const list = documentListeners.get(type) ?? [];
@@ -410,19 +420,23 @@ async function mountChat(t, options = {}) {
       this.onmessage = null;
       this.onerror = null;
       this.closed = false;
+      this.readyState = 1;
       eventSources.push(this);
     }
 
     emit(data) {
+      if (typeof data === "object" && data !== null && data.type === "ready") this.readyState = 1;
       if (this.onmessage !== null) this.onmessage({ data: JSON.stringify(data) });
     }
 
     fail() {
+      this.readyState = 0;
       if (this.onerror !== null) this.onerror({});
     }
 
     close() {
       this.closed = true;
+      this.readyState = 2;
     }
   }
 
@@ -524,6 +538,11 @@ async function mountChat(t, options = {}) {
     for (const listener of pointerListeners) listener({ matches: pointerCoarseMatches, media: pointerQuery.media });
   };
   const setInnerWidth = (value) => { windowStub.innerWidth = value; };
+  const setVisibility = (state) => {
+    document.visibilityState = state;
+    document.hidden = state === "hidden";
+    document.dispatchEvent("visibilitychange");
+  };
   return {
     document,
     elements,
@@ -538,6 +557,7 @@ async function mountChat(t, options = {}) {
     setMediaMatches,
     setPointerCoarse,
     setInnerWidth,
+    setVisibility,
     dispatchWindowEvent,
     dispatchDocumentEvent: document.dispatchEvent,
   };
@@ -886,9 +906,8 @@ test("reconnect reloads sessions and replaces in-progress chat rendering from th
   ];
   const snapshotCallsBefore = chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a?limit=30").length;
   events.fail();
-  assert.equal(chat.elements["connection-error"].hidden, false);
+  assert.equal(chat.elements["connection-error"].hidden, true, "transient errors must not flash the banner");
   assert.equal(chat.elements["connection-error"].getAttribute("role"), "alert");
-  assert.match(chat.elements["connection-error"].textContent, /Connection to the Pi engine was lost/);
 
   events.emit({ type: "ready" });
   await flush();
@@ -930,15 +949,465 @@ test("engine unavailability shows a connection error and recovers on reconnect",
   const [events] = chat.eventSources;
   events.fail();
   await flush();
-  assert.equal(chat.elements["connection-error"].hidden, false);
-  assert.match(chat.elements["connection-error"].textContent, /Connection to the Pi engine was lost/);
+  assert.equal(chat.elements["connection-error"].hidden, true, "banner waits for the grace period");
   assert.equal(chat.elements["session-list"].children.length, 0);
+
+  await delay(5_100);
+  assert.equal(chat.elements["connection-error"].hidden, false);
+  assert.equal(chat.elements["connection-error"].getAttribute("role"), "alert");
+  assert.match(chat.elements["connection-error"].textContent, /Connection to the Pi engine was lost/);
 
   engineUp = true;
   events.emit({ type: "ready" });
   await flush();
   assert.equal(chat.elements["connection-error"].hidden, true);
   assert.ok(chat.elements["session-list"].textContent.includes("Chat A"));
+});
+
+test("connection banner waits for one grace period, stays hidden when backgrounded, and restarts grace on return", { timeout: 30_000 }, async (t) => {
+  const chat = await mountChat(t, { sessions: [] });
+  const [events] = chat.eventSources;
+  events.fail();
+  assert.equal(chat.elements["connection-error"].hidden, true);
+  assert.equal(chat.elements["connection-error"].textContent, "");
+
+  await delay(3_000);
+  events.fail();
+  assert.equal(chat.elements["connection-error"].hidden, true, "repeated errors must not show early");
+  await delay(2_200);
+  assert.equal(chat.elements["connection-error"].hidden, false, "banner shows after one grace period");
+  assert.match(chat.elements["connection-error"].textContent, /Connection to the Pi engine was lost/);
+
+  chat.setVisibility("hidden");
+  assert.equal(chat.elements["connection-error"].hidden, true, "banner is not shown while hidden");
+  chat.setVisibility("visible");
+  assert.equal(chat.elements["connection-error"].hidden, true, "returning restarts the grace period");
+  const latestEvents = chat.eventSources.filter((source) => source.url === "/api/events").at(-1);
+  assert.ok(latestEvents);
+  latestEvents.readyState = 0;
+  await delay(4_000);
+  assert.equal(chat.elements["connection-error"].hidden, true);
+  await delay(1_200);
+  assert.equal(chat.elements["connection-error"].hidden, false, "banner returns while the reopened stream is not ready");
+
+  latestEvents.emit({ type: "ready" });
+  await flush();
+  assert.equal(chat.elements["connection-error"].hidden, true);
+});
+
+test("connection grace accepts only a positive finite test override and otherwise keeps the default", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, { sessions: [] });
+  const [events] = chat.eventSources;
+
+  chat.windowStub.__PI_KIT_CONNECTION_GRACE_MS__ = 0;
+  events.fail();
+  await delay(80);
+  assert.equal(chat.elements["connection-error"].hidden, true, "non-positive override falls back to default grace");
+  events.emit({ type: "ready" });
+  await flush();
+
+  chat.windowStub.__PI_KIT_CONNECTION_GRACE_MS__ = Number.POSITIVE_INFINITY;
+  events.fail();
+  await delay(80);
+  assert.equal(chat.elements["connection-error"].hidden, true, "non-finite override falls back to default grace");
+  events.emit({ type: "ready" });
+  await flush();
+
+  chat.windowStub.__PI_KIT_CONNECTION_GRACE_MS__ = 30;
+  events.fail();
+  await delay(80);
+  assert.equal(chat.elements["connection-error"].hidden, false, "positive finite override shortens grace");
+});
+
+test("lifecycle resume reopens stale streams, resyncs single-flight, refreshes notifications, and restores the UI stream", { timeout: 20_000 }, async (t) => {
+  let releaseSnapshot;
+  const snapshotGate = new Promise((resolvePromise) => { releaseSnapshot = resolvePromise; });
+  let gateNextSnapshot = false;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    notifications: true,
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        if (gateNextSnapshot) {
+          gateNextSnapshot = false;
+          await snapshotGate;
+        }
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+
+  const globalSources = () => chat.eventSources.filter((source) => source.url === "/api/events");
+  const uiSources = () => chat.eventSources.filter((source) => source.url === "/api/sessions/chat-a/ui-events");
+  const snapshotCalls = () => chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a?limit=30").length;
+  const notificationCalls = () => chat.fetchCalls.filter((call) => call.path === "/api/notifications?limit=1&unread=1").length;
+  assert.equal(globalSources().length, 1);
+  assert.equal(uiSources().length, 1);
+  const oldGlobal = globalSources()[0];
+  const oldUi = uiSources()[0];
+
+  oldUi.fail();
+  assert.equal(oldUi.closed, true, "failed UI stream closes");
+  oldGlobal.fail();
+  oldGlobal.readyState = 2;
+
+  const snapshotCallsBefore = snapshotCalls();
+  const notificationCallsBefore = notificationCalls();
+  gateNextSnapshot = true;
+  chat.dispatchWindowEvent("online");
+  chat.dispatchWindowEvent("pageshow", { persisted: true });
+  await flush();
+  assert.equal(globalSources().length, 2, "stale global stream is replaced once");
+  assert.equal(oldGlobal.closed, true);
+  assert.equal(uiSources().length, 2, "missing per-chat UI stream is reopened once");
+  assert.equal(oldUi.closed, true);
+
+  releaseSnapshot();
+  await flush(20);
+  assert.equal(snapshotCalls(), snapshotCallsBefore + 1, "lifecycle events share one in-flight resync");
+  assert.ok(notificationCalls() > notificationCallsBefore, "lifecycle resume refreshes notifications");
+
+  const latestGlobal = globalSources().at(-1);
+  assert.ok(latestGlobal);
+  const snapshotCallsAfter = snapshotCalls();
+  oldGlobal.emit({ type: "ready" });
+  await flush();
+  assert.equal(snapshotCalls(), snapshotCallsAfter, "stale source ready is ignored");
+
+  chat.dispatchWindowEvent("online");
+  await flush();
+  assert.equal(globalSources().filter((source) => !source.closed).length, 1, "no duplicate global stream");
+  assert.equal(uiSources().filter((source) => !source.closed).length, 1, "no duplicate UI stream");
+  assert.equal(snapshotCalls(), snapshotCallsAfter, "no redundant resync when stream is healthy");
+  latestGlobal.emit({ type: "ready" });
+  await flush();
+});
+
+test("initial or non-persisted pageshow does not trigger resume side effects", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    notifications: true,
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+
+  const globalSources = () => chat.eventSources.filter((source) => source.url === "/api/events");
+  const uiSources = () => chat.eventSources.filter((source) => source.url === "/api/sessions/chat-a/ui-events");
+  const notificationCalls = () => chat.fetchCalls.filter((call) => call.path === "/api/notifications?limit=1&unread=1").length;
+  assert.equal(globalSources().length, 1);
+  assert.equal(uiSources().length, 1);
+  const globalSource = globalSources()[0];
+  const uiSource = uiSources()[0];
+  uiSource.fail();
+  globalSource.fail();
+  globalSource.readyState = 2;
+  const notificationsBefore = notificationCalls();
+
+  chat.dispatchWindowEvent("pageshow");
+  chat.dispatchWindowEvent("pageshow", { persisted: false });
+  await flush();
+  assert.equal(chat.eventSources.length, 2, "non-persisted pageshow does not reopen streams");
+  assert.equal(uiSources().filter((source) => !source.closed).length, 0);
+  assert.equal(notificationCalls(), notificationsBefore, "non-persisted pageshow does not refresh notifications");
+
+  chat.dispatchWindowEvent("pageshow", { persisted: true });
+  await flush();
+  assert.equal(globalSources().length, 2, "persisted pageshow reopens the stale global stream");
+  assert.equal(uiSources().length, 2, "persisted pageshow restores the missing UI stream");
+  assert.ok(notificationCalls() > notificationsBefore, "persisted pageshow refreshes notifications");
+});
+
+test("connection loss and ready during an in-flight resync queue a follow-up resync", { timeout: 20_000 }, async (t) => {
+  let releaseSnapshot;
+  const snapshotGate = new Promise((resolvePromise) => { releaseSnapshot = resolvePromise; });
+  let gateNextSnapshot = false;
+  let snapshotBody = "initial snapshot";
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        const text = snapshotBody;
+        if (gateNextSnapshot) {
+          gateNextSnapshot = false;
+          await snapshotGate;
+        }
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          messages: [{ id: "m1", role: "assistant", text }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.ok(chat.elements.messages.textContent.includes("initial snapshot"));
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  assert.ok(events);
+  const snapshotCalls = () => chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a?limit=30").length;
+  const callsBefore = snapshotCalls();
+
+  gateNextSnapshot = true;
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(snapshotCalls(), callsBefore + 1, "initial reconnect resync is in flight");
+
+  snapshotBody = "follow-up snapshot";
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(snapshotCalls(), callsBefore + 1, "follow-up waits for the in-flight resync");
+
+  releaseSnapshot();
+  await flush(30);
+  assert.equal(snapshotCalls(), callsBefore + 2, "a loss and ready during resync queue a follow-up resync");
+  assert.ok(chat.elements.messages.textContent.includes("follow-up snapshot"));
+  assert.ok(!chat.elements.messages.textContent.includes("initial snapshot"));
+  assert.equal(chat.elements["connection-error"].hidden, true);
+});
+
+test("failed reconnect resync keeps resync pending, re-arms grace, and retries without unhandled rejection", { timeout: 20_000 }, async (t) => {
+  let engineUp = false;
+  const chat = await mountChat(t, {
+    sessions: [],
+    fetch: async (path) => {
+      if (!engineUp) {
+        return jsonResponse({ code: "engine_unavailable", message: "The Pi engine is unavailable" }, false, 502);
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: [{ id: "chat-a", title: "Chat A", busy: false }] });
+      }
+      return undefined;
+    },
+  });
+  const [events] = chat.eventSources;
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(chat.elements["connection-error"].hidden, true, "failed resync waits for a fresh grace");
+  assert.equal(chat.elements["session-list"].children.length, 0);
+
+  engineUp = true;
+  events.emit({ type: "ready" });
+  await flush(20);
+  assert.ok(chat.elements["session-list"].textContent.includes("Chat A"));
+  assert.equal(chat.elements["connection-error"].hidden, true);
+});
+
+test("successful resync with a healthy global event stream clears connection loss and its grace timer", { timeout: 20_000 }, async (t) => {
+  let engineUp = false;
+  const chat = await mountChat(t, {
+    sessions: [],
+    fetch: async (path) => {
+      if (path === "/api/sessions") {
+        if (!engineUp) {
+          return jsonResponse({ code: "engine_unavailable", message: "The Pi engine is unavailable" }, false, 502);
+        }
+        return jsonResponse({ sessions: [{ id: "chat-a", title: "Chat A", busy: false }] });
+      }
+      return undefined;
+    },
+  });
+  const [events] = chat.eventSources;
+  assert.equal(events.readyState, 1, "the global stream stays open after the API failure");
+  assert.equal(chat.elements["connection-error"].hidden, true);
+
+  engineUp = true;
+  chat.dispatchWindowEvent("online");
+  await flush();
+  assert.ok(chat.elements["session-list"].textContent.includes("Chat A"));
+  assert.equal(chat.elements["connection-error"].hidden, true);
+
+  events.readyState = 0;
+  chat.dispatchWindowEvent("online");
+  await flush();
+  assert.equal(
+    chat.eventSources.filter((source) => source.url === "/api/events").length,
+    1,
+    "successful resync clears connectionLost while the stream is healthy",
+  );
+  events.readyState = 1;
+
+  await delay(5_100);
+  assert.equal(chat.elements["connection-error"].hidden, true, "successful resync cancels the grace timer");
+});
+
+test("successful resync with an unhealthy global event stream keeps connection loss pending", { timeout: 20_000 }, async (t) => {
+  let engineUp = false;
+  let releaseSessions;
+  const sessionsGate = new Promise((resolvePromise) => { releaseSessions = resolvePromise; });
+  let gateSessions = false;
+  const chat = await mountChat(t, {
+    sessions: [],
+    fetch: async (path) => {
+      if (path === "/api/sessions") {
+        if (!engineUp) {
+          return jsonResponse({ code: "engine_unavailable", message: "The Pi engine is unavailable" }, false, 502);
+        }
+        if (gateSessions) {
+          gateSessions = false;
+          await sessionsGate;
+        }
+        return jsonResponse({ sessions: [{ id: "chat-a", title: "Chat A", busy: false }] });
+      }
+      return undefined;
+    },
+  });
+  const [events] = chat.eventSources;
+  assert.equal(events.readyState, 1);
+
+  engineUp = true;
+  gateSessions = true;
+  chat.dispatchWindowEvent("online");
+  await flush();
+  events.readyState = 0;
+  releaseSessions();
+  await flush(30);
+  assert.ok(chat.elements["session-list"].textContent.includes("Chat A"));
+
+  chat.dispatchWindowEvent("online");
+  await flush();
+  const globalSources = chat.eventSources.filter((source) => source.url === "/api/events");
+  assert.equal(globalSources.length, 2, "an unhealthy stream still reopens after successful resync");
+  assert.equal(globalSources[0].closed, true);
+});
+
+test("successful resync while replacement stream is still connecting does not resync again on ready", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    fetch: async (path) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions });
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: sessions[0],
+          messages: [{ id: "m1", role: "assistant", text: "snapshot" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const globalSources = () => chat.eventSources.filter((source) => source.url === "/api/events");
+  const events = globalSources()[0];
+  assert.ok(events);
+  const snapshotCalls = () => chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a?limit=30").length;
+  const sessionCalls = () => chat.fetchCalls.filter((call) => call.path === "/api/sessions").length;
+  events.emit({ type: "ready" });
+  await flush();
+  const snapshotBefore = snapshotCalls();
+  const sessionBefore = sessionCalls();
+
+  events.fail();
+  chat.dispatchWindowEvent("online");
+  const replacement = globalSources().at(-1);
+  assert.ok(replacement);
+  assert.notEqual(replacement, events);
+  replacement.readyState = 0;
+  await flush(30);
+  assert.equal(snapshotCalls(), snapshotBefore + 1, "resync runs while the replacement stream is connecting");
+  assert.equal(sessionCalls(), sessionBefore + 1, "sessions refresh while the replacement stream is connecting");
+
+  replacement.emit({ type: "ready" });
+  await flush(30);
+  assert.equal(snapshotCalls(), snapshotBefore + 1, "ready after a successful resync must not repeat the snapshot");
+  assert.equal(sessionCalls(), sessionBefore + 1, "ready after a successful resync must not repeat the sessions refresh");
+  assert.equal(chat.elements["connection-error"].hidden, true);
+
+  replacement.fail();
+  replacement.emit({ type: "ready" });
+  await flush(30);
+  assert.equal(snapshotCalls(), snapshotBefore + 2, "a later disconnect still resyncs the chat snapshot");
+  assert.equal(sessionCalls(), sessionBefore + 2, "a later disconnect still refreshes sessions");
+});
+
+test("successful resync with a healthy stream clears a concurrent unrelated connection loss", { timeout: 20_000 }, async (t) => {
+  let releaseChatSnapshot;
+  const chatSnapshotGate = new Promise((resolvePromise) => { releaseChatSnapshot = resolvePromise; });
+  let gateChatSnapshot = false;
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions,
+    fetch: async (path) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions });
+      if (path === "/api/sessions/chat-a?limit=30") {
+        if (gateChatSnapshot) {
+          gateChatSnapshot = false;
+          await chatSnapshotGate;
+        }
+        return jsonResponse({
+          summary: sessions[0],
+          messages: [{ id: "m1", role: "assistant", text: "fresh snapshot" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ code: "engine_unavailable", message: "The Pi engine is unavailable" }, false, 502);
+      }
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_CONNECTION_GRACE_MS__ = 50;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  assert.ok(events);
+  assert.ok(chat.elements.messages.textContent.includes("fresh snapshot"));
+  assert.equal(chat.elements["connection-error"].hidden, true);
+
+  gateChatSnapshot = true;
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(events.readyState, 1, "resync runs while the global stream is healthy");
+
+  const chatButtons = chat.elements["session-list"].querySelectorAll(".session-item");
+  chatButtons.find((button) => button.textContent === "Chat B").click();
+  await flush();
+
+  releaseChatSnapshot();
+  await flush(30);
+  await delay(100);
+  assert.equal(
+    chat.elements["connection-error"].hidden,
+    true,
+    "a successful resync with a healthy stream clears a concurrent connection loss",
+  );
+
+  const sessionCallsBefore = chat.fetchCalls.filter((call) => call.path === "/api/sessions").length;
+  chat.dispatchWindowEvent("online");
+  await flush();
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.path === "/api/sessions").length,
+    sessionCallsBefore,
+    "the healthy stream does not remain marked for resync",
+  );
+
+  events.fail();
+  await delay(100);
+  assert.equal(
+    chat.elements["connection-error"].hidden,
+    false,
+    "a later failure still shows the connection banner",
+  );
 });
 
 test("assistant Markdown renders headings, lists, quotes, links, code blocks, tables, and plain user text", { timeout: 20_000 }, async (t) => {

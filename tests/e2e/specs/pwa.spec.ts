@@ -13,11 +13,15 @@ const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 async function expectHeadMetadata(page: Page): Promise<void> {
   await expect(page.locator('meta[name="viewport"]')).toHaveAttribute(
     "content",
-    "width=device-width, initial-scale=1, viewport-fit=cover",
+    "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content",
   );
   await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute("content", "dark");
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#141414");
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute("href", "/manifest.webmanifest");
+  await expect(page.locator('link[rel="icon"][sizes="32x32"]')).toHaveAttribute("href", "/icons/favicon-32.png");
+  await expect(page.locator('link[rel="icon"][sizes="32x32"]')).toHaveAttribute("type", "image/png");
+  await expect(page.locator('link[rel="icon"][sizes="16x16"]')).toHaveAttribute("href", "/icons/favicon-16.png");
+  await expect(page.locator('link[rel="icon"][sizes="16x16"]')).toHaveAttribute("type", "image/png");
   await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute("href", "/icons/apple-touch-icon.png");
   await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute("sizes", "180x180");
   await expect(page.locator('meta[name="mobile-web-app-capable"]')).toHaveAttribute("content", "yes");
@@ -260,4 +264,37 @@ test("mobile standalone-like session keeps login, deep links, drawer logout, and
   await expect(page.locator("#chat-title")).toHaveText("New chat");
   await expect(page.locator("#prompt-input")).toBeVisible();
   await expectNoHorizontalOverflow(page);
+});
+
+test("standalone mobile layout reserves a 48px bottom safe-area fallback", async ({ page, app }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, app);
+  const insets = await page.evaluate(() => {
+    const standaloneRules: CSSMediaRule[] = [];
+    for (const sheet of Array.from(document.styleSheets)) {
+      for (const rule of Array.from(sheet.cssRules)) {
+        if (
+          rule instanceof CSSMediaRule
+          && /display-mode:\s*standalone/.test(rule.conditionText)
+          && /(?:max-width:\s*767px|width\s*<=\s*767px)/.test(rule.conditionText)
+        ) {
+          standaloneRules.push(rule);
+        }
+      }
+    }
+    if (standaloneRules.length === 0) throw new Error("standalone media rule missing");
+    for (const rule of standaloneRules) rule.media.mediaText = "all";
+    const composerWrap = document.querySelector<HTMLElement>(".composer-wrap");
+    const sidebar = document.querySelector<HTMLElement>("#sidebar");
+    const header = document.querySelector<HTMLElement>(".chat-header");
+    if (!composerWrap || !sidebar || !header) throw new Error("missing standalone elements");
+    return {
+      composerBottom: parseFloat(getComputedStyle(composerWrap).paddingBottom),
+      sidebarBottom: parseFloat(getComputedStyle(sidebar).paddingBottom),
+      headerBottom: parseFloat(getComputedStyle(header).paddingBottom),
+    };
+  });
+  expect(insets.composerBottom).toBeGreaterThanOrEqual(47.5);
+  expect(insets.sidebarBottom).toBeGreaterThanOrEqual(47.5);
+  expect(insets.headerBottom).toBeLessThan(47);
 });

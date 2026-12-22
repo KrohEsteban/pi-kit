@@ -46,6 +46,7 @@ export interface Stack {
   seedChats(titles: string[]): Promise<StackChat[]>;
   cutEvents(): number;
   activeEventStreams(): number;
+  setEventsHeld(held: boolean): void;
   readAborts(): Array<Record<string, unknown>>;
   logs(): string;
   stop(): Promise<void>;
@@ -460,6 +461,9 @@ export async function startStack(): Promise<Stack> {
     },
     activeEventStreams(): number {
       return proxy === null ? 0 : proxy.activeEventStreams();
+    },
+    setEventsHeld(held: boolean): void {
+      proxy?.setEventsHeld(held);
     },
     readAborts,
     logs(): string {

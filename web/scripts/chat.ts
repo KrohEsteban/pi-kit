@@ -182,6 +182,7 @@ const notificationBadge = document.querySelector<HTMLElement>("#notification-bad
 const notificationBadgeLabel = document.querySelector<HTMLElement>("#notification-badge-label");
 
 const LIVE_RENDER_INTERVAL_MS = 50;
+const CONNECTION_GRACE_MS = 5_000;
 const FOLLOW_BOTTOM_THRESHOLD_PX = 8;
 const LOAD_OLDER_THRESHOLD_PX = 96;
 const MAX_TOOL_ARGS_CHARS = 600;
@@ -219,8 +220,14 @@ let historyLoading = false;
 let renderedHistoryEntryIds = new Set<string>();
 let hasUnseenContent = false;
 let lastScrollTop = 0;
-let streamConnected = false;
 let streamNeedsResync = false;
+let connectionLost = false;
+let connectionLossSequence = 0;
+let connectionGraceTimer: ReturnType<typeof setTimeout> | null = null;
+let resyncInFlight: Promise<void> | null = null;
+let resyncRunSequence = 0;
+let resyncQueuedSequence: number | null = null;
+let eventStream: EventSource | null = null;
 let extensionUiStream: EventSource | null = null;
 let extensionUiStreamChatId: string | null = null;
 let extensionUiActive: ExtensionUiRequest | null = null;
@@ -1055,9 +1062,46 @@ function hideConnectionError(): void {
   connectionError.textContent = "";
 }
 
+function isDocumentHidden(): boolean {
+  if (typeof document === "undefined") return false;
+  const doc = document as Document & { hidden?: boolean };
+  return doc.visibilityState === "hidden" || doc.hidden === true;
+}
+
+function clearConnectionGraceTimer(): void {
+  if (connectionGraceTimer !== null) {
+    clearTimeout(connectionGraceTimer);
+    connectionGraceTimer = null;
+  }
+}
+
+function connectionGraceMs(): number {
+  if (typeof window === "undefined") return CONNECTION_GRACE_MS;
+  const override = (window as Window & { __PI_KIT_CONNECTION_GRACE_MS__?: unknown }).__PI_KIT_CONNECTION_GRACE_MS__;
+  if (typeof override === "number" && Number.isFinite(override) && override > 0) return override;
+  return CONNECTION_GRACE_MS;
+}
+
+function armConnectionGrace(): void {
+  if (!connectionLost || isDocumentHidden()) return;
+  if (connectionGraceTimer !== null) return;
+  if (connectionError.hidden === false) return;
+  connectionGraceTimer = setTimeout(() => {
+    connectionGraceTimer = null;
+    if (!connectionLost || isDocumentHidden()) return;
+    showConnectionError();
+  }, connectionGraceMs());
+}
+
 function markConnectionLost(): void {
   streamNeedsResync = true;
-  showConnectionError();
+  connectionLost = true;
+  connectionLossSequence += 1;
+  if (isDocumentHidden()) {
+    clearConnectionGraceTimer();
+    return;
+  }
+  armConnectionGrace();
 }
 
 function refreshSessions(): void {
@@ -1065,18 +1109,55 @@ function refreshSessions(): void {
   void loadSessions().catch(markConnectionLost);
 }
 
-async function resyncAfterReconnect(): Promise<void> {
-  try {
-    if (currentChatId !== null) {
-      const chatId = currentChatId;
-      invalidateCommands(chatId);
-      await selectChat(chatId, { history: "none" });
+function resyncAfterReconnect(): Promise<void> {
+  if (resyncInFlight !== null) {
+    if (connectionLossSequence !== resyncRunSequence) {
+      resyncQueuedSequence = connectionLossSequence;
     }
-    await loadSessions();
-    hideConnectionError();
-  } catch {
-    markConnectionLost();
+    return resyncInFlight;
   }
+  resyncInFlight = (async () => {
+    try {
+      let startSequence = connectionLossSequence;
+      resyncRunSequence = startSequence;
+      for (;;) {
+        resyncQueuedSequence = null;
+        if (currentChatId !== null) {
+          const chatId = currentChatId;
+          invalidateCommands(chatId);
+          await selectChat(chatId, { history: "none" });
+        }
+        await loadSessions();
+        const streamHealthy = eventSourceIsHealthy(eventStream);
+        if (streamHealthy || connectionLossSequence === startSequence) {
+          streamNeedsResync = false;
+          if (streamHealthy || !connectionLost) {
+            connectionLost = false;
+            clearConnectionGraceTimer();
+            hideConnectionError();
+          }
+        }
+        const queuedSequence = resyncQueuedSequence;
+        if (
+          queuedSequence === null
+          || queuedSequence !== connectionLossSequence
+          || connectionLost
+        ) {
+          break;
+        }
+        startSequence = connectionLossSequence;
+        resyncRunSequence = startSequence;
+      }
+    } catch {
+      resyncQueuedSequence = null;
+      markConnectionLost();
+    } finally {
+      resyncInFlight = null;
+      resyncQueuedSequence = null;
+      resyncRunSequence = connectionLossSequence;
+    }
+  })();
+  return resyncInFlight;
 }
 
 function createNoticeElement(options: {
@@ -1183,6 +1264,27 @@ function closeExtensionUiStream(): void {
   extensionUiStreamChatId = null;
   if (source !== null && typeof source.close === "function") source.close();
   clearExtensionUiState();
+}
+
+function eventSourceIsClosed(source: EventSource | null): boolean {
+  if (source === null) return true;
+  const maybe = source as EventSource & { readyState?: number; closed?: boolean };
+  if (typeof maybe.readyState === "number") return maybe.readyState === 2;
+  if (typeof maybe.closed === "boolean") return maybe.closed;
+  return false;
+}
+
+function eventSourceIsHealthy(source: EventSource | null): boolean {
+  if (source === null || eventSourceIsClosed(source)) return false;
+  const maybe = source as EventSource & { readyState?: number };
+  if (typeof maybe.readyState === "number") return maybe.readyState === 1;
+  return true;
+}
+
+function extensionUiStreamNeedsReopen(): boolean {
+  if (extensionUiStreamChatId === null) return false;
+  if (extensionUiStream === null) return true;
+  return eventSourceIsClosed(extensionUiStream);
 }
 
 function setExtensionControlsDisabled(disabled: boolean): void {
@@ -1407,7 +1509,7 @@ function enqueueExtensionUiRequest(request: ExtensionUiRequest, chatId: string):
 }
 
 function openExtensionUiStream(chatId: string): void {
-  if (extensionUiStreamChatId === chatId) return;
+  if (extensionUiStreamChatId === chatId && !extensionUiStreamNeedsReopen()) return;
   closeExtensionUiStream();
   extensionUiStreamChatId = chatId;
   const source = new EventSource(`/api/sessions/${encodeURIComponent(chatId)}/ui-events`);
@@ -2195,62 +2297,107 @@ cancelButton.addEventListener("click", () => {
     .catch(showError);
 });
 
-const events = new EventSource("/api/events");
-events.onerror = () => {
-  markConnectionLost();
-};
-events.onmessage = (message) => {
-  const event = JSON.parse(message.data as string) as ChatEvent;
-  if (event.type === "ready") {
-    const shouldResync = streamNeedsResync || streamConnected;
-    streamConnected = true;
-    streamNeedsResync = false;
-    hideConnectionError();
-    if (shouldResync) void resyncAfterReconnect();
-    return;
+function globalEventStreamNeedsReopen(): boolean {
+  if (eventStream === null) return true;
+  if (eventSourceIsClosed(eventStream)) return true;
+  const maybe = eventStream as EventSource & { readyState?: number };
+  if (typeof maybe.readyState === "number") {
+    if (maybe.readyState === 1) return false;
+    return connectionLost;
   }
-  if (event.chatId !== currentChatId) return;
-  if (event.type === "status") {
-    setBusy(event.busy);
-    if (!event.busy) refreshSessions();
-  } else if (event.type === "thinking") {
-    const stick = isNearBottom();
-    const details = ensureThinkingPanel();
-    const text = details.querySelector<HTMLElement>(".thinking-text");
-    if (text !== null) appendText(text, event.text);
-    applyNewContent(stick);
-  } else if (event.type === "tool") {
-    handleToolEvent(event);
-  } else if (event.type === "delta") {
-    const stick = isNearBottom();
-    let firstChunk = false;
-    if (liveAssistant === null) {
-      if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
-      liveAssistant = renderMessage({ id: "live", role: "assistant", text: "" });
-      liveAssistant.classList.add("streaming");
-      messages.append(liveAssistant);
-      liveAssistantText = "";
-      lastLiveRenderAt = 0;
-      clearLiveRenderTimer();
-      firstChunk = true;
+  return connectionLost;
+}
+
+function openEventStream(): EventSource {
+  if (eventStream !== null && !globalEventStreamNeedsReopen()) return eventStream;
+  const stale = eventStream;
+  eventStream = null;
+  if (stale !== null && typeof stale.close === "function") stale.close();
+  const source = new EventSource("/api/events");
+  eventStream = source;
+  source.onerror = () => {
+    if (eventStream !== source) return;
+    markConnectionLost();
+  };
+  source.onmessage = (message) => {
+    if (eventStream !== source) return;
+    const event = JSON.parse(message.data as string) as ChatEvent;
+    if (event.type === "ready") {
+      const shouldResync = streamNeedsResync;
+      clearConnectionGraceTimer();
+      connectionLost = false;
+      hideConnectionError();
+      if (shouldResync) void resyncAfterReconnect();
+      return;
     }
-    liveAssistantText += event.text;
-    applyNewContent(stick);
-    scheduleLiveRender(firstChunk);
-  } else if (event.type === "message") {
-    if (isLiveVisibleMessage(event.message)) appendMessage(event.message);
-  } else if (event.type === "notice") {
-    showNotice(event.message, event.level, event.noticeId);
-  } else if (event.type === "error") {
-    setBusy(false);
-    showError(new Error(event.message));
-  }
-};
+    if (event.chatId !== currentChatId) return;
+    if (event.type === "status") {
+      setBusy(event.busy);
+      if (!event.busy) refreshSessions();
+    } else if (event.type === "thinking") {
+      const stick = isNearBottom();
+      const details = ensureThinkingPanel();
+      const text = details.querySelector<HTMLElement>(".thinking-text");
+      if (text !== null) appendText(text, event.text);
+      applyNewContent(stick);
+    } else if (event.type === "tool") {
+      handleToolEvent(event);
+    } else if (event.type === "delta") {
+      const stick = isNearBottom();
+      let firstChunk = false;
+      if (liveAssistant === null) {
+        if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+        liveAssistant = renderMessage({ id: "live", role: "assistant", text: "" });
+        liveAssistant.classList.add("streaming");
+        messages.append(liveAssistant);
+        liveAssistantText = "";
+        lastLiveRenderAt = 0;
+        clearLiveRenderTimer();
+        firstChunk = true;
+      }
+      liveAssistantText += event.text;
+      applyNewContent(stick);
+      scheduleLiveRender(firstChunk);
+    } else if (event.type === "message") {
+      if (isLiveVisibleMessage(event.message)) appendMessage(event.message);
+    } else if (event.type === "notice") {
+      showNotice(event.message, event.level, event.noticeId);
+    } else if (event.type === "error") {
+      setBusy(false);
+      showError(new Error(event.message));
+    }
+  };
+  return source;
+}
+
+function ensureExtensionUiStream(): void {
+  if (currentChatId === null) return;
+  if (extensionUiStreamChatId !== null && extensionUiStreamChatId !== currentChatId) return;
+  openExtensionUiStream(currentChatId);
+}
+
+function handleAppResume(): void {
+  if (isDocumentHidden()) return;
+  openEventStream();
+  if (streamNeedsResync) void resyncAfterReconnect();
+  void loadNotificationBadge();
+  ensureExtensionUiStream();
+  if (connectionLost) armConnectionGrace();
+}
+
+function handlePageShow(event: PageTransitionEvent): void {
+  if (!event.persisted) return;
+  handleAppResume();
+}
+
+openEventStream();
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("focus", () => { void loadNotificationBadge(); });
   window.addEventListener("popstate", () => { void restoreSelectionFromLocation(); });
   window.addEventListener("resize", syncViewportState);
+  window.addEventListener("online", handleAppResume);
+  window.addEventListener("pageshow", handlePageShow);
   if (typeof window.matchMedia === "function") {
     try {
       const mediaQuery = window.matchMedia("(max-width: 767px)");
@@ -2268,7 +2415,12 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 }
 if (typeof document.addEventListener === "function") {
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void loadNotificationBadge();
+    if (isDocumentHidden()) {
+      clearConnectionGraceTimer();
+      if (connectionLost) hideConnectionError();
+      return;
+    }
+    handleAppResume();
   });
 }
 syncViewportState();

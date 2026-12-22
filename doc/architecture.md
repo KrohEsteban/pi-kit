@@ -380,7 +380,12 @@ malformed config JSON still fails loudly in the engine config readers, while the
 `es` on engine, HTTP, invalid-payload, or network failure. Protected pages perform their existing
 auth redirect before awaiting the locale. The language selector posts to `/api/locale` and writes
 only the per-browser `pi_kit_locale` cookie; `config.json` remains the shared default, and clearing
-the cookie returns the browser to that default.
+the cookie returns the browser to that default. The shared locale client script auto-submits on
+select change (with a single-submit guard, `requestSubmit()` plus `form.submit()` fallback, and
+`pageshow` reset) while updating a hidden `return_to` from the current pathname/search/hash; the
+BFF validates that value with `safeReturnTo` (same-origin relative path only, rejecting controls,
+backslashes, protocol-relative/scheme-like and encoded slash/backslash variants, bounded to 2048
+characters) and redirects with `303` and `cache-control: no-store` without requiring authentication.
 
 The web container stays read-only and has no `PI_KIT_HOME` mount or host credentials, so it never
 reads `config.json` directly. The engine exposes authenticated `GET /v1/locale` with
@@ -414,9 +419,16 @@ The layout uses `100dvh` shells (`body.chat-page` with hidden document overflow,
 rows `minmax(0, 1fr)`, `.chat-panel` column flex), a single `#messages` scroll region with
 `overscroll-behavior: contain` and no `scroll-behavior: smooth`, and no internal max-height/overflow
 trap on thinking, compaction, or tool output blocks (they wrap long tokens; only code blocks and
-tables scroll horizontally). The composer keeps a `1rem` desktop bottom inset and
-`max(.75rem, env(safe-area-inset-bottom))` on mobile, with square attach/send/stop buttons aligned to
-the textarea. Secondary pages rely on document scroll, stack controls full-width on mobile, align
+tables scroll horizontally). Thinking, compaction, and tool cards keep horizontal auto margins inside
+the centered message column on desktop and stay full-width on mobile. Root safe-area variables feed
+the shell padding; the composer keeps a `1rem` desktop bottom inset and `max(.75rem, var(--safe-bottom))`
+on mobile with horizontal safe insets, and the chat header pads only top/horizontal safe areas with
+a fixed bottom inset. Under `@media (display-mode: standalone) and (max-width: 767px)`, only
+`body.chat-page` raises `--safe-bottom` to `max(env(safe-area-inset-bottom, 0px), 3rem)`, so the
+sidebar and composer reserve a 48px (`3rem`) bottom fallback when `env(safe-area-inset-bottom)` is
+zero while the composer's `.75rem`/`1rem` insets remain the `max()` floors; other shells keep root
+`env()` values. Square attach/send/stop buttons align to the textarea. Secondary pages rely on document
+scroll, stack controls full-width on mobile, align
 the login locale select and button at equal height through `.locale-controls`, and keep operations
 tables horizontally scrollable inside `.operations-table-wrap` (`min-width: 36rem`) without document
 overflow; mobile touch targets including session actions, attachment chips, activity card
@@ -432,11 +444,15 @@ not a second application runtime. `web/public/manifest.webmanifest` is copied un
 with `application/manifest+json`; the 192/512 `any`, 512 `maskable`, and 180 `apple-touch-icon`
 opaque RGB PNGs live under `/icons/` and are generated deterministically by
 `scripts/generate-pwa-icons.mjs` using only Node built-ins (`node:fs`, `node:path`,
-`node:url`, and `node:zlib`, with no external dependencies); the maskable glyph stays inside the
+`node:url`, and `node:zlib`, with no external dependencies), together with opaque 16x16/32x32
+`favicon-16.png`/`favicon-32.png` files; the maskable glyph stays inside the
 central 80% safe circle, and no rounded-alpha icon is used for iOS. Every
-page shares `web/layouts/base.astro` metadata (theme color, manifest link, apple-touch-icon, and
-mobile/apple web-app tags) plus the `viewport-fit=cover` viewport, while `web/styles/app.css` applies
-`max(existing, env(safe-area-inset-*))` padding to the sidebar, chat header, composer, login,
+page shares `web/layouts/base.astro` metadata (theme color, manifest link, rel=icon PNG links,
+apple-touch-icon, and mobile/apple web-app tags) plus the
+`viewport-fit=cover, interactive-widget=resizes-content` viewport, while `web/styles/app.css` uses
+root safe-area variables and a chat-shell-scoped (`body.chat-page`) mobile standalone 48px bottom
+fallback on the sidebar/composer, applying safe-area padding to the sidebar, chat header
+(top/horizontal only), composer, login,
 notifications, and operations shells so standalone status bars and home indicators do not overlap
 controls without changing desktop geometry. The Astro CSP configuration adds same-origin
 `manifest-src 'self'` and `img-src 'self'` directives to the existing generated CSP while keeping
