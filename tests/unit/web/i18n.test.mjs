@@ -74,6 +74,11 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
     "chat.menu_close",
     "chat.sidebar_close",
     "chat.sidebar_label",
+    "install.title",
+    "install.description",
+    "install.action",
+    "install.dismiss",
+    "install.ios_instructions",
   ]) {
     assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
     assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
@@ -106,6 +111,10 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
   assert.equal(translate("en", "chat.extension_ui_decline"), "Decline");
   assert.equal(translate("es", "chat.extension_ui_cancel"), "Cancelar");
   assert.equal(translate("en", "chat.extension_ui_cancel"), "Cancel");
+  assert.equal(translate("es", "install.title"), "Instalar pi-kit");
+  assert.equal(translate("en", "install.title"), "Install pi-kit");
+  assert.equal(translate("es", "install.dismiss"), "Ahora no");
+  assert.equal(translate("en", "install.dismiss"), "Not now");
 
   assert.equal(web.DEFAULT_LOCALE, "es");
   assert.deepEqual(web.catalogs, catalogs);
@@ -119,7 +128,12 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
 
 test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
   const read = (path) => readFileSync(resolve(path), "utf8");
-  const scripts = ["web/scripts/chat.ts", "web/scripts/notifications.ts", "web/scripts/operations.ts"];
+  const scripts = [
+    "web/scripts/chat.ts",
+    "web/scripts/install-prompt.ts",
+    "web/scripts/notifications.ts",
+    "web/scripts/operations.ts",
+  ];
   const forbidden = [
     "TÚ",
     "resultado",

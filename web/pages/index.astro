@@ -1,5 +1,6 @@
 ---
 import Base from "../layouts/base.astro";
+import InstallPrompt from "../components/install-prompt.astro";
 import { isAuthenticated } from "../lib/auth";
 import { getLocale } from "../lib/locale";
 import { translate } from "../i18n/catalogs";
@@ -87,6 +88,7 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
           </div>
         </div>
       </header>
+      <InstallPrompt locale={locale} />
       <p id="connection-error" class="form-error connection-error" role="alert" hidden></p>
       <div class="history-region">
         <p id="history-error" class="form-error history-error" role="alert" hidden></p>

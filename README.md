@@ -139,6 +139,18 @@ left, and right `env(safe-area-inset-*)` values and a chat-shell-scoped mobile s
 bottom fallback on the sidebar and composer while keeping desktop geometry and 44px mobile targets
 unchanged.
 
+When the browser offers installation (for example Chrome on Android), the login and chat screens render
+one localized, in-flow install banner after `beforeinstallprompt`. It appears only on eligible mobile
+devices, calls `preventDefault()` when cancelable, retains the deferred event, and on **Install app**
+disables the action, calls `prompt()` once, awaits `userChoice`, clears the event, and hides; accepted,
+dismissed, and `appinstalled` paths persist suppression under `localStorage` key
+`pi_kit_install_prompt_suppressed` (with an in-memory fallback when storage is unavailable or throws,
+and a `storage` listener that hides other tabs). iOS Safari shows an instructions-only **Share → Add to
+Home Screen** variant, while desktop, standalone/minimal-ui, suppressed, and unsupported mobile contexts
+stay hidden. The banner sits in normal flex flow between the chat header and `#connection-error` (and
+inside `.login-card` on login) with 44px mobile controls, so it never overlaps the composer and uses no
+service worker, offline cache, external origin, inline script, or new dependency.
+
 On Android Chrome or iOS Safari, open the HTTPS web UI (for example through the optional Cloudflare
 Tunnel), sign in, and use the browser's **Add to Home screen** / **Install app** action. The installed
 app opens in standalone mode with the dark chrome and still requires a reachable web server and a

@@ -1,0 +1,40 @@
+---
+import { translate, type Locale } from "../i18n/catalogs";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+---
+<section
+  id="install-prompt"
+  class="install-prompt"
+  hidden
+  aria-labelledby="install-prompt-title"
+>
+  <img
+    class="install-prompt-icon"
+    src="/icons/icon-192.png"
+    width="48"
+    height="48"
+    alt=""
+    aria-hidden="true"
+  />
+  <div class="install-prompt-body">
+    <h2 id="install-prompt-title" class="install-prompt-title">{translate(locale, "install.title")}</h2>
+    <p id="install-prompt-description" class="install-prompt-description">{translate(locale, "install.description")}</p>
+    <p id="install-prompt-ios" class="install-prompt-ios" hidden>{translate(locale, "install.ios_instructions")}</p>
+  </div>
+  <div class="install-prompt-actions">
+    <button id="install-prompt-action" class="primary install-prompt-action" type="button" hidden>
+      {translate(locale, "install.action")}
+    </button>
+    <button id="install-prompt-dismiss" class="quiet install-prompt-dismiss" type="button">
+      {translate(locale, "install.dismiss")}
+    </button>
+  </div>
+</section>
+<script>
+  import "../scripts/install-prompt";
+</script>

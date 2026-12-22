@@ -200,6 +200,20 @@ root safe-area variables with `env(safe-area-inset-*)` padding on the sidebar, c
 floor; login, notifications, and operations keep the root `env()` values and desktop breakpoints
 keep their original geometry.
 
+Installing from the browser is optional and progressive. On eligible mobile browsers that fire
+`beforeinstallprompt` (for example Android Chrome), the login and chat pages show one localized,
+in-flow install banner: **Install app** disables the button, prompts once, awaits the browser choice,
+clears the deferred event, and hides; **Not now** hides and suppresses it; `appinstalled` hides and
+suppresses it. Accepted/dismissed installation writes `localStorage["pi_kit_install_prompt_suppressed"]
+= "1"` (with an in-memory fallback when storage is blocked and a `storage` listener that hides the
+banner in other tabs); clear that key to let the banner return on a later visit. iOS Safari shows an
+instructions-only **Share → Add to Home Screen** variant instead of a native install button. Desktop,
+standalone/minimal-ui, suppressed, and unsupported mobile browsers stay hidden. The banner is in normal
+flow between the chat header and `#connection-error` (or inside `.login-card`), uses 44px mobile
+targets, and never covers the composer. This prompt does not add a service worker, offline cache,
+external origin, inline script, or new dependency; the manual browser install steps below remain the
+fallback.
+
 The manifest and icons are baked into the web image from `web/public`, so applying a code, manifest,
 icon, or stylesheet change uses the normal web rebuild/restart path from an external host terminal:
 `pi-kit restart` (or `pi-kit restart --tunnel` when the tunnel profile is enabled), or the detached

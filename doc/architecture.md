@@ -458,6 +458,25 @@ controls without changing desktop geometry. The Astro CSP configuration adds sam
 `manifest-src 'self'` and `img-src 'self'` directives to the existing generated CSP while keeping
 `security.csp`, `staticHeaders`, and `publicDir` enabled.
 
+The mobile install prompt is a small client layer over that shell, not a browser-install runtime shift.
+`web/lib/install-prompt.ts` provides pure standalone/minimal-ui and iOS `navigator.standalone`
+detection, mobile detection (client hint, mobile UA tokens, and coarse-pointer/no-hover media, never
+viewport width alone), iOS Safari detection including iPadOS desktop-UA touch while excluding iOS
+Chrome/Firefox/Edge tokens, and a `localStorage`-backed suppression store for
+`pi_kit_install_prompt_suppressed` with try/catch and in-memory fallback. `web/scripts/install-prompt.ts`
+registers `beforeinstallprompt` early, keeps desktop/standalone/suppressed/unsupported contexts hidden,
+prevents the default only when eligible and cancelable, retains one deferred event, and renders a single
+banner with a native **Install app** action (disabled while prompting, `prompt()` called once,
+`userChoice` awaited, deferred event cleared, and accepted/dismissed suppression persisted) plus
+dismiss/appinstalled/storage hiding and focus restoration when focus was inside. iOS Safari gets a
+localized instructions-only variant; `web/components/install-prompt.astro` renders the hidden banner
+once inside `.login-card` on `/login` and between `.chat-header` and `#connection-error` on the chat
+page, using `/icons/icon-192.png`, `aria-labelledby`, and bundled module script. `web/styles/app.css`
+keeps it in normal flex flow with wrapping and 44px mobile controls so it never overlaps the chat or
+composer. No service worker, offline cache, external origin, inline handler, `innerHTML`, `eval`, new
+dependency, or CSP widening is introduced; the existing no-service-worker/static-asset rules apply
+unchanged.
+
 The authentication boundary does not change. The manifest, icons, login document, and head metadata
 are unauthenticated GET assets; `/`, `/notifications`, `/operations`, and all BFF/SSE routes remain
 server-protected by awaited engine-backed session validation, the browser still holds only the
