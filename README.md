@@ -83,10 +83,15 @@ open the live command palette: all matching Pi extension, prompt, and skill comm
 lazily from the engine on first `/` input per chat, cached in memory with in-flight deduplication
 and retry after failure, and not hardcoded in the web client; selecting a chat does not fetch
 commands or spawn Pi. The palette lists every match without a fixed cap inside a bounded scrollable
-menu (`max-height: min(320px, 50dvh)` with contained overscroll), keeps focus in the textarea while
-ArrowUp/ArrowDown wrap the `aria-selected` option with `scrollIntoView`, and fills `/name`
-followed by a space on Enter/Tab/click/tap without submitting; Escape only hides it. TUI built-in commands are out of
-scope: only commands returned by Pi's `get_commands` are shown.
+menu (`max-height: min(320px, 50dvh)` with contained overscroll). The native multi-line textarea
+keeps its textbox semantics and is associated with `#slash-menu` through `aria-controls`,
+`aria-haspopup="listbox"`, and `aria-autocomplete="list"`; while the menu is open it sets
+`aria-expanded="true"` and `aria-activedescendant` to the unique `slash-menu-option-<index>` id of
+the single `aria-selected` option, and clears both when the menu closes (no match, command failure,
+chat switch/delete/resync, submit, choose, or Escape). Focus stays in the textarea while
+ArrowUp/ArrowDown wrap the active option with `scrollIntoView`, and Enter/Tab/click/tap fill
+`/name` followed by a space without submitting; Escape only hides it. TUI built-in commands are out
+of scope: only commands returned by Pi's `get_commands` are shown.
 Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
 `defaultModel`) before chatting. You talk only to the orchestrator in this chat; it delegates

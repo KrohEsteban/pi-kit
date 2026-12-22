@@ -256,6 +256,42 @@ const SLASH_COMMANDS = [
   })),
 ];
 
+function slashActiveOption(menu, input) {
+  const activeId = input.getAttribute("aria-activedescendant");
+  if (activeId === null) return null;
+  return menu.querySelectorAll(".slash-item").find((option) => option.getAttribute("id") === activeId) ?? null;
+}
+
+function assertSlashMenuOpenAria(input, menu, expectedIndex, message) {
+  const options = menu.querySelectorAll(".slash-item");
+  assert.equal(menu.hidden, false, `${message}: menu is visible`);
+  assert.equal(input.getAttribute("aria-expanded"), "true", `${message}: expanded`);
+  const ids = options.map((option) => option.getAttribute("id"));
+  assert.ok(
+    ids.every((id) => typeof id === "string" && id.startsWith(`${menu.id}-option-`)),
+    `${message}: option ids derive from listbox id`,
+  );
+  assert.equal(new Set(ids).size, ids.length, `${message}: option ids are unique`);
+  assert.equal(
+    options.filter((option) => option.getAttribute("aria-selected") === "true").length,
+    1,
+    `${message}: exactly one option selected`,
+  );
+  assert.equal(options[expectedIndex].getAttribute("aria-selected"), "true", `${message}: expected option selected`);
+  assert.equal(
+    input.getAttribute("aria-activedescendant"),
+    options[expectedIndex].getAttribute("id"),
+    `${message}: activedescendant matches selected option`,
+  );
+  assert.equal(slashActiveOption(menu, input), options[expectedIndex], `${message}: activedescendant resolves`);
+}
+
+function assertSlashMenuClosedAria(input, menu, message) {
+  assert.equal(menu.hidden, true, `${message}: menu is hidden`);
+  assert.equal(input.getAttribute("aria-expanded"), "false", `${message}: collapsed`);
+  assert.equal(input.getAttribute("aria-activedescendant"), null, `${message}: no stale activedescendant`);
+}
+
 const ELEMENT_TAGS = {
   "session-list": "nav",
   "session-filter": "input",
@@ -337,7 +373,13 @@ async function mountChat(t, options = {}) {
   elements["session-error"].setAttribute("role", "alert");
   elements["session-error"].classList.add("form-error");
   elements.attachments.hidden = true;
+  elements["prompt-input"].setAttribute("aria-controls", "slash-menu");
+  elements["prompt-input"].setAttribute("aria-haspopup", "listbox");
+  elements["prompt-input"].setAttribute("aria-expanded", "false");
+  elements["prompt-input"].setAttribute("aria-autocomplete", "list");
   elements["slash-menu"].hidden = true;
+  elements["slash-menu"].setAttribute("role", "listbox");
+  elements["slash-menu"].setAttribute("aria-label", options.locale === "es" ? "Comandos" : "Commands");
   elements["extension-ui-dialog"].setAttribute("aria-labelledby", "extension-ui-title");
 
   const documentListeners = new Map();
@@ -2768,34 +2810,41 @@ test("commands load lazily on slash input with per-chat caching, in-flight dedup
   await flush();
   assert.equal(chatACommandsCalls, 0, "selecting a chat must not request commands");
 
-  chat.elements["prompt-input"].value = "/";
-  chat.elements["prompt-input"].dispatchEvent("input");
+  const lazyInput = chat.elements["prompt-input"];
+  const lazyMenu = chat.elements["slash-menu"];
+  assertSlashMenuClosedAria(lazyInput, lazyMenu, "initial slash menu");
+  lazyInput.value = "/";
+  lazyInput.dispatchEvent("input");
   await flush();
   assert.equal(chatACommandsCalls, 1, "typing slash triggers the first lazy commands request");
-  assert.equal(chat.elements["slash-menu"].hidden, true, "failed commands are not shown");
+  assertSlashMenuClosedAria(lazyInput, lazyMenu, "failed commands");
 
-  chat.elements["prompt-input"].dispatchEvent("input");
+  lazyInput.dispatchEvent("input");
   await flush();
   assert.equal(chatACommandsCalls, 2, "commands failures are not cached and retry is allowed");
-  assert.ok(chat.elements["slash-menu"].textContent.includes("cmd-a"));
+  assert.ok(lazyMenu.textContent.includes("cmd-a"));
+  assertSlashMenuOpenAria(lazyInput, lazyMenu, 0, "retried commands");
 
   chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
   await flush();
   assert.equal(chatBCommandsCalls, 0, "switching chats must not eagerly fetch commands");
-  chat.elements["prompt-input"].value = "/";
-  chat.elements["prompt-input"].dispatchEvent("input");
+  assertSlashMenuClosedAria(lazyInput, lazyMenu, "chat switch");
+  lazyInput.value = "/";
+  lazyInput.dispatchEvent("input");
   await flush();
   assert.equal(chatBCommandsCalls, 1);
-  assert.ok(chat.elements["slash-menu"].textContent.includes("cmd-b"));
-  assert.ok(!chat.elements["slash-menu"].textContent.includes("cmd-a"));
+  assert.ok(lazyMenu.textContent.includes("cmd-b"));
+  assert.ok(!lazyMenu.textContent.includes("cmd-a"));
+  assertSlashMenuOpenAria(lazyInput, lazyMenu, 0, "chat B commands");
 
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
-  chat.elements["prompt-input"].value = "/";
-  chat.elements["prompt-input"].dispatchEvent("input");
+  lazyInput.value = "/";
+  lazyInput.dispatchEvent("input");
   await flush();
   assert.equal(chatACommandsCalls, 2, "cached commands are reused per chat");
-  assert.ok(chat.elements["slash-menu"].textContent.includes("cmd-a"));
+  assert.ok(lazyMenu.textContent.includes("cmd-a"));
+  assertSlashMenuOpenAria(lazyInput, lazyMenu, 0, "cached chat A commands");
   assert.equal(chatBCommandsCalls, 1);
 });
 
@@ -2848,9 +2897,11 @@ test("slash palette renders all 14 commands with source badges, ranking, filteri
   assert.equal(options[0].getAttribute("aria-selected"), "true");
   assert.ok(options.slice(1).every((option) => option.getAttribute("aria-selected") === "false"));
   assert.equal(menu.scrollTop, 0);
+  assertSlashMenuOpenAria(input, menu, 0, "initial 14-option palette");
 
   input.dispatchEvent("keydown", { key: "ArrowUp" });
   assert.equal(optionElements()[13].getAttribute("aria-selected"), "true");
+  assertSlashMenuOpenAria(input, menu, 13, "wrapped-up palette");
   menu.scrollTop = 80;
   input.value = "/skill:";
   input.dispatchEvent("input");
@@ -2860,11 +2911,12 @@ test("slash palette renders all 14 commands with source badges, ranking, filteri
   assert.equal(optionElements().length, 12);
   assert.ok(optionElements().every((option) => option.querySelector(".slash-source").textContent === "skill"));
   assert.equal(optionElements()[11].getAttribute("aria-selected"), "true", "selection index clamps to the filtered list");
+  assertSlashMenuOpenAria(input, menu, 11, "filtered and clamped palette");
 
   input.value = "/nomatch";
   input.dispatchEvent("input");
   await flush();
-  assert.equal(menu.hidden, true);
+  assertSlashMenuClosedAria(input, menu, "no-match palette");
   assert.equal(optionElements().length, 0);
 
   input.value = "/testing";
@@ -2876,17 +2928,20 @@ test("slash palette renders all 14 commands with source badges, ranking, filteri
     ["/skill:testing", "/skill:quality-gates"],
     "bare skill-name match ranks before description matches",
   );
+  assertSlashMenuOpenAria(input, menu, 0, "ranked palette");
 
   input.value = "/";
   input.dispatchEvent("input");
   await flush();
   assert.equal(optionElements().length, 14);
   assert.equal(commandCalls, 1, "reopening the palette reuses cached commands");
+  assertSlashMenuOpenAria(input, menu, 0, "reopened palette");
   input.dispatchEvent("keydown", { key: "Escape" });
-  assert.equal(menu.hidden, true);
+  assertSlashMenuClosedAria(input, menu, "Escape dismissal");
   input.dispatchEvent("input");
   await flush();
   assert.equal(optionElements().length, 14);
+  assertSlashMenuOpenAria(input, menu, 0, "menu reopened from cached commands");
   assert.equal(commandCalls, 1, "cached commands do not trigger another request");
 });
 
@@ -2917,6 +2972,7 @@ test("slash palette supports keyboard selection, Enter/Tab fill, Escape, last op
   input.focus();
   const options = optionElements();
   assert.equal(options.length, 14);
+  assertSlashMenuOpenAria(input, menu, 0, "keyboard initial palette");
 
   const down = input.dispatchEvent("keydown", { key: "ArrowDown" });
   assert.equal(down.defaultPrevented, true);
@@ -2924,6 +2980,7 @@ test("slash palette supports keyboard selection, Enter/Tab fill, Escape, last op
   assert.equal(optionElements()[1].dataset.selected, "true");
   assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
   assert.equal(optionElements()[0].getAttribute("aria-selected"), "false");
+  assertSlashMenuOpenAria(input, menu, 1, "ArrowDown selection");
   assert.deepEqual(optionElements()[1].scrollIntoViewCalls.at(-1), { block: "nearest" });
   assert.equal(optionElements()[0].scrollIntoViewCalls.length, 0);
   assert.equal(chat.document.activeElement, input);
@@ -2931,19 +2988,23 @@ test("slash palette supports keyboard selection, Enter/Tab fill, Escape, last op
 
   input.dispatchEvent("keydown", { key: "ArrowUp" });
   assert.equal(optionElements()[0].getAttribute("aria-selected"), "true");
+  assertSlashMenuOpenAria(input, menu, 0, "ArrowUp selection");
   input.dispatchEvent("keydown", { key: "ArrowUp" });
   assert.equal(optionElements()[13].getAttribute("aria-selected"), "true");
+  assertSlashMenuOpenAria(input, menu, 13, "ArrowUp wrap selection");
   assert.deepEqual(optionElements()[13].scrollIntoViewCalls.at(-1), { block: "nearest" });
   input.dispatchEvent("keydown", { key: "ArrowDown" });
   assert.equal(optionElements()[0].getAttribute("aria-selected"), "true");
+  assertSlashMenuOpenAria(input, menu, 0, "ArrowDown wrap selection");
   input.dispatchEvent("keydown", { key: "ArrowDown" });
   assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
+  assertSlashMenuOpenAria(input, menu, 1, "ArrowDown after wrap selection");
 
   const focusBeforeEnter = input.focusCount;
   const enter = input.dispatchEvent("keydown", { key: "Enter" });
   assert.equal(enter.defaultPrevented, true);
   assert.equal(input.value, "/pi-kit-status ");
-  assert.equal(menu.hidden, true);
+  assertSlashMenuClosedAria(input, menu, "Enter choose");
   assert.equal(menu.children.length, 0);
   assert.ok(input.focusCount > focusBeforeEnter);
   assert.equal(promptRequests(), 0, "Enter selecting a command never submits the prompt");
@@ -2951,45 +3012,86 @@ test("slash palette supports keyboard selection, Enter/Tab fill, Escape, last op
   input.value = "/";
   input.dispatchEvent("input");
   await flush();
+  assertSlashMenuOpenAria(input, menu, 0, "reopened before Tab");
   input.dispatchEvent("keydown", { key: "ArrowDown" });
+  assertSlashMenuOpenAria(input, menu, 1, "ArrowDown before Tab");
   const tab = input.dispatchEvent("keydown", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
   assert.equal(input.value, "/pi-kit-status ");
-  assert.equal(menu.hidden, true);
+  assertSlashMenuClosedAria(input, menu, "Tab choose");
   assert.equal(promptRequests(), 0, "Tab selecting a command never submits the prompt");
 
   input.value = "/";
   input.dispatchEvent("input");
   await flush();
+  assertSlashMenuOpenAria(input, menu, 0, "reopened before Escape");
   const escape = input.dispatchEvent("keydown", { key: "Escape" });
   assert.equal(escape.defaultPrevented, true);
-  assert.equal(menu.hidden, true);
+  assertSlashMenuClosedAria(input, menu, "Escape dismissal");
   assert.equal(menu.children.length, 0);
   assert.equal(input.value, "/");
   assert.equal(promptRequests(), 0, "Escape only hides the palette");
 
   input.dispatchEvent("input");
   await flush();
-  assert.equal(menu.hidden, false);
+  assertSlashMenuOpenAria(input, menu, 0, "reopened before click");
   const last = optionElements()[13];
   const mouseDown = last.dispatchEvent("mousedown");
   assert.equal(mouseDown.defaultPrevented, true);
   const focusBeforeClick = input.focusCount;
   last.click();
   assert.equal(input.value, "/skill:testing ");
-  assert.equal(menu.hidden, true);
+  assertSlashMenuClosedAria(input, menu, "click choose");
   assert.ok(input.focusCount > focusBeforeClick);
   assert.equal(promptRequests(), 0, "clicking a command fills the composer without submitting");
 
   input.value = "/";
   input.dispatchEvent("input");
   await flush();
+  assertSlashMenuOpenAria(input, menu, 0, "reopened without scrollIntoView");
   for (const option of optionElements()) option.scrollIntoView = undefined;
   input.dispatchEvent("keydown", { key: "ArrowDown" });
   assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
+  assertSlashMenuOpenAria(input, menu, 1, "ArrowDown without scrollIntoView");
   input.dispatchEvent("keydown", { key: "ArrowUp" });
   assert.equal(optionElements()[0].getAttribute("aria-selected"), "true");
+  assertSlashMenuOpenAria(input, menu, 0, "ArrowUp without scrollIntoView");
   assert.equal(promptRequests(), 0);
+});
+
+test("slash palette clears ARIA state when the composer submits", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let promptBody;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        return jsonResponse({ commands: SLASH_COMMANDS });
+      }
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptBody = JSON.parse(init.body);
+        return jsonResponse({ accepted: true });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  input.value = "/pi-kit";
+  input.dispatchEvent("input");
+  await flush();
+  assertSlashMenuOpenAria(input, menu, 0, "open palette before submit");
+
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assertSlashMenuClosedAria(input, menu, "prompt submit");
+  assert.equal(promptBody.text, "/pi-kit");
 });
 
 test("stale command responses are ignored after chat switch and delete", { timeout: 20_000 }, async (t) => {
@@ -3042,12 +3144,13 @@ test("stale command responses are ignored after chat switch and delete", { timeo
   sessionButtons().find((button) => button.textContent === "Chat B").click();
   await flush();
   assert.equal(callsB, 0, "switching chats does not eagerly request commands");
+  assertSlashMenuClosedAria(input, menu, "stale response chat switch");
   input.dispatchEvent("input");
   await flush();
   assert.equal(callsB, 1);
   releaseA();
   await flush();
-  assert.equal(menu.hidden, true, "a switched-away command response does not populate the new chat");
+  assertSlashMenuClosedAria(input, menu, "switched-away response");
   assert.ok(!menu.textContent.includes("stale-a"));
   assert.equal(callsA, 1);
   assert.equal(callsB, 1);
@@ -3057,9 +3160,10 @@ test("stale command responses are ignored after chat switch and delete", { timeo
   assert.ok(rowB);
   rowB.querySelector(".session-delete").click();
   await flush();
+  assertSlashMenuClosedAria(input, menu, "chat delete");
   releaseB();
   await flush();
-  assert.equal(menu.hidden, true, "a deleted chat's in-flight commands are ignored");
+  assertSlashMenuClosedAria(input, menu, "deleted chat response");
   assert.ok(!menu.textContent.includes("stale-b"));
   assert.equal(chat.elements["chat-title"].textContent, "New chat");
   assert.equal(callsA, 1);
@@ -3553,6 +3657,45 @@ test("stale command responses are ignored after invalidation and resync", { time
   assert.equal(commandsCalls, 2);
   assert.ok(chat.elements["slash-menu"].textContent.includes("fresh-cmd"));
   assert.ok(!chat.elements["slash-menu"].textContent.includes("stale-cmd"));
+});
+
+test("failed reconnect resync hides the open slash menu and clears its ARIA state immediately", { timeout: 20_000 }, async (t) => {
+  let snapshotFails = false;
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        if (snapshotFails) {
+          return jsonResponse({ code: "engine_unavailable", message: "The Pi engine is unavailable" }, false, 502);
+        }
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        return jsonResponse({ commands: [{ name: "review", description: "Review changes", source: "extension" }] });
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assertSlashMenuOpenAria(input, menu, 0, "open slash menu before resync");
+
+  snapshotFails = true;
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  assert.ok(events);
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assertSlashMenuClosedAria(input, menu, "resync snapshot failure");
+  assert.equal(menu.querySelectorAll(".slash-item").length, 0, "resync snapshot failure removes stale options");
 });
 
 test("live tool events update structured history tool cards instead of duplicating them", { timeout: 20_000 }, async (t) => {
@@ -4776,6 +4919,8 @@ test("IME composition takes precedence over open slash-menu handling while close
   const initialOptions = optionElements();
   assert.equal(initialOptions.length, 14);
   assert.equal(initialOptions[0].getAttribute("aria-selected"), "true");
+  assertSlashMenuOpenAria(input, menu, 0, "IME initial palette");
+  const initialActiveId = input.getAttribute("aria-activedescendant");
 
   for (const [label, event] of [
     ["composing ArrowDown", { key: "ArrowDown", isComposing: true }],
@@ -4791,24 +4936,27 @@ test("IME composition takes precedence over open slash-menu handling while close
     assert.equal(menu.hidden, false, `${label} does not hide the menu`);
     assert.equal(menu.children.length, 14, `${label} keeps the menu open`);
     assert.equal(optionElements()[0].getAttribute("aria-selected"), "true", `${label} does not move selection`);
+    assert.equal(input.getAttribute("aria-activedescendant"), initialActiveId, `${label} keeps the active descendant`);
   }
   assert.equal(promptRequests(), 0, "composing slash-menu keys must not submit");
 
   const arrow = input.dispatchEvent("keydown", { key: "ArrowDown" });
   assert.equal(arrow.defaultPrevented, true, "non-composing ArrowDown still navigates the menu");
   assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
+  assertSlashMenuOpenAria(input, menu, 1, "non-composing ArrowDown");
   const plainEscape = input.dispatchEvent("keydown", { key: "Escape" });
   assert.equal(plainEscape.defaultPrevented, true, "non-composing Escape still hides the menu");
-  assert.equal(menu.hidden, true);
+  assertSlashMenuClosedAria(input, menu, "non-composing Escape");
 
   input.value = "/";
   input.dispatchEvent("input");
   await flush();
   assert.equal(menu.hidden, false);
+  assertSlashMenuOpenAria(input, menu, 0, "reopened after Escape");
   const enter = input.dispatchEvent("keydown", { key: "Enter" });
   assert.equal(enter.defaultPrevented, true, "non-composing Enter still selects an open slash option");
   assert.equal(input.value, "/pi-kit ");
-  assert.equal(menu.hidden, true);
+  assertSlashMenuClosedAria(input, menu, "non-composing Enter choose");
   assert.equal(promptRequests(), 0, "open slash-menu selection must not submit");
 
   input.value = "composition draft";
