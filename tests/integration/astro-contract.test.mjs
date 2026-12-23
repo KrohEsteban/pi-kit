@@ -65,6 +65,11 @@ test("chat composer exposes icon controls and file attachments", () => {
   const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
   const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
   assert.match(page, /id="file-input"/);
+  const fileInputMarkup = /<input[^>]*id="file-input"[^>]*>/.exec(page)?.[0] ?? "";
+  assert.ok(fileInputMarkup.length > 0, "file input markup is present");
+  assert.match(fileInputMarkup, /type="file"/);
+  assert.match(fileInputMarkup, /\bmultiple\b/);
+  assert.doesNotMatch(fileInputMarkup, /\baccept=/);
   assert.match(page, /id="slash-menu"/);
   const slashMenuMarkup = /<div id="slash-menu"[^>]*>/.exec(page)?.[0] ?? "";
   assert.ok(slashMenuMarkup.length > 0, "slash listbox markup is present");
@@ -82,6 +87,11 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(page, /stop-button/);
   assert.match(page, /attach-button/);
   assert.match(script, /attachments/);
+  assert.match(script, /attachment-input/);
+  assert.match(script, /extractClipboardFiles/);
+  assert.match(script, /promptInput\.addEventListener\("paste"/);
+  assert.doesNotMatch(script, /(?:document|promptForm|messages|fileInput)\.addEventListener\("paste"/);
+  assert.doesNotMatch(script, /createObjectURL|\bBlob\b/);
   assert.match(script, /tool-card/);
   assert.match(script, /thinking-panel/);
   assert.match(script, /renderMarkdown/);

@@ -231,6 +231,27 @@ function delay(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
 
+function makeAttachmentFile(name, options = {}) {
+  const payload = Buffer.from(options.text ?? "payload");
+  const size = options.size ?? payload.byteLength;
+  const arrayBuffer = options.arrayBuffer ?? (async () => {
+    const copy = new Uint8Array(payload);
+    return copy.buffer;
+  });
+  return {
+    name,
+    type: options.type ?? "text/plain",
+    size,
+    arrayBuffer,
+  };
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((resolvePromise) => { resolve = resolvePromise; });
+  return { promise, resolve };
+}
+
 const SLASH_SKILL_NAMES = [
   "architecture",
   "build-project",
@@ -900,6 +921,306 @@ test("attachment validation errors render near the composer, not in messages", {
   input.dispatchEvent("change");
   await flush();
   assert.equal(chat.elements["composer-error"].textContent, "Attachments exceed 25 MiB total.");
+});
+
+test("clipboard paste attaches files and items only from the prompt input", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, { sessions: [] });
+  const input = chat.elements["prompt-input"];
+  const fileInput = chat.elements["file-input"];
+  const first = makeAttachmentFile("", { type: "image/png", text: "first" });
+  const itemOnly = makeAttachmentFile("item.png", { type: "image/png", text: "item" });
+
+  const textPaste = input.dispatchEvent("paste", {
+    clipboardData: { files: [], items: [{ kind: "string", getAsFile: () => first }] },
+  });
+  assert.equal(textPaste.defaultPrevented, false, "non-file paste leaves browser text handling intact");
+  await flush();
+  assert.equal(chat.elements.attachments.children.length, 0);
+
+  const filePaste = input.dispatchEvent("paste", {
+    clipboardData: {
+      files: [first],
+      items: [{ kind: "file", getAsFile: () => itemOnly }],
+    },
+  });
+  assert.equal(filePaste.defaultPrevented, true, "file paste is intercepted");
+  await flush();
+  assert.equal(chat.elements.attachments.children.length, 1);
+  assert.equal(chat.elements.attachments.children[0].children[0].textContent, "pasted-image-1.png");
+
+  const itemPaste = input.dispatchEvent("paste", {
+    clipboardData: {
+      files: [],
+      items: [
+        { kind: "file", getAsFile: () => null },
+        { kind: "file", getAsFile: () => itemOnly },
+      ],
+    },
+  });
+  assert.equal(itemPaste.defaultPrevented, true);
+  await flush();
+  assert.equal(chat.elements.attachments.children.length, 2);
+  assert.equal(chat.elements.attachments.children[1].children[0].textContent, "item.png");
+
+  const otherScope = fileInput.dispatchEvent("paste", {
+    clipboardData: { files: [itemOnly], items: [] },
+  });
+  assert.equal(otherScope.defaultPrevented, false, "paste handling is scoped to the prompt input");
+  await flush();
+  assert.equal(chat.elements.attachments.children.length, 2);
+});
+
+test("attachment ingestion preserves order, isolates empty and failed reads, and makes names unique", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, { sessions: [] });
+  const input = chat.elements["file-input"];
+  const empty = makeAttachmentFile("zero.txt", { size: 0, text: "" });
+  const first = makeAttachmentFile("same.txt", { text: "one" });
+  const duplicate = makeAttachmentFile("same.txt", { text: "two" });
+  const broken = makeAttachmentFile("broken.txt", {
+    arrayBuffer: async () => { throw new Error("read failed"); },
+  });
+  input.files = [empty, first, broken, duplicate];
+  input.dispatchEvent("change");
+  await flush(20);
+
+  const names = chat.elements.attachments.children.map((chip) => chip.children[0].textContent);
+  assert.deepEqual(names, ["same.txt", "same-2.txt"]);
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements["composer-error"].textContent, "\"zero.txt\" is empty.");
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
+
+  while (chat.elements.attachments.children.length > 0) {
+    chat.elements.attachments.children[0].children[1].click();
+  }
+  const onlyBroken = makeAttachmentFile("missing.txt", {
+    arrayBuffer: async () => { throw new Error("read failed"); },
+  });
+  const good = makeAttachmentFile("kept.txt", { text: "kept" });
+  input.files = [onlyBroken, good];
+  input.dispatchEvent("change");
+  await flush(20);
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["kept.txt"],
+  );
+  assert.equal(chat.elements["composer-error"].textContent, "Could not read \"missing.txt\".");
+});
+
+test("queued attachment batches respect count, per-file, and total budgets", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, { sessions: [] });
+  const input = chat.elements["file-input"];
+  const gate = deferred();
+  const slowBatch = Array.from({ length: 6 }, (_, index) => makeAttachmentFile(`slow-${index}.txt`, {
+    arrayBuffer: async () => {
+      await gate.promise;
+      return new ArrayBuffer(1);
+    },
+  }));
+  input.files = slowBatch;
+  input.dispatchEvent("change");
+  await flush();
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "true");
+  assert.equal(chat.elements.attachments.children.length, 0);
+
+  const secondBatch = Array.from({ length: 6 }, (_, index) => makeAttachmentFile(`fast-${index}.txt`));
+  input.files = secondBatch;
+  input.dispatchEvent("change");
+  gate.resolve();
+  await flush(40);
+  const names = chat.elements.attachments.children.map((chip) => chip.children[0].textContent);
+  assert.equal(names.length, 10);
+  assert.deepEqual(names.slice(0, 6), ["slow-0.txt", "slow-1.txt", "slow-2.txt", "slow-3.txt", "slow-4.txt", "slow-5.txt"]);
+  assert.deepEqual(names.slice(6), ["fast-0.txt", "fast-1.txt", "fast-2.txt", "fast-3.txt"]);
+  assert.equal(chat.elements["composer-error"].textContent, "At most 10 attachments.");
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
+
+  while (chat.elements.attachments.children.length > 0) {
+    chat.elements.attachments.children[0].children[1].click();
+  }
+  const eightMiB = (name) => makeAttachmentFile(name, { size: 8 * 1024 * 1024, text: "x" });
+  input.files = [eightMiB("a.bin"), eightMiB("b.bin"), eightMiB("c.bin")];
+  input.dispatchEvent("change");
+  await flush();
+  input.files = [eightMiB("d.bin"), makeAttachmentFile("more.bin", { size: 1 })];
+  input.dispatchEvent("change");
+  await flush(20);
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["a.bin", "b.bin", "c.bin"],
+  );
+  assert.equal(chat.elements["composer-error"].textContent, "Attachments exceed 25 MiB total.");
+});
+
+test("submitting drains slow attachment reads once and snapshots the prompt", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  let promptBody;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptBody = JSON.parse(init.body);
+        return jsonResponse({ accepted: true });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["file-input"];
+  const slow = makeAttachmentFile("slow.txt", {
+    text: "slow content",
+    arrayBuffer: async () => {
+      await gate.promise;
+      return new TextEncoder().encode("slow content").buffer;
+    },
+  });
+  input.files = [slow];
+  input.dispatchEvent("change");
+  chat.elements["prompt-input"].value = "hello";
+  chat.elements["prompt-form"].requestSubmit();
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a/prompt").length,
+    0,
+    "submit waits for attachment ingestion",
+  );
+  gate.resolve();
+  await flush(30);
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a/prompt").length,
+    1,
+    "duplicate submits during draining are ignored",
+  );
+  assert.equal(promptBody.text, "hello");
+  assert.equal(promptBody.attachments.length, 1);
+  assert.equal(promptBody.attachments[0].name, "slow.txt");
+  assert.equal(promptBody.attachments[0].mimeType, "text/plain");
+  assert.equal(promptBody.attachments[0].data, Buffer.from("slow content").toString("base64"));
+  assert.equal(chat.elements.attachments.children.length, 0);
+});
+
+test("busy chats ignore paste, drop, and input attachment ingestion", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-busy", title: "Busy Chat", busy: true }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-busy?limit=30") {
+        return jsonResponse({ summary: { id: "chat-busy", title: "Busy Chat", busy: true }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-busy/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(chat.elements["file-input"].disabled, true);
+  const file = makeAttachmentFile("ignored.txt");
+
+  const paste = chat.elements["prompt-input"].dispatchEvent("paste", {
+    clipboardData: { files: [file], items: [] },
+  });
+  assert.equal(paste.defaultPrevented, true);
+  const drop = chat.elements["prompt-form"].dispatchEvent("drop", {
+    dataTransfer: { files: [file] },
+  });
+  assert.equal(drop.defaultPrevented, true);
+  assert.equal(chat.elements["prompt-form"].classList.contains("dragging"), false);
+  const input = chat.elements["file-input"];
+  input.value = "ignored.txt";
+  input.files = [file];
+  input.dispatchEvent("change");
+  assert.equal(input.value, "");
+  await flush(20);
+  assert.equal(chat.elements.attachments.children.length, 0);
+  assert.equal(chat.elements["composer-error"].hidden, true);
+});
+
+test("switching chats invalidates stale attachment reads and clears busy state", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const chat = await mountChat(t, {
+    sessions: [
+      { id: "chat-a", title: "Chat A", busy: false },
+      { id: "chat-b", title: "Chat B", busy: false },
+    ],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ summary: { id: "chat-b", title: "Chat B", busy: false }, messages: [] });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  const rows = chat.elements["session-list"].querySelectorAll(".session-item");
+  rows[0].click();
+  await flush();
+  const stale = makeAttachmentFile("stale.txt", {
+    arrayBuffer: async () => {
+      await gate.promise;
+      return new ArrayBuffer(1);
+    },
+  });
+  const input = chat.elements["file-input"];
+  input.files = [stale];
+  input.dispatchEvent("change");
+  await flush();
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "true");
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
+  gate.resolve();
+  await flush(20);
+  assert.equal(chat.elements.attachments.children.length, 0);
+
+  input.files = [makeAttachmentFile("fresh.txt")];
+  input.dispatchEvent("change");
+  await flush();
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["fresh.txt"],
+  );
+});
+
+test("attachment chips remove by reference, restore focus, and label the targeted file", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, { sessions: [] });
+  const input = chat.elements["file-input"];
+  input.files = [
+    makeAttachmentFile("first.txt"),
+    makeAttachmentFile("second.txt"),
+    makeAttachmentFile("third.txt"),
+  ];
+  input.dispatchEvent("change");
+  await flush();
+
+  let chips = chat.elements.attachments.children;
+  assert.equal(chips.length, 3);
+  const middleRemove = chips[1].children[1];
+  assert.equal(middleRemove.getAttribute("aria-label"), "Remove attachment second.txt");
+  assert.equal(middleRemove.title, "Remove attachment second.txt");
+  middleRemove.click();
+  await flush();
+  chips = chat.elements.attachments.children;
+  assert.deepEqual(chips.map((chip) => chip.children[0].textContent), ["first.txt", "third.txt"]);
+  assert.equal(chat.document.activeElement, chips[1].children[1], "focus moves to the next remove control");
+
+  chips[0].children[1].click();
+  await flush();
+  chips = chat.elements.attachments.children;
+  assert.deepEqual(chips.map((chip) => chip.children[0].textContent), ["third.txt"]);
+  assert.equal(chat.document.activeElement, chips[0].children[1]);
+
+  chips[0].children[1].click();
+  await flush();
+  assert.equal(chat.elements.attachments.children.length, 0);
+  assert.equal(chat.elements.attachments.hidden, true);
+  assert.equal(chat.document.activeElement, chat.elements["prompt-input"]);
 });
 
 test("reconnect reloads sessions and replaces in-progress chat rendering from the snapshot", { timeout: 20_000 }, async (t) => {

@@ -731,6 +731,61 @@ test("long unbroken attachment filenames stay within the mobile composer without
   await expect(page.locator("#attachments .attachment-chip")).toHaveCount(0);
 });
 
+test("multiple attachment chips wrap within the mobile composer with 44px targets", async ({ page, app }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, app);
+  await page.locator("#file-input").setInputFiles([
+    { name: "mobile-one.txt", mimeType: "text/plain", buffer: Buffer.from("one") },
+    { name: "mobile-two.txt", mimeType: "text/plain", buffer: Buffer.from("two") },
+    { name: "mobile-three.txt", mimeType: "text/plain", buffer: Buffer.from("three") },
+    { name: "mobile-four.txt", mimeType: "text/plain", buffer: Buffer.from("four") },
+  ]);
+  const chips = page.locator("#attachments .attachment-chip");
+  await expect(chips).toHaveCount(4);
+  await expectNoHorizontalOverflow(page);
+
+  const metrics = await page.evaluate(() => {
+    const attachments = document.querySelector<HTMLElement>("#attachments");
+    const composerWrap = document.querySelector<HTMLElement>(".composer-wrap");
+    if (!attachments || !composerWrap) throw new Error("missing attachment layout");
+    const chipNodes = Array.from(attachments.querySelectorAll<HTMLElement>(".attachment-chip"));
+    const wrap = composerWrap.getBoundingClientRect();
+    return {
+      flexWrap: getComputedStyle(attachments).flexWrap,
+      wrapLeft: wrap.left,
+      wrapRight: wrap.right,
+      rows: new Set(chipNodes.map((chip) => Math.round(chip.getBoundingClientRect().top))).size,
+      chips: chipNodes.map((chip) => {
+        const chipRect = chip.getBoundingClientRect();
+        const removeRect = chip.querySelector<HTMLElement>(".attachment-remove")?.getBoundingClientRect();
+        if (!removeRect) throw new Error("missing remove control");
+        return {
+          left: chipRect.left,
+          right: chipRect.right,
+          height: chipRect.height,
+          removeWidth: removeRect.width,
+          removeHeight: removeRect.height,
+          removeRight: removeRect.right,
+        };
+      }),
+    };
+  });
+  expect(metrics.flexWrap).toBe("wrap");
+  expect(metrics.rows).toBeGreaterThan(1);
+  for (const chip of metrics.chips) {
+    expect(chip.left).toBeGreaterThanOrEqual(metrics.wrapLeft - 0.5);
+    expect(chip.right).toBeLessThanOrEqual(metrics.wrapRight + 0.5);
+    expect(chip.height).toBeGreaterThanOrEqual(43.5);
+    expect(chip.removeWidth).toBeGreaterThanOrEqual(43.5);
+    expect(chip.removeHeight).toBeGreaterThanOrEqual(43.5);
+    expect(chip.removeRight).toBeLessThanOrEqual(chip.right + 0.5);
+  }
+
+  await chips.nth(0).locator(".attachment-remove").click();
+  await expect(chips).toHaveCount(3);
+  await expectNoHorizontalOverflow(page);
+});
+
 test("login locale controls share height and stay within 320px and 390px viewports", async ({ page, app }) => {
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 640 });

@@ -30,10 +30,16 @@ test("engine, BFF, and web client share the single attachment constants module",
   assert.doesNotMatch(engine, /30_000_000/);
 
   const client = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
-  assert.match(client, /from "\.\.\/\.\.\/src\/domain\/attachments\.js"/);
-  assert.match(client, /MAX_ATTACHMENTS/);
+  assert.match(client, /from "\.\.\/lib\/attachment-input\.js"/);
   assert.doesNotMatch(client, /10 \* 1024 \* 1024/);
   assert.doesNotMatch(client, /25 \* 1024 \* 1024/);
+  const attachmentInput = readFileSync(resolve("web/lib/attachment-input.ts"), "utf8");
+  assert.match(attachmentInput, /from "\.\.\/\.\.\/src\/domain\/attachments\.js"/);
+  assert.match(attachmentInput, /MAX_ATTACHMENTS/);
+  assert.match(attachmentInput, /MAX_ATTACHMENT_BYTES/);
+  assert.match(attachmentInput, /MAX_TOTAL_ATTACHMENT_BYTES/);
+  assert.doesNotMatch(attachmentInput, /10 \* 1024 \* 1024/);
+  assert.doesNotMatch(attachmentInput, /25 \* 1024 \* 1024/);
 
   const promptRoute = readFileSync(resolve("web/pages/api/sessions/[id]/prompt.ts"), "utf8");
   assert.match(promptRoute, /readBody\(request, MAX_PROMPT_BODY_BYTES\)/);

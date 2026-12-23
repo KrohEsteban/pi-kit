@@ -336,6 +336,33 @@ live bubble without duplication. The UI also renders collapsible thinking blocks
 (including delegation progress updates), attachment chips, and icon-only attach/send/stop controls
 with drag-and-drop.
 
+Composer attachment ingestion is isolated in the pure `web/lib/attachment-input.ts` helpers (no DOM
+globals; limits imported from `src/domain/attachments.ts`). `extractClipboardFiles` returns an
+empty list for missing clipboard data, uses a non-empty `files` list exclusively in order, otherwise
+walks file-kind `items` with `getAsFile()` and preserves order/zero-byte files without mixing both
+sources. `uniqueAttachmentName` deterministically trims names, adds a MIME extension
+(`png`/`jpg`/`webp`/`gif`, fallback `bin`) when missing, names unnamed pasted files
+`pasted-image-N.ext` or `pasted-file-N.ext`, and resolves collisions with `-2`, `-3`, ... before the
+extension. `screenAttachmentBatch` walks incoming files in order against existing plus reserved
+entries and enforces count, per-file, and total-byte limits, reporting localized issue keys for
+empty files (ignored while continuing), full count (stop accepting), oversized files (ignored while
+continuing), and total overflow (stop accepting) while returning accepted `{ file, name }` entries
+and reserved bytes. `web/scripts/chat.ts` serializes batches through a promise queue with
+`.then(run, run)`, snapshots `files` synchronously for input change/drop/paste, ignores ingestion
+while `chatBusy`, and reserves accepted names/sizes before reading bytes. Reads use
+`Promise.allSettled` to preserve order, isolate per-file `arrayBuffer()` failures as localized
+`chat.attachment_read` issues while retaining valid files, and push fulfilled attachments with
+`file.type || "application/octet-stream"`. The composer shows the first screening or read issue in
+`#composer-error`; `#attachments` exposes `aria-busy`; reservations are cleared and stale-generation
+results discarded in `finally`, on `resetSelectedChat()`, and on chat switches. Clipboard paste is
+handled only by `#prompt-input`: empty file extraction leaves text paste untouched, file extraction
+calls `preventDefault()`, and busy chats ignore it without mutation. Prompt submission drains the
+attachment queue until stable with an in-flight submit guard, then revalidates and snapshots text and
+attachments; chips are removed by object reference with focus moving to the same-or-next remove
+control or `#prompt-input`, carry localized `chat.remove_label` title/aria labels, and never create
+thumbnails, `Blob`s, or object URLs. The composer file input remains `multiple` without an `accept`
+filter.
+
 The composer's `/` palette calls `GET /v1/sessions/:id/commands`, which proxies Pi's own
 `get_commands` RPC response. Extension, prompt, and skill commands therefore appear without a
 hand-maintained list; the web client requests them lazily on the first `/` input per chat, caches
