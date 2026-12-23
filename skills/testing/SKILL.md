@@ -74,6 +74,9 @@ suite catches real regressions without becoming slow or flaky.
 
 ## Evidence
 
+- Follow the matching task playbook in `conventions` (bug fix, feature,
+  refactoring, investigation/perf, or long unattended work) for the required
+  evidence and mandatory reply shape.
 - A bug fix starts with a failing reproduction or regression test and records
   the red-to-green result.
 - A refactor captures a baseline or characterization check of the behavior to

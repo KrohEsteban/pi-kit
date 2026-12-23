@@ -348,6 +348,9 @@ test("AC-3: create-pr documents the opt-in strict PR, finding loop, and ready fl
   assert.match(content, /Regenerate the body from\s+the final diff/);
   assert.match(content, /empty any pending items before merge/i);
   assert.match(content, /`What`, `Why`, `Impact`,\s*`Verification`, `Open points`/);
+  assert.match(content, /shared working contract/i);
+  assert.match(content, /compact and evidence-oriented/i);
+  assert.match(content, /pre-existing unrelated problems in one line/i);
 });
 
 test("ci-cd and quality-gates align on create-pr and the required QA and Guard checks", () => {
@@ -396,6 +399,9 @@ test("AC-3: code-review is read-only and matches the reviewer verdict and sectio
   assert.match(content, /VERDICT: COMMENT/);
   assert.match(content, /None\./);
   assert.match(content, /file:line/);
+  assert.match(content, /Evidence and playbook/i);
+  assert.match(content, /matching task playbook's\s+evidence rules and mandatory reply shape/i);
+  assert.match(content, /Pre-existing unrelated problems belong in Out-of-scope\s+findings as one line/i);
 
   const sections = ["## Blocking findings", "## Non-blocking findings", "## Out-of-scope findings"];
   let previous = -1;
@@ -536,6 +542,65 @@ test("skills package the evidence-first, premise, and adversarial review contrac
   const flatCreatePr = readSkill("create-pr").replace(/\s+/g, " ");
   assert.match(flatCreatePr, /In the `Verification` section list the exact commands run and their observed results or artifacts/i);
   assert.match(flatCreatePr, /check was not run or remained `inconclusive`/i);
+});
+
+test("issue #211 Phase 2: conventions packages task playbooks, named principles, and shared working contract", () => {
+  const conventions = readSkill("conventions");
+  const flat = conventions.replace(/\s+/g, " ");
+
+  assert.match(flat, /## Shared working contract/i);
+  assert.match(flat, /## Named engineering principles/i);
+  assert.match(flat, /## Task playbooks/i);
+  assert.match(flat, /do not add approval gates, ceremony, or workflow steps above the stated policy or task bar/i);
+  assert.match(flat, /decide reversible choices yourself instead of asking/i);
+  assert.match(flat, /report pre-existing unrelated problems in one line/i);
+  assert.match(flat, /irreversible actions/i);
+  assert.match(flat, /avoid narrating or defensive comments/i);
+  assert.match(flat, /pull request bodies compact and evidence-bearing/i);
+  assert.match(flat, /Never claim success without verification on the real surface/i);
+  assert.match(flat, /cite that principle and the decision it changed/i);
+
+  for (const principle of [
+    "Prove it works",
+    "Fix root causes",
+    "Model the domain",
+    "Subtract before you add",
+    "Sequence verifiable units",
+    "Test behavior, not implementation",
+    "Attack the premise",
+    "Boundary and type discipline",
+    "Minimize reader load",
+    "Encode lessons in structure",
+  ]) {
+    assert.ok(conventions.includes(`**${principle}**`), `missing named principle ${principle}`);
+  }
+  assert.match(flat, /never list principles decoratively/i);
+
+  for (const heading of [
+    "### Bug fix",
+    "### Feature",
+    "### Refactoring",
+    "### Investigation and performance",
+    "### Long unattended work",
+  ]) {
+    assert.ok(conventions.includes(heading), `missing task playbook heading ${heading}`);
+  }
+  assert.equal((conventions.match(/Owner:/g) ?? []).length, 5, "every playbook must state ownership");
+  assert.equal(
+    (conventions.match(/Mandatory reply shape:/g) ?? []).length,
+    5,
+    "every playbook must define a mandatory reply shape",
+  );
+  assert.match(flat, /Red-to-green commands/i);
+  assert.match(flat, /observable feature run/i);
+  assert.match(flat, /baseline or\s+characterization check/i);
+  assert.match(flat, /raw measurements/i);
+  assert.match(flat, /decision log/i);
+  assert.match(flat, /Never report success by silently weakening the predicate/i);
+
+  const testing = readSkill("testing").replace(/\s+/g, " ");
+  assert.match(testing, /matching task playbook in `conventions`/i);
+  assert.match(testing, /required\s+evidence and mandatory reply shape/i);
 });
 
 test("generic workflow skills keep policy-relative wording and no hardcoded numeric cap", () => {

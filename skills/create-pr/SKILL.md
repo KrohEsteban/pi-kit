@@ -129,6 +129,11 @@ and only then mark the pull request ready for the operator to review and merge.
 - Never push to the default branch.
 - Never post a pull request review state to approve or request changes; the
   verdict lives in the comment body and the operator decides.
+- Follow the shared working contract: do not add approval gates or ceremony above
+  the stated policy or task bar, decide reversible choices yourself, and report
+  pre-existing unrelated problems in one line instead of expanding scope.
+- Keep the pull request body compact and evidence-oriented using the repository
+  template or the short board above; do not pad it with process narration.
 - Never include an unrelated fix, a changelog or a version bump unless the task
   asks for it.
 - If a check fails, fix the root cause. Do not open the pull request with a

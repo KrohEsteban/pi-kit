@@ -111,6 +111,12 @@ Within them:
   `security`).
 - **Tests**: are they present, meaningful, and testing behavior? does the app
   actually run? is coverage maintained? (see `testing`).
+- **Evidence and playbook**: does the change follow the matching task playbook's
+  evidence rules and mandatory reply shape (see `conventions`)? Are verification
+  claims backed by exact commands and observed results or artifacts (or
+  `inconclusive` and why), and are named principles cited only when they changed
+  a concrete decision? Pre-existing unrelated problems belong in Out-of-scope
+  findings as one line, not as blocking findings.
 - **Operations**: migrations are backward-compatible, config documented, secrets
   externalized, healthcheck intact.
 

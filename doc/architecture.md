@@ -967,7 +967,11 @@ remain available. The package also ships twelve packaged skills under `skills/<n
 (eleven generic developer skills plus `pi-kit-maintenance` for the safe host
 update/restart/verify/rollback procedure), exposed through `pi.skills` (`["./skills"]`) in
 `package.json` and included in the published `files` whitelist, so Pi discovers them as explicit
-package resources; `make lint-skills` validates their Agent Skills frontmatter as part of
+package resources; the `conventions` skill carries the shared working contract, the named
+engineering principles, and the five task playbooks (bug fix, feature, refactoring,
+investigation/performance, and long unattended work) with ownership, ordered steps, evidence rules,
+and mandatory reply shapes, and the role prompts and review/PR skills reference that contract;
+`make lint-skills` validates their Agent Skills frontmatter as part of
 `make check`. Pi keeps the first discovered skill when names collide. `pi-kit doctor` includes an
 optional, read-only `packaged-skills` diagnostic that discovers package skills dynamically under
 `skills/*/SKILL.md` and scans Pi's default user auto roots (`<agentDirectory>/skills` then
