@@ -112,7 +112,11 @@ older-page loads, reverse infinite scroll auto-loading older pages at the top wh
 offset and hiding the manual control at exhaustion, activity card open/close focus and live-state
 preservation, structured transcript filtering with desktop live/reload parity, memory
 `history.jsonl` user/assistant purity, thinking/tool-card args/output preservation, error marker,
-and Markdown 5-column table rendering, streaming follow-tail versus detached jump-latest behavior
+and Markdown 5-column table rendering, optimistic existing-chat prompt sending (synchronous pending
+bubble, double-submit dedupe, in-place SSE reconciliation, handled-disposition removal and lock
+release, localized 400/404/413/non-JSON/network rejection rollback with conditional draft and
+attachment restore and focus, and single-flight cancel waiting for engine idle), streaming
+follow-tail versus detached jump-latest behavior
 and in-flow jump geometry/focus restore, command palette lazy
 loading plus the desktop 1280x800 and touch mobile 390x844 slash-menu spec (14 commands, source
 counts, bounded internal scroll, `scrollIntoView`/`aria-selected`, listbox association and
@@ -1091,6 +1095,43 @@ preserving pre-existing uploads byte-for-byte. Definite pre-send rejections (inc
 outcomes (timeouts, process exit, running cancellation, or stdin loss reported as
 `pi_not_running`) retain them. Cleanup failures log
 `prompt_attachment_cleanup_failed` without masking the primary error.
+
+## Optimistic prompt sending
+
+Submitting a prompt in an existing chat renders the user bubble immediately (`.message-pending`,
+`aria-busy="true"`, localized pending label), clears the composer and attachment chips, and locks
+that chat against duplicate submits while the request is in flight. The client drains attachment
+reads first, then sends one prompt request with a 30-second timeout and abort signal. Incoming user
+SSE messages reconcile the optimistic bubble in place against the backend's live representation
+(20,000-character truncation suffix, localized image-only fallback, and sanitized `Attached file:`
+attachment names) and dedupe by message id; a `handled` disposition removes the bubble and releases the
+lock without adding transcript content, and a `status busy:false` event clears pending indicators
+and locks without clearing an in-flight cancel guard. A `busy:false` snapshot on selection or
+reconnect resync settles only confirmed (`started`/`queued`/`reconciled` or snapshot-confirmed)
+prompts; unconfirmed pending/requesting prompts are aborted with their intact draft and attachments
+restored so no stale POST dispatches without a bubble or lock. Same-chat snapshots and resyncs keep
+the canonical history and pending overlay coherent: a snapshot that already contains the prompt
+message adopts that rendered node, while one that omits it reattaches exactly one pending/canonical
+bubble, and a later live SSE reconciles in place by content/identity rather than duplicating the
+bubble. Only a real chat switch or composer edit invalidates the intact draft snapshot, so a
+same-chat resync does not break draft restoration after a delayed rejection. Rejections with `400`,
+`404`, `413`, or a non-JSON body roll back the bubble, restore the draft and attachments only when
+the composer is still intact, focus `#prompt-input`, and show a localized `#composer-error`
+(`role="alert"`) without retrying. Network and timeout failures show localized messages instead of
+raw transport errors. Cancel sends one request per chat with a disabled button and 10-second timeout
+and aborts the in-flight prompt request: confirmed prompts wait for the engine's SSE idle state or a
+`busy:false` snapshot, a pre-dispatch cancel immediately rolls the optimistic bubble back and
+restores the intact draft and attachments, and an unconfirmed request with uncertain dispatch
+settles when the cancel request completes so a held or offline POST that never reaches the engine
+cannot leave pending state, locks, busy, or `aria-busy` stuck without an idle event. The cancel
+guard is released only in the cancel request's `finally`; status settlement and same-chat resync
+keep the cancel button disabled while `cancelInFlight` holds the chat. Busy-chat `409 chat_busy`
+handling is intentionally tracked separately in issue #214.
+
+To verify the client-side contract and safe transport parsing, run the focused integration tests
+`chat-client`, `astro-contract`, `session-routes`, and `prompt-validation`, and run the focused
+Playwright spec `tests/e2e/specs/prompt-send.spec.ts` (plus `slash-menu` and `chat-streaming` for
+regression) after a build.
 
 ## Chat rename and delete
 

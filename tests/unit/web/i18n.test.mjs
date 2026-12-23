@@ -82,6 +82,15 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
     "install.action",
     "install.dismiss",
     "install.ios_instructions",
+    "chat.prompt_pending",
+    "chat.prompt_too_long",
+    "chat.prompt_invalid",
+    "chat.prompt_attachments_rejected",
+    "chat.prompt_not_found",
+    "chat.prompt_network",
+    "chat.prompt_timeout",
+    "chat.error_network",
+    "chat.error_timeout",
   ]) {
     assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
     assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
@@ -124,6 +133,24 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
   assert.equal(translate("en", "install.title"), "Install pi-kit");
   assert.equal(translate("es", "install.dismiss"), "Ahora no");
   assert.equal(translate("en", "install.dismiss"), "Not now");
+  assert.equal(translate("es", "chat.prompt_pending"), "Enviando…");
+  assert.equal(translate("en", "chat.prompt_pending"), "Sending…");
+  assert.equal(translate("es", "chat.prompt_too_long"), "El mensaje es demasiado largo. Acortá el mensaje e intentá de nuevo.");
+  assert.equal(translate("en", "chat.prompt_too_long"), "The message is too long. Shorten it and try again.");
+  assert.equal(translate("es", "chat.prompt_invalid"), "No se pudo enviar el mensaje. Revisá el mensaje e intentá de nuevo.");
+  assert.equal(translate("en", "chat.prompt_invalid"), "The message could not be sent. Check it and try again.");
+  assert.equal(translate("es", "chat.prompt_attachments_rejected"), "Se rechazaron los adjuntos. Revisá su cantidad y tamaño e intentá de nuevo.");
+  assert.equal(translate("en", "chat.prompt_attachments_rejected"), "The attachments were rejected. Check their number and size and try again.");
+  assert.equal(translate("es", "chat.prompt_not_found"), "La conversación ya no existe.");
+  assert.equal(translate("en", "chat.prompt_not_found"), "The conversation no longer exists.");
+  assert.equal(translate("es", "chat.prompt_network"), "No se pudo enviar el mensaje porque falló la conexión. Intentá de nuevo.");
+  assert.equal(translate("en", "chat.prompt_network"), "Could not send the message because the connection failed. Try again.");
+  assert.equal(translate("es", "chat.prompt_timeout"), "El envío del mensaje tardó demasiado. Intentá de nuevo.");
+  assert.equal(translate("en", "chat.prompt_timeout"), "Sending the message took too long. Try again.");
+  assert.equal(translate("es", "chat.error_network"), "No se pudo conectar con el servidor. Intentá de nuevo.");
+  assert.equal(translate("en", "chat.error_network"), "Could not connect to the server. Try again.");
+  assert.equal(translate("es", "chat.error_timeout"), "La solicitud tardó demasiado. Intentá de nuevo.");
+  assert.equal(translate("en", "chat.error_timeout"), "The request took too long. Try again.");
 
   assert.equal(web.DEFAULT_LOCALE, "es");
   assert.deepEqual(web.catalogs, catalogs);

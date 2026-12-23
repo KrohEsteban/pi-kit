@@ -516,10 +516,89 @@ function requestChatUi(entry, index) {
   });
 }
 
+function parsePromptFailure(raw) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw === "object") {
+    const record = raw;
+    const message = typeof record.message === "string" && record.message.length > 0
+      ? record.message
+      : (typeof record.code === "string" && record.code.length > 0 ? record.code : "Prompt failed");
+    const code = typeof record.code === "string" && record.code.length > 0 ? record.code : "prompt_failed";
+    return { code, message };
+  }
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        const record = parsed;
+        const code = typeof record.code === "string" && record.code.length > 0 ? record.code : "prompt_failed";
+        const message = typeof record.message === "string" && record.message.length > 0
+          ? record.message
+          : code;
+        return { code, message };
+      }
+    } catch {
+      // Treat a plain string as the failure message.
+    }
+    return { code: "prompt_failed", message: raw };
+  }
+  return { code: "prompt_failed", message: "Prompt failed" };
+}
+
+function promptFailureFromEnv() {
+  return parsePromptFailure(process.env.FAKE_PROMPT_FAILURE);
+}
+
+function promptDelayMsFromEnv() {
+  const ms = Number(process.env.FAKE_PROMPT_DELAY_MS ?? "0");
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+function promptDispositionFromEnv() {
+  const value = process.env.FAKE_PROMPT_DISPOSITION;
+  return value === "handled" || value === "queued" || value === "started" ? value : "started";
+}
+
+function sleep(ms) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+function sendPromptFailure(command, failure) {
+  write({
+    type: "response",
+    id: command.id,
+    command: "prompt",
+    success: false,
+    code: failure.code,
+    error: failure.message,
+  });
+}
+
+function logPrompt(command) {
+  if (process.env.FAKE_PROMPT_LOG) {
+    appendFileSync(
+      process.env.FAKE_PROMPT_LOG,
+      `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
+    );
+  }
+}
+
 async function handleChatPrompt(command) {
   const script = loadChatScript();
   if (script !== null) {
     await handleScriptedChatPrompt(command, script);
+    return;
+  }
+  const failure = promptFailureFromEnv();
+  if (failure !== null) {
+    logPrompt(command);
+    sendPromptFailure(command, failure);
+    return;
+  }
+  const disposition = promptDispositionFromEnv();
+  if (disposition === "handled") {
+    logPrompt(command);
+    response(command, { disposition: "handled" });
     return;
   }
   const history = loadHistory();
@@ -529,15 +608,10 @@ async function handleChatPrompt(command) {
   saveHistory(history);
   appendSessionMessage(user);
   appendSessionMessage(assistant);
-  if (process.env.FAKE_PROMPT_LOG) {
-    appendFileSync(
-      process.env.FAKE_PROMPT_LOG,
-      `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
-    );
-  }
-  response(command, {
-    disposition: process.env.FAKE_PROMPT_DISPOSITION === "queued" ? "queued" : "started",
-  });
+  logPrompt(command);
+  const responseDelayMs = promptDelayMsFromEnv();
+  if (responseDelayMs > 0) await sleep(responseDelayMs);
+  response(command, { disposition: disposition === "queued" ? "queued" : "started" });
   write({ type: "agent_start" });
   const uiScript = loadChatUiScript();
   for (const [index, entry] of uiScript.entries()) {
@@ -637,20 +711,84 @@ function emitScriptStep(run, record) {
   if (record.type === "agent_settled") run.settled = true;
 }
 
-async function handleScriptedChatPrompt(command, script) {
-  if (process.env.FAKE_PROMPT_LOG) {
-    appendFileSync(
-      process.env.FAKE_PROMPT_LOG,
-      `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
-    );
+async function waitForScriptDelay(run, ms) {
+  const deadline = Date.now() + ms;
+  while (!run.aborted) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return;
+    await waitForRunEvent(run, remaining);
   }
-  appendSessionMessage(promptMessage(command));
-  response(command, { disposition: "started" });
-  const run = { aborted: false, settled: false, waiters: new Set() };
+}
+
+function isPromptResponseDirective(step) {
+  if (typeof step !== "object" || step === null || Array.isArray(step)) return false;
+  return Object.hasOwn(step, "holdPromptResponse")
+    || Object.hasOwn(step, "delayPromptResponseMs")
+    || Object.hasOwn(step, "failPrompt")
+    || Object.hasOwn(step, "promptDisposition");
+}
+
+async function handleScriptedChatPrompt(command, script) {
+  logPrompt(command);
+  const run = {
+    aborted: false,
+    settled: false,
+    waiters: new Set(),
+    pendingPromptId: command.id,
+    responded: false,
+  };
   activeScriptRun = run;
+  let index = 0;
+  let disposition = "started";
+  let failure = null;
   try {
-    for (const step of script) {
+    while (index < script.length && isPromptResponseDirective(script[index])) {
+      const step = script[index];
+      index += 1;
+      if (Object.hasOwn(step, "holdPromptResponse")) {
+        const name = typeof step.holdPromptResponse === "string" && step.holdPromptResponse.length > 0
+          ? step.holdPromptResponse
+          : "prompt-response";
+        await waitForScriptRelease(run, name);
+      }
+      if (typeof step.delayPromptResponseMs === "number" && Number.isFinite(step.delayPromptResponseMs) && step.delayPromptResponseMs > 0) {
+        await waitForScriptDelay(run, step.delayPromptResponseMs);
+      }
+      if (Object.hasOwn(step, "failPrompt")) {
+        failure = parsePromptFailure(step.failPrompt) ?? { code: "prompt_failed", message: "Prompt failed" };
+      }
+      if (Object.hasOwn(step, "promptDisposition")) {
+        const value = step.promptDisposition;
+        if (value === "handled" || value === "queued" || value === "started") disposition = value;
+      }
       if (run.aborted) break;
+    }
+    if (run.aborted) {
+      if (!run.responded) {
+        run.responded = true;
+        run.pendingPromptId = null;
+        sendPromptFailure(command, { code: "prompt_cancelled", message: "Prompt cancelled" });
+      }
+      return;
+    }
+    if (failure !== null) {
+      run.responded = true;
+      run.pendingPromptId = null;
+      sendPromptFailure(command, failure);
+      return;
+    }
+    if (disposition !== "handled") appendSessionMessage(promptMessage(command));
+    run.responded = true;
+    run.pendingPromptId = null;
+    response(command, { disposition });
+    if (disposition === "handled") {
+      run.settled = true;
+      return;
+    }
+    for (; index < script.length; index += 1) {
+      const step = script[index];
+      if (run.aborted) break;
+      if (isPromptResponseDirective(step)) continue;
       if (typeof step !== "object" || step === null || Array.isArray(step)) continue;
       if (Object.hasOwn(step, "emit")) {
         emitScriptStep(run, step.emit);
@@ -671,6 +809,12 @@ function abortActiveScriptRun() {
   const run = activeScriptRun;
   if (run === null) return false;
   run.aborted = true;
+  if (!run.responded && typeof run.pendingPromptId === "string") {
+    const promptId = run.pendingPromptId;
+    run.responded = true;
+    run.pendingPromptId = null;
+    sendPromptFailure({ id: promptId }, { code: "prompt_cancelled", message: "Prompt cancelled" });
+  }
   for (const wake of [...run.waiters]) wake();
   run.waiters.clear();
   const emittedSettlement = !run.settled;

@@ -370,3 +370,15 @@ activedescendant
 haspopup
 maxlength
 domutils
+conectar
+servidor
+tardó
+demasiado
+Enviando
+Acortá
+Revisá
+rechazaron
+cantidad
+tamaño
+existe
+envío
