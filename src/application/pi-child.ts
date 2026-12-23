@@ -389,8 +389,6 @@ export function formatPiChildProgress(input: PiChildProgressFormatInput): string
           ? "failed"
           : "finished";
     head = `${input.label} ${verb}`;
-  } else if (input.kind === "rework") {
-    head = `${input.label} rework`;
   } else {
     head = `${input.label} running`;
   }

@@ -2,13 +2,11 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
 import {
   GUARD_PROFILES,
-  LOOP_POLICIES,
   PI_CHILD_ROLES,
   ROLE_IDS,
   ROLE_TOOL_NAMES,
   ROLE_WORKSPACES,
   type GuardProfile,
-  type LoopPolicy,
   type PiChildRole,
   type RoleArtifactPolicy,
   type RoleContextPolicy,
@@ -32,7 +30,6 @@ const COMMON_ROLE_FIELDS = [
   "guardProfile",
   "context",
   "timeoutMs",
-  "loop",
   "workspace",
   "driftSupervision",
   "artifacts",
@@ -308,23 +305,6 @@ function validateRole(
     );
   }
 
-  const rawLoop = value.loop;
-  if (typeof rawLoop !== "string" || !(LOOP_POLICIES as readonly string[]).includes(rawLoop)) {
-    throw new AppError(
-      "invalid_role_loop",
-      `Role ${id} loop must be none or review-rework: ${JSON.stringify(rawLoop)} (${manifestPath})`,
-      500,
-    );
-  }
-  const loop = rawLoop as LoopPolicy;
-  if (loop === "review-rework" && id !== "reviewer") {
-    throw new AppError(
-      "invalid_role_loop",
-      `Role ${id} cannot use review-rework loop (${manifestPath})`,
-      500,
-    );
-  }
-
   const rawWorkspace = value.workspace;
   if (
     typeof rawWorkspace !== "string"
@@ -357,7 +337,6 @@ function validateRole(
       appendSystemPromptFiles: Object.freeze([...context.appendSystemPromptFiles]),
     }),
     timeoutMs,
-    loop,
     workspace,
     driftSupervision: value.driftSupervision,
     artifacts: Object.freeze({

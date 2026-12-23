@@ -68,8 +68,6 @@ test("formats start, periodic, and end progress messages concisely", () => {
     const end = formatPiChildProgress({ label: "reviewer", kind: "end", elapsedMs: 1_000, status });
     assert.match(end, new RegExp(`reviewer ${verb}`));
   }
-  const rework = formatPiChildProgress({ label: "developer (build)", kind: "rework", elapsedMs: 2_000 });
-  assert.match(rework, /developer \(build\) rework/);
 });
 
 test("throttles periodic progress but always allows milestones", () => {

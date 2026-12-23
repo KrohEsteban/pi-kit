@@ -85,7 +85,9 @@ export function assertDraftPrFirstContract(content, { label = "document" } = {})
   assert.match(flat, /(?:escalate|escalates|escalating) to the operator/i, `${label} must escalate at the cap to the operator`);
   assert.match(flat, /never cut the flow mid-way/i, `${label} must never cut the flow mid-way`);
   assert.match(flat, /never automatically marks?[^.]{0,80}ready or merges?/i, `${label} must never automatically mark ready or merge`);
-  assert.match(flat, /auto-rework/i, `${label} must note the reviewer tool's bounded internal auto-rework`);
+  assert.match(flat, /does not call `developer` and never auto-reworks/i, `${label} must document single-pass reviewer without internal auto-rework`);
+  assert.match(flat, /request_changes/i, `${label} must document the request_changes review action`);
+  assert.match(flat, /orchestrator owns the\s+review loop|You own the\s+review loop/i, `${label} must state the orchestrator owns the review loop`);
   assert.match(flat, /gh pr ready/, `${label} must mark the pull request ready only after blocking findings are resolved`);
   assert.match(flat, /review\.question/, `${label} must preserve escalation via review.question`);
   assert.match(flat, /amend/i, `${label} must document amending the single PR commit`);
@@ -96,15 +98,18 @@ export function assertDraftPrFirstContract(content, { label = "document" } = {})
 }
 
 export function assertCurrentRuntimeGuidance(content, { label = "src/pi/extension.ts" } = {}) {
-  assert.match(content, /review round has zero comments/i, `${label} must keep the current runtime zero-comment loop guidance`);
+  assert.match(content, /performs exactly one clean-context read-only review/i, `${label} must describe one read-only reviewer pass`);
+  assert.match(content, /never calls developer and never auto-reworks/i, `${label} must state the reviewer does not call developer`);
+  assert.match(content, /You own the review loop and round count/i, `${label} must assign loop ownership to the orchestrator`);
+  assert.match(content, /If review\.action is request_changes/i, `${label} must document the request_changes flow`);
   assert.match(content, /relay every reviewer finding\/comment as a pull request comment/i, `${label} must keep the current runtime relay guidance`);
-  assert.match(content, /auto-rework/i, `${label} must keep the current runtime auto-rework guidance`);
-  assert.match(content, /up to the configured limit/i, `${label} must keep the configured runtime rework limit`);
   assert.match(content, /review\.question/, `${label} must keep review.question escalation`);
   assert.match(content, /gh pr create --draft/, `${label} must keep the draft PR creation guidance`);
   assert.match(content, /gh pr ready/, `${label} must keep the ready guidance`);
   assert.match(content, /git commit --amend/, `${label} must keep safe amend guidance`);
   assert.match(content, /force-with-lease/, `${label} must keep lease-protected branch updates`);
+  assert.doesNotMatch(content, /possibly auto-rework|engine loop may internally auto-rework|up to the configured limit/i, `${label} must not claim internal reviewer rework`);
+  assert.doesNotMatch(content, /review round has zero comments/i, `${label} must not require chasing zero comments`);
   assert.doesNotMatch(content, /soft\s+review[-\s]round\s+cap\s+(?:of|is)\s+10\b/i, `${label} must not claim the target cap is already implemented`);
 }
 
@@ -232,7 +237,8 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /draft pull request/i);
   assert.match(flat, /built working-tree changes/i);
   assert.doesNotMatch(flat, /commit the reviewed changes/i);
-  assert.match(flat, /auto-rework/i);
+  assert.match(flat, /does not call `developer` and never auto-reworks/i);
+  assert.match(flat, /request_changes/i);
   assert.match(flat, /gh pr ready/);
   assert.match(flat, /blocking/i);
   assert.match(flat, /advisory/i);
@@ -330,9 +336,9 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   const flat = content.replace(/\s+/g, " ");
   assert.match(flat, /agreed target contract/i, `${label} must state the agreed target contract status`);
   assert.match(flat, /issue #179/i, `${label} must identify issue #179`);
-  assert.match(flat, /documentation and instruction/i, `${label} must state the docs/instructions-only scope`);
-  assert.match(flat, /runtime behavior is unchanged/i, `${label} must state runtime behavior is unchanged`);
-  assert.match(flat, /partially aligned/i, `${label} must state the runtime is only partially aligned`);
+  assert.match(flat, /documentation and\s+instruction/i, `${label} must state the docs/instructions scope`);
+  assert.match(flat, /orchestrator-owned review\s+loop/i, `${label} must state the orchestrator owns review loops`);
+  assert.match(flat, /single-pass read-only `reviewer` invocation/i, `${label} must describe single-pass read-only reviewer`);
   assert.match(flat, /lightweight default/i, `${label} must state the lightweight default`);
   assert.match(flat, /opt-in/i, `${label} must state the strict PR loop is opt-in`);
   assert.match(flat, /strict PR|strict pull-request/i, `${label} must name the strict PR flow`);
@@ -401,15 +407,17 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /heavy task notes/i, `${label} must exclude heavy task notes`);
   assert.match(flat, /runtime, CLI\/API, schema, or dependency changes/i, `${label} must exclude runtime/schema changes`);
   assert.match(flat, /Current implementation versus follow-ups/i, `${label} must compare current implementation with follow-ups`);
-  assert.match(flat, /Current runtime behavior is unchanged/i, `${label} must state current runtime behavior is unchanged`);
-  assert.match(flat, /review_rework_rounds/i, `${label} must mention review_rework_rounds`);
-  assert.match(flat, /default 3/i, `${label} must keep the runtime default 3 distinct`);
+  assert.match(flat, /Current runtime behavior includes/i, `${label} must describe the current runtime behavior`);
+  assert.match(flat, /single-pass read-only `reviewer` invocation/i, `${label} must describe the single-pass read-only reviewer`);
+  assert.match(flat, /orchestrator-owned review loop/i, `${label} must describe the orchestrator-owned review loop`);
+  assert.match(flat, /no runtime `review_rework_rounds` limit/i, `${label} must state the runtime rework limit was removed`);
+  assert.doesNotMatch(flat, /engine auto-rework loop/i, `${label} must not document an engine auto-rework loop`);
   assert.match(flat, /Follow-ups not yet implemented/i, `${label} must list follow-ups not yet implemented`);
   assert.match(flat, /engine enforcement and configuration of reviewer blocking\/advisory policy/i, `${label} must list reviewer policy enforcement as follow-up`);
   assert.match(flat, /per-project workflow policy configuration/i, `${label} must list per-project workflow policy config as follow-up`);
   assert.match(flat, /optional task notes/i, `${label} must list optional task notes as follow-up`);
   assert.match(flat, /local service management/i, `${label} must list local service management as follow-up`);
-  assert.match(flat, /src\/pi\/extension\.ts/i, `${label} must reference the stale extension promptGuidelines`);
-  assert.match(flat, /promptGuidelines/i, `${label} must reference promptGuidelines`);
+  assert.doesNotMatch(flat, /src\/pi\/extension\.ts/i, `${label} must not list updated promptGuidelines as pending`);
+  assert.doesNotMatch(flat, /promptGuidelines/i, `${label} must not reference pending promptGuidelines`);
   assertNoNineReviewCap(flat, { label });
 }

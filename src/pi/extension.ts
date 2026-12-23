@@ -211,11 +211,6 @@ interface ReviewDecisionRecord {
   action: string;
   escalationReason: string | null;
   question: string | null;
-  rounds: number;
-  reworkRounds: number;
-  maxReworkRounds: number;
-  reviewRunIds: string[];
-  reworkRunIds: string[];
 }
 
 interface SupervisionRecord {
@@ -340,7 +335,6 @@ function formatDelegationResult(result: DelegationResultRecord): string {
       `- Verdict: ${review.verdict ?? review.parseStatus}`,
       `- Action: ${review.action}`,
       ...(review.escalationReason === null ? [] : [`- Escalation reason: ${review.escalationReason}`]),
-      `- Reviewer rounds: ${review.rounds}; developer rework rounds: ${review.reworkRounds} (limit ${review.maxReworkRounds})`,
       ...formatFindings("Blocking findings", review.blocking),
       ...formatFindings("Non-blocking findings", review.nonBlocking),
       ...formatFindings("Out-of-scope findings", review.outOfScope),
@@ -797,7 +791,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task, while a new task captures a fresh base commit from repository HEAD.",
       "For plan revisions, call developer with mode=plan and pass the operator's feedback.",
       "After the build finishes, show the result and wait for explicit operator confirmation; only then follow the create-pr skill to create a branch, commit the built working-tree changes, push, and open a draft pull request with gh pr create --draft.",
-      "Relay every reviewer finding/comment as a pull request comment, send every comment back to developer in build mode to fix in the working tree, update the pull request branch, and re-run reviewer until a review round has zero comments; only then mark the pull request ready with gh pr ready and stop for operator review and merge.",
+      "Relay every reviewer finding/comment as a pull request comment, send blocking findings back to developer in build mode to fix in the working tree, update the pull request branch, and re-run reviewer until the structured review action is approved; only then mark the pull request ready with gh pr ready and stop for operator review and merge.",
       "developer and reviewer never commit, push, post comments, or call gh; the orchestrator updates the branch with git commit --amend and git push --force-with-lease on the pull request's own branch only, never a shared/base branch or plain force.",
     ],
     parameters: Type.Object({
@@ -844,11 +838,12 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     description: "Delegate a clean-context read-only review of the full change since the base commit (committed and uncommitted) against the approved plan.",
     promptSnippet: "Delegate a read-only review to the reviewer agent",
     promptGuidelines: [
-      "After explicit operator confirmation opens the draft pull request, call reviewer read-only once on its diff and pass the operator-approved plan.",
+      "After explicit operator confirmation opens the draft pull request, call reviewer read-only on its diff and pass the operator-approved plan.",
       "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task. Reviewer requires an explicit or persisted base for the task and returns delegation_base_required instead of assuming HEAD; reviewer remains a separate clean-context read-only process.",
-      "The reviewer call returns a structured review result; its engine loop may internally auto-rework in-scope blocking findings through developer build mode up to the configured limit, but you still relay every reviewer finding/comment as a pull request comment and send every comment back to developer in build mode.",
+      "The reviewer call performs exactly one clean-context read-only review and returns a structured review result; it never calls developer and never auto-reworks. You own the review loop and round count.",
+      "If review.action is request_changes, relay every reviewer finding/comment as a pull request comment, send every blocking finding back to developer in build mode to fix in the working tree, update the pull request branch, and call reviewer again; non-blocking advisory findings are grouped notes, are never promoted to blocking, and do not require chasing zero comments.",
       "If the structured review action is escalate, stop and ask the operator the explicit review.question included in the result; never widen scope, retry, or deliver on your own.",
-      "Update the pull request branch after developer rework and re-run reviewer until a review round has zero comments; only then mark the pull request ready with gh pr ready and stop for operator review and merge. Use git commit --amend and git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch> on the pull request's own branch only, never a shared/base branch or plain --force; developer and reviewer never commit, push, post comments, or call gh.",
+      "Use git commit --amend and git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch> on the pull request's own branch only (never a shared/base branch or plain --force) and mark the pull request ready with gh pr ready only after blocking findings are resolved, review.action is approved, and required checks are green on the same commit SHA; developer and reviewer never commit, push, post comments, or call gh.",
     ],
     parameters: Type.Object({
       directory: Type.String({ description: "Project directory whose working tree was changed", minLength: 1 }),

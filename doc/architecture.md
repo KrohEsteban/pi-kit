@@ -14,7 +14,7 @@ pi-kit-engine (host, systemd user service, 10.102.0.1:8787)
    ▼
 pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    │ authenticated local channel (per-chat token or local operator credential)
-   ├── shared pi --mode rpc child runner (developer plan/build, reviewer/rework, Dream)
+   ├── shared pi --mode rpc child runner (developer plan/build, reviewer, Dream)
    ▼
    ├── ~/.pi-kit/sessions/     Pi session JSONL
    ├── ~/.pi-kit/run/         local delegation credential + engine URL (mode 600 in mode 700 dir)
@@ -724,8 +724,8 @@ pull-request and review loop is opt-in per repository/task policy or explicit op
 [workflow contract](workflow-contract.md) records the agreed target contract; runtime behavior
 below remains the current implementation, and the single-session implementer, engine
 enforcement/config of reviewer policy and cap, per-project workflow policy configuration, optional
-task notes, local service management, and updated `src/pi/extension.ts` promptGuidelines are
-follow-ups that are not yet implemented. For coding work it delegates synchronously within the
+task notes, and local service management are follow-ups that are not yet implemented. For coding
+work it delegates synchronously within the
 same chat turn:
 
 1. `developer` in `mode=plan` runs a clean read-only Pi invocation (`read,grep,find,ls,web_search,web_fetch`)
@@ -754,26 +754,24 @@ same chat turn:
    `VERDICT: REQUEST CHANGES`/`REQUEST_CHANGES`, or `VERDICT: COMMENT`,
    normalized for case and markdown emphasis), followed by separate Blocking, Non-blocking, and
    Out-of-scope findings sections.
-5. The reviewer delegation call returns a structured `review` object; its engine loop may
-   internally auto-rework in-scope blocking findings by calling `developer` in build mode with
-   those findings and re-running `reviewer`, up to `review_rework_rounds` (default 3 rework rounds
-   in `config.json`). Default 3 remains the actual runtime auto-rework limit and is not the
-   workflow soft review-round cap of 10. `APPROVE` ends the engine loop; non-blocking findings are
-   returned; out-of-scope findings never trigger automatic rework. `COMMENT`, a missing or invalid
-   verdict, out-of-scope findings, verdict/finding disagreement, or an exhausted limit stop the
-   loop and return an explicit `review.question`; the orchestrator asks that question in chat
-   instead of retrying or failing silently. Reviewer policy: blocking findings are bugs, security
-   risks, unmet acceptance criteria, or failing checks and must be resolved; non-blocking findings
-   are grouped advisory notes, never promoted to blocking, and do not require chasing zero
-   comments. When only advisory findings remain, stop after at most 2 rounds and ask the operator.
-   In the opt-in strict PR flow, the soft review-round cap of 10 completed rounds applies
-   (historical max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3 margin rounded to 10); at
-   the cap escalate to the operator with status and options (continue, revise scope or plan,
-   stop), never cut the flow mid-way, and never automatically mark a pull request ready or merge.
-   The orchestrator relays every reviewer finding/comment as a pull request comment and sends
-   blocking findings back to `developer` in build mode to fix in the working tree, updates the
-   draft PR branch, and re-runs `reviewer`; grouped advisory findings may be reported without a fix
-   loop. Checks and review target the same commit SHA that is later marked ready.
+5. The reviewer delegation call performs one clean-context read-only review and returns a structured
+   `review` object; it does not call `developer` and never auto-reworks. The orchestrator owns the
+   review loop and round count. `review.action` is `approved` (APPROVE without blocking findings),
+   `request_changes` (REQUEST CHANGES with blocking findings), or `escalate` (`COMMENT`, missing or
+   invalid verdict, out-of-scope findings, or verdict/finding disagreement); escalation returns an
+   explicit `review.question` and the orchestrator asks that question in chat instead of retrying or
+   failing silently. Reviewer policy: blocking findings are bugs, security risks, unmet acceptance
+   criteria, or failing checks and must be resolved; non-blocking findings are grouped advisory
+   notes, never promoted to blocking, and do not require chasing zero comments. When only advisory
+   findings remain, stop after at most 2 rounds and ask the operator. In the opt-in strict PR flow,
+   the soft review-round cap of 10 completed rounds applies (historical max 7 across 36 merged PRs,
+   median/mode 2, mean 2.33, +3 margin rounded to 10); at the cap escalate to the operator with
+   status and options (continue, revise scope or plan, stop), never cut the flow mid-way, and never
+   automatically mark a pull request ready or merge. On `request_changes`, the orchestrator relays
+   every reviewer finding/comment as a pull request comment, sends blocking findings back to
+   `developer` in build mode to fix in the working tree, updates the draft PR branch, and calls
+   `reviewer` again; grouped advisory findings may be reported without a fix loop. Checks and review
+   target the same commit SHA that is later marked ready.
 6. Only after blocking findings are resolved and required checks are green on that same commit SHA,
    the orchestrator marks the PR ready with `gh pr ready` and stops for operator review and merge;
    merge only when the operator asks and `Open points` (or pending template items) is empty. Branch
@@ -787,17 +785,17 @@ same chat turn:
 role definitions. Provider Markdown prompts (`roles/developer.md`, `roles/reviewer.md`,
 `roles/dream.md`) remain the byte-identical `--append-system-prompt` files:
 
-| Role ID | Prompt | Tools | Guard profile / extra env | Context | Timeout | Loop | Artifacts / workspace |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `developer-plan` | `developer.md` | `read,grep,find,ls,web_search,web_fetch` | `none` / none | clean, no append | 20 min | none | `output.md`, git workspace, no drift |
-| `developer-build` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean, no append | 20 min | none | `output.md`, git workspace, drift supervision |
-| `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean, no append | 20 min | `review-rework` | `output.md`, git workspace, no drift |
-| `dream` | `dream.md` | `read,write,edit,grep,find,ls,memory_search` | `dream` / `PI_KIT_DREAM_MODE=1` | clean, append `memory/context.md` | 15 min | none | `output.md`, `report.md`, no workspace/drift |
+| Role ID | Prompt | Tools | Guard profile / extra env | Context | Timeout | Artifacts / workspace |
+| --- | --- | --- | --- | --- | --- | --- |
+| `developer-plan` | `developer.md` | `read,grep,find,ls,web_search,web_fetch` | `none` / none | clean, no append | 20 min | `output.md`, git workspace, no drift |
+| `developer-build` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean, no append | 20 min | `output.md`, git workspace, drift supervision |
+| `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean, no append | 20 min | `output.md`, git workspace, no drift |
+| `dream` | `dream.md` | `read,write,edit,grep,find,ls,memory_search` | `dream` / `PI_KIT_DREAM_MODE=1` | clean, append `memory/context.md` | 15 min | `output.md`, `report.md`, no workspace/drift |
 
 `PiDelegationRuntime` and `DreamService` load and validate the manifest eagerly in their
 constructors, so a malformed or inconsistent manifest fails loudly at startup with typed `AppError`
 codes (`invalid_role_manifest`, `missing_role_prompt`, `unknown_role_tool`,
-`unknown_guard_profile`, `invalid_role_timeout`, `invalid_role_loop`, `invalid_role_context`,
+`unknown_guard_profile`, `invalid_role_timeout`, `invalid_role_context`,
 `invalid_role_artifact_policy`). The validator rejects unknown fields, tools, profiles, duplicate
 or missing IDs, unsafe prompt/context/artifact paths, and guard-profile mismatches; adding a role
 requires code support and is outside the closed four-ID validation. `src/application/role-spec.ts`
@@ -834,9 +832,9 @@ The runner updates child activity only for valid RPC records, emits concise prog
 milestones and every `delegation_progress_interval_seconds` (default 180, fractional seconds
 allowed) of a running invocation, and maps progress to NDJSON records `{type:"progress", message}`
 with optional `kind` and `elapsedMs` fields that the extension turns into tool updates; progress
-is ephemeral and never written to `memory/history.jsonl`. A review loop emits a `rework` milestone
-before the developer rework invocation. Child timeouts come from `roles/roles.json` (20 minutes for
-developer and reviewer, 15 minutes for Dream); active children are cancelled on session stop,
+is ephemeral and never written to `memory/history.jsonl`. Child timeouts come from
+`roles/roles.json` (20 minutes for developer and reviewer, 15 minutes for Dream); active children
+are cancelled on session stop,
 client request abort, or engine shutdown; a second
 concurrent delegated run on the same directory is rejected. The runner writes atomic mode-600
 `prompt.md`, `output.md`, and `meta.json` under a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory
@@ -855,9 +853,9 @@ fails closed with `delegation_base_required` before any child spawn or artifact,
 `resolveHead` or assuming `HEAD`. Because `/v1/delegations` opens an HTTP 200 NDJSON stream before calling `run()`,
 the engine reports this failure as an in-stream error record `{type:"error",
 code:"delegation_base_required", message}` rather than an HTTP 400, and the extension preserves the
-code in the thrown tool error. A review loop captures the resolved base once and passes
-the same base to every reviewer and developer rework invocation. Records persist across commits,
-engine/Pi restarts, review rounds, and rework.
+code in the thrown tool error. Each reviewer invocation resolves the base once and persists it; an
+orchestrator review/rework loop passes the same base to every reviewer and developer rework
+invocation. Records persist across commits, engine/Pi restarts, and review loops.
 
 | Component | Contract | Persistence and behavior |
 | --- | --- | --- |
@@ -883,7 +881,7 @@ activity, and inactivity emits a one-per-episode immediate progress warning (`st
 SIGTERM→SIGKILL, partial artifact preservation, and typed `delegation_stalled`/`dream_stalled`.
 Long in-flight `bash` calls and compaction emit no child RPC events between start and end, so
 operators raise or disable the stall timeout for those workloads. Drift supervision applies only
-to definitions with `driftSupervision: true` (`developer-build`, including automatic rework) in git
+to definitions with `driftSupervision: true` (`developer-build`) in git
 repositories with a valid captured `baseSha`; plan, reviewer, Dream, and non-git directories report
 changed files without drift steering. The runner
 unions path-limited `git status --porcelain=v1 -z --untracked-files=all`, working-tree `git diff`,
@@ -900,7 +898,7 @@ base are excluded while pre-existing uncommitted changes remain counted intentio
 Supervision events are written atomically to `meta.json` (`supervision` array, timestamped
 `kind`/`detail`/`inactiveMs`/`changedFiles`/`limit`, and `failureReason`) as they happen so they
 survive a mid-run engine exit, and successful delegation results expose them only as the optional
-`supervision` array while `review`/rework fields stay unchanged. Supervision milestones are
+`supervision` array while `review` fields stay unchanged. Supervision milestones are
 immediate `{type:"progress", message, kind?, elapsedMs?}` alerts that the extension renders as
 plain progress text without client changes; they never enter `memory/history.jsonl`.
 

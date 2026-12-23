@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildReviewDecision,
   escalationQuestion,
   evaluateReview,
   parseReview,
   parseVerdict,
-  reworkFeedback,
 } from "../../../dist/application/review.js";
 
 test("parseVerdict accepts only the first non-empty verdict line with markdown normalization", () => {
@@ -64,9 +64,8 @@ test("parseReview extracts blocking, non-blocking, and out-of-scope findings", (
   assert.deepEqual(none.outOfScope, []);
 });
 
-test("evaluateReview decides approval, rework, escalation, and round limits", () => {
-  const evaluate = (text, reworkRounds = 0, maxReworkRounds = 3) =>
-    evaluateReview(parseReview(text), { reworkRounds, maxReworkRounds });
+test("evaluateReview decides approval, request_changes, and escalation", () => {
+  const evaluate = (text) => evaluateReview(parseReview(text));
 
   assert.deepEqual(evaluate("VERDICT: APPROVE\n\nBlocking findings: none."), {
     action: "approved",
@@ -81,7 +80,7 @@ test("evaluateReview decides approval, rework, escalation, and round limits", ()
     reason: "disagreement",
   });
   assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `a.ts:1` broken"), {
-    action: "rework",
+    action: "request_changes",
     reason: null,
   });
   assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\n\nNon-blocking findings:\n- `a.ts:1` polish"), {
@@ -104,21 +103,32 @@ test("evaluateReview decides approval, rework, escalation, and round limits", ()
     action: "escalate",
     reason: "out_of_scope",
   });
-  assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `a.ts:1` broken", 3, 3), {
-    action: "escalate",
-    reason: "exhausted_rounds",
-  });
 });
 
-test("rework feedback and escalation questions are explicit", () => {
-  const review = parseReview("VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `a.ts:1` broken\n- `b.ts:2` missing test");
-  assert.equal(reworkFeedback(review), "- `a.ts:1` broken\n- `b.ts:2` missing test");
-  for (const reason of ["comment", "missing_verdict", "invalid_verdict", "out_of_scope", "disagreement", "exhausted_rounds"]) {
-    const question = escalationQuestion(reason, 3);
+test("buildReviewDecision returns structured single-pass results and escalation questions", () => {
+  const changes = buildReviewDecision(
+    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `a.ts:1` broken\n- `b.ts:2` missing test\n\nNon-blocking findings:\n- `c.ts:3` tidy\nOut-of-scope findings: none.\n",
+  );
+  assert.equal(changes.action, "request_changes");
+  assert.equal(changes.verdict, "REQUEST CHANGES");
+  assert.equal(changes.parseStatus, "valid");
+  assert.equal(changes.escalationReason, null);
+  assert.equal(changes.question, null);
+  assert.deepEqual(changes.blocking, ["`a.ts:1` broken", "`b.ts:2` missing test"]);
+  assert.deepEqual(changes.nonBlocking, ["`c.ts:3` tidy"]);
+
+  const escalated = buildReviewDecision(
+    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `a.ts:1` broken\n\nOut-of-scope findings:\n- `b.ts:2` unrelated\n",
+  );
+  assert.equal(escalated.action, "escalate");
+  assert.equal(escalated.escalationReason, "out_of_scope");
+  assert.match(escalated.question, /outside the approved plan/);
+
+  for (const reason of ["comment", "missing_verdict", "invalid_verdict", "out_of_scope", "disagreement"]) {
+    const question = escalationQuestion(reason);
     assert.match(question, /\?/, reason);
     assert.match(question, /operator|you/i, reason);
   }
-  assert.match(escalationQuestion("exhausted_rounds", 3), /limit of 3/);
 });
 
 test("parseReview stops collecting findings at unrecognized headings and rules", () => {
@@ -127,7 +137,7 @@ test("parseReview stops collecting findings at unrecognized headings and rules",
   assert.deepEqual(approved.blocking, []);
   assert.deepEqual(approved.nonBlocking, []);
   assert.deepEqual(approved.outOfScope, []);
-  assert.deepEqual(evaluateReview(approved, { reworkRounds: 0, maxReworkRounds: 3 }), {
+  assert.deepEqual(evaluateReview(approved), {
     action: "approved",
     reason: null,
   });

@@ -15,7 +15,6 @@
         "appendSystemPromptFiles": []
       },
       "timeoutMs": 1200000,
-      "loop": "none",
       "workspace": "git",
       "driftSupervision": false,
       "artifacts": {
@@ -37,7 +36,6 @@
         "appendSystemPromptFiles": []
       },
       "timeoutMs": 1200000,
-      "loop": "none",
       "workspace": "git",
       "driftSupervision": true,
       "artifacts": {
@@ -58,7 +56,6 @@
         "appendSystemPromptFiles": []
       },
       "timeoutMs": 1200000,
-      "loop": "review-rework",
       "workspace": "git",
       "driftSupervision": false,
       "artifacts": {
@@ -79,7 +76,6 @@
         "appendSystemPromptFiles": ["memory/context.md"]
       },
       "timeoutMs": 900000,
-      "loop": "none",
       "workspace": "none",
       "driftSupervision": false,
       "artifacts": {

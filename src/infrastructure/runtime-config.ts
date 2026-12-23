@@ -12,7 +12,6 @@ import {
   DEFAULT_DELEGATION_STALL_TIMEOUT_SECONDS,
   DEFAULT_JOB_RUN_TIMEOUT_SECONDS,
   DEFAULT_MAX_RESIDENT_CHATS,
-  DEFAULT_REVIEW_REWORK_ROUNDS,
   MAX_PROGRESS_INTERVAL_MS,
   type ChatLifecycleConfig,
   type DelegationRuntimeConfig,
@@ -211,7 +210,6 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
         memory_context_max_chars: DEFAULT_MEMORY_CONTEXT_CHARS,
         chat_idle_timeout_seconds: DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
         max_resident_chats: DEFAULT_MAX_RESIDENT_CHATS,
-        review_rework_rounds: DEFAULT_REVIEW_REWORK_ROUNDS,
         delegation_progress_interval_seconds: DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS,
         delegation_stall_timeout_seconds: DEFAULT_DELEGATION_STALL_TIMEOUT_SECONDS,
         delegation_stall_abort_multiplier: DEFAULT_DELEGATION_STALL_ABORT_MULTIPLIER,
@@ -355,25 +353,6 @@ export function readJobRunTimeoutMs(paths: RuntimePaths): number {
     );
   }
   return ms;
-}
-
-export function readReviewReworkRounds(paths: RuntimePaths): number {
-  if (!existsSync(paths.configFile)) return DEFAULT_REVIEW_REWORK_ROUNDS;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
-  } catch {
-    throw new AppError("invalid_config", "config.json is not valid JSON", 500);
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new AppError("invalid_config", "config.json must contain an object", 500);
-  }
-  const value = (parsed as Record<string, unknown>).review_rework_rounds;
-  if (value === undefined) return DEFAULT_REVIEW_REWORK_ROUNDS;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
-    throw new AppError("invalid_review_rework_rounds", "review_rework_rounds must be a positive integer", 500);
-  }
-  return value;
 }
 
 function secondsToMilliseconds(

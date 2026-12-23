@@ -264,7 +264,7 @@ test("emits throttled periodic progress with bounded fields between milestones",
   assert.ok(periodic.some((event) => event.lastAssistantText.includes("# Plan")));
 });
 
-test("delegation rework emits a rework milestone and build progress surfaces git-observed files", { timeout: 30_000 }, async (t) => {
+test("reviewer returns request_changes without auto-rework and developer build progress surfaces git-observed files", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);
   mkdirSync(context.home, { recursive: true });
   git(context.project, ["init", "-b", "main"]);
@@ -278,7 +278,6 @@ test("delegation rework emits a rework milestone and build progress surfaces git
   const outputsFile = join(context.root, "review-outputs.json");
   writeFileSync(outputsFile, JSON.stringify([
     "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `src/a.ts:1` fix the bug\n\nNon-blocking findings: none.\nOut-of-scope findings: none.\n",
-    "VERDICT: APPROVE\n\nBlocking findings: none.\nNon-blocking findings: none.\nOut-of-scope findings: none.\n",
   ]));
   const counters = join(context.root, "counters");
   mkdirSync(counters, { recursive: true });
@@ -292,9 +291,9 @@ test("delegation rework emits a rework milestone and build progress surfaces git
     baseEnv: process.env,
     progressIntervalMs: 180_000,
   });
-  const progress = [];
-  const result = await runtime.run(
-    "rework-chat",
+  const reviewProgress = [];
+  const reviewResult = await runtime.run(
+    "review-chat",
     runtime.validate({
       role: "reviewer",
       directory: context.project,
@@ -302,24 +301,39 @@ test("delegation rework emits a rework milestone and build progress surfaces git
       plan: "# Plan\n\n1. Implement and verify the change.",
       baseSha: initialSha,
     }),
-    (message, meta) => progress.push({ message, ...meta }),
+    (message, meta) => reviewProgress.push({ message, ...meta }),
   );
-  assert.equal(result.review?.action, "approved");
-  assert.equal(result.review?.reworkRounds, 1);
-  const rework = progress.filter((event) => event.kind === "rework");
-  assert.equal(rework.length, 1);
-  assert.match(rework[0].message, /developer \(build\) rework round 1/);
+  assert.equal(reviewResult.review?.action, "request_changes");
+  assert.equal(reviewProgress.some((event) => event.kind === "rework"), false);
+  assert.equal(reviewProgress.some((event) => event.message.includes("developer")), false);
+  assert.equal(readFileSync(join(context.project, "README.md"), "utf8"), "# demo\n");
+
+  const buildProgress = [];
+  const buildResult = await runtime.run(
+    "rework-chat",
+    runtime.validate({
+      role: "developer",
+      mode: "build",
+      directory: context.project,
+      task: "Review the delegated change.",
+      plan: "# Plan\n\n1. Implement and verify the change.",
+      feedback: "- `src/a.ts:1` fix the bug",
+      baseSha: initialSha,
+    }),
+    (message, meta) => buildProgress.push({ message, ...meta }),
+  );
+  assert.match(buildResult.output, /implemented delegated feature/);
   assert.equal(
-    progress.some((event) => event.kind === "periodic"),
+    buildProgress.some((event) => event.kind === "periodic"),
     false,
     "the default interval must not rely on periodic ticks for git-observed files",
   );
-  const buildStart = progress.find(
+  const buildStart = buildProgress.find(
     (event) => event.kind === "start" && event.message.startsWith("developer (build) started"),
   );
   assert.ok(buildStart?.message.includes("untracked-notes.txt"), "build start must include git-observed files");
   assert.equal(buildStart.message.includes("build-git-observed.txt"), false);
-  const buildEnd = progress.find(
+  const buildEnd = buildProgress.find(
     (event) => event.kind === "end" && event.message.startsWith("developer (build) finished"),
   );
   assert.ok(buildEnd?.message.includes("untracked-notes.txt"));

@@ -452,11 +452,10 @@ The lightweight workflow is the default; the strict pull-request and review loop
 repository/task policy or explicit operator request. The
 [workflow contract](doc/workflow-contract.md) records the agreed target for issue #179: role
 boundaries, flows, reviewer policy, the soft review-round cap of 10 completed rounds, deterministic
-boundaries, and non-goals. It is a documentation and instruction contract only: runtime behavior is
-unchanged and partially aligned, and the single-session implementer, engine enforcement/config of
-reviewer policy and cap, per-project workflow policy configuration, optional task notes, local
-service management, and updated `src/pi/extension.ts` promptGuidelines remain follow-ups that are
-not yet implemented.
+boundaries, and non-goals. The orchestrator owns the review loop and round count; the single-session
+implementer, engine enforcement/config of reviewer policy and cap, per-project workflow policy
+configuration, optional task notes, and local service management remain follow-ups that are not
+yet implemented.
 
 - `developer` in `mode=plan` runs in a clean read-only Pi invocation and returns a plan. The
   orchestrator presents the plan and waits for explicit operator approval or feedback; plan
@@ -485,15 +484,13 @@ not yet implemented.
   must be a verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES` or `VERDICT: REQUEST_CHANGES`,
   or `VERDICT: COMMENT`, with case/markdown emphasis normalized), followed by Blocking findings,
   Non-blocking findings, and Out-of-scope findings sections.
-- The reviewer delegation call returns a structured review result and its engine loop may internally
-  auto-rework in-scope blocking findings by calling `developer` in build mode with those findings
-  and re-running `reviewer`, up to `review_rework_rounds` (default 3 rework rounds, configurable in
-  `config.json`). Default 3 remains the actual runtime auto-rework limit; it is not the workflow
-  soft review-round cap of 10. `APPROVE` ends the engine loop; non-blocking findings are returned;
-  out-of-scope findings never trigger automatic rework. `COMMENT`, a missing/invalid verdict,
-  out-of-scope findings, verdict/finding disagreement, or an exhausted limit stop the loop and
-  return an explicit `review.question` for the orchestrator to ask the operator in chat; the
-  orchestrator never widens scope, retries, or delivers on its own.
+- The reviewer delegation call performs one clean-context read-only review and returns a structured
+  review result; it does not call `developer` and never auto-reworks. The orchestrator owns the
+  review loop and round count. `review.action` is `approved` (APPROVE without blocking findings),
+  `request_changes` (REQUEST CHANGES with blocking findings), or `escalate` (`COMMENT`, missing or
+  invalid verdict, out-of-scope findings, or verdict/finding disagreement); escalation returns an
+  explicit `review.question` that the orchestrator asks the operator in chat, and the orchestrator
+  never widens scope, retries, or delivers on its own.
 - Reviewer policy: blocking findings are bugs, security risks, unmet acceptance criteria, or failing
   checks and must be resolved; non-blocking findings are grouped advisory notes, are never promoted
   to blocking, and do not require chasing zero comments. When only advisory findings remain, stop
@@ -501,11 +498,11 @@ not yet implemented.
   cap of 10 completed rounds applies (historical max 7 across 36 merged PRs, median/mode 2, mean
   2.33, +3 margin rounded to 10); at the cap escalate to the operator with status and options
   (continue, revise scope or plan, stop), never cut the flow mid-way, and never automatically mark a
-  pull request ready or merge. The orchestrator relays every reviewer finding/comment as a pull
-  request comment, sends blocking findings back to `developer` in build mode to fix in the working
-  tree, updates the pull request branch, and re-runs `reviewer`; grouped advisory findings may be
-  reported without a fix loop. Checks and review target the same commit SHA that is later marked
-  ready.
+  pull request ready or merge. On `request_changes`, the orchestrator relays every reviewer
+  finding/comment as a pull request comment, sends blocking findings back to `developer` in build
+  mode to fix in the working tree, updates the pull request branch, and calls `reviewer` again;
+  grouped advisory findings may be reported without a fix loop. Checks and review target the same
+  commit SHA that is later marked ready.
 - Only after blocking findings are resolved and required checks are green on that same commit SHA
   does the orchestrator mark the draft pull request ready with `gh pr ready` and stop for operator
   review and merge. Merge only when the operator asks and `Open points` (or pending template items)
@@ -522,8 +519,8 @@ reused. A new `developer` task captures repository `HEAD` (non-git directories r
 `HEAD`. `/v1/delegations` opens an HTTP 200 NDJSON stream before running the delegation, so the
 engine reports the failure as an in-stream `{type:"error", code:"delegation_base_required",
 message}` record rather than an HTTP 400; the extension preserves that code in the tool error.
-Records survive commits, engine or Pi restarts, reviewer rounds, rework, and review loops, and one
-resolved base is passed to every reviewer and rework invocation in a review loop. Persisted
+Records survive commits, engine or Pi restarts, and orchestrator review/rework loops, and one
+resolved base is passed to every reviewer and developer rework invocation for that task. Persisted
 records live in `PI_KIT_HOME/delegation/bases.json` (mode 0600 in a mode 0700 directory) as schema
 version 1 `{version, entries}` bounded to 256 entries and 262144 bytes, storing only `contextKey`,
 `taskFingerprint`, `baseSha`, and `updatedAt` with no raw task, directory, or chat id stored in
@@ -550,7 +547,7 @@ streaming runner (`pi --mode rpc --no-session --no-context-files --no-extensions
 prompt and tool allowlist, prompt sent on stdin), waits for `agent_settled`, auto-cancels
 extension UI dialogs, tracks activity from valid RPC records, and terminates the POSIX child
 process group with SIGTERM then SIGKILL on cancellation, timeout, or shutdown. It streams concise
-progress as chat tool updates at start/end/rework milestones and every
+progress as chat tool updates at start/end milestones and every
 `delegation_progress_interval_seconds` (default 180; fractional seconds are accepted) without
 writing progress to `memory/history.jsonl`; enforces timeouts and cancellation; rejects concurrent
 delegated runs on the same directory; and stores atomic mode-600 lightweight run artifacts under
@@ -558,7 +555,7 @@ a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory (`prompt.md`, `output.md`, `
 chat reaping and engine shutdown terminate active delegated children. Deterministic supervision
 warns and aborts stalled children for all roles (activity from valid child RPC records only; long
 in-flight `bash` calls or compaction emit no events, so raise or disable
-`delegation_stall_timeout_seconds` for those workloads), and for developer build/rework git runs
+`delegation_stall_timeout_seconds` for those workloads), and for developer build git runs
 warns at the soft changed-file limit, sends one bounded wrap-up `steer`, aborts after grace, and
 aborts immediately past the hard max; plan/reviewer/Dream/non-git runs skip drift. Supervision
 events are recorded in `meta.json` and surfaced as optional delegation `supervision` results or
@@ -566,8 +563,8 @@ typed `delegation_stalled`/`delegation_drift`/`dream_stalled`/`dream_timeout` er
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist are removed.
 
 Each delegated child invocation uses the timeout from its validated role definition in
-`roles/roles.json` (20 minutes for developer/reviewer, 15 minutes for Dream); a review loop can run
-several invocations sequentially. `config.json` supervision defaults are
+`roles/roles.json` (20 minutes for developer/reviewer, 15 minutes for Dream); an orchestrator-owned
+review cycle can run several invocations sequentially. `config.json` supervision defaults are
 `delegation_stall_timeout_seconds` 300 (`0` disables), `delegation_stall_abort_multiplier` 2,
 `delegation_max_changed_files` 30 (`0` disables), `delegation_drift_grace_seconds` 120
 (fractional), and `delegation_drift_hard_max_changed_files` 60 (`0` disables; when both enabled
@@ -601,7 +598,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
 | `delegation/bases.json` | Durable per-task base commit records under `PI_KIT_HOME/delegation/bases.json`: schema version 1 `{version, entries}`, bounded to 256 entries and 262144 bytes, mode 600 in a mode 700 directory; stores hashed `contextKey`/`taskFingerprint` values and no raw task, directory, or chat id |
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
-| `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `review_rework_rounds`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
+| `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v8) with chat metadata, durable notifications (including `dedupe_key` unique-when-present idempotency and newest-first keyset index), scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations` with `kind` restart/update and previous/current revisions, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |

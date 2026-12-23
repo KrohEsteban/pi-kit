@@ -122,7 +122,6 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       timeoutMs: 1_200_000,
       requireOutput: true,
       artifacts: ["output.md"],
-      loop: "none",
       driftSupervision: false,
     },
     "developer-build": {
@@ -135,7 +134,6 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       timeoutMs: 1_200_000,
       requireOutput: true,
       artifacts: ["output.md"],
-      loop: "none",
       driftSupervision: true,
     },
     reviewer: {
@@ -148,7 +146,6 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       timeoutMs: 1_200_000,
       requireOutput: true,
       artifacts: ["output.md"],
-      loop: "review-rework",
       driftSupervision: false,
     },
     dream: {
@@ -161,7 +158,6 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       timeoutMs: 900_000,
       requireOutput: false,
       artifacts: ["output.md", "report.md"],
-      loop: "none",
       driftSupervision: false,
     },
   };
@@ -195,7 +191,6 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     assert.equal(request.requireOutput, expected.requireOutput);
     assert.deepEqual(request.outputArtifactFiles, expected.artifacts);
     assert.equal(request.driftSupervision, expected.driftSupervision);
-    assert.equal(definition.loop, expected.loop);
 
     const launch = buildPiChildArgs(request);
     const promptPaths = expected.extraPrompt === null

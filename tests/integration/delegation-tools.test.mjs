@@ -68,11 +68,6 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
               question: escalation
                 ? "The reviewer returned VERDICT: COMMENT. How do you want to proceed: approve, request changes, or stop?"
                 : null,
-              rounds: escalation ? 1 : 2,
-              reworkRounds: escalation ? 0 : 1,
-              maxReworkRounds: 3,
-              reviewRunIds: ["run-1"],
-              reworkRunIds: [],
             }
             : null,
         };
@@ -131,11 +126,10 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
   assert.match(review.content[0].text, /reviewer completed/);
   assert.match(review.content[0].text, /Structured review:/);
   assert.match(review.content[0].text, /Action: approved/);
-  assert.match(review.content[0].text, /Reviewer rounds: 2; developer rework rounds: 1/);
+  assert.doesNotMatch(review.content[0].text, /Reviewer rounds|rework rounds/);
   assert.match(review.content[0].text, /VERDICT: APPROVE/);
   assert.equal(review.details.role, "reviewer");
   assert.equal(review.details.review.action, "approved");
-  assert.equal(review.details.review.rounds, 2);
 
   const escalated = await tools.get("reviewer").execute(
     "call-2b",

@@ -38,13 +38,14 @@ For coding work in a project directory, delegate instead of editing code yoursel
    the built working-tree changes, push, and open a draft pull request with
    `gh pr create --draft`. Restore the original branch if pull request creation fails. `developer`
    and `reviewer` never commit, push, post comments, or call `gh`.
-4. Call `reviewer` read-only once on the full change since the task's base commit with the issue
+4. Call `reviewer` read-only on the full change since the task's base commit with the issue
    or request, the approved plan, and the task's captured `baseSha` when available, without
    implementer narrative. `reviewer` remains a separate clean-context read-only process; when it
    returns `delegation_base_required`, resolve it by passing the captured task base commit, never by
-   assuming HEAD. It returns a structured review
-   result; the engine may internally auto-rework in-scope blocking findings up to the configured
-   limit, but you still relay every reviewer finding/comment as a pull request comment. Reviewer
+   assuming HEAD. Each reviewer call performs one clean-context read-only review and returns a
+   structured review result; it does not call `developer` and never auto-reworks. You own the
+   review loop and round count. Relay every reviewer finding/comment as a pull request comment.
+   Reviewer
    policy: blocking findings are bugs, security risks, unmet acceptance criteria, or failing checks
    and must be resolved; treat non-blocking findings as grouped advisory notes, never promote
    advisory findings to blocking, and do not chase zero comments. When only advisory findings
@@ -53,9 +54,10 @@ For coding work in a project directory, delegate instead of editing code yoursel
    and options (continue, revise scope or plan, stop), never cut the flow mid-way, and never
    automatically mark a pull request ready or merge. If `review.action` is `escalate`, stop and ask
    the operator the returned `review.question`; never widen scope, retry, or deliver on your own.
-   Send blocking findings back to `developer` in build mode to fix in the working tree, update the
-   pull request branch, and re-run `reviewer`; grouped advisory findings may be reported without a
-   fix loop. Checks and review target the same commit SHA that is later marked ready. `developer`
+   If `review.action` is `request_changes`, send blocking findings to `developer` in build mode to
+   fix in the working tree, update the pull request branch, and re-run `reviewer`; grouped advisory
+   findings may be reported without a fix loop. Checks and review target the same commit SHA that
+   is later marked ready. `developer`
    and `reviewer` never post comments or use git/`gh` delivery commands; the orchestrator updates
    the branch.
 5. Only after blocking findings are resolved and required checks are green on that same commit SHA,

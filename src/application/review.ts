@@ -12,15 +12,14 @@ export interface ParsedReview {
   outOfScope: string[];
 }
 
-export type ReviewEvaluationAction = "approved" | "rework" | "escalate";
+export type ReviewEvaluationAction = "approved" | "request_changes" | "escalate";
 
 export type ReviewEscalationReason =
   | "comment"
   | "missing_verdict"
   | "invalid_verdict"
   | "out_of_scope"
-  | "disagreement"
-  | "exhausted_rounds";
+  | "disagreement";
 
 export interface ReviewEvaluation {
   action: ReviewEvaluationAction;
@@ -34,14 +33,9 @@ export interface ReviewDecision {
   blocking: string[];
   nonBlocking: string[];
   outOfScope: string[];
-  action: "approved" | "escalate";
+  action: "approved" | "request_changes" | "escalate";
   escalationReason: ReviewEscalationReason | null;
   question: string | null;
-  rounds: number;
-  reworkRounds: number;
-  maxReworkRounds: number;
-  reviewRunIds: string[];
-  reworkRunIds: string[];
 }
 
 type FindingSection = "blocking" | "nonBlocking" | "outOfScope";
@@ -141,10 +135,7 @@ export function parseReview(text: string): ParsedReview {
   return parsed;
 }
 
-export function evaluateReview(
-  review: ParsedReview,
-  options: { reworkRounds: number; maxReworkRounds: number },
-): ReviewEvaluation {
+export function evaluateReview(review: ParsedReview): ReviewEvaluation {
   if (review.verdict.status === "missing") return { action: "escalate", reason: "missing_verdict" };
   if (review.verdict.status === "invalid") return { action: "escalate", reason: "invalid_verdict" };
   if (review.verdict.verdict === "COMMENT") return { action: "escalate", reason: "comment" };
@@ -154,20 +145,27 @@ export function evaluateReview(
     return { action: "approved", reason: null };
   }
   if (review.blocking.length === 0) return { action: "escalate", reason: "disagreement" };
-  if (options.reworkRounds >= options.maxReworkRounds) {
-    return { action: "escalate", reason: "exhausted_rounds" };
-  }
-  return { action: "rework", reason: null };
+  return { action: "request_changes", reason: null };
 }
 
-export function reworkFeedback(review: ParsedReview): string {
-  return review.blocking.map((finding) => `- ${finding}`).join("\n");
+export function buildReviewDecision(text: string): ReviewDecision {
+  const parsed = parseReview(text);
+  const evaluation = evaluateReview(parsed);
+  const escalationReason = evaluation.action === "escalate" ? evaluation.reason : null;
+  return {
+    verdict: parsed.verdict.status === "valid" ? parsed.verdict.verdict : null,
+    parseStatus: parsed.verdict.status,
+    verdictLine: parsed.verdict.line,
+    blocking: parsed.blocking,
+    nonBlocking: parsed.nonBlocking,
+    outOfScope: parsed.outOfScope,
+    action: evaluation.action,
+    escalationReason,
+    question: escalationReason === null ? null : escalationQuestion(escalationReason),
+  };
 }
 
-export function escalationQuestion(
-  reason: ReviewEscalationReason,
-  maxReworkRounds: number,
-): string {
+export function escalationQuestion(reason: ReviewEscalationReason): string {
   switch (reason) {
     case "comment":
       return "The reviewer returned VERDICT: COMMENT and did not approve or request changes. How do you want to proceed: approve, request changes, or stop?";
@@ -179,7 +177,5 @@ export function escalationQuestion(
       return "The reviewer reported findings outside the approved plan. Would you like me to expand the scope or leave them out of scope, and how do you want to proceed?";
     case "disagreement":
       return "The reviewer verdict conflicts with its findings. How do you want to proceed: approve, request changes, or stop?";
-    case "exhausted_rounds":
-      return `The review loop reached the limit of ${maxReworkRounds} developer rework round(s) with blocking findings still open. Would you like me to allow more rounds, revise the plan, or stop?`;
   }
 }

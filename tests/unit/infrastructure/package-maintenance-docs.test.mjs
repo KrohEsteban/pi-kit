@@ -436,7 +436,7 @@ test("README, architecture, runbook, roles, and workflow contract describe the o
   assertCurrentRuntimeGuidance(readFileSync(resolve("src/pi/extension.ts"), "utf8"));
 });
 
-test("README files and docs link the workflow contract and keep cap 10 separate from runtime default 3", () => {
+test("README files and docs link the workflow contract and describe orchestrator-owned review", () => {
   const docs = section(readme, "## Docs");
   assert.match(docs, /\[Workflow contract\]\(doc\/workflow-contract\.md\)/);
   assert.match(readme, /doc\/workflow-contract\.md/);
@@ -444,14 +444,19 @@ test("README files and docs link the workflow contract and keep cap 10 separate 
   assert.match(readme, /strict pull-request and review loop is opt-in/i);
   assert.match(readme, /soft review-round cap of 10 completed rounds/i);
   assert.match(readme, /at the cap escalate to the operator with status and options/i);
-  assert.match(readme, /`review_rework_rounds` \(default 3 rework rounds/);
-  assert.match(readme, /default 3 remains the actual runtime auto-rework limit/i);
+  assert.match(readme, /never auto-reworks/i);
+  assert.match(readme, /orchestrator owns the\s+review loop/i);
   assert.match(runbook, /\[workflow contract\]\(workflow-contract\.md\)/i);
   assert.match(architecture, /\[workflow contract\]\(workflow-contract\.md\)/i);
   assert.match(runbook, /soft review-round cap of\s+10 completed rounds/i);
   assert.match(architecture, /soft review-round cap of\s+10 completed rounds/i);
-  assert.match(runbook, /review_rework_rounds`? in `config\.json` \(default 3/i);
-  assert.match(architecture, /review_rework_rounds`? \(default 3 rework rounds/);
+  assert.match(runbook, /never auto-reworks/i);
+  assert.match(architecture, /never auto-reworks/i);
+  assert.match(runbook, /request_changes/i);
+  assert.match(architecture, /request_changes/i);
+  assert.doesNotMatch(readme, /review_rework_rounds/);
+  assert.doesNotMatch(runbook, /review_rework_rounds/);
+  assert.doesNotMatch(architecture, /review_rework_rounds/);
   assert.match(runbook, /follow-ups that are not yet implemented/i);
   assert.match(architecture, /follow-ups that are not yet implemented/i);
   for (const [label, content] of [
@@ -464,7 +469,7 @@ test("README files and docs link the workflow contract and keep cap 10 separate 
   }
 });
 
-test("CHANGELOG records issue #179 workflow contract, cap rationale, and unchanged runtime", () => {
+test("CHANGELOG records issue #179 workflow contract, cap rationale, and retired runtime rework", () => {
   const unreleased = section(changelog, "## [Unreleased]");
   assert.match(unreleased, /\(issue #179\)/);
   assert.match(unreleased, /doc\/workflow-contract\.md/);
@@ -478,7 +483,8 @@ test("CHANGELOG records issue #179 workflow contract, cap rationale, and unchang
   assert.match(unreleased, /escalation to the operator at the cap/i);
   assert.match(unreleased, /never cutting the flow mid-way or automatically marking a PR ready or merging/i);
   assert.match(unreleased, /same commit SHA/i);
-  assert.match(unreleased, /current runtime `review_rework_rounds` default 3 remains unchanged/i);
+  assert.match(unreleased, /engine auto-rework loop and `review_rework_rounds` setting described by that contract were later retired/i);
+  assert.doesNotMatch(unreleased, /current runtime `review_rework_rounds` default 3 remains unchanged/i);
   assert.match(unreleased, /no runtime, CLI\/API, schema, dependency, lockfile, or roles\.json changes/i);
   assertNoNineReviewCap(unreleased, { label: "CHANGELOG.md" });
 });

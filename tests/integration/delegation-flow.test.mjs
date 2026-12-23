@@ -121,6 +121,40 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
   assert.equal(build.baseSha, context.initialSha);
   assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 1\n");
 
+  const firstReview = await context.runtime.run(
+    "chat-flow",
+    context.runtime.validate({
+      role: "reviewer",
+      directory: context.project,
+      task,
+      plan,
+    }),
+    record,
+  );
+  assert.match(firstReview.output, /VERDICT: REQUEST CHANGES/);
+  assert.equal(firstReview.baseSha, context.initialSha);
+  assert.equal(firstReview.review?.action, "request_changes");
+  assert.equal(firstReview.review?.verdict, "REQUEST CHANGES");
+  assert.deepEqual(firstReview.review?.blocking, ["fix the implementation."]);
+  assert.equal(firstReview.review?.question, null);
+  assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 1\n");
+
+  const rework = await context.runtime.run(
+    "chat-flow",
+    context.runtime.validate({
+      role: "developer",
+      mode: "build",
+      directory: context.project,
+      task,
+      plan,
+      feedback: "- fix the implementation",
+    }),
+    record,
+  );
+  assert.match(rework.output, /implemented delegated feature/);
+  assert.equal(rework.baseSha, context.initialSha);
+  assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 2\n");
+
   const review = await context.runtime.run(
     "chat-flow",
     context.runtime.validate({
@@ -135,11 +169,6 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
   assert.equal(review.baseSha, context.initialSha);
   assert.equal(review.review?.action, "approved");
   assert.equal(review.review?.verdict, "APPROVE");
-  assert.equal(review.review?.rounds, 2);
-  assert.equal(review.review?.reworkRounds, 1);
-  assert.equal(review.review?.maxReworkRounds, 3);
-  assert.equal(review.review?.reviewRunIds.length, 2);
-  assert.equal(review.review?.reworkRunIds.length, 1);
   assert.equal(review.review?.question, null);
   assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 2\n");
 
@@ -198,7 +227,9 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
   assert.match(prompts[1].message, /Keep the verification step explicit/);
   assert.match(prompts[2].message, /Approved plan:/);
   assert.match(prompts[3].message, new RegExp(`Base commit: ${context.initialSha}`));
+  assert.match(prompts[4].message, /Review findings to address:/);
   assert.match(prompts[4].message, /fix the implementation/);
+  assert.match(prompts[5].message, new RegExp(`Base commit: ${context.initialSha}`));
 });
 
 test("delegation works in a non-git directory and rejects concurrent runs on one directory", { timeout: 30_000 }, async (t) => {
