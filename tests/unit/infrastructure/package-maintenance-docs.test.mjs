@@ -342,6 +342,39 @@ test("runbook Detached in-chat code update documents command, response, steps, f
   assert.match(detached, /Package-lock check and recovery\]\(#package-lock-check-and-recovery\)/);
 });
 
+test("runbook image pins match the container references used by CI and Compose", () => {
+  const cliDockerfile = readFileSync(resolve(".docker/cli/Dockerfile"), "utf8");
+  const webDockerfile = readFileSync(resolve(".docker/web/Dockerfile"), "utf8");
+  const compose = readFileSync(resolve(".docker/compose.yaml"), "utf8");
+  const workflow = readFileSync(resolve(".github/workflows/ci.yml"), "utf8");
+  const pins = section(runbook, "## Image pins");
+
+  const refs = new Set();
+  for (const text of [cliDockerfile, webDockerfile]) {
+    const stageAliases = new Set(
+      [...text.matchAll(/^FROM\s+\S+\s+AS\s+(\S+)/gim)].map((match) => match[1]),
+    );
+    for (const match of text.matchAll(/^FROM\s+(\S+)/gim)) {
+      if (!stageAliases.has(match[1])) refs.add(match[1]);
+    }
+    for (const match of text.matchAll(/^COPY --from=(\S+)/gim)) {
+      if (!stageAliases.has(match[1])) refs.add(match[1]);
+    }
+  }
+  for (const match of compose.matchAll(/^\s+image:\s+(\S+)/gm)) refs.add(match[1]);
+  for (const match of workflow.matchAll(/--entrypoint node ([^\s\\]+)/g)) refs.add(match[1]);
+
+  const normalized = [...new Set([...refs].map((ref) => ref.replace(/^docker\.io\//, "")))].sort();
+  const nodeRefs = normalized.filter((ref) => ref.startsWith("node:"));
+  assert.equal(nodeRefs.length, 1, "Dockerfiles and CI must share one pinned node tag");
+  for (const ref of normalized) {
+    const line = pins.split("\n").find((entry) => entry.includes(`\`${ref}\``));
+    assert.ok(line, `runbook image pins must list ${ref}`);
+    assert.match(line, /`sha256:[0-9a-f]{64}`/, `${ref} must include a resolved digest`);
+  }
+  assert.doesNotMatch(runbook, /playwright:v1\.66\.0-noble/, "runbook must not keep the retired Playwright tag");
+});
+
 test("runbook cross-references the host-terminal rule and labels v0.2.0 as a future release example", () => {
   const secrets = section(runbook, "## Secrets and rotation");
   assert.match(secrets, /\[Upgrades\]\(#upgrades\)/);

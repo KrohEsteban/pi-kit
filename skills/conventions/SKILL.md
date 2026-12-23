@@ -132,7 +132,7 @@ evidence and decision.
 
 1. State the question or hypothesis and, for performance work, a measurable
    target and baseline measured under the same conditions and method.
-2. Gather direct evidence from code, data, repros, or measurements; separate
+2. Gather direct evidence from code, data, reproductions, or measurements; separate
    observed facts from assumptions.
 3. Make the smallest justified change or recommendation and re-measure or
    verify against the baseline or target.

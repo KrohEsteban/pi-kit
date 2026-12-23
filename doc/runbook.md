@@ -81,8 +81,8 @@ live state directory.
 ### Browser E2E
 
 The browser suite runs in the Playwright toolchain container because its version-matched glibc
-Chromium build requires the official image (`mcr.microsoft.com/playwright:v1.66.0-noble`, Node
-26.15.0); it is a test-only toolchain like `cli` and is not part of the shipped web image. The
+Chromium build requires the official image (`mcr.microsoft.com/playwright:v1.66.1-noble`); it is a
+test-only toolchain like `cli` and is not part of the shipped web image. The
 `e2e` service entrypoint installs `make` on demand when invoked as `make ...`, so the same
 Makefile targets work locally and in CI:
 
@@ -1690,11 +1690,14 @@ tagging.
 
 | Reference | Resolved digest |
 | --- | --- |
-| `node:24.21.0-alpine3.24` | `sha256:ebfe2f90462722a7a4de65e91990e97fe0d401c70e0e762c5b53302f905ec1c1` |
+| `node:26.15.1-alpine3.24` | `sha256:dd6f241b9c59c6b93629e3b597f4581a834bce342b9834a68cd6cb264abe113f` |
+| `mcr.microsoft.com/playwright:v1.66.1-noble` | `sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199` |
 | `cloudflare/cloudflared:2026.12.0` | `sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254` |
 | `searxng/searxng:2026.12.12-24d2ed53d` | `sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0` |
 | `rhysd/actionlint:1.7.12` | `sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667` |
 | `ghcr.io/gitleaks/gitleaks:v8.30.1` | `sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f` |
+| `ghcr.io/aquasecurity/trivy:0.76.2` | `sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb` |
+| `ghcr.io/hadolint/hadolint:v2.15.1` | `sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d` |
 
 The SearXNG tag with a date and commit hash was explicitly approved for this project because the
 image publishes no numeric release tag.
