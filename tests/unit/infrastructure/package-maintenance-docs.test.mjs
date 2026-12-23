@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertWorkflowContractDoc } from "../../helpers/agents-doc.mjs";
+import { assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertWorkflowContractDoc } from "../../helpers/agents-doc.mjs";
 
 const readme = readFileSync(resolve("README.md"), "utf8");
 const runbook = readFileSync(resolve("doc/runbook.md"), "utf8");
@@ -18,6 +18,14 @@ function section(markdown, heading) {
   const next = rest.search(/\n## /);
   return next === -1 ? rest : rest.slice(0, next);
 }
+
+test("README states the pi-kit goal at the top", () => {
+  const intro = readme.slice(0, readme.indexOf("## Prerequisites"));
+  assert.match(intro, /^# pi-kit\n\n>\s*\*\*Goal\*\*:/);
+  assert.match(intro, /build projects on top of Pi as efficiently and directly as possible, with as few errors as possible/i);
+  assert.match(intro, /Every flow, role, skill, and guard in pi-kit must serve that goal/i);
+  assert.match(intro, /anything that adds ceremony without reducing errors is out of scope/i);
+});
 
 test("README Quickstart installs Pi first, then the unpinned package, then starts pi-kit", () => {
   const quickstart = section(readme, "## Quickstart");
@@ -483,7 +491,7 @@ test("README, runbook, architecture, and maintenance skill agree on detached upd
   assert.match(maintenanceSkill, /direct `pi update` stays external-terminal only/);
 });
 
-test("README, architecture, runbook, roles, and workflow contract describe the opt-in strict PR contract", () => {
+test("README, architecture, runbook, roles, and workflow contract describe the two-flow contract", () => {
   const documents = [
     ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
     ["README.md", section(readme, "## Orchestrator delegation")],
@@ -502,8 +510,9 @@ test("README files and docs link the workflow contract and describe orchestrator
   const docs = section(readme, "## Docs");
   assert.match(docs, /\[Workflow contract\]\(doc\/workflow-contract\.md\)/);
   assert.match(readme, /doc\/workflow-contract\.md/);
-  assert.match(readme, /lightweight workflow is the default/i);
-  assert.match(readme, /strict pull-request and review loop is opt-in/i);
+  assert.match(readme, /fast build/i);
+  assert.match(readme, /quality build/i);
+  assert.match(readme, /decision rule/i);
   assert.match(readme, /soft review-round cap of 10 completed rounds/i);
   assert.match(readme, /at the cap escalate to the operator with status and options/i);
   assert.match(readme, /never auto-reworks/i);
@@ -528,6 +537,7 @@ test("README files and docs link the workflow contract and describe orchestrator
     ["doc/workflow-contract.md", workflowContract],
   ]) {
     assertNoNineReviewCap(content, { label });
+    assertNoRetiredWorkflowWording(content, { label });
   }
 });
 
@@ -549,6 +559,27 @@ test("CHANGELOG records issue #179 workflow contract, cap rationale, and retired
   assert.doesNotMatch(unreleased, /current runtime `review_rework_rounds` default 3 remains unchanged/i);
   assert.match(unreleased, /no runtime, CLI\/API, schema, dependency, lockfile, or roles\.json changes/i);
   assertNoNineReviewCap(unreleased, { label: "CHANGELOG.md" });
+});
+
+test("CHANGELOG records issue #231 goal and two-flow workflow", () => {
+  const unreleased = section(changelog, "## [Unreleased]");
+  const entry = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #231)"));
+  assert.ok(entry, "CHANGELOG must include an issue #231 entry");
+  assert.match(entry, /pi-kit goal/i);
+  assert.match(entry, /fast build/i);
+  assert.match(entry, /quality build/i);
+  assert.match(entry, /decision rule/i);
+  assert.match(entry, /`roles\/developer\.md` delivery wording with the quality flow/i);
+  assert.match(entry, /retired-wording negatives/i);
+  assert.match(entry, /lightweight-default/i);
+  assert.match(entry, /opt-in review-loop/i);
+  assert.match(entry, /instruction surface/i);
+  assert.match(entry, /no runtime/i);
+  const unchanged = entry.slice(entry.search(/No runtime/i));
+  assert.match(unchanged, /`roles\/reviewer\.md`/);
+  assert.doesNotMatch(unchanged, /`roles\/developer\.md`/);
 });
 
 test("CHANGELOG and maintenance skill record issue #146 with canonical commands and no stale install", () => {

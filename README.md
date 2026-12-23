@@ -1,5 +1,7 @@
 # pi-kit
 
+> **Goal**: build projects on top of Pi as efficiently and directly as possible, with as few errors as possible. Every flow, role, skill, and guard in pi-kit must serve that goal; anything that adds ceremony without reducing errors is out of scope.
+
 A self-hosted [Pi](https://pi.dev) orchestrator with an Astro web interface and Docker services.
 
 pi-kit installs as a Pi package and runs the Pi engine on the host while the web application,
@@ -134,8 +136,8 @@ only a real chat switch or composer edit invalidates the intact draft snapshot. 
 `409 chat_busy` UX remains outside this change (tracked by issue #214).
 Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
-`defaultModel`) before chatting. You talk only to the orchestrator in this chat; it delegates
-coding work to the developer and reviewer agents as described below.
+`defaultModel`) before chatting. You talk only to the orchestrator in this chat; it builds directly
+on the fast path or delegates quality builds to the developer and reviewer agents as described below.
 
 The web UI is mobile-first at the 768px breakpoint. On narrow viewports the conversation sidebar is an
 accessible off-canvas drawer opened from the chat header: the closed drawer is `inert` and hidden
@@ -444,27 +446,35 @@ A `pi-kit restart` from an external terminal is synchronous: it refreshes runtim
 
 ## Orchestrator delegation
 
-The operator talks only to the chat orchestrator. The orchestrator can act directly with its full
-toolset when asked, and delegates coding work synchronously in the same chat turn. Only the
-operator defines the task, confirms delivery, and decides when to merge.
+The operator talks only to the chat orchestrator. The orchestrator builds directly on the fast path
+or delegates a quality build synchronously in the same chat turn. Only the operator defines the
+task, confirms delivery, and decides when to merge.
 
-The lightweight workflow is the default; the strict pull-request and review loop is opt-in per
-repository/task policy or explicit operator request. The
-[workflow contract](doc/workflow-contract.md) records the agreed target for issue #179: role
-boundaries, flows, reviewer policy, the soft review-round cap of 10 completed rounds, deterministic
-boundaries, and non-goals. The orchestrator owns the review loop and round count; engine
-enforcement/config of reviewer policy and cap, per-project workflow policy configuration, optional
-task notes, and local service management remain follow-ups that are not yet implemented.
+The [workflow contract](doc/workflow-contract.md) records two flows with one spine (agreed target
+for issue #179, updated by issue #231): a **fast build (orchestrator)** with priority speed for
+MVPs, spikes, proofs of a simple thing, one-off scripts, small low-risk changes, or an explicit
+operator request, and a **quality build (developer + reviewer)** with priority quality and not
+breaking the rest for real project code, changes to an existing app, production features or bugs,
+multi-file work, regression risk, or when the operator wants review. The decision rule:
+ephemeral/MVP/probe -> fast; durable code or an existing app -> quality; the operator can force
+either; when in doubt in an existing app, choose quality. Engine enforcement/config of reviewer
+policy and cap, per-project workflow policy configuration, optional task notes, and local service
+management remain follow-ups that are not yet implemented.
 
-- `developer` runs a single clean-context invocation in the project directory using
-  `read,write,edit,grep,find,ls,bash,web_search,web_fetch`. It inspects repository instructions,
-  existing patterns, tests, constraints, and task scope before editing. There is no separate plan
-  mode or plan approval: it either implements and verifies a short bounded task, or declines work
-  that is too large, spans independent changes, needs a broad refactor/migration, is ambiguous, or
-  cannot be verified in one short cycle; on decline it does not edit files, explains why, and
-  proposes how to split or clarify the work so the orchestrator can ask the operator. A mechanical
-  guard blocks writes outside the project directory (including `..` and symlink escapes) or inside
-  `PI_KIT_HOME`, and blocks git delivery commands
+- **Fast build (orchestrator)**: the orchestrator edits directly, verifies cheaply (runs the work
+  or reads output), and shows the result. No reviewer, no plan approval, no review loop. Delivery
+  defaults to the working tree / local demo; a PR only when the operator asks and without a review
+  loop. The shared evidence rule (state what was run and observed) and the root-cause rule for bugs
+  still apply.
+- **Quality build (developer + reviewer)**: `developer` runs a single clean-context invocation in
+  the project directory using `read,write,edit,grep,find,ls,bash,web_search,web_fetch`. It inspects
+  repository instructions, existing patterns, tests, constraints, and task scope before editing.
+  There is no separate plan mode or plan approval: it either implements and verifies a short
+  bounded task, or declines work that is too large, spans independent changes, needs a broad
+  refactor/migration, is ambiguous, or cannot be verified in one short cycle; on decline it does
+  not edit files, explains why, and proposes how to split or clarify the work so the orchestrator
+  can ask the operator. A mechanical guard blocks writes outside the project directory (including
+  `..` and symlink escapes) or inside `PI_KIT_HOME`, and blocks git delivery commands
   (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases and unknown git
   subcommands), `gh`, and shell indirection. It is a guardrail over Pi tool calls, not an OS
   sandbox. The developer finishes with the root cause, changes, and exact verification commands
@@ -472,13 +482,15 @@ task notes, and local service management remain follow-ups that are not yet impl
   verification surface cannot be reached; it fixes primary causes and patterns rather than
   symptoms and stops to verify the shared premise when repeated fixes fail the same check.
 - After the build finishes, the orchestrator shows the result and waits for explicit operator
-  confirmation. Under the opt-in strict PR policy, or when the operator asks for a pull request,
-  only after that confirmation does it act as the git and `gh` hands following the shared
-  `roles/AGENTS.md` recipe and the `create-pr` skill: check status and current branch, create a
-  descriptive feature branch from the base branch (for example `feat/<short-slug>`), stage and
-  commit the built working-tree changes, push, and open a draft pull request with
-  `gh pr create --draft` (commit or push only when asked). The orchestrator restores the original
-  branch if pull request creation fails. `developer` and `reviewer` never commit, push, post PR
+  confirmation. The quality build's delivery options are working tree/local, local branch + single
+  commit, draft PR -> ready -> merge (the published delivery option), and service
+  deploy/restart/update. For the published PR option, only after that confirmation does the
+  orchestrator act as the git and `gh` hands following the shared `roles/AGENTS.md` recipe and the
+  `create-pr` skill: check status and current branch, create a descriptive feature branch from the
+  base branch (for example `feat/<short-slug>`), stage and commit the built working-tree changes,
+  push, and open a draft pull request with `gh pr create --draft` (commit or push only when asked).
+  The orchestrator restores the original branch if pull request creation fails. A PR requested
+  from a fast build has no review loop. `developer` and `reviewer` never commit, push, post PR
   comments, or open pull requests.
 - `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`), where `bash`
   is restricted mechanically to read-only git commands. It receives the issue or request, its
@@ -503,16 +515,15 @@ task notes, and local service management remain follow-ups that are not yet impl
 - Reviewer policy: blocking findings are bugs, security risks, unmet acceptance criteria, or failing
   checks and must be resolved; non-blocking findings are grouped advisory notes, are never promoted
   to blocking, and do not require chasing zero comments. When only advisory findings remain, stop
-  after at most 2 rounds and ask the operator. In the opt-in strict PR flow, the soft review-round
-  cap of 10 completed rounds applies (historical max 7 across 36 merged PRs, median/mode 2, mean
-  2.33, +3 margin rounded to 10); at the cap escalate to the operator with status and options
-  (continue, revise scope or task, stop), never cut the flow mid-way, and never automatically mark a
-  pull request ready or merge. On `request_changes`, the orchestrator relays every reviewer
-  finding/comment as a pull request comment, sends blocking findings and their evidence back to
-  `developer` with feedback to fix in the working tree, updates the pull request branch, and calls
-  `reviewer` again;
-  grouped advisory findings may be reported without a fix loop. Checks and review target the same
-  commit SHA that is later marked ready.
+  after at most 2 rounds and ask the operator. In the quality build's published PR delivery option,
+  the soft review-round cap of 10 completed rounds applies (historical max 7 across 36 merged PRs,
+  median/mode 2, mean 2.33, +3 margin rounded to 10); at the cap escalate to the operator with status and options
+  (continue, revise scope or task, stop), never cut the flow mid-way, and never
+  automatically mark a pull request ready or merge. On `request_changes`, the orchestrator relays
+  every reviewer finding/comment as a pull request comment, sends blocking findings and their
+  evidence back to `developer` with feedback to fix in the working tree, updates the pull request
+  branch, and calls `reviewer` again; grouped advisory findings may be reported without a fix loop.
+  Checks and review target the same commit SHA that is later marked ready.
 - Only after blocking findings are resolved and required checks are green on that same commit SHA
   does the orchestrator mark the draft pull request ready with `gh pr ready` and stop for operator
   review and merge. Merge only when the operator asks and `Open points` (or pending template items)

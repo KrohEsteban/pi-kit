@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -22,6 +22,7 @@ import {
   assertGenericSkillPolicyWording,
   assertNoHardcodedNumericReviewCap,
   assertNoNineReviewCap,
+  assertNoRetiredWorkflowWording,
   assertNoUnqualifiedForcePushBans,
   assertSafeForcePushReworkRule,
   assertSharedAgentsInstructions,
@@ -33,6 +34,25 @@ import {
 } from "../helpers/agents-doc.mjs";
 
 const ROLES = loadRoleRegistry(process.cwd());
+
+function listFiles(relativeDir) {
+  const files = [];
+  for (const entry of readdirSync(resolve(relativeDir), { withFileTypes: true })) {
+    const relativePath = `${relativeDir}/${entry.name}`;
+    if (entry.isDirectory()) files.push(...listFiles(relativePath));
+    else if (entry.isFile()) files.push(relativePath);
+  }
+  return files;
+}
+
+function instructionSurfaceFiles() {
+  const skillFiles = readdirSync(resolve("skills"), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => `skills/${entry.name}/SKILL.md`)
+    .filter((relativePath) => existsSync(resolve(relativePath)));
+  // CHANGELOG.md historical entries intentionally keep retired wording.
+  return ["README.md", ...listFiles("doc"), ...listFiles("roles"), ...skillFiles].sort();
+}
 
 test("agent path guard blocks traversal, symlink escapes, and protected runtime writes", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-agent-path-guard-test-"));
@@ -407,8 +427,11 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(developer, /too large/i);
   assert.match(developer, /propose how to split or clarify it/i);
   assert.match(developer, /Do not take on only part of the task/i);
-  assert.match(developer, /opt-in/i);
-  assert.match(developer, /strict pull-request/i);
+  assert.match(developer, /build step of the quality flow/i);
+  assert.match(developer, /quality flow's delivery options/i);
+  assert.match(developer, /working tree\/local, local branch \+ single commit, draft PR -> ready -> merge \(the published delivery option\), or service deploy\/restart\/update/i);
+  assert.match(developer, /repository\/task policy or explicit operator request/i);
+  assert.match(developer, /For the published PR option, after explicit operator confirmation the orchestrator commits, pushes, and opens the draft pull request before review/i);
   assert.match(developer, /exact verification commands and observed results or artifacts/i);
   assert.match(developer, /inconclusive/i);
   assert.match(developer, /root-cause and evidence rules/i);
@@ -523,8 +546,15 @@ test("safe force-push rework rule accepts equivalent qualified wording and rejec
 });
 
 test("docs, roles, and skills match the workflow contract", () => {
+  for (const relativePath of instructionSurfaceFiles()) {
+    assert.ok(existsSync(resolve(relativePath)), `${relativePath} must exist`);
+    const content = readFileSync(resolve(relativePath), "utf8");
+    assertNoRetiredWorkflowWording(content, { label: relativePath });
+  }
   for (const relativePath of WORKFLOW_CONTRACT_DOCS) {
     assert.ok(existsSync(resolve(relativePath)), `${relativePath} must exist`);
+    const content = readFileSync(resolve(relativePath), "utf8");
+    assertNoRetiredWorkflowWording(content, { label: relativePath });
   }
   for (const relativePath of DELEGATION_CONTRACT_DOCS) {
     const content = readFileSync(resolve(relativePath), "utf8");
@@ -584,5 +614,32 @@ test("unqualified force-push ban detection covers alternate wording and allows q
     "Never\n  force-push a shared branch.",
   ]) {
     assert.equal(hasUnqualifiedForcePushBan(sample), false, `must allow qualified wording: ${JSON.stringify(sample)}`);
+  }
+});
+
+test("retired workflow wording detection covers lightweight-default and opt-in review-loop wording", () => {
+  for (const sample of [
+    "The lightweight workflow is the default; the strict pull-request and review loop is opt-in per repository/task policy or explicit operator request.",
+    "The lightweight workflow is the default.",
+    "The lightweight default is the normal workflow.",
+    "The strict pull-request and review loop is opt-in per repository/task policy.",
+    "The strict pull request and review loop is opt-in.",
+    "The pull-request and review loop is opt-in per repository/task policy.",
+    "The pull request and review loop is opt-in per repository/task policy.",
+    "The PR review loop is opt-in per repository/task policy.",
+  ]) {
+    assert.throws(
+      () => assertNoRetiredWorkflowWording(sample, { label: "sample" }),
+      `must reject retired workflow wording: ${JSON.stringify(sample)}`,
+    );
+  }
+  for (const sample of [
+    "The fast build prioritizes speed and has no reviewer, no plan approval, and no review loop; the quality build prioritizes quality with a developer and single-pass reviewer.",
+    "For the published PR option, open a draft pull request before review and mark it ready only after blocking findings are resolved on the same commit SHA.",
+  ]) {
+    assert.doesNotThrow(
+      () => assertNoRetiredWorkflowWording(sample, { label: "sample" }),
+      `must allow current workflow wording: ${JSON.stringify(sample)}`,
+    );
   }
 });

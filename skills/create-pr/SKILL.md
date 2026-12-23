@@ -1,32 +1,39 @@
 ---
 name: create-pr
-description: Delivers a change as a draft pull request with exactly one commit of its own — branch from the task's base, squash, rebase, verify, open the draft PR, loop blocking review findings back to the developer under the configured soft review-round cap, and only then mark it ready for operator review. Use when delivering work or opening or updating a pull request after explicit operator confirmation.
+description: Delivers a quality-build change as a draft pull request with exactly one commit of its own — branch from the task's base, squash, rebase, verify, open the draft PR, loop blocking review findings back to the developer under the configured soft review-round cap, and only then mark it ready for operator review. Use when delivering quality-build work or opening or updating a pull request after explicit operator confirmation; a requested fast-build PR has no review loop.
 ---
 
 # Create a Pull Request
 
 ## What I do
 
-Deliver one logical change as exactly one commit of its own in one pull request,
-run the blocking-finding review loop according to the repository or task policy,
-and only then mark the pull request ready for the operator to review and merge.
+Deliver one logical quality-build change as exactly one commit of its own in one
+pull request, run the blocking-finding review loop, and only then mark the pull
+request ready for the operator to review and merge. The pull request is the
+published delivery option of the quality build; a fast-build pull request is
+requested explicitly and has no review loop.
 
 ## When to use me
 
-- delivering work as a pull request after explicit operator confirmation
+- delivering quality-build work as a pull request after explicit operator confirmation
 - opening or updating a draft pull request
-- relaying review findings and subsequent fixes on a pull request
-- the repository/task policy or the operator opts in to the strict pull-request
-  and review loop.
+- relaying review findings and subsequent fixes on a quality-build pull request
+- a requested fast-build pull request, which uses only the delivery steps and
+  skips the reviewer and review loop.
 
 ## Authority and roles
 
 - Delivery happens only after **explicit operator confirmation**. Never deliver
   on your own initiative.
-- The lightweight workflow is the default; the strict pull-request and review
-  loop is opt-in per repository/task policy or explicit operator request. Use a
-  pull request when that policy or the operator opts in; otherwise follow the
-  chosen lightweight delivery.
+- There are two flows with one spine: a fast build (the orchestrator edits
+  directly, verifies cheaply, and has no reviewer, no plan approval, and no
+  review loop; delivery defaults to the working tree or a local demo, with a PR
+  only when asked and without a review loop) and a quality build (developer plus
+  reviewer, with delivery options of working tree/local, local branch + single
+  commit, draft PR -> ready -> merge as the published delivery option, and
+  service deploy/restart/update). Decision rule: ephemeral/MVP/probe -> fast;
+  durable code or an existing app -> quality; the operator can force either;
+  when in doubt in an existing app, choose quality.
 - The orchestrator is the only agent that acts as git and `gh` hands: it creates
   branches, commits, pushes, updates the pull request branch, posts pull request
   comments, and marks the pull request ready. `developer` and `reviewer` never
@@ -84,10 +91,15 @@ and only then mark the pull request ready for the operator to review and merge.
    everything long inside a collapsed `Details` block. Regenerate the body from
    the final diff so an `Open points` entry or pending template item this change
    already solved does not survive; empty any pending items before merge.
-6. The reviewer reviews the change read-only from the supplied base ref, issue or
-   request, acceptance criteria, and working-tree diff without implementer
-   narrative, and returns findings to the orchestrator. The orchestrator posts the
-   reviewer's findings as one atomic pull request comment.
+
+   A fast-build pull request requested by the operator stops here as a draft for
+   operator review: no reviewer, no review loop, and it is never marked ready
+   automatically.
+6. For a quality-build pull request, the reviewer reviews the change read-only
+   from the supplied base ref, issue or request, acceptance criteria, and
+   working-tree diff without implementer narrative, and returns findings to the
+   orchestrator. The orchestrator posts the reviewer's findings as one atomic
+   pull request comment.
 7. Blocking findings are bugs, security risks, unmet acceptance criteria, or
    failing checks; they go back to the developer to fix in the working tree.
    Keep non-blocking advisory findings grouped into one summary and report them;
