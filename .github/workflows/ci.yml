@@ -115,7 +115,7 @@ jobs:
           stub_script+="res.end(JSON.stringify(ok?{ok:true}:{code:'not_found'}));}).listen(8787,'0.0.0.0')"
           docker run -d --rm --name pi-kit-engine-stub \
             --network "$network" --network-alias engine-stub \
-            --entrypoint node node:26.15.0-alpine3.24 \
+            --entrypoint node node:26.15.1-alpine3.24 \
             -e "$stub_script"
           PI_KIT_ENGINE_BIND=engine-stub compose up -d --force-recreate --no-deps web
           timeout 90 sh -c 'until curl -fsS http://127.0.0.1:7777/login >/dev/null; do sleep 2; done'
