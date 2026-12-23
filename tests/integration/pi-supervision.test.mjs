@@ -24,7 +24,7 @@ import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
 
 const ROLES = loadRoleRegistry(process.cwd());
-const DEVELOPER_BUILD_TOOLS = ROLES.get("developer-build").tools.join(",");
+const DEVELOPER_TOOLS = ROLES.get("developer").tools.join(",");
 
 function setEnv(t, key, value) {
   const previous = process.env[key];
@@ -104,17 +104,17 @@ function buildRequest(runId, project, overrides = {}) {
   return {
     runId,
     role: "developer",
-    label: "developer (build)",
+    label: "developer",
     artifactDirectory: overrides.artifactDirectory,
-    prompt: "Implement the approved plan.",
+    prompt: "Implement and verify the task.",
     systemPromptPaths: [resolve("roles/developer.md")],
-    tools: DEVELOPER_BUILD_TOOLS,
+    tools: DEVELOPER_TOOLS,
     cwd: project,
     extraEnv: { PI_KIT_DEVELOPER_MODE: "1" },
     timeoutMs: 8_000,
     requireOutput: true,
     outputArtifactFiles: ["output.md"],
-    meta: { id: runId, role: "developer", mode: "build" },
+    meta: { id: runId, role: "developer" },
     extensionPath: resolve("extensions/index.ts"),
     baseEnv: process.env,
     progressIntervalMs: 60_000,
@@ -231,7 +231,6 @@ test("reviewer and Dream stall map to typed errors while Dream timeout maps to d
         role: "reviewer",
         directory: context.project,
         task: "Review the delegated change.",
-        plan: "# Plan\n\n1. Implement the change.",
         baseSha: initialSha,
       }),
       (message, meta) => progress.push({ message, ...meta }),
@@ -330,10 +329,8 @@ test("drift counts committed and untracked files, sends one bounded steer, and c
     "drift-complete",
     runtime.validate({
       role: "developer",
-      mode: "build",
       directory: context.project,
       task: "Implement the change.",
-      plan: "# Plan\n\n1. Implement the change.",
     }),
     (message, meta) => progress.push({ message, ...meta }),
   );
@@ -399,10 +396,8 @@ test("drift grace abort kills the child, preserves partial output, and records d
       "drift-grace",
       runtime.validate({
         role: "developer",
-        mode: "build",
         directory: context.project,
         task: "Implement too much.",
-        plan: "# Plan\n\n1. Implement too much.",
       }),
     ),
     (error) => error.code === "delegation_drift" && /drift/i.test(error.message),
@@ -460,10 +455,8 @@ test("drift hard max aborts immediately without steering", { timeout: 30_000 }, 
       "drift-hard-max",
       runtime.validate({
         role: "developer",
-        mode: "build",
         directory: context.project,
         task: "Implement way too much.",
-        plan: "# Plan\n\n1. Implement way too much.",
       }),
     ),
     (error) => error.code === "delegation_drift",
@@ -512,10 +505,8 @@ test("rejected steer records drift_steer_failed once and never retries", { timeo
     "drift-reject",
     runtime.validate({
       role: "developer",
-      mode: "build",
       directory: context.project,
       task: "Implement the change.",
-      plan: "# Plan\n\n1. Implement the change.",
     }),
   );
   assert.equal(readSteerLog(steerLog).length, 1);
@@ -526,7 +517,7 @@ test("rejected steer records drift_steer_failed once and never retries", { timeo
   assert.match(result.output, /implemented delegated feature/);
 });
 
-test("read-only roles skip drift supervision but still report changed files", { timeout: 30_000 }, async (t) => {
+test("read-only reviewer skips drift supervision but still reports changed files", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);
   const initialSha = initGitProject(context.project);
   for (let index = 0; index < 3; index += 1) {
@@ -553,23 +544,6 @@ test("read-only roles skip drift supervision but still report changed files", { 
       driftHardMaxChangedFiles: 5,
     },
   });
-  const planProgress = [];
-  const plan = await runtime.run(
-    "read-only-plan",
-    runtime.validate({
-      role: "developer",
-      mode: "plan",
-      directory: context.project,
-      task: "Plan the change.",
-    }),
-    (message, meta) => planProgress.push({ message, ...meta }),
-  );
-  assert.equal(plan.review, null);
-  assert.equal(plan.supervision, undefined);
-  assert.equal(planProgress.some((event) => String(event.kind).startsWith("drift_")), false);
-  const planEnd = planProgress.find((event) => event.kind === "end");
-  assert.ok(planEnd?.message.includes("existing-0.txt"));
-
   const reviewerProgress = [];
   const review = await runtime.run(
     "read-only-review",
@@ -577,7 +551,6 @@ test("read-only roles skip drift supervision but still report changed files", { 
       role: "reviewer",
       directory: context.project,
       task: "Review the change.",
-      plan: "# Plan\n\n1. Implement the change.",
       baseSha: initialSha,
     }),
     (message, meta) => reviewerProgress.push({ message, ...meta }),
@@ -617,10 +590,8 @@ test("disabled drift, disabled stall, and non-git directories do not trigger sup
     "disabled-drift",
     disabledRuntime.validate({
       role: "developer",
-      mode: "build",
       directory: context.project,
       task: "Implement the change in a non-git directory.",
-      plan: "# Plan\n\n1. Implement the change.",
     }),
   );
   assert.equal(completed.baseSha, null);
@@ -672,10 +643,8 @@ test("disabled drift does not trigger drift events in a git repository", { timeo
     "disabled-drift-git",
     runtime.validate({
       role: "developer",
-      mode: "build",
       directory: context.project,
       task: "Implement the change in a git repository.",
-      plan: "# Plan\n\n1. Implement the change.",
     }),
     (message, meta) => progress.push({ message, ...meta }),
   );
@@ -689,7 +658,7 @@ test("disabled drift does not trigger drift events in a git repository", { timeo
   );
 });
 
-test("orchestrator-driven rework build gets drift supervision without reviewer auto-rework", { timeout: 30_000 }, async (t) => {
+test("orchestrator-driven developer rework gets drift supervision without reviewer auto-rework", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);
   const initialSha = initGitProject(context.project);
   writeFileSync(join(context.project, "pre-existing-a.txt"), "a\n");
@@ -729,7 +698,6 @@ test("orchestrator-driven rework build gets drift supervision without reviewer a
     role: "reviewer",
     directory: context.project,
     task: "Review the delegated change.",
-    plan: "# Plan\n\n1. Implement and verify the change.",
     baseSha: initialSha,
   });
   const firstReview = await runtime.run("review-first", reviewerRequest);
@@ -742,10 +710,8 @@ test("orchestrator-driven rework build gets drift supervision without reviewer a
     "rework-supervised",
     runtime.validate({
       role: "developer",
-      mode: "build",
       directory: context.project,
       task: "Review the delegated change.",
-      plan: "# Plan\n\n1. Implement and verify the change.",
       feedback: "- `src/a.ts:1` fix the bug",
       baseSha: initialSha,
     }),
@@ -832,10 +798,8 @@ test("engine streams supervision progress as NDJSON, emits typed delegation_drif
     headers: { authorization: `Bearer ${credential.token}`, "content-type": "application/json" },
     body: JSON.stringify({
       role: "developer",
-      mode: "build",
       directory: project,
       task: "Trigger engine drift supervision.",
-      plan: "# Plan\n\n1. Trigger drift.",
       sessionId: "supervision-session-1",
       sessionMode: "tui",
     }),

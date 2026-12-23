@@ -8,6 +8,7 @@ import { resolveSupervisionConfig } from "../../dist/application/pi-child.js";
 import { buildRoleRunRequest } from "../../dist/application/role-spec.js";
 import { buildPiChildArgs } from "../../dist/infrastructure/pi-child-runner.js";
 import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
+import { DELEGATED_ROLE_IDS } from "../../dist/domain/role.js";
 import { ORCHESTRATOR_TOOLS, chatRpcSpec } from "../../dist/infrastructure/pi-rpc-process.js";
 import { assertSharedAgentsInstructions } from "../helpers/agents-doc.mjs";
 
@@ -112,21 +113,9 @@ test("launcher argv and environment contracts are complete for every Pi launcher
   assert.ok(!("PI_KIT_REVIEWER_MODE" in chat.env));
 
   const expectedRoles = {
-    "developer-plan": {
+    developer: {
       role: "developer",
-      label: "developer (plan)",
-      prompt: "/pkg/roles/developer.md",
-      extraPrompt: null,
-      tools: "read,grep,find,ls,web_search,web_fetch",
-      env: {},
-      timeoutMs: 1_200_000,
-      requireOutput: true,
-      artifacts: ["output.md"],
-      driftSupervision: false,
-    },
-    "developer-build": {
-      role: "developer",
-      label: "developer (build)",
+      label: "developer",
       prompt: "/pkg/roles/developer.md",
       extraPrompt: null,
       tools: "read,write,edit,grep,find,ls,bash,web_search,web_fetch",
@@ -234,6 +223,9 @@ test("extension entry point registers every documented custom tool and command o
 
   assert.deepEqual([...tools.keys()].sort(), CUSTOM_TOOLS);
   assert.equal(tools.has("dream"), false, "Dream is not exposed as a Pi tool");
+  for (const role of DELEGATED_ROLE_IDS) {
+    assert.ok(tools.has(role), `delegated role ${role} must register a Pi tool`);
+  }
   assert.deepEqual([...commands.keys()], ["pi-kit"]);
   for (const tool of tools.values()) {
     assert.equal(typeof tool.execute, "function", `${tool.name} needs execute`);

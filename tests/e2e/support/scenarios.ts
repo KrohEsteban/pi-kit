@@ -167,9 +167,8 @@ export function cancelRunScript(promptText: string): ChatScriptStep[] {
 export function delegatedProgressScript(promptText: string): ChatScriptStep[] {
   const args = {
     role: "developer",
-    mode: "plan",
     directory: "/workspace/project",
-    task: "Plan the delegated change.",
+    task: "Implement the delegated change.",
   };
   return [
     emit({ type: "agent_start" }),
@@ -186,7 +185,7 @@ export function delegatedProgressScript(promptText: string): ChatScriptStep[] {
       toolName: "developer",
       args,
       partialResult: {
-        content: [{ type: "text", text: "developer (plan) started" }],
+        content: [{ type: "text", text: "developer started" }],
         details: { progress: { kind: "start" } },
       },
     }),

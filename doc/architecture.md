@@ -14,7 +14,7 @@ pi-kit-engine (host, systemd user service, 10.102.0.1:8787)
    ▼
 pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    │ authenticated local channel (per-chat token or local operator credential)
-   ├── shared pi --mode rpc child runner (developer plan/build, reviewer, Dream)
+   ├── shared pi --mode rpc child runner (developer, reviewer, Dream)
    ▼
    ├── ~/.pi-kit/sessions/     Pi session JSONL
    ├── ~/.pi-kit/run/         local delegation credential + engine URL (mode 600 in mode 700 dir)
@@ -718,25 +718,30 @@ pass `--no-context-files`, so they never receive the orchestrator file.
 The operator talks only to the orchestrator in the main chat. The orchestrator has the full Pi
 toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
 `web_fetch`, `developer`, `reviewer`, `notifications_list`, and `notify`. It acts directly when the
-operator asks and asks the operator before decisions; only the operator approves the plan,
+operator asks and asks the operator before decisions; only the operator defines the task,
 confirms delivery, and decides when to merge. The lightweight workflow is the default; the strict
 pull-request and review loop is opt-in per repository/task policy or explicit operator request. The
 [workflow contract](workflow-contract.md) records the agreed target contract; runtime behavior
-below remains the current implementation, and the single-session implementer, engine
-enforcement/config of reviewer policy and cap, per-project workflow policy configuration, optional
-task notes, and local service management are follow-ups that are not yet implemented. For coding
-work it delegates synchronously within the
+below remains the current implementation, and engine enforcement/config of reviewer policy and
+cap, per-project workflow policy configuration, optional task notes, and local service management
+are follow-ups that are not yet implemented. For coding work it delegates synchronously within the
 same chat turn:
 
-1. `developer` in `mode=plan` runs a clean read-only Pi invocation (`read,grep,find,ls,web_search,web_fetch`)
-   with `roles/developer.md`. The orchestrator presents the plan and waits for explicit operator
-   approval or feedback. A revision repeats plan mode with the feedback.
-2. On explicit operator approval, `developer` in `mode=build` runs with
-   `read,write,edit,grep,find,ls,bash,web_search,web_fetch`, `PI_KIT_DEVELOPER_MODE=1` and
-   `PI_KIT_DELEGATION_CWD=<directory>`. The guard blocks writes outside that directory or inside
-   `PI_KIT_HOME` and blocks delivery commands (`git commit/push/merge/rebase/reset/checkout/switch/
-   clean`, aliases/unknown git subcommands), `gh`, and shell indirection.
-3. After the build finishes, the orchestrator shows the result and waits for explicit operator
+1. `developer` runs a single clean-context invocation with `roles/developer.md`,
+   `read,write,edit,grep,find,ls,bash,web_search,web_fetch`, `PI_KIT_DEVELOPER_MODE=1`, and
+   `PI_KIT_DELEGATION_CWD=<directory>`. It inspects repository instructions, existing patterns,
+   tests, constraints, and task scope before editing; there is no separate plan mode or plan
+   approval. It either implements and verifies a short bounded task, or declines work that is too
+   large, spans independent changes, needs a broad refactor/migration, is ambiguous, or cannot be
+   verified in one short cycle: on decline it does not edit files, explains why, and proposes how
+   to split or clarify the task for the orchestrator to take back to the operator. The guard blocks
+   writes outside that directory or inside `PI_KIT_HOME` and blocks delivery commands
+   (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases/unknown git subcommands),
+   `gh`, and shell indirection. It finishes with the root cause, changes, and exact verification
+   commands and observed results or artifacts, or `inconclusive` with the reason when the
+   verification surface cannot be reached; it fixes primary causes and patterns rather than
+   symptoms and verifies the shared premise when repeated fixes fail the same check.
+2. After the build finishes, the orchestrator shows the result and waits for explicit operator
    confirmation. Under the opt-in strict PR policy, or when the operator asks for a pull request,
    only after that confirmation it acts as the git and `gh` hands following the shared
    `roles/AGENTS.md` recipe and the `create-pr` skill: check status and current branch, create a
@@ -744,17 +749,22 @@ same chat turn:
    commit the built working-tree changes, push, and open a draft PR with `gh pr create --draft`
    (commit or push only when asked). The original branch is restored if PR creation fails.
    `developer` and `reviewer` never commit, push, post PR comments, or open PRs.
-4. `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`) with
+3. `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`) with
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its `bash` guard allows only read-only git
-   commands. It receives the issue or request, the approved plan, and the full change since the
-   task base commit supplied by explicit `baseSha` or the durable per-task store (committed changes
-   with `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and `git status`),
-   without implementer narrative, never assumes `HEAD`, and its prompt always shows
+   commands. It receives the issue or request, its acceptance criteria, and the full change since
+   the task base commit supplied by explicit `baseSha` or the durable per-task store (committed
+   changes with `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and
+   `git status`), without implementer narrative, never assumes `HEAD`, and its prompt always shows
    `Base commit: <sha>`. The first non-empty line must be a verdict (`VERDICT: APPROVE`,
    `VERDICT: REQUEST CHANGES`/`REQUEST_CHANGES`, or `VERDICT: COMMENT`,
    normalized for case and markdown emphasis), followed by separate Blocking, Non-blocking, and
-   Out-of-scope findings sections.
-5. The reviewer delegation call performs one clean-context read-only review and returns a structured
+   Out-of-scope findings sections. A blocking finding must demonstrate a concrete failure mechanism
+   or scenario with a `file:line` reference, expected versus actual behavior, the violated
+   acceptance criterion or task requirement, and a reproduction command when runtime proof is
+   needed; because reviewers are read-only, evidence may be a demonstrable code path from the diff
+   or a reproduction command for the orchestrator/developer, while speculation without evidence is
+   advisory or escalated when the reviewer cannot conclude.
+4. The reviewer delegation call performs one clean-context read-only review and returns a structured
    `review` object; it does not call `developer` and never auto-reworks. The orchestrator owns the
    review loop and round count. `review.action` is `approved` (APPROVE without blocking findings),
    `request_changes` (REQUEST CHANGES with blocking findings), or `escalate` (`COMMENT`, missing or
@@ -766,13 +776,13 @@ same chat turn:
    findings remain, stop after at most 2 rounds and ask the operator. In the opt-in strict PR flow,
    the soft review-round cap of 10 completed rounds applies (historical max 7 across 36 merged PRs,
    median/mode 2, mean 2.33, +3 margin rounded to 10); at the cap escalate to the operator with
-   status and options (continue, revise scope or plan, stop), never cut the flow mid-way, and never
+   status and options (continue, revise scope or task, stop), never cut the flow mid-way, and never
    automatically mark a pull request ready or merge. On `request_changes`, the orchestrator relays
-   every reviewer finding/comment as a pull request comment, sends blocking findings back to
-   `developer` in build mode to fix in the working tree, updates the draft PR branch, and calls
-   `reviewer` again; grouped advisory findings may be reported without a fix loop. Checks and review
-   target the same commit SHA that is later marked ready.
-6. Only after blocking findings are resolved and required checks are green on that same commit SHA,
+   every reviewer finding/comment as a pull request comment, sends blocking findings and their
+   evidence back to `developer` with feedback to fix in the working tree, updates the draft PR
+   branch, and calls `reviewer` again; grouped advisory findings may be reported without a fix
+   loop. Checks and review target the same commit SHA that is later marked ready.
+5. Only after blocking findings are resolved and required checks are green on that same commit SHA,
    the orchestrator marks the PR ready with `gh pr ready` and stops for operator review and merge;
    merge only when the operator asks and `Open points` (or pending template items) is empty. Branch
    updates amend the single PR commit with `git commit --amend` and use `git push --force-with-lease=<branch>:<sha>
@@ -781,14 +791,13 @@ same chat turn:
 
 ### Role definitions
 
-`roles/roles.json` (manifest version 1) is the single validated source for the closed set of four
+`roles/roles.json` (manifest version 1) is the single validated source for the closed set of three
 role definitions. Provider Markdown prompts (`roles/developer.md`, `roles/reviewer.md`,
 `roles/dream.md`) remain the byte-identical `--append-system-prompt` files:
 
 | Role ID | Prompt | Tools | Guard profile / extra env | Context | Timeout | Artifacts / workspace |
 | --- | --- | --- | --- | --- | --- | --- |
-| `developer-plan` | `developer.md` | `read,grep,find,ls,web_search,web_fetch` | `none` / none | clean, no append | 20 min | `output.md`, git workspace, no drift |
-| `developer-build` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean, no append | 20 min | `output.md`, git workspace, drift supervision |
+| `developer` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean, no append | 20 min | `output.md`, git workspace, drift supervision |
 | `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean, no append | 20 min | `output.md`, git workspace, no drift |
 | `dream` | `dream.md` | `read,write,edit,grep,find,ls,memory_search` | `dream` / `PI_KIT_DREAM_MODE=1` | clean, append `memory/context.md` | 15 min | `output.md`, `report.md`, no workspace/drift |
 
@@ -798,7 +807,12 @@ codes (`invalid_role_manifest`, `missing_role_prompt`, `unknown_role_tool`,
 `unknown_guard_profile`, `invalid_role_timeout`, `invalid_role_context`,
 `invalid_role_artifact_policy`). The validator rejects unknown fields, tools, profiles, duplicate
 or missing IDs, unsafe prompt/context/artifact paths, and guard-profile mismatches; adding a role
-requires code support and is outside the closed four-ID validation. `src/application/role-spec.ts`
+requires code support and is outside the closed three-ID validation. `src/domain/role.ts` also holds
+the explicit delegated-role policy table (`DELEGATED_ROLES`: `developer` captures a fresh base and
+returns text, `reviewer` requires a base and returns a structured review); generic base resolution,
+prompt envelope, result formatting, and tool registration in the runtime and extension are driven
+by that table, so a future delegated role needs a manifest entry, a policy entry, and tool metadata
+with its own explicit guard/capability support. `src/application/role-spec.ts`
 turns a definition plus run inputs into the `PiChildRunRequest` consumed by the shared runner, so
 prompts, tool allowlists, guard env flags, timeouts, artifact policy, workspace, and drift
 supervision stay in one place. Guard profiles select the existing extension handlers without new
@@ -881,8 +895,8 @@ activity, and inactivity emits a one-per-episode immediate progress warning (`st
 SIGTERM→SIGKILL, partial artifact preservation, and typed `delegation_stalled`/`dream_stalled`.
 Long in-flight `bash` calls and compaction emit no child RPC events between start and end, so
 operators raise or disable the stall timeout for those workloads. Drift supervision applies only
-to definitions with `driftSupervision: true` (`developer-build`) in git
-repositories with a valid captured `baseSha`; plan, reviewer, Dream, and non-git directories report
+to definitions with `driftSupervision: true` (`developer`) in git
+repositories with a valid captured `baseSha`; reviewer, Dream, and non-git directories report
 changed files without drift steering. The runner
 unions path-limited `git status --porcelain=v1 -z --untracked-files=all`, working-tree `git diff`,
 and `git diff <baseSha>` paths without overlapping probes. Crossing `delegation_max_changed_files`
@@ -943,7 +957,7 @@ content types, extracts HTML title and readable text, returns the final URL, tru
 configured `max_chars` with an explicit marker, and redacts credentials from error URLs. The
 address policy is injectable for offline fixture tests.
 
-Both tools are active for the orchestrator and the delegated `developer` (plan/build) and `reviewer`
+Both tools are active for the orchestrator and the delegated `developer` and `reviewer`
 invocations. Delegated agent invocations load the package extension explicitly with
 `--no-extensions --extension extensions/index.ts` so `web_search`, `web_fetch`, and the role guards
 are active in real Pi processes. Chat RPC sessions pass `--extension extensions/index.ts` without

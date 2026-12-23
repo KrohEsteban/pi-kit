@@ -15,25 +15,31 @@ loops with single-pass read-only reviewer invocations.
   reserved for irreversible actions, secret exposure, real read-only reviewer
   enforcement, and publication gates. Judgment, style, and status cadence stay
   in instructions and checklists.
+- **Evidence-first**: verify behavior on the real surface, report the commands
+  and observed results or artifacts, and require a concrete failure mechanism
+  for blocking review findings rather than speculation.
 
 ## Roles and boundaries
 
 - **Orchestrator**: owns the conversation, operator approvals, routing, run
   state, git and `gh` actions, and deployment. The orchestrator is not the main
   implementation agent; coding work is delegated to an implementer.
-- **Implementer**: target single implementer session that performs the read-only
-  plan, waits for the explicit operator checkpoint, and then builds in the same
-  session. This single-session implementer is explicitly **not yet implemented**;
-  the current runtime uses separate plan and build invocations.
+- **Implementer**: a single `developer` invocation that inspects the repository
+  and task first, then either implements and verifies a short bounded task, or
+  declines a task that is too large and reports why and how to split or clarify
+  it. There is no separate plan mode or plan approval; the operator defines the
+  task and confirms delivery.
 - **Reviewer**: fresh, independent, read-only context. It receives the issue or
-  request, the approved plan, and the diff without implementer narrative, and
-  returns findings to the orchestrator.
+  request, its acceptance criteria, and the diff without implementer narrative,
+  and returns findings to the orchestrator. A blocking finding must demonstrate
+  a concrete failure mechanism or scenario with expected versus actual behavior
+  and the violated acceptance criterion; speculation is advisory or escalated.
 
 ## Flows
 
-- **Strict PR** (opt-in): plan, build, explicit delivery confirmation, draft pull
-  request, review findings loop, ready for operator review, operator-approved
-  merge.
+- **Strict PR** (opt-in): inspect and build (or decline oversized work for the
+  operator to split), explicit delivery confirmation, draft pull request, review
+  findings loop, ready for operator review, operator-approved merge.
 - **Quick local/demo**: build and verify in the working tree or a local demo; no
   pull request unless the operator asks.
 - **Persistent local/Raspberry Pi service**: build, run, and operate a local
@@ -54,7 +60,7 @@ loops with single-pass read-only reviewer invocations.
   median and mode were 2, and the mean was 2.33; a +3 margin over the observed
   maximum rounds to 10.
 - At the cap, escalate to the operator with status and options: continue, revise
-  scope/plan, or stop. Never cut the flow mid-way on your own, and never
+  scope/task, or stop. Never cut the flow mid-way on your own, and never
   automatically mark a pull request ready or merge it.
 - Required checks and review target the same commit SHA that is later marked
   ready.
@@ -81,17 +87,17 @@ units with linger support. This target is **not yet implemented**.
 
 ## Current implementation versus follow-ups
 
-Current runtime behavior includes separate clean `developer` plan and build
-invocations, an independent single-pass read-only `reviewer` invocation that
-returns structured findings to the orchestrator without calling `developer` or
-auto-reworking, and an orchestrator-owned review loop with no runtime
-`review_rework_rounds` limit. The soft review-round cap of 10 remains an
-instruction/orchestrator rule, not an engine-enforced cap.
+Current runtime behavior includes a single `developer` role without plan/build
+modes that inspects the repository first and implements and verifies short
+bounded tasks (or declines too-large work), an independent single-pass
+read-only `reviewer` invocation that returns structured findings to the
+orchestrator without calling `developer` or auto-reworking, and an
+orchestrator-owned review loop with no runtime `review_rework_rounds` limit. The
+soft review-round cap of 10 remains an instruction/orchestrator rule, not an
+engine-enforced cap.
 
 Follow-ups not yet implemented:
 
-- single-session implementer with read-only plan, explicit operator checkpoint,
-  and build in the same session;
 - engine enforcement and configuration of reviewer blocking/advisory policy and
   the soft review-round cap;
 - per-project workflow policy configuration;

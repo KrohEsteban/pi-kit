@@ -24,25 +24,25 @@ test("bounds and normalizes progress text", () => {
 
 test("formats start, periodic, and end progress messages concisely", () => {
   const start = formatPiChildProgress({
-    label: "developer (plan)",
+    label: "developer",
     kind: "start",
     elapsedMs: 0,
     directory: "/projects/demo",
     runId: "run-1",
   });
-  assert.match(start, /developer \(plan\) started in \/projects\/demo \(run run-1\)/);
+  assert.match(start, /developer started in \/projects\/demo \(run run-1\)/);
   assert.match(start, /elapsed 0s/);
 
   const longText = "x".repeat(500);
   const periodic = formatPiChildProgress({
-    label: "developer (build)",
+    label: "developer",
     kind: "periodic",
     elapsedMs: 125_000,
     currentTool: "bash",
     lastAssistantText: longText,
     filesTouched: ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts"],
   });
-  assert.match(periodic, /developer \(build\) running/);
+  assert.match(periodic, /developer running/);
   assert.match(periodic, /elapsed 2m 5s/);
   assert.match(periodic, /tool: bash/);
   assert.match(periodic, /files: a\.ts, b\.ts, c\.ts, d\.ts, e\.ts \(\+1\)/);

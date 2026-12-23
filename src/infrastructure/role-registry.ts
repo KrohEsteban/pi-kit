@@ -12,7 +12,6 @@ import {
   type RoleContextPolicy,
   type RoleDefinition,
   type RoleId,
-  type RoleMode,
   type RoleRegistry,
   type RoleToolName,
   type RoleWorkspace,
@@ -38,15 +37,13 @@ const CONTEXT_FIELDS = ["mode", "session", "appendSystemPromptFiles"] as const;
 const ARTIFACT_FIELDS = ["requireOutput", "files"] as const;
 
 const EXPECTED_ROLES: Record<RoleId, PiChildRole> = {
-  "developer-plan": "developer",
-  "developer-build": "developer",
+  developer: "developer",
   reviewer: "reviewer",
   dream: "dream",
 };
 
 const EXPECTED_GUARD_PROFILES: Record<RoleId, GuardProfile> = {
-  "developer-plan": "none",
-  "developer-build": "developer",
+  developer: "developer",
   reviewer: "reviewer",
   dream: "dream",
 };
@@ -209,10 +206,8 @@ function validateRole(
     throw manifestError(manifestPath, `unknown or missing role id: ${JSON.stringify(rawId)}`);
   }
   const id = rawId;
-  const expectedFields = new Set<string>(COMMON_ROLE_FIELDS);
-  if (id === "developer-plan" || id === "developer-build") expectedFields.add("mode");
   for (const key of Object.keys(value)) {
-    if (!expectedFields.has(key)) {
+    if (!(COMMON_ROLE_FIELDS as readonly string[]).includes(key)) {
       throw manifestError(manifestPath, `role ${id} has unknown field ${key}`);
     }
   }
@@ -224,15 +219,6 @@ function validateRole(
     || role !== EXPECTED_ROLES[id]
   ) {
     throw manifestError(manifestPath, `role ${id} has invalid role ${JSON.stringify(role)}`);
-  }
-
-  let mode: RoleMode | undefined;
-  if (id === "developer-plan" || id === "developer-build") {
-    const expectedMode = id === "developer-plan" ? "plan" : "build";
-    if (value.mode !== expectedMode) {
-      throw manifestError(manifestPath, `role ${id} requires mode ${expectedMode}`);
-    }
-    mode = expectedMode;
   }
 
   const label = value.label;
@@ -326,7 +312,6 @@ function validateRole(
   return Object.freeze({
     id,
     role: role as PiChildRole,
-    ...(mode === undefined ? {} : { mode }),
     label,
     prompt: value.prompt,
     tools: Object.freeze([...tools]),

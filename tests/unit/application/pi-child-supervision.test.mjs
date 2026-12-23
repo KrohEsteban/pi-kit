@@ -113,15 +113,15 @@ test("merges changed paths and validates git revisions", () => {
 test("formats supervision progress milestones with elapsed time and bounded detail", () => {
   const longDetail = "d".repeat(500);
   for (const [kind, expected] of [
-    ["stall_warning", /developer \(build\) stall warning/],
-    ["stall_abort", /developer \(build\) stalled and aborted/],
-    ["drift_warning", /developer \(build\) drift warning/],
-    ["drift_steer", /developer \(build\) steer sent/],
-    ["drift_steer_failed", /developer \(build\) steer failed/],
-    ["drift_abort", /developer \(build\) aborted for drift/],
+    ["stall_warning", /developer stall warning/],
+    ["stall_abort", /developer stalled and aborted/],
+    ["drift_warning", /developer drift warning/],
+    ["drift_steer", /developer steer sent/],
+    ["drift_steer_failed", /developer steer failed/],
+    ["drift_abort", /developer aborted for drift/],
   ]) {
     const message = formatPiChildProgress({
-      label: "developer (build)",
+      label: "developer",
       kind,
       elapsedMs: 61_000,
       supervisionDetail: longDetail,
@@ -133,7 +133,7 @@ test("formats supervision progress milestones with elapsed time and bounded deta
   }
   assert.match(
     formatPiChildProgress({
-      label: "developer (build)",
+      label: "developer",
       kind: "stall_warning",
       elapsedMs: 0,
       supervisionDetail: "no activity",

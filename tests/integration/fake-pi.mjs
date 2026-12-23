@@ -243,25 +243,22 @@ materializeSessionFromHistory();
 function roleOutput(commandMessage) {
   if (process.env.FAKE_ROLE_OUTPUT !== undefined) return process.env.FAKE_ROLE_OUTPUT;
   if (roleName === "developer") {
-    if (process.env.PI_KIT_DEVELOPER_MODE === "1") {
-      const count = nextCount("developer-build");
-      if (process.env.FAKE_DRIFT_FILES === undefined) {
-        writeFileSync(
-          "delegated-feature.txt",
-          process.env.FAKE_COUNTER_DIR ? `built pass ${count}\n` : "built by developer\n",
-        );
-        if (process.env.FAKE_DELEGATION_COMMIT_BUILDS === "1") {
-          try {
-            execFileSync("git", ["add", "--", "delegated-feature.txt"], { cwd: process.cwd(), stdio: "ignore" });
-            execFileSync("git", ["commit", "-m", `fake build commit ${count}`], { cwd: process.cwd(), stdio: "ignore" });
-          } catch {
-            // Tests without a git identity can still exercise build output.
-          }
+    const count = nextCount("developer");
+    if (process.env.FAKE_DRIFT_FILES === undefined) {
+      writeFileSync(
+        "delegated-feature.txt",
+        process.env.FAKE_COUNTER_DIR ? `built pass ${count}\n` : "built by developer\n",
+      );
+      if (process.env.FAKE_DELEGATION_COMMIT_BUILDS === "1") {
+        try {
+          execFileSync("git", ["add", "--", "delegated-feature.txt"], { cwd: process.cwd(), stdio: "ignore" });
+          execFileSync("git", ["commit", "-m", `fake build commit ${count}`], { cwd: process.cwd(), stdio: "ignore" });
+        } catch {
+          // Tests without a git identity can still exercise build output.
         }
       }
-      return "implemented delegated feature";
     }
-    return "# Plan\n\n1. Implement the change and verify it.";
+    return "implemented delegated feature";
   }
   if (roleName === "reviewer") {
     const forced = process.env.FAKE_REVIEW_VERDICT;
@@ -361,7 +358,7 @@ function handleRoleSteer(command) {
 }
 
 function roleToolEvent() {
-  if (roleName === "developer" && process.env.PI_KIT_DEVELOPER_MODE === "1") {
+  if (roleName === "developer") {
     return { toolName: "write", args: { path: "delegated-feature.txt" } };
   }
   if (roleName === "reviewer") {
@@ -434,11 +431,7 @@ async function handleRolePrompt(command) {
     output = process.env.FAKE_STEER_OUTPUT ?? "wrapped up after scope steer";
   }
 
-  if (
-    roleName === "developer"
-    && process.env.PI_KIT_DEVELOPER_MODE === "1"
-    && process.env.FAKE_BUILD_EXTRA_FILE
-  ) {
+  if (roleName === "developer" && process.env.FAKE_BUILD_EXTRA_FILE) {
     writeFileSync(process.env.FAKE_BUILD_EXTRA_FILE, "created during build\n");
   }
 

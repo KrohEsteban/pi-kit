@@ -30,21 +30,28 @@ the orchestrator.
 
 - The reviewer is strictly read-only: never edit files, never change repository
   state, never commit, never push, and never call `gh`.
-- The reviewer works from the issue or request, the approved plan, and the diff
-  without implementer narrative.
+- The reviewer works from the issue or request, its acceptance criteria, and
+  the diff without implementer narrative.
 - Never post pull request comments or reviews, never mark a draft ready, and
   never merge. The orchestrator relays the reviewer's findings as pull request
   comments, drives the finding loop under the project/operator-configured soft
   review-round cap, escalates to the operator at the cap with status and options
-  (continue, revise scope or plan, stop), and never cuts the flow mid-way. It never
+  (continue, revise scope or task, stop), and never cuts the flow mid-way. It never
   automatically marks the pull request ready or merges; the operator decides
   merge.
 - Blocking findings are bugs, security risks, unmet acceptance criteria, or
   failing checks; they go back to the developer in the working tree through the
-  orchestrator and are re-reviewed. Non-blocking advisory findings are grouped,
-  never promoted to blocking, and do not require chasing zero comments. When
-  only advisory findings remain, stop and return them to the operator instead of
-  looping.
+  orchestrator and are re-reviewed. A blocking finding must demonstrate a
+  concrete failure mechanism or scenario, with a `file:line` reference, expected
+  versus actual behavior, and the acceptance criterion or task requirement it
+  violates; include a concrete reproduction or verification command when runtime
+  proof is needed. Reviewers are read-only and cannot execute tests, so evidence
+  may be a demonstrable code path from the diff or a reproduction for the
+  orchestrator/developer; speculation without evidence is advisory, or escalated
+  when the reviewer cannot conclude.
+- Non-blocking advisory findings are grouped, never promoted to blocking, and do
+  not require chasing zero comments. When only advisory findings remain, stop and
+  return them to the operator instead of looping.
 - Required checks and review target the same commit SHA that is later marked
   ready.
 
@@ -79,8 +86,10 @@ Within them:
 - **Architecture**: layering respected, dependency direction, boundaries, no
   logic in the wrong layer, no leaky abstractions (see `architecture`).
 - **Root cause**: fixes the primary cause, not a symptom patch, caller special
-  case or defensive fallback; no linter, analyzer, type check or test is
-  suppressed, skipped, disabled, deleted, weakened or loosened to pass a gate;
+  case or defensive fallback; fixes the pattern rather than one instance and
+  attacks an unverified shared premise when repeated fixes fail the same check;
+  no linter, analyzer, type check or test is suppressed, skipped, disabled,
+  deleted, weakened or loosened to pass a gate;
   per `conventions`, every workaround carries explicit operator approval, a
   documented root cause, a tracked removal item and an expiry, every suppression
   carries explicit operator approval, a recorded justification and an expiry
@@ -117,7 +126,7 @@ required check or fail-closed control, or lacks an approved expiring exception;
 a mere preference for a different design remains advisory and is never promoted
 to blocking.
 
-Findings outside the approved plan or task scope are out-of-scope, not blocking.
+Findings outside the task scope and acceptance criteria are out-of-scope, not blocking.
 Never promote a nit to blocking, never bury a risk in non-blocking, and never
 mix out-of-scope findings into blocking findings.
 
@@ -151,7 +160,7 @@ with a `file:line` reference, the problem, and the action to take.
 - Never report `APPROVE` together with blocking findings, and never request
   changes with only non-blocking findings.
 - Only in-scope blocking findings belong under Blocking findings; findings
-  outside the approved plan belong under Out-of-scope findings.
+  outside the task scope belong under Out-of-scope findings.
 
 ## Merge discipline
 

@@ -170,19 +170,36 @@ test("engine backs authenticated streaming delegation and artifacts", { timeout:
   const invalid = await fetch(`${context.baseUrl}/v1/delegations`, {
     method: "POST",
     headers: { authorization: `Bearer ${channel.token}`, "content-type": "application/json" },
-    body: JSON.stringify({ role: "developer", mode: "plan", directory: join(context.root, "missing"), task: "x" }),
+    body: JSON.stringify({ role: "developer", directory: join(context.root, "missing"), task: "x" }),
   });
   assert.equal(invalid.status, 400);
   assert.equal((await invalid.json()).code, "invalid_directory");
+
+  for (const [field, value, code] of [
+    ["mode", "plan", "invalid_delegation_mode"],
+    ["plan", "# plan", "invalid_plan"],
+  ]) {
+    const retired = await fetch(`${context.baseUrl}/v1/delegations`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${channel.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        role: "developer",
+        directory: context.project,
+        task: "Retired field must be rejected.",
+        [field]: value,
+      }),
+    });
+    assert.equal(retired.status, 400, `${field} must be rejected`);
+    assert.equal((await retired.json()).code, code);
+  }
 
   const planResponse = await fetch(`${context.baseUrl}/v1/delegations`, {
     method: "POST",
     headers: { authorization: `Bearer ${channel.token}`, "content-type": "application/json" },
     body: JSON.stringify({
       role: "developer",
-      mode: "plan",
       directory: context.project,
-      task: "Plan the delegated feature.",
+      task: "Build the delegated feature.",
     }),
   });
   assert.equal(planResponse.status, 200);
@@ -192,15 +209,14 @@ test("engine backs authenticated streaming delegation and artifacts", { timeout:
   assert.ok(progress);
   assert.equal(progress.kind, "start");
   assert.equal(typeof progress.elapsedMs, "number");
-  assert.match(progress.message, /developer \(plan\) started/);
+  assert.match(progress.message, /developer started/);
   const progressRecords = planRecords.filter((record) => record.type === "progress");
   assert.equal(progressRecords.at(-1).kind, "end");
-  assert.match(progressRecords.at(-1).message, /developer \(plan\) finished/);
+  assert.match(progressRecords.at(-1).message, /developer finished/);
   const planResult = planRecords.find((record) => record.type === "result").result;
   assert.equal(planResult.role, "developer");
-  assert.equal(planResult.mode, "plan");
   assert.equal(planResult.baseSha, context.initialSha);
-  assert.match(planResult.output, /# Plan/);
+  assert.match(planResult.output, /implemented delegated feature/);
   assert.ok(planResult.artifactDirectory.startsWith(join(context.home, "agent-runs")));
   assert.ok(existsSync(join(planResult.artifactDirectory, "meta.json")));
 
@@ -224,8 +240,7 @@ test("engine backs authenticated streaming delegation and artifacts", { timeout:
     body: JSON.stringify({
       role: "reviewer",
       directory: context.project,
-      task: "Plan the delegated feature.",
-      plan: "# Plan\n\n1. Implement and verify.",
+      task: "Build the delegated feature.",
     }),
   });
   assert.equal(reviewResponse.status, 200);
@@ -272,7 +287,7 @@ test("aborting the extension delegation transport cancels its child and releases
   const controller = new AbortController();
   const pending = tools.get("developer").execute(
     "call-abort",
-    { directory: context.project, mode: "plan", task: "Hang until client abort." },
+    { directory: context.project, task: "Hang until client abort." },
     controller.signal,
   );
   await waitFor(() => existsSync(pidFile), "delegated child pid file");
@@ -300,7 +315,6 @@ test("cancelling a chat cancels its active delegated child", { timeout: 45_000 }
     headers: { authorization: `Bearer ${channel.token}`, "content-type": "application/json" },
     body: JSON.stringify({
       role: "developer",
-      mode: "plan",
       directory: context.project,
       task: "Hang until cancelled.",
     }),
@@ -337,9 +351,8 @@ test("local operator credential authorizes TUI sessions, validates identity and 
   const headers = (token) => ({ authorization: `Bearer ${token}`, "content-type": "application/json" });
   const requestBody = (sessionId, extra = {}) => ({
     role: "developer",
-    mode: "plan",
     directory: context.project,
-    task: "Plan the TUI delegated feature.",
+    task: "Build the TUI delegated feature.",
     sessionId,
     sessionMode: "tui",
     ...extra,
@@ -357,7 +370,6 @@ test("local operator credential authorizes TUI sessions, validates identity and 
     headers: headers(credential.token),
     body: JSON.stringify({
       role: "developer",
-      mode: "plan",
       directory: context.project,
       task: "Missing session id.",
     }),
@@ -390,8 +402,7 @@ test("local operator credential authorizes TUI sessions, validates identity and 
   const records = ndjson(await ok.text());
   const result = records.find((record) => record.type === "result").result;
   assert.equal(result.role, "developer");
-  assert.equal(result.mode, "plan");
-  assert.match(result.output, /# Plan/);
+  assert.match(result.output, /implemented delegated feature/);
   const meta = JSON.parse(readFileSync(join(result.artifactDirectory, "meta.json"), "utf8"));
   assert.equal(meta.chatId, "tui-session-1");
   assert.equal(meta.origin, "tui");
@@ -435,7 +446,6 @@ test("local operator sessions share the per-directory lock and cancel independen
   const auth = { authorization: `Bearer ${credential.token}`, "content-type": "application/json" };
   const body = (sessionId, directory) => JSON.stringify({
     role: "developer",
-    mode: "plan",
     directory,
     task: "Hang until cancelled.",
     sessionId,
@@ -537,7 +547,6 @@ test("a failed engine start on an occupied port preserves the published credenti
     headers: { authorization: `Bearer ${credentialBefore.token}`, "content-type": "application/json" },
     body: JSON.stringify({
       role: "developer",
-      mode: "plan",
       directory: context.project,
       task: "Still authorized after failed duplicate start.",
       sessionId: "tui-session-1",

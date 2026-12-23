@@ -333,6 +333,8 @@ test("AC-3: create-pr documents the opt-in strict PR, finding loop, and ready fl
   assert.match(content, /advisory/i);
   assert.match(content, /grouped/i);
   assert.match(content, /do not chase zero comments/i);
+  assert.match(content, /revise\s+scope\s+or\s+task/i);
+  assert.doesNotMatch(content, /revise\s+scope\s+or\s+plan/i);
   assert.match(content, /gh pr ready <number>/);
   assert.match(content, /git commit --amend/);
   assert.match(content, /git push --force-with-lease=/);
@@ -383,6 +385,8 @@ test("AC-3: code-review is read-only and matches the reviewer verdict and sectio
   assert.match(content, /grouped/i);
   assert.match(content, /do not chase zero comments/i);
   assert.match(content, /project\/operator-configured\s+soft\s+review[-\s]round\s+cap/i);
+  assert.match(content, /revise\s+scope\s+or\s+task/i);
+  assert.doesNotMatch(content, /revise\s+scope\s+or\s+plan/i);
   assert.match(content, /same commit SHA/i);
   assert.doesNotMatch(content, /zero comments remain|until zero comments|zero-comment review/i);
   assert.doesNotMatch(content, /gh pr (?:view|diff|checks|comment|ready|merge|create)/i);
@@ -506,6 +510,32 @@ test("issue #181: skills enforce root-cause fixes and approved expiring exceptio
     flatDocker,
     /Fix image, dependency and scan failures at their root cause: never inline-ignore lint, suppress a scanner finding or work around a broken build with a symptom patch; exceptions follow `conventions`/i,
   );
+});
+
+test("skills package the evidence-first, premise, and adversarial review contracts", () => {
+  const flatConventions = readSkill("conventions").replace(/\s+/g, " ");
+  assert.match(flatConventions, /## Prove it works/i);
+  assert.match(flatConventions, /run the feature, reproduce the original failure, read the stored value, or compare before\/after output/i);
+  assert.match(flatConventions, /Compilation and self-reports do not count as verification/i);
+  assert.match(flatConventions, /Fix the pattern, not one instance/i);
+  assert.match(flatConventions, /Attack the premise: if two or more fixes that share one premise fail the same check/i);
+  assert.match(flatConventions, /A guard is a fix only when the state it handles is legitimate/i);
+
+  const flatTesting = readSkill("testing").replace(/\s+/g, " ");
+  assert.match(flatTesting, /red-to-green result/i);
+  assert.match(flatTesting, /baseline or characterization check/i);
+  assert.match(flatTesting, /report `inconclusive` and why/i);
+
+  const flatCodeReview = readSkill("code-review").replace(/\s+/g, " ");
+  assert.match(flatCodeReview, /blocking finding must demonstrate a concrete failure mechanism or scenario/i);
+  assert.match(flatCodeReview, /expected versus actual behavior/i);
+  assert.match(flatCodeReview, /Reviewers are read-only and cannot execute tests/i);
+  assert.match(flatCodeReview, /speculation without evidence is advisory/i);
+  assert.match(flatCodeReview, /fixes the pattern rather than one instance and attacks an unverified shared premise/i);
+
+  const flatCreatePr = readSkill("create-pr").replace(/\s+/g, " ");
+  assert.match(flatCreatePr, /In the `Verification` section list the exact commands run and their observed results or artifacts/i);
+  assert.match(flatCreatePr, /check was not run or remained `inconclusive`/i);
 });
 
 test("generic workflow skills keep policy-relative wording and no hardcoded numeric cap", () => {

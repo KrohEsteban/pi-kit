@@ -36,7 +36,7 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
     if (request.url === "/v1/delegations") {
       if (body.task === "fail") {
         response.writeHead(400, { "content-type": "application/json" });
-        response.end(JSON.stringify({ code: "plan_required", message: "plan required" }));
+        response.end(JSON.stringify({ code: "invalid_task", message: "task invalid" }));
         return;
       }
       response.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8" });
@@ -46,7 +46,6 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
         const result = {
           runId: "run-1",
           role: body.role,
-          mode: body.mode ?? null,
           directory: body.directory,
           baseSha: "abc1234",
           artifactDirectory: "/tmp/agent-runs/run-1",
@@ -54,7 +53,7 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
             ? "VERDICT: COMMENT\n\nBlocking findings:\n- `src/a.ts:1` unclear\n"
             : body.role === "reviewer"
               ? "VERDICT: APPROVE\n\nBlocking findings: none.\n"
-              : "# Plan\n\n1. Do it.\n",
+              : "implemented and verified\n",
           review: body.role === "reviewer"
             ? {
               verdict: escalation ? "COMMENT" : "APPROVE",
@@ -103,9 +102,9 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
   assert.equal(tools.has("deliver"), false, "the deliver tool is removed");
   const updates = [];
   const started = Date.now();
-  const plan = await tools.get("developer").execute(
+  const build = await tools.get("developer").execute(
     "call-1",
-    { directory: "/projects/demo", mode: "plan", task: "Add the feature." },
+    { directory: "/projects/demo", task: "Add the feature." },
     undefined,
     (partial) => updates.push({ at: Date.now(), partial }),
   );
@@ -114,14 +113,13 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
   assert.equal(updates[0].partial.content[0].text, "developer started");
   assert.ok(updates[0].at <= finished);
   assert.ok(finished - started >= 80, "progress must arrive before the final result resolves");
-  assert.match(plan.content[0].text, /developer \(plan\) completed/);
-  assert.match(plan.content[0].text, /# Plan/);
-  assert.equal(plan.details.role, "developer");
-  assert.equal(plan.details.mode, "plan");
+  assert.match(build.content[0].text, /developer completed/);
+  assert.match(build.content[0].text, /implemented and verified/);
+  assert.equal(build.details.role, "developer");
 
   const review = await tools.get("reviewer").execute(
     "call-2",
-    { directory: "/projects/demo", task: "Add the feature.", plan: "# Plan" },
+    { directory: "/projects/demo", task: "Add the feature." },
   );
   assert.match(review.content[0].text, /reviewer completed/);
   assert.match(review.content[0].text, /Structured review:/);
@@ -133,7 +131,7 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
 
   const escalated = await tools.get("reviewer").execute(
     "call-2b",
-    { directory: "/projects/demo", task: "escalate", plan: "# Plan" },
+    { directory: "/projects/demo", task: "escalate" },
   );
   assert.match(escalated.content[0].text, /Structured review:/);
   assert.match(escalated.content[0].text, /Action: escalate/);
@@ -142,11 +140,11 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
   assert.equal(escalated.details.review.action, "escalate");
   assert.equal(escalated.details.review.escalationReason, "comment");
 
-  const planWithBase = await tools.get("developer").execute(
+  const buildWithBase = await tools.get("developer").execute(
     "call-2c",
-    { directory: "/projects/demo", mode: "plan", task: "Add the feature with a captured base.", baseSha: "abc1234" },
+    { directory: "/projects/demo", task: "Add the feature with a captured base.", baseSha: "abc1234" },
   );
-  assert.match(planWithBase.content[0].text, /Base commit: abc1234/);
+  assert.match(buildWithBase.content[0].text, /Base commit: abc1234/);
 
   const delegationRequests = requests.filter((request) => request.url === "/v1/delegations");
   assert.equal(delegationRequests.length, 4);
@@ -154,41 +152,37 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
   assert.deepEqual(delegationRequests[0].body, {
     role: "developer",
     directory: "/projects/demo",
-    mode: "plan",
     task: "Add the feature.",
   });
   assert.deepEqual(delegationRequests[1].body, {
     role: "reviewer",
     directory: "/projects/demo",
     task: "Add the feature.",
-    plan: "# Plan",
   });
   assert.deepEqual(delegationRequests[2].body, {
     role: "reviewer",
     directory: "/projects/demo",
     task: "escalate",
-    plan: "# Plan",
   });
   assert.deepEqual(delegationRequests[3].body, {
     role: "developer",
     directory: "/projects/demo",
-    mode: "plan",
     task: "Add the feature with a captured base.",
     baseSha: "abc1234",
   });
 
   await assert.rejects(
-    () => tools.get("developer").execute("call-4", { directory: "/projects/demo", mode: "build", task: "fail" }),
+    () => tools.get("developer").execute("call-4", { directory: "/projects/demo", task: "fail" }),
     (error) => {
-      assert.equal(error.code, "plan_required");
-      assert.match(error.message, /plan required/);
+      assert.equal(error.code, "invalid_task");
+      assert.match(error.message, /task invalid/);
       return true;
     },
   );
 
   delete process.env.PI_KIT_DELEGATION_TOKEN;
   await assert.rejects(
-    () => tools.get("developer").execute("call-5", { directory: "/projects/demo", mode: "plan", task: "x" }),
+    () => tools.get("developer").execute("call-5", { directory: "/projects/demo", task: "x" }),
     /not configured/,
   );
 });

@@ -32,9 +32,9 @@ and only then mark the pull request ready for the operator to review and merge.
   comments, and marks the pull request ready. `developer` and `reviewer` never
   commit, push, post comments, or call `gh`.
 - The reviewer is strictly read-only and independent: it never edits files and
-  never runs git write commands or `gh`. Its inputs are the issue or request, the
-  approved plan, and the diff without implementer narrative; its findings are
-  returned to the orchestrator, which posts them.
+  never runs git write commands or `gh`. Its inputs are the issue or request, its
+  acceptance criteria, and the diff without implementer narrative; its findings
+  are returned to the orchestrator, which posts them.
 - If the operator asks for `commit` or `push` only, stop at that step.
 - The operator is the only approver and the only one who merges; never request
   approvals from anyone else, never add reviewers, and never merge on your own
@@ -77,14 +77,16 @@ and only then mark the pull request ready for the operator to review and merge.
    The title equals the commit subject verbatim. The body shape has one source: when
    `.github/pull_request_template.md` exists it is authoritative — fill its
    sections from the final diff, and treat any pending section such as `To do` as
-   equivalent to `Open points`. Otherwise use a short board above the fold
+   equivalent to `Open points`. In the `Verification` section list the exact
+   commands run and their observed results or artifacts; state explicitly when
+   a check was not run or remained `inconclusive`. Otherwise use a short board above the fold
    (`What`, `Why`, `Impact`, `Verification`, `Open points`, 15 lines maximum) and
    everything long inside a collapsed `Details` block. Regenerate the body from
    the final diff so an `Open points` entry or pending template item this change
    already solved does not survive; empty any pending items before merge.
 6. The reviewer reviews the change read-only from the supplied base ref, issue or
-   request, approved plan, and working-tree diff without implementer narrative,
-   and returns findings to the orchestrator. The orchestrator posts the
+   request, acceptance criteria, and working-tree diff without implementer
+   narrative, and returns findings to the orchestrator. The orchestrator posts the
    reviewer's findings as one atomic pull request comment.
 7. Blocking findings are bugs, security risks, unmet acceptance criteria, or
    failing checks; they go back to the developer to fix in the working tree.
@@ -96,7 +98,7 @@ and only then mark the pull request ready for the operator to review and merge.
 8. Re-run the review after each update. Continue the loop while blocking findings
    remain, subject to the project/operator-configured soft review-round cap. At
    the cap, escalate to the operator with status and options (continue, revise
-   scope or plan, stop); never cut the flow mid-way, and never automatically mark
+   scope or task, stop); never cut the flow mid-way, and never automatically mark
    the pull request ready or merge. Required checks and review target the same
    commit SHA that is later marked ready.
 9. Only after blocking findings are resolved and required checks are green on

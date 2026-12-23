@@ -446,27 +446,31 @@ A `pi-kit restart` from an external terminal is synchronous: it refreshes runtim
 
 The operator talks only to the chat orchestrator. The orchestrator can act directly with its full
 toolset when asked, and delegates coding work synchronously in the same chat turn. Only the
-operator approves the plan, confirms delivery, and decides when to merge.
+operator defines the task, confirms delivery, and decides when to merge.
 
 The lightweight workflow is the default; the strict pull-request and review loop is opt-in per
 repository/task policy or explicit operator request. The
 [workflow contract](doc/workflow-contract.md) records the agreed target for issue #179: role
 boundaries, flows, reviewer policy, the soft review-round cap of 10 completed rounds, deterministic
-boundaries, and non-goals. The orchestrator owns the review loop and round count; the single-session
-implementer, engine enforcement/config of reviewer policy and cap, per-project workflow policy
-configuration, optional task notes, and local service management remain follow-ups that are not
-yet implemented.
+boundaries, and non-goals. The orchestrator owns the review loop and round count; engine
+enforcement/config of reviewer policy and cap, per-project workflow policy configuration, optional
+task notes, and local service management remain follow-ups that are not yet implemented.
 
-- `developer` in `mode=plan` runs in a clean read-only Pi invocation and returns a plan. The
-  orchestrator presents the plan and waits for explicit operator approval or feedback; plan
-  revisions call `developer` in plan mode again with the feedback.
-- `developer` in `mode=build` receives the operator-approved plan and writes code in the project
-  directory using `read,write,edit,grep,find,ls,bash,web_search,web_fetch`. A mechanical guard
-  blocks writes outside the project directory (including `..` and symlink escapes) or inside
+- `developer` runs a single clean-context invocation in the project directory using
+  `read,write,edit,grep,find,ls,bash,web_search,web_fetch`. It inspects repository instructions,
+  existing patterns, tests, constraints, and task scope before editing. There is no separate plan
+  mode or plan approval: it either implements and verifies a short bounded task, or declines work
+  that is too large, spans independent changes, needs a broad refactor/migration, is ambiguous, or
+  cannot be verified in one short cycle; on decline it does not edit files, explains why, and
+  proposes how to split or clarify the work so the orchestrator can ask the operator. A mechanical
+  guard blocks writes outside the project directory (including `..` and symlink escapes) or inside
   `PI_KIT_HOME`, and blocks git delivery commands
   (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases and unknown git
   subcommands), `gh`, and shell indirection. It is a guardrail over Pi tool calls, not an OS
-  sandbox.
+  sandbox. The developer finishes with the root cause, changes, and exact verification commands
+  and observed results or artifacts, or explicitly reports `inconclusive` with the reason when the
+  verification surface cannot be reached; it fixes primary causes and patterns rather than
+  symptoms and stops to verify the shared premise when repeated fixes fail the same check.
 - After the build finishes, the orchestrator shows the result and waits for explicit operator
   confirmation. Under the opt-in strict PR policy, or when the operator asks for a pull request,
   only after that confirmation does it act as the git and `gh` hands following the shared
@@ -476,14 +480,19 @@ yet implemented.
   `gh pr create --draft` (commit or push only when asked). The orchestrator restores the original
   branch if pull request creation fails. `developer` and `reviewer` never commit, push, post PR
   comments, or open pull requests.
-- `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search`), where `bash`
-  is restricted mechanically to read-only git commands. It receives the issue or request, the
-  approved plan, and the full change since the task's base commit (committed changes with
+- `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`), where `bash`
+  is restricted mechanically to read-only git commands. It receives the issue or request, its
+  acceptance criteria, and the full change since the task's base commit (committed changes with
   `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and `git status`), without
   implementer narrative; its prompt always shows `Base commit: <sha>`, and its first non-empty line
   must be a verdict (`VERDICT: APPROVE`, `VERDICT: REQUEST CHANGES` or `VERDICT: REQUEST_CHANGES`,
   or `VERDICT: COMMENT`, with case/markdown emphasis normalized), followed by Blocking findings,
-  Non-blocking findings, and Out-of-scope findings sections.
+  Non-blocking findings, and Out-of-scope findings sections. A blocking finding must demonstrate a
+  concrete failure mechanism or scenario with a `file:line` reference, expected versus actual
+  behavior, the violated acceptance criterion or task requirement, and a reproduction command when
+  runtime proof is needed; reviewers are read-only, so evidence may be a demonstrable code path
+  from the diff or a reproduction command for the orchestrator/developer. Speculation without
+  evidence is advisory, or escalated when the reviewer cannot conclude.
 - The reviewer delegation call performs one clean-context read-only review and returns a structured
   review result; it does not call `developer` and never auto-reworks. The orchestrator owns the
   review loop and round count. `review.action` is `approved` (APPROVE without blocking findings),
@@ -497,10 +506,11 @@ yet implemented.
   after at most 2 rounds and ask the operator. In the opt-in strict PR flow, the soft review-round
   cap of 10 completed rounds applies (historical max 7 across 36 merged PRs, median/mode 2, mean
   2.33, +3 margin rounded to 10); at the cap escalate to the operator with status and options
-  (continue, revise scope or plan, stop), never cut the flow mid-way, and never automatically mark a
+  (continue, revise scope or task, stop), never cut the flow mid-way, and never automatically mark a
   pull request ready or merge. On `request_changes`, the orchestrator relays every reviewer
-  finding/comment as a pull request comment, sends blocking findings back to `developer` in build
-  mode to fix in the working tree, updates the pull request branch, and calls `reviewer` again;
+  finding/comment as a pull request comment, sends blocking findings and their evidence back to
+  `developer` with feedback to fix in the working tree, updates the pull request branch, and calls
+  `reviewer` again;
   grouped advisory findings may be reported without a fix loop. Checks and review target the same
   commit SHA that is later marked ready.
 - Only after blocking findings are resolved and required checks are green on that same commit SHA
@@ -555,9 +565,9 @@ a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory (`prompt.md`, `output.md`, `
 chat reaping and engine shutdown terminate active delegated children. Deterministic supervision
 warns and aborts stalled children for all roles (activity from valid child RPC records only; long
 in-flight `bash` calls or compaction emit no events, so raise or disable
-`delegation_stall_timeout_seconds` for those workloads), and for developer build git runs
+`delegation_stall_timeout_seconds` for those workloads), and for developer git runs
 warns at the soft changed-file limit, sends one bounded wrap-up `steer`, aborts after grace, and
-aborts immediately past the hard max; plan/reviewer/Dream/non-git runs skip drift. Supervision
+aborts immediately past the hard max; reviewer, Dream, and non-git runs skip drift. Supervision
 events are recorded in `meta.json` and surfaced as optional delegation `supervision` results or
 typed `delegation_stalled`/`delegation_drift`/`dream_stalled`/`dream_timeout` errors. The old task subsystem, `/tasks` page,
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist are removed.
