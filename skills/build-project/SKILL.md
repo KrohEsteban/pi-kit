@@ -106,6 +106,10 @@ Following `project-layout` and the other topics:
 - The container images build; `hadolint` passes and Trivy reports no fixable
   HIGH/CRITICAL findings.
 - The secret scanner reports nothing.
+- Create the committed project-local verification recipe at
+  `.pi/skills/verify-<project>/SKILL.md` (see `project-verification`) covering
+  launch, doctor/health, primary flows, evidence capture, cleanup, and the
+  feature-to-evidence map; run it once end-to-end.
 
 ### 7. Publish and first delivery
 

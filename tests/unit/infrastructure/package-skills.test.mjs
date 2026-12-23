@@ -22,6 +22,7 @@ const DEVELOPER_SKILLS = [
   "create-pr",
   "docker",
   "project-layout",
+  "project-verification",
   "quality-gates",
   "security",
   "self-correction",
@@ -45,7 +46,7 @@ function expectContentError(content, directoryName, pattern) {
   assert.match(errors.join("\n"), pattern);
 }
 
-test("ships exactly the thirteen packaged skills and no other entries", () => {
+test("ships exactly the fourteen packaged skills and no other entries", () => {
   const entries = readdirSync(SKILLS_ROOT, { withFileTypes: true });
   assert.deepEqual(entries.map((entry) => entry.name).sort(), EXPECTED_SKILLS);
   for (const entry of entries) {
@@ -185,7 +186,7 @@ test("directory validation fails loudly on missing roots, missing SKILL.md, and 
 test("validator CLI succeeds on the repository skills directory", () => {
   const cli = spawnSync(process.execPath, [resolve("scripts/validate-skills.mjs"), "skills"], { encoding: "utf8" });
   assert.equal(cli.status, 0, cli.stderr);
-  assert.match(cli.stdout, /Validated 13 skill\(s\) in skills/);
+  assert.match(cli.stdout, /Validated 14 skill\(s\) in skills/);
 });
 
 test("package manifest ships and exposes the skills directory", () => {
@@ -605,6 +606,7 @@ test("issue #211 Phase 2: conventions packages task playbooks, named principles,
   const testing = readSkill("testing").replace(/\s+/g, " ");
   assert.match(testing, /matching task playbook in `conventions`/i);
   assert.match(testing, /required\s+evidence and mandatory reply shape/i);
+  assert.match(testing, /project-verification/i);
 });
 
 test("issue #211 Phase 3: self-correction packages reflect, correct, no-prose, enforcement order, and rule evidence", () => {
@@ -646,6 +648,35 @@ test("issue #211 Phase 3: self-correction packages reflect, correct, no-prose, e
 
   const conventions = readSkill("conventions");
   assert.match(conventions, /use the `self-correction` procedure for a repeated class/i);
+});
+
+test("issue #211 Phase 4: project-verification packages create, use, and maintain a project-local recipe with drift reporting", () => {
+  const content = readSkill("project-verification");
+  const flat = content.replace(/\s+/g, " ");
+
+  assert.match(content, /## Create the project verification skill/);
+  assert.match(content, /## Use the recipe to verify a change/);
+  assert.match(content, /## Maintain the recipe and report drift/);
+  assert.match(flat, /\.pi\/skills\/verify-<project>\/SKILL\.md/i);
+  assert.match(flat, /README and docs/i);
+  assert.match(flat, /health\/doctor/i);
+  assert.match(flat, /existing unit\/integration and\s+browser tests/i);
+  assert.match(flat, /waits? for health/i);
+  assert.match(flat, /deterministic readiness check/i);
+  assert.match(flat, /## Flows and evidence map/);
+  assert.match(flat, /\| Feature \| Real surface or flow \| Verification command or recipe \| Expected evidence \| Source \|/);
+  assert.match(flat, /where output, logs, screenshots or artifacts are written for review/i);
+  assert.match(flat, /stop services and remove temporary state without deleting evidence/i);
+  assert.match(flat, /drive the changed flow plus\s+nearby regression flows/i);
+  assert.match(flat, /Compilation and unit tests alone do not replace the\s+in-app check/i);
+  assert.match(flat, /report\s+`inconclusive` with the missing prerequisite/i);
+  assert.match(flat, /three lists: covered and current entries, stale\s+or missing entries, and changed code surfaces with no verification entry/i);
+  assert.match(flat, /Never\s+silently delete a coverage entry or weaken a check to hide drift/i);
+  assert.match(flat, /Add a small repository check or test for the map/i);
+  assert.match(flat, /no blind sleeps, no\s+compile-only claims/i);
+  assert.match(flat, /Never put secrets in the recipe, logs, or captured evidence/i);
+  assert.match(flat, /Do not add approval gates or delivery autonomy/i);
+  assert.match(readSkill("build-project"), /project-verification/);
 });
 
 test("generic workflow skills keep policy-relative wording and no hardcoded numeric cap", () => {

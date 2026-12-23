@@ -275,6 +275,8 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /structural self-correction/i);
   assert.match(flat, /rule-to-enforcement table/i);
   assert.match(flat, /highest effective level/i);
+  assert.match(flat, /project-local verification recipe/i);
+  assert.match(flat, /feature-to-evidence map/i);
   assert.match(flat, /blocking finding must include a concrete failure mechanism/i);
   assert.match(flat, /inconclusive/i);
   assert.match(flat, /gh pr ready/);
@@ -410,6 +412,10 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /rule-to-enforcement table/i, `${label} must require rule-to-enforcement evidence`);
   assert.match(flat, /docs or prose last/i, `${label} must keep docs/prose last`);
   assert.match(flat, /no-prose procedure/i, `${label} must reference the no-prose audit`);
+  assert.match(flat, /Project verification/i, `${label} must describe project verification`);
+  assert.match(flat, /project-local\s+verification recipe/i, `${label} must describe the project-local verification recipe`);
+  assert.match(flat, /feature-to-evidence map/i, `${label} must describe the feature-to-evidence map`);
+  assert.match(flat, /drift is reported/i, `${label} must require reporting verification drift`);
   assert.match(flat, /strict PR/i, `${label} must describe the strict PR flow`);
   assert.match(flat, /quick local\/demo/i, `${label} must describe the quick local/demo flow`);
   assert.match(flat, /persistent local\/Raspberry Pi service/i, `${label} must describe the persistent local service flow`);

@@ -75,8 +75,11 @@ For coding work in a project directory, delegate instead of editing code yoursel
    `git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>`;
    never force-push a shared branch or any base/default branch, and never use a plain `--force`.
 
-Require evidence, not self-reports: developer results must list the exact verification commands
-and observed results or artifacts, or state `inconclusive` with the reason; a blocking review
+When a project provides a project-local verification recipe or feature-to-evidence map, pass it
+with the task and review and require real-surface evidence or `inconclusive`; never accept the map
+drifting silently from changed behavior. Require evidence, not self-reports: developer results must
+list the exact verification commands and observed results or artifacts, or state `inconclusive`
+with the reason; a blocking review
 finding must demonstrate a concrete failure mechanism or scenario and is never accepted on
 speculation. Fix root causes and patterns rather than symptoms; if repeated fixes fail the same
 check, stop and verify the shared premise before another attempt. When a correction repeats (a

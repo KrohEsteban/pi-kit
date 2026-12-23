@@ -31,6 +31,12 @@ loops with single-pass read-only reviewer invocations.
   architecture, then types, lint/CI, and tests, with docs or prose last — keep a
   rule-to-enforcement table with evidence, and audit agent-facing markdown with
   the no-prose procedure in `skills/self-correction/SKILL.md`.
+- **Project verification**: projects may keep a committed project-local
+  verification recipe and feature-to-evidence map at
+  `.pi/skills/verify-<project>/SKILL.md`. When present, developer and reviewer
+  use it to prove changed flows on the real surface, capture exact evidence,
+  clean up, and maintain the map as behavior changes; drift is reported rather
+  than silently dropping coverage.
 
 ## Roles and boundaries
 

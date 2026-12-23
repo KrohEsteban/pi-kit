@@ -351,6 +351,7 @@ test("times out pending extension prompts, cancels them, and localizes the warni
     "localized timeout warning",
   );
   assert.equal(notice.level, "warning");
+  await waitFor(() => engine.responses().length === 1, "timeout response logged");
   assert.deepEqual(engine.responses(), [
     { type: "extension_ui_response", id: "ui-timeout", cancelled: true },
   ]);
@@ -537,6 +538,7 @@ test("replays pending extension prompts to a second subscriber and cancels only 
     "resolved after last subscriber answers",
   );
   assert.equal(resolved.reason, "answered");
+  await waitFor(() => engine.responses().length === 1, "answered response logged");
   assert.deepEqual(engine.responses(), [
     { type: "extension_ui_response", id: "ui-replay", value: "ok" },
   ]);

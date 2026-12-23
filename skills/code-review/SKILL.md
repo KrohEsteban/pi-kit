@@ -119,8 +119,12 @@ Within them:
   evidence rules and mandatory reply shape (see `conventions`)? Are verification
   claims backed by exact commands and observed results or artifacts (or
   `inconclusive` and why), and are named principles cited only when they changed
-  a concrete decision? Pre-existing unrelated problems belong in Out-of-scope
-  findings as one line, not as blocking findings.
+  a concrete decision? When the project keeps a verification recipe or
+  feature-to-evidence map, check that changed flows have matching entries and
+  that evidence matches the captured output; report stale or missing coverage as
+  a blocking finding only with the concrete broken flow or acceptance criterion.
+  Pre-existing unrelated problems belong in Out-of-scope findings as one line,
+  not as blocking findings.
 - **Operations**: migrations are backward-compatible, config documented, secrets
   externalized, healthcheck intact.
 
