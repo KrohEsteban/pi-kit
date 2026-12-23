@@ -277,6 +277,10 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /highest effective level/i);
   assert.match(flat, /project-local verification recipe/i);
   assert.match(flat, /feature-to-evidence map/i);
+  assert.match(flat, /long unattended or scheduled work follows the `autonomous-run` contract/i);
+  assert.match(flat, /durable decision log/i);
+  assert.match(flat, /pivot on plateau/i);
+  assert.match(flat, /never relax the goal or checks/i);
   assert.match(flat, /blocking finding must include a concrete failure mechanism/i);
   assert.match(flat, /inconclusive/i);
   assert.match(flat, /gh pr ready/);
@@ -416,6 +420,11 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /project-local\s+verification recipe/i, `${label} must describe the project-local verification recipe`);
   assert.match(flat, /feature-to-evidence map/i, `${label} must describe the feature-to-evidence map`);
   assert.match(flat, /drift is reported/i, `${label} must require reporting verification drift`);
+  assert.match(flat, /Autonomous runs/i, `${label} must describe autonomous runs`);
+  assert.match(flat, /checkable\s+predicate/i, `${label} must require a checkable predicate`);
+  assert.match(flat, /decision log/i, `${label} must require a decision log`);
+  assert.match(flat, /plateau means\s+pivot/i, `${label} must require pivoting on plateau`);
+  assert.match(flat, /stop reason reported/i, `${label} must require reporting the stop reason`);
   assert.match(flat, /strict PR/i, `${label} must describe the strict PR flow`);
   assert.match(flat, /quick local\/demo/i, `${label} must describe the quick local/demo flow`);
   assert.match(flat, /persistent local\/Raspberry Pi service/i, `${label} must describe the persistent local service flow`);
