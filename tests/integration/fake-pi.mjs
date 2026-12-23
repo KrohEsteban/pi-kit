@@ -535,7 +535,9 @@ async function handleChatPrompt(command) {
       `${JSON.stringify({ message: command.message, images: Array.isArray(command.images) ? command.images.length : 0 })}\n`,
     );
   }
-  response(command, { disposition: "started" });
+  response(command, {
+    disposition: process.env.FAKE_PROMPT_DISPOSITION === "queued" ? "queued" : "started",
+  });
   write({ type: "agent_start" });
   const uiScript = loadChatUiScript();
   for (const [index, entry] of uiScript.entries()) {

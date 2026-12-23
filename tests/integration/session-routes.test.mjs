@@ -6,6 +6,7 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url);
 const sessionRoute = await jiti.import(resolve("web/pages/api/sessions/[id]/index.ts"));
 const sessionsRoute = await jiti.import(resolve("web/pages/api/sessions/index.ts"));
+const promptRoute = await jiti.import(resolve("web/pages/api/sessions/[id]/prompt.ts"));
 
 const SESSION_ID = "session-abc123";
 const ENGINE_TOKEN = "e".repeat(64);
@@ -302,4 +303,103 @@ test("session BFF rejects revoked or malformed session cookies before proxying",
     assert.equal((await response.json()).code, "unauthorized");
   }
   assert.equal(calls.length, 0);
+});
+
+test("prompt BFF requires authentication and validates bodies without proxying", async (t) => {
+  const calls = withStubEnvironment(t, () => Response.json({ accepted: true, disposition: "started" }, { status: 202 }));
+
+  const unauthorized = await promptRoute.POST({
+    request: new Request(`http://localhost/api/sessions/${SESSION_ID}/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "hello" }),
+    }),
+    params: { id: SESSION_ID },
+  });
+  assert.equal(unauthorized.status, 401);
+  assert.equal((await unauthorized.json()).code, "unauthorized");
+  assert.equal(calls.length, 0);
+
+  for (const rawBody of ["not json", "[]", "null"]) {
+    const response = await promptRoute.POST({
+      request: new Request(`http://localhost/api/sessions/${SESSION_ID}/prompt`, {
+        method: "POST",
+        headers: AUTH_HEADERS,
+        body: rawBody,
+      }),
+      params: { id: SESSION_ID },
+    });
+    assert.equal(response.status, 400, `body ${rawBody} must be rejected`);
+    assert.equal((await response.json()).code, "invalid_json");
+  }
+
+  const invalidPrompt = await promptRoute.POST({
+    request: new Request(`http://localhost/api/sessions/${SESSION_ID}/prompt`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: JSON.stringify({ text: 42 }),
+    }),
+    params: { id: SESSION_ID },
+  });
+  assert.equal(invalidPrompt.status, 400);
+  assert.equal((await invalidPrompt.json()).code, "invalid_prompt");
+
+  for (const rawBody of ["{}", JSON.stringify({ text: "" })]) {
+    const empty = await promptRoute.POST({
+      request: new Request(`http://localhost/api/sessions/${SESSION_ID}/prompt`, {
+        method: "POST",
+        headers: AUTH_HEADERS,
+        body: rawBody,
+      }),
+      params: { id: SESSION_ID },
+    });
+    assert.equal(empty.status, 400, `body ${rawBody} must be rejected`);
+    assert.equal((await empty.json()).code, "empty_prompt");
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("prompt BFF proxies the original body and passes through 202 dispositions and errors", async (t) => {
+  const calls = withStubEnvironment(t, (_url, init) => {
+    const body = JSON.parse(String(init.body));
+    if (body.text === "busy") {
+      return Response.json({ code: "chat_busy", message: "This chat already has an active run" }, { status: 409 });
+    }
+    return Response.json({ accepted: true, disposition: "queued" }, { status: 202 });
+  });
+
+  const rawBody = '{ "text" : "  hello queued  " }';
+  const accepted = await promptRoute.POST({
+    request: new Request(`http://localhost/api/sessions/${SESSION_ID}/prompt`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: rawBody,
+    }),
+    params: { id: SESSION_ID },
+  });
+  assert.equal(accepted.status, 202);
+  assert.equal(accepted.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await accepted.json(), { accepted: true, disposition: "queued" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `http://engine.test:8787/v1/sessions/${SESSION_ID}/prompt`);
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.body, rawBody);
+  assert.equal(new Headers(calls[0].init.headers).get("authorization"), `Bearer ${ENGINE_TOKEN}`);
+  assert.equal(new Headers(calls[0].init.headers).get("content-type"), "application/json");
+
+  const busyBody = JSON.stringify({ text: "busy" });
+  const busy = await promptRoute.POST({
+    request: new Request(`http://localhost/api/sessions/${SESSION_ID}/prompt`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: busyBody,
+    }),
+    params: { id: SESSION_ID },
+  });
+  assert.equal(busy.status, 409);
+  assert.equal(busy.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await busy.json(), { code: "chat_busy", message: "This chat already has an active run" });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, `http://engine.test:8787/v1/sessions/${SESSION_ID}/prompt`);
+  assert.equal(calls[1].init.body, busyBody);
 });

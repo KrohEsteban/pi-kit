@@ -40,6 +40,10 @@ export interface DelegationBaseStore {
 export interface ChatBackend {
   createChat(summary: ChatSummary): Promise<void>;
   getMessages(chatId: string): Promise<ChatMessage[]>;
+  /**
+   * Submits a prompt to the chat backend. An absent/void or unrecognized result is normalized
+   * to `DEFAULT_PROMPT_DISPOSITION` ("started") by `ChatService`.
+   */
   prompt(chatId: string, text: string, images?: ImageAttachment[]): Promise<PromptDisposition | void>;
   commands(chatId: string): Promise<PiCommand[]>;
   cancel(chatId: string): Promise<void>;

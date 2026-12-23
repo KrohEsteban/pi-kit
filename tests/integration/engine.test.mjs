@@ -32,6 +32,7 @@ async function startEngine(context) {
       PI_KIT_ENGINE_TOKEN: context.token,
       FAKE_PI_HISTORY: context.history,
       FAKE_PI_ARGS: context.args,
+      ...(context.env ?? {}),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -98,6 +99,7 @@ test("streams a prompt and restores the chat after an engine restart", { timeout
     body: JSON.stringify({ text: "Hello fake Pi" }),
   });
   assert.equal(promptResponse.status, 202);
+  assert.deepEqual(await promptResponse.json(), { accepted: true, disposition: "started" });
   assert.equal(await delta, true);
   await reader.cancel();
 
@@ -133,4 +135,40 @@ test("streams a prompt and restores the chat after an engine restart", { timeout
   assert.equal(restored.summary.title, "Hello fake Pi");
   assert.ok(restored.messages.some((message) => message.text.includes("Fake response")));
   assert.equal(historyLines().length, 2);
+});
+
+test("returns the backend prompt disposition in the accepted response", { timeout: 45_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-integration-queued-"));
+  const context = {
+    directory,
+    home: join(directory, "home"),
+    history: join(directory, "history.json"),
+    args: join(directory, "args.json"),
+    port: 18_000 + Math.floor(Math.random() * 1_000),
+    token: "c".repeat(64),
+    children: [],
+    env: { FAKE_PROMPT_DISPOSITION: "queued" },
+  };
+  context.baseUrl = `http://127.0.0.1:${context.port}`;
+  const fakePi = join(directory, "pi");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  chmodSync(fakePi, 0o755);
+  t.after(async () => {
+    for (const child of context.children) await stopEngine(child);
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}`, "content-type": "application/json" };
+  const createdResponse = await fetch(`${context.baseUrl}/v1/sessions`, { method: "POST", headers, body: "{}" });
+  assert.equal(createdResponse.status, 201);
+  const { session } = await createdResponse.json();
+
+  const promptResponse = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "Queued prompt" }),
+  });
+  assert.equal(promptResponse.status, 202);
+  assert.deepEqual(await promptResponse.json(), { accepted: true, disposition: "queued" });
 });

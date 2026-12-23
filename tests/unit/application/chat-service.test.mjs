@@ -23,6 +23,7 @@ class FakeBackend {
   extensionResponses = [];
   extensionCancellations = [];
   promptCalls = [];
+  promptDisposition = undefined;
   async createChat(summary) { this.messages.set(summary.id, []); }
   async getMessages(chatId) { this.getMessagesCalls.push(chatId); return this.messages.get(chatId) ?? []; }
   async prompt(chatId, text, images) {
@@ -31,6 +32,7 @@ class FakeBackend {
     this.messages.get(chatId).push({ id: "user-1", role: "user", text });
     this.messages.get(chatId).push({ id: "assistant-1", role: "assistant", text: "done" });
     this.busy.delete(chatId);
+    return this.promptDisposition;
   }
   async cancel(chatId) { this.busy.delete(chatId); }
   async removeChat(chatId) {
@@ -187,6 +189,53 @@ test("prompts persist messages and derive the title", async (t) => {
   const snapshot = await service.getChat(created.id);
   assert.equal(snapshot.summary.title, "Explain this repository");
   assert.deepEqual(snapshot.messages.map((message) => message.role), ["user", "assistant"]);
+});
+
+test("prompt returns started, queued, and handled dispositions for text prompts", async (t) => {
+  const { service, backend } = fixture(t);
+  const created = await service.createChat();
+  for (const disposition of ["started", "queued", "handled"]) {
+    backend.promptDisposition = disposition;
+    assert.equal(await service.prompt(created.id, `prompt ${disposition}`), disposition);
+  }
+});
+
+test("prompt normalizes undefined, void, and unrecognized backend dispositions to started", async (t) => {
+  const { service, backend } = fixture(t);
+  const created = await service.createChat();
+  assert.equal(await service.prompt(created.id, "void prompt"), "started");
+  backend.promptDisposition = undefined;
+  assert.equal(await service.prompt(created.id, "undefined prompt"), "started");
+  backend.promptDisposition = "unknown";
+  assert.equal(await service.prompt(created.id, "unknown prompt"), "started");
+});
+
+test("attachment prompts return backend dispositions while preserving Image title and updatedAt", async (t) => {
+  const store = new FakeAttachmentStore();
+  const { backend, repository, artifacts } = fixture(t, store);
+  let now = Date.parse("2026-12-14T12:00:00.000Z");
+  const service = new ChatService(
+    repository,
+    backend,
+    artifacts,
+    () => new Date(now),
+    undefined,
+    store,
+  );
+  for (const disposition of ["started", "queued", "handled"]) {
+    now += 60_000;
+    const created = await service.createChat();
+    backend.promptDisposition = disposition;
+    const result = await service.promptWithAttachments(created.id, {
+      text: "  ",
+      attachments: [imageAttachment()],
+      imageOnlyFallback: "Imagen adjunta",
+    });
+    assert.equal(result, disposition);
+    const after = repository.require(created.id);
+    assert.equal(after.title, "Image");
+    assert.equal(after.updatedAt, new Date(now).toISOString());
+  }
 });
 
 test("cancelled pre-send prompts do not mutate chat title or updated_at", async (t) => {

@@ -218,7 +218,7 @@ test("accepts max trimmed prompt text with max attachments, full canonical lines
     JSON.stringify({ text: `  ${text}\n`, attachments }),
   );
   assert.equal(response.status, 202, await response.clone().text());
-  assert.deepEqual(await response.json(), { accepted: true });
+  assert.deepEqual(await response.json(), { accepted: true, disposition: "started" });
 
   const prompts = await waitFor(() => {
     const current = engine.readPrompts();

@@ -8,6 +8,18 @@ export type ChatRole = "user" | "assistant" | "tool";
 
 export type PromptDisposition = "started" | "queued" | "handled";
 
+export const DEFAULT_PROMPT_DISPOSITION: PromptDisposition = "started";
+
+export interface PromptAcceptedResponse {
+  accepted: true;
+  disposition: PromptDisposition;
+}
+
+export function normalizePromptDisposition(value: unknown): PromptDisposition {
+  if (value === "started" || value === "queued" || value === "handled") return value;
+  return DEFAULT_PROMPT_DISPOSITION;
+}
+
 export interface ChatMessage {
   id: string;
   role: ChatRole;
