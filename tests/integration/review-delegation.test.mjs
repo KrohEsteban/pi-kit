@@ -23,8 +23,8 @@ function setEnv(t, key, value) {
   });
 }
 
-function setup(t, options = {}) {
-  const root = mkdtempSync(join(tmpdir(), "pi-kit-review-loop-"));
+function setup(t) {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-review-delegation-"));
   const home = join(root, "home");
   const project = join(root, "project");
   const bin = join(root, "bin");
@@ -59,7 +59,6 @@ function setup(t, options = {}) {
   ensureRuntimeConfig(paths);
   const runtime = new PiDelegationRuntime(process.cwd(), paths, new SystemProcessRunner(), {
     baseEnv: process.env,
-    ...(options.maxReworkRounds === undefined ? {} : { maxReworkRounds: options.maxReworkRounds }),
   });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return {
@@ -110,7 +109,7 @@ function reviewRequest(context, task = "Implement the feature.") {
   });
 }
 
-test("APPROVE with non-blocking findings ends the loop without rework", { timeout: 30_000 }, async (t) => {
+test("APPROVE with non-blocking findings returns one structured review without developer calls", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
     "**VERDICT: APPROVE**\n\n## Blocking findings\nNone.\n\n## Non-blocking findings\n- `src/a.ts:12` consider a clearer name\n\n## Out-of-scope findings\nNone.\n",
@@ -122,42 +121,32 @@ test("APPROVE with non-blocking findings ends the loop without rework", { timeou
   assert.equal(result.review.parseStatus, "valid");
   assert.equal(result.review.escalationReason, null);
   assert.equal(result.review.question, null);
-  assert.equal(result.review.rounds, 1);
-  assert.equal(result.review.reworkRounds, 0);
-  assert.equal(result.review.maxReworkRounds, 3);
   assert.deepEqual(result.review.blocking, []);
   assert.deepEqual(result.review.nonBlocking, ["`src/a.ts:12` consider a clearer name"]);
   assert.deepEqual(result.review.outOfScope, []);
-  assert.equal(result.review.reviewRunIds.length, 1);
-  assert.equal(result.review.reworkRunIds.length, 0);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
   assert.equal(existsSync(join(context.project, "delegated-feature.txt")), false);
 });
 
-test("REQUEST_CHANGES with underscore and markdown auto-reworks then approves", { timeout: 30_000 }, async (t) => {
+test("REQUEST CHANGES returns request_changes findings without spawning developer rework", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
     "**VERDICT: REQUEST_CHANGES**\n\n**Blocking findings:**\n- `src/a.ts:1` fix the bug\n\n**Non-blocking findings:** None.\n**Out-of-scope findings:** None.\n",
-    "## VERDICT: APPROVE\n\nBlocking findings: none.\n\nNon-blocking findings:\n- `src/a.ts:2` tidy up\nOut-of-scope findings: none.\n",
   ]);
   const result = await context.runtime.run("chat-request-changes", reviewRequest(context));
-  assert.equal(result.review.action, "approved");
-  assert.equal(result.review.verdict, "APPROVE");
-  assert.equal(result.review.rounds, 2);
-  assert.equal(result.review.reworkRounds, 1);
-  assert.deepEqual(result.review.blocking, []);
-  assert.deepEqual(result.review.nonBlocking, ["`src/a.ts:2` tidy up"]);
-  assert.equal(result.review.reviewRunIds.length, 2);
-  assert.equal(result.review.reworkRunIds.length, 1);
-  assert.deepEqual(context.roles(), ["reviewer.md", "developer.md", "reviewer.md"]);
-  const prompts = context.prompts();
-  assert.match(prompts[1], /Approved plan:/);
-  assert.match(prompts[1], /- `src\/a\.ts:1` fix the bug/);
-  assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 1\n");
+  assert.equal(result.review.action, "request_changes");
+  assert.equal(result.review.verdict, "REQUEST CHANGES");
+  assert.equal(result.review.parseStatus, "valid");
+  assert.equal(result.review.escalationReason, null);
+  assert.equal(result.review.question, null);
+  assert.deepEqual(result.review.blocking, ["`src/a.ts:1` fix the bug"]);
+  assert.deepEqual(context.roles(), ["reviewer.md"]);
+  assert.equal(context.prompts().length, 1);
+  assert.equal(existsSync(join(context.project, "delegated-feature.txt")), false);
   assert.equal(result.baseSha, context.initialSha);
 });
 
-test("COMMENT escalates to the operator with an explicit question and no rework", { timeout: 30_000 }, async (t) => {
+test("COMMENT escalates to the operator with an explicit question and no developer calls", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
     "VERDICT: COMMENT\n\n## Blocking findings\n- `src/a.ts:1` unclear requirement\n\n## Non-blocking findings\nNone.\n\n## Out-of-scope findings\nNone.\n",
@@ -166,8 +155,6 @@ test("COMMENT escalates to the operator with an explicit question and no rework"
   assert.equal(result.review.action, "escalate");
   assert.equal(result.review.verdict, "COMMENT");
   assert.equal(result.review.escalationReason, "comment");
-  assert.equal(result.review.rounds, 1);
-  assert.equal(result.review.reworkRounds, 0);
   assert.deepEqual(result.review.blocking, ["`src/a.ts:1` unclear requirement"]);
   assert.match(result.review.question, /VERDICT: COMMENT/);
   assert.match(result.review.question, /\?/);
@@ -183,7 +170,7 @@ test("missing and invalid verdicts escalate explicitly without matching later li
   assert.equal(missingResult.review.parseStatus, "missing");
   assert.equal(missingResult.review.escalationReason, "missing_verdict");
   assert.match(missingResult.review.question, /verdict line/);
-  assert.equal(missingResult.review.reworkRounds, 0);
+  assert.deepEqual(missing.roles(), ["reviewer.md"]);
 
   const invalid = setup(t);
   invalid.setOutputs(["VERDICT: LGTM\n\nBlocking findings: none.\n"]);
@@ -193,10 +180,10 @@ test("missing and invalid verdicts escalate explicitly without matching later li
   assert.equal(invalidResult.review.parseStatus, "invalid");
   assert.equal(invalidResult.review.escalationReason, "invalid_verdict");
   assert.match(invalidResult.review.question, /unrecognized verdict/);
-  assert.equal(invalidResult.review.reworkRounds, 0);
+  assert.deepEqual(invalid.roles(), ["reviewer.md"]);
 });
 
-test("non-blocking-only REQUEST CHANGES escalates as disagreement without rework", { timeout: 30_000 }, async (t) => {
+test("non-blocking-only REQUEST CHANGES escalates as disagreement without developer calls", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
     "VERDICT: REQUEST CHANGES\n\n## Blocking findings\nNone.\n\n## Non-blocking findings\n- `src/a.ts:3` naming suggestion\n\n## Out-of-scope findings\nNone.\n",
@@ -205,15 +192,13 @@ test("non-blocking-only REQUEST CHANGES escalates as disagreement without rework
   assert.equal(result.review.action, "escalate");
   assert.equal(result.review.verdict, "REQUEST CHANGES");
   assert.equal(result.review.escalationReason, "disagreement");
-  assert.equal(result.review.rounds, 1);
-  assert.equal(result.review.reworkRounds, 0);
   assert.deepEqual(result.review.blocking, []);
   assert.deepEqual(result.review.nonBlocking, ["`src/a.ts:3` naming suggestion"]);
   assert.match(result.review.question, /conflicts with its findings/);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
 });
 
-test("out-of-scope blocking findings escalate without automatic rework", { timeout: 30_000 }, async (t) => {
+test("out-of-scope findings escalate without developer calls", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
     "VERDICT: REQUEST CHANGES\n\n## Blocking findings\n- `src/a.ts:1` fix the bug\n\n## Non-blocking findings\nNone.\n\n## Out-of-scope findings\n- Blocking: `docs/other.md:3` unrelated rewrite\n",
@@ -222,62 +207,23 @@ test("out-of-scope blocking findings escalate without automatic rework", { timeo
   assert.equal(result.review.action, "escalate");
   assert.equal(result.review.verdict, "REQUEST CHANGES");
   assert.equal(result.review.escalationReason, "out_of_scope");
-  assert.equal(result.review.rounds, 1);
-  assert.equal(result.review.reworkRounds, 0);
   assert.deepEqual(result.review.blocking, ["`src/a.ts:1` fix the bug"]);
   assert.deepEqual(result.review.outOfScope, ["Blocking: `docs/other.md:3` unrelated rewrite"]);
   assert.match(result.review.question, /outside the approved plan/);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
 });
 
-test("exhausted default rework limit escalates after 3 rework rounds", { timeout: 60_000 }, async (t) => {
+test("cancelling a chat during reviewer execution releases the directory without developer calls", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
-  context.setOutputs([
-    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `src/a.ts:1` still broken\n\nNon-blocking findings: none.\nOut-of-scope findings: none.\n",
-  ]);
-  const result = await context.runtime.run("chat-limit", reviewRequest(context));
-  assert.equal(result.review.action, "escalate");
-  assert.equal(result.review.verdict, "REQUEST CHANGES");
-  assert.equal(result.review.escalationReason, "exhausted_rounds");
-  assert.equal(result.review.rounds, 4);
-  assert.equal(result.review.reworkRounds, 3);
-  assert.equal(result.review.maxReworkRounds, 3);
-  assert.equal(result.review.reviewRunIds.length, 4);
-  assert.equal(result.review.reworkRunIds.length, 3);
-  assert.deepEqual(result.review.blocking, ["`src/a.ts:1` still broken"]);
-  assert.match(result.review.question, /limit of 3 developer rework round/);
-  assert.equal(context.roles().filter((role) => role === "reviewer.md").length, 4);
-  assert.equal(context.roles().filter((role) => role === "developer.md").length, 3);
-  assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 3\n");
-});
-
-test("configured rework limit is honored", { timeout: 30_000 }, async (t) => {
-  const context = setup(t, { maxReworkRounds: 1 });
-  context.setOutputs([
-    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `src/a.ts:1` still broken\n",
-  ]);
-  const result = await context.runtime.run("chat-limit-1", reviewRequest(context));
-  assert.equal(result.review.action, "escalate");
-  assert.equal(result.review.escalationReason, "exhausted_rounds");
-  assert.equal(result.review.rounds, 2);
-  assert.equal(result.review.reworkRounds, 1);
-  assert.equal(result.review.maxReworkRounds, 1);
-  assert.match(result.review.question, /limit of 1 developer rework round/);
-});
-
-test("cancelling a chat during developer rework stops the loop and releases the directory", { timeout: 30_000 }, async (t) => {
-  const context = setup(t);
-  context.setOutputs([
-    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `src/a.ts:1` fix the bug\n",
-  ]);
-  const pidFile = join(context.root, "rework.pid");
-  setEnv(t, "FAKE_DELEGATE_HANG", "1");
+  const pidFile = join(context.root, "reviewer.pid");
+  setEnv(t, "FAKE_ROLE_HANG", "1");
   setEnv(t, "FAKE_DELEGATE_PID_FILE", pidFile);
+  context.setOutputs(["VERDICT: APPROVE\n\nBlocking findings: none.\n"]);
 
   const pending = context.runtime.run("chat-review-cancel", reviewRequest(context));
   const startDeadline = Date.now() + 10_000;
   while (!existsSync(pidFile) && Date.now() < startDeadline) await delay(40);
-  assert.ok(existsSync(pidFile), "developer rework child must start");
+  assert.ok(existsSync(pidFile), "reviewer child must start");
   const pid = Number(readFileSync(pidFile, "utf8"));
   assert.equal(isAlive(pid), true);
 
@@ -290,5 +236,5 @@ test("cancelling a chat during developer rework stops the loop and releases the 
   while (isAlive(pid) && Date.now() < exitDeadline) await delay(40);
   assert.equal(isAlive(pid), false);
   assert.equal(context.runtime.isDirectoryBusy(context.project), false);
-  assert.deepEqual(context.roles(), ["reviewer.md", "developer.md"]);
+  assert.deepEqual(context.roles(), ["reviewer.md"]);
 });

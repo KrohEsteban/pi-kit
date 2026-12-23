@@ -52,7 +52,6 @@ import {
   readDelegationRuntimeConfig,
   readJobRunTimeoutMs,
   readMemoryContextBudget,
-  readReviewReworkRounds,
   resolveRuntimePaths,
 } from "../infrastructure/runtime-config.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
@@ -209,7 +208,6 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   });
   const delegations = new PiDelegationRuntime(packageRoot, paths, processRunner, {
     locks,
-    maxReworkRounds: readReviewReworkRounds(paths),
     progressIntervalMs: delegationRuntimeConfig.progressIntervalMs,
     supervision: supervisionInputFromDelegationConfig(delegationRuntimeConfig),
     childRunner,

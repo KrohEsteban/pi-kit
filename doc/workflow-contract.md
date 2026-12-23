@@ -1,8 +1,8 @@
 # Workflow contract
 
 Status: agreed target contract for issue #179. This is a documentation and
-instruction decision record: runtime behavior is unchanged and only partially
-aligned with the target below.
+instruction decision record; the runtime now uses orchestrator-owned review
+loops with single-pass read-only reviewer invocations.
 
 ## Principles
 
@@ -81,11 +81,12 @@ units with linger support. This target is **not yet implemented**.
 
 ## Current implementation versus follow-ups
 
-Current runtime behavior is unchanged and includes separate clean `developer`
-plan and build invocations, a separate read-only `reviewer` invocation, and an
-engine auto-rework loop controlled by `review_rework_rounds` (default 3). The
-runtime default 3 remains the actual auto-rework limit and is not the workflow
-soft review-round cap of 10.
+Current runtime behavior includes separate clean `developer` plan and build
+invocations, an independent single-pass read-only `reviewer` invocation that
+returns structured findings to the orchestrator without calling `developer` or
+auto-reworking, and an orchestrator-owned review loop with no runtime
+`review_rework_rounds` limit. The soft review-round cap of 10 remains an
+instruction/orchestrator rule, not an engine-enforced cap.
 
 Follow-ups not yet implemented:
 
@@ -95,5 +96,4 @@ Follow-ups not yet implemented:
   the soft review-round cap;
 - per-project workflow policy configuration;
 - optional task notes;
-- local service management with `systemd --user` and linger;
-- updating the stale zero-comment promptGuidelines in `src/pi/extension.ts`.
+- local service management with `systemd --user` and linger.

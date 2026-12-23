@@ -689,7 +689,7 @@ test("disabled drift does not trigger drift events in a git repository", { timeo
   );
 });
 
-test("rework build gets drift supervision and events merge into the final reviewer result", { timeout: 30_000 }, async (t) => {
+test("orchestrator-driven rework build gets drift supervision without reviewer auto-rework", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);
   const initialSha = initGitProject(context.project);
   writeFileSync(join(context.project, "pre-existing-a.txt"), "a\n");
@@ -725,25 +725,42 @@ test("rework build gets drift supervision and events merge into the final review
       driftHardMaxChangedFiles: 10,
     },
   });
-  const result = await runtime.run(
+  const reviewerRequest = runtime.validate({
+    role: "reviewer",
+    directory: context.project,
+    task: "Review the delegated change.",
+    plan: "# Plan\n\n1. Implement and verify the change.",
+    baseSha: initialSha,
+  });
+  const firstReview = await runtime.run("review-first", reviewerRequest);
+  assert.equal(firstReview.review?.action, "request_changes");
+  assert.equal(firstReview.supervision, undefined);
+  assert.equal(readSteerLog(steerLog).length, 0, "reviewer being read-only must not trigger drift supervision");
+  assert.equal(existsSync(join(context.project, "delegated-feature.txt")), false);
+
+  const rework = await runtime.run(
     "rework-supervised",
     runtime.validate({
-      role: "reviewer",
+      role: "developer",
+      mode: "build",
       directory: context.project,
       task: "Review the delegated change.",
       plan: "# Plan\n\n1. Implement and verify the change.",
+      feedback: "- `src/a.ts:1` fix the bug",
       baseSha: initialSha,
     }),
   );
-  assert.equal(result.review?.action, "approved");
-  assert.equal(result.review?.reworkRounds, 1);
-  assert.equal(result.review?.rounds, 2);
-  const kinds = result.supervision?.map((event) => event.kind) ?? [];
+  assert.match(rework.output, /wrapped up after scope steer|implemented delegated feature/);
+  const kinds = rework.supervision?.map((event) => event.kind) ?? [];
   assert.ok(kinds.includes("drift_warning"));
   assert.ok(kinds.includes("drift_steer"));
   assert.equal(kinds.includes("drift_abort"), false);
   assert.equal(readSteerLog(steerLog).length, 1);
   assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 1\n");
+
+  const secondReview = await runtime.run("review-second", reviewerRequest);
+  assert.equal(secondReview.review?.action, "approved");
+  assert.equal(secondReview.supervision, undefined);
 });
 
 function ndjson(text) {

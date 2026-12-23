@@ -47,11 +47,6 @@ function resultFor(body) {
         action: "approved",
         escalationReason: null,
         question: null,
-        rounds: 1,
-        reworkRounds: 0,
-        maxReworkRounds: 3,
-        reviewRunIds: ["run-review"],
-        reworkRunIds: [],
       },
     };
   }

@@ -78,7 +78,6 @@ test("manifest loads exactly four validated role definitions", () => {
   assert.equal(plan.guardProfile, "none");
   assert.deepEqual(plan.context, { mode: "clean", session: "none", appendSystemPromptFiles: [] });
   assert.equal(plan.timeoutMs, 1_200_000);
-  assert.equal(plan.loop, "none");
   assert.equal(plan.workspace, "git");
   assert.equal(plan.driftSupervision, false);
   assert.deepEqual(plan.artifacts, { requireOutput: true, files: ["output.md"] });
@@ -104,7 +103,6 @@ test("manifest loads exactly four validated role definitions", () => {
   assert.equal(reviewer.role, "reviewer");
   assert.equal(reviewer.mode, undefined);
   assert.equal(reviewer.guardProfile, "reviewer");
-  assert.equal(reviewer.loop, "review-rework");
   assert.deepEqual(reviewer.tools, ["read", "grep", "find", "ls", "bash", "web_search", "web_fetch"]);
 
   const dream = roles.get("dream");
@@ -422,20 +420,14 @@ test("validator rejects invalid timeouts", () => {
   assert.equal(validate(max).get("dream").timeoutMs, 2_147_483_647);
 });
 
-test("validator rejects invalid loop policies", () => {
-  const unknown = cloneManifest();
-  roleOf(unknown, "reviewer").loop = "retry";
-  expectRoleError(() => validate(unknown), "invalid_role_loop", /loop must be none or review-rework/);
+test("validator rejects the retired loop field and unknown role fields", () => {
+  const loop = cloneManifest();
+  roleOf(loop, "reviewer").loop = "none";
+  expectRoleError(() => validate(loop), "invalid_role_manifest", /unknown field loop/);
 
-  const missing = cloneManifest();
-  delete roleOf(missing, "reviewer").loop;
-  expectRoleError(() => validate(missing), "invalid_role_loop", /loop must be none or review-rework/);
-
-  for (const id of ["developer-plan", "developer-build", "dream"]) {
-    const mismatched = cloneManifest();
-    roleOf(mismatched, id).loop = "review-rework";
-    expectRoleError(() => validate(mismatched), "invalid_role_loop", /cannot use review-rework/);
-  }
+  const nested = cloneManifest();
+  roleOf(nested, "developer-plan").extra = true;
+  expectRoleError(() => validate(nested), "invalid_role_manifest", /unknown field extra/);
 });
 
 test("validator rejects invalid context policies", () => {

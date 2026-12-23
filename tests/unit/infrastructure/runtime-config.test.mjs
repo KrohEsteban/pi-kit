@@ -13,7 +13,6 @@ import {
   readDelegationRuntimeConfig,
   readJobRunTimeoutMs,
   readMemoryContextBudget,
-  readReviewReworkRounds,
   readSearxngBaseUrl,
   resolveRuntimePaths,
   rotateDelegationCredential,
@@ -50,7 +49,6 @@ test("creates only runtime state and owner-only secrets", (t) => {
   }
   assert.equal(statSync(join(paths.home, "SOUL.md")).mode & 0o777, 0o600);
   assert.equal(readMemoryContextBudget(paths), 8000);
-  assert.equal(readReviewReworkRounds(paths), 3);
   assert.equal(readJobRunTimeoutMs(paths), 600_000);
   assert.deepEqual(readDelegationRuntimeConfig(paths), DEFAULT_DELEGATION_CONFIG);
   const config = JSON.parse(readFileSync(paths.configFile, "utf8"));
@@ -62,6 +60,7 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(config.delegation_drift_grace_seconds, 120);
   assert.equal(config.delegation_drift_hard_max_changed_files, 60);
   assert.equal(config.job_run_timeout_seconds, 600);
+  assert.equal("review_rework_rounds" in config, false, "retired review_rework_rounds is not seeded");
 });
 
 test("preserves existing tokens on repeated initialization", (t) => {
@@ -133,13 +132,6 @@ test("reads and validates chat lifecycle configuration", (t) => {
   assert.throws(() => readChatLifecycleConfig(paths), /max_resident_chats must be a positive integer/);
   writeFileSync(paths.configFile, JSON.stringify({ max_resident_chats: 1.5 }));
   assert.throws(() => readChatLifecycleConfig(paths), /max_resident_chats must be a positive integer/);
-
-  writeFileSync(paths.configFile, JSON.stringify({ review_rework_rounds: 5 }));
-  assert.equal(readReviewReworkRounds(paths), 5);
-  writeFileSync(paths.configFile, JSON.stringify({ review_rework_rounds: 0 }));
-  assert.throws(() => readReviewReworkRounds(paths), /review_rework_rounds must be a positive integer/);
-  writeFileSync(paths.configFile, JSON.stringify({ review_rework_rounds: 1.5 }));
-  assert.throws(() => readReviewReworkRounds(paths), /review_rework_rounds must be a positive integer/);
 });
 
 

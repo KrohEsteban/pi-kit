@@ -503,7 +503,7 @@ test("standalone reviewer without a base rejects delegation_base_required before
   assert.deepEqual(readdirSync(context.paths.agentRunsDirectory), []);
 });
 
-test("rework rounds preserve the stored base across commits", { timeout: 90_000 }, async (t) => {
+test("orchestrator-driven rework preserves the stored base across commits", { timeout: 90_000 }, async (t) => {
   const context = setup(t);
   setEnv(t, "FAKE_DELEGATION_COMMIT_BUILDS", "1");
   context.recordPrompt([
@@ -517,14 +517,30 @@ test("rework rounds preserve the stored base across commits", { timeout: 90_000 
   );
   assert.equal(plan.baseSha, context.initialSha);
 
+  const firstReview = await context.runtime.run(
+    "chat-rework-base",
+    reviewRequest(context.runtime, context.project, task),
+  );
+  assert.equal(firstReview.review?.action, "request_changes");
+  assert.equal(firstReview.baseSha, context.initialSha);
+  assert.equal(git(context.project, ["rev-parse", "HEAD"]), context.initialSha);
+
+  const build = await context.runtime.run(
+    "chat-rework-base",
+    buildRequest(context.runtime, context.project, task, "# Plan\n\n1. Implement and verify.", {
+      feedback: "- `src/a.ts:1` fix the bug",
+      baseSha: context.initialSha,
+    }),
+  );
+  assert.equal(build.baseSha, context.initialSha);
+  assert.notEqual(git(context.project, ["rev-parse", "HEAD"]), context.initialSha);
+
   const review = await context.runtime.run(
     "chat-rework-base",
     reviewRequest(context.runtime, context.project, task),
   );
   assert.equal(review.review?.action, "approved");
-  assert.equal(review.review?.reworkRounds, 1);
   assert.equal(review.baseSha, context.initialSha);
-  assert.notEqual(git(context.project, ["rev-parse", "HEAD"]), context.initialSha);
 
   const prompts = context.prompts();
   const reviewerPrompts = prompts.filter((entry) => entry.role === "reviewer");

@@ -235,8 +235,6 @@ test("engine backs authenticated streaming delegation and artifacts", { timeout:
   assert.match(reviewResult.output, /VERDICT: APPROVE/);
   assert.equal(reviewResult.review.action, "approved");
   assert.equal(reviewResult.review.verdict, "APPROVE");
-  assert.equal(reviewResult.review.rounds, 1);
-  assert.equal(reviewResult.review.reworkRounds, 0);
   assert.equal(reviewResult.review.question, null);
 
   const tasksResponse = await fetch(`${context.baseUrl}/v1/tasks`, { headers: channel.headers });

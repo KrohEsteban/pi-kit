@@ -24,9 +24,6 @@ export type RoleToolName = (typeof ROLE_TOOL_NAMES)[number];
 export const GUARD_PROFILES = ["none", "developer", "reviewer", "dream"] as const;
 export type GuardProfile = (typeof GUARD_PROFILES)[number];
 
-export const LOOP_POLICIES = ["none", "review-rework"] as const;
-export type LoopPolicy = (typeof LOOP_POLICIES)[number];
-
 export const ROLE_WORKSPACES = ["git", "none"] as const;
 export type RoleWorkspace = (typeof ROLE_WORKSPACES)[number];
 
@@ -51,7 +48,6 @@ export interface RoleDefinition {
   readonly guardProfile: GuardProfile;
   readonly context: RoleContextPolicy;
   readonly timeoutMs: number;
-  readonly loop: LoopPolicy;
   readonly workspace: RoleWorkspace;
   readonly driftSupervision: boolean;
   readonly artifacts: RoleArtifactPolicy;
