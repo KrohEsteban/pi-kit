@@ -220,6 +220,36 @@ export function assertDynamicSkillUsageRule(content, { label = "document" } = {}
   assert.doesNotMatch(content, /##\s+(?:Skills|Skill catalogue)\b/i);
 }
 
+export function assertSharedWorkingContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(
+    flat,
+    /do not add approval gates, ceremony, or workflow steps above the stated policy or task bar/i,
+    `${label} must forbid adding approval gates above the stated bar`,
+  );
+  assert.match(
+    flat,
+    /decide reversible (?:review )?choices yourself/i,
+    `${label} must require deciding reversible choices instead of asking`,
+  );
+  assert.match(
+    flat,
+    /report pre-existing unrelated problems in one line/i,
+    `${label} must require reporting pre-existing unrelated problems in one line`,
+  );
+  assert.match(flat, /irreversible actions/i, `${label} must stop for irreversible actions`);
+  assert.match(
+    flat,
+    /named engineering principles?/i,
+    `${label} must reference the named engineering principles`,
+  );
+  assert.match(
+    flat,
+    /concrete decision|concrete defect/i,
+    `${label} must tie principle citations to a concrete decision or defect`,
+  );
+}
+
 export function assertSharedAgentsInstructions(instructions) {
   const flat = instructions.replace(/\s+/g, " ");
   assert.match(flat, /pi-kit orchestrator/);
@@ -230,6 +260,7 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /explicit operator confirmation/);
   assert.match(flat, /gh pr create/);
   assertDynamicSkillUsageRule(instructions, { label: "roles/AGENTS.md" });
+  assertSharedWorkingContract(instructions, { label: "roles/AGENTS.md" });
   assert.match(flat, /lightweight default/i);
   assert.match(flat, /opt-in/i);
   assert.match(flat, /strict (?:PR|pull request)/i);
@@ -369,6 +400,9 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /concrete failure mechanism or scenario/i, `${label} must require demonstrable blocking findings`);
   assert.match(flat, /diff without implementer narrative/i, `${label} must give the reviewer the diff without implementer narrative`);
   assert.match(flat, /Evidence-first/i, `${label} must state the evidence-first principle`);
+  assert.match(flat, /Shared working contract/i, `${label} must document the shared working contract`);
+  assert.match(flat, /named engineering principles?/i, `${label} must name the engineering principles`);
+  assert.match(flat, /task playbook/i, `${label} must describe the task playbooks`);
   assert.match(flat, /strict PR/i, `${label} must describe the strict PR flow`);
   assert.match(flat, /quick local\/demo/i, `${label} must describe the quick local/demo flow`);
   assert.match(flat, /persistent local\/Raspberry Pi service/i, `${label} must describe the persistent local service flow`);

@@ -1,6 +1,6 @@
 ---
 name: conventions
-description: Universal coding conventions applied to every project and language — language choice for code vs user-facing text, naming, formatting, safety patterns, code quality, dependency policy and the golden rule of imitating existing code. Use before writing or reviewing code in any project.
+description: Universal coding conventions applied to every project and language — task playbooks, named engineering principles, shared working contract, language choice for code vs user-facing text, naming, formatting, safety patterns, code quality, dependency policy and the golden rule of imitating existing code. Use before writing or reviewing code in any project.
 ---
 
 # Conventions
@@ -23,6 +23,145 @@ secondary to these invariants.
 the same layer and folder and follow their patterns, naming and structure. The
 current codebase is the source of truth; external style guides come second. If
 the existing code contradicts a rule here, raise it — do not silently mix styles.
+
+## Shared working contract
+
+Apply this compact contract on every task:
+
+- Do not add approval gates, ceremony, or workflow steps above the stated policy
+  or task bar.
+- Decide reversible choices yourself instead of asking; ask before irreversible
+  actions, destructive changes, delivery or merge, and genuinely ambiguous
+  blocking requirements.
+- Respect scope: report pre-existing unrelated problems in one line; do not fix
+  or refactor them in the same change.
+- Keep diffs small and surgical: subtract before adding, prefer reuse over new
+  abstractions, and avoid narrating or defensive comments. Comments explain the
+  non-obvious *why*, not *what*.
+- Communicate concisely and with evidence: show the exact commands run and the
+  observed results or artifacts (or `inconclusive` and why). Keep pull request
+  bodies compact and evidence-bearing, using the repository's required headings
+  or template when one exists.
+- Never claim success without verification on the real surface. Match the task
+  to a playbook below, and when a named principle changed a decision, cite that
+  principle and the decision it changed.
+
+## Named engineering principles
+
+Use these names when steering or explaining a decision. Citing a principle is
+only useful when it names the concrete decision it changed; never list
+principles decoratively.
+
+| Principle | Meaning |
+| --- | --- |
+| **Prove it works** | Verify against the real artifact or behavior; compilation and self-reports do not count, and an unreachable surface is `inconclusive`. |
+| **Fix root causes** | Fix the first place that made a wrong decision, and the pattern rather than one instance; a guard is a fix only when the state it handles is legitimate. |
+| **Model the domain** | Name concepts, states, and invariants explicitly; keep the model in the owning layer and make invalid states hard to represent. |
+| **Subtract before you add** | Reuse or delete before introducing code, dependencies, abstractions, or process; prefer the smallest change that satisfies the contract. |
+| **Sequence verifiable units** | Split work into small steps with a checkable result after each so progress is observable and failures stay local. |
+| **Test behavior, not implementation** | Assert observable outcomes and edge cases through public contracts rather than internal structure or call order. |
+| **Attack the premise** | When two or more fixes sharing one premise fail the same check, write the premise down and test it directly before another assumption-driven fix. |
+| **Boundary and type discipline** | Validate at external boundaries, use strict types and explicit contracts, and avoid unchecked coercions or hidden defaults. |
+| **Minimize reader load** | Prefer clear names, small functions, direct flow, and concise prose; remove noise, narration, and unnecessary indirection. |
+| **Encode lessons in structure** | When a correction repeats, fix it at the most effective level first (architecture, types, tests, checks) before adding more prose. |
+
+## Task playbooks
+
+Match the task to one playbook before acting; combine playbooks only when the
+task truly spans classes. Each playbook states ownership, ordered steps,
+evidence rules, and a mandatory reply shape. Every reply includes the shared
+minimum: decision or root cause, changes, exact commands and observed results
+or artifacts (or `inconclusive` and why), and open items. Delivery and approval
+always follow the repository or task policy; the playbook never adds a gate.
+
+### Bug fix
+
+Owner: implementer; reviewer verifies independently.
+
+1. Reproduce the failure on the real surface and capture the failing command,
+   output, or regression test (red).
+2. Trace the symptom to the first wrong decision and fix the primary cause and
+   the pattern, not the call site symptom or a defensive fallback.
+3. Re-run the reproduction or regression test and the relevant checks (green);
+   add a regression test when no executable check covers the failure.
+4. If the failure cannot be reproduced or verified, report `inconclusive` with
+   the missing surface instead of guessing.
+
+Evidence: red-to-green commands, output, or artifacts on the changed surface.
+Mandatory reply shape: `Root cause`, `Fix`, `Red evidence`, `Green evidence`,
+`Scope and open items`.
+
+### Feature
+
+Owner: implementer; reviewer checks behavior against the acceptance criteria.
+
+1. State the observable contract and acceptance criteria, including the changed
+   data shape and expected behavior on the real surface before editing.
+2. Implement the smallest end-to-end vertical slice using existing patterns;
+   reuse before adding abstractions.
+3. Verify the feature behavior through the real surface (command, API, UI, or
+   stored value) and run the relevant checks and tests.
+4. Record any deviation, scope cut, or blocker explicitly.
+
+Evidence: observable feature run, before/after output, or artifact plus check
+results; a compile and self-report alone are not evidence.
+Mandatory reply shape: `Contract`, `Changes`, `Evidence`, `Open items`.
+
+### Refactoring
+
+Owner: implementer; reviewer checks behavior is preserved.
+
+1. Define the behavior-preserving scope and capture a baseline or
+   characterization check before moving structure.
+2. Refactor in small steps without changing externally observable behavior
+   unless the task explicitly includes that change.
+3. Re-run the baseline or characterization check and the relevant checks;
+   confirm behavior is unchanged apart from any explicitly requested contract
+   change.
+4. If the behavior cannot be frozen or observed, report `inconclusive` and why.
+
+Evidence: baseline and post-change commands, results, or artifacts showing the
+same behavior, plus the relevant checks.
+Mandatory reply shape: `Baseline`, `Changes`, `Post-check`, `Behavior preserved`,
+`Open items`.
+
+### Investigation and performance
+
+Owner: investigator or implementer; reviewer and orchestrator evaluate the
+evidence and decision.
+
+1. State the question or hypothesis and, for performance work, a measurable
+   target and baseline measured under the same conditions and method.
+2. Gather direct evidence from code, data, repros, or measurements; separate
+   observed facts from assumptions.
+3. Make the smallest justified change or recommendation and re-measure or
+   verify against the baseline or target.
+4. Report clearly when the hypothesis is disproved or no change is justified.
+
+Evidence: raw measurements, commands, logs, or artifacts with conditions and
+baseline; do not claim causality from correlation or an unmeasured guess.
+Mandatory reply shape: `Question`, `Finding`, `Baseline and evidence`,
+`Decision or change`, `Open items`.
+
+### Long unattended work
+
+Owner: implementer until a checkable predicate is met; orchestrator or operator
+owns irreversible actions and delivery decisions.
+
+1. Define a checkable predicate or definition of done and the budget or
+   guardrails before starting, and keep a decision log.
+2. Iterate in the smallest justified change: verify against the predicate, keep
+   the change only if it advances, discard it if it does not, and record the
+   evidence in the decision log.
+3. On a plateau, pivot the approach rather than stopping or relaxing the
+   predicate; stop only when the predicate is met, the approach is a real dead
+   end, or an irreversible action or operator decision is required.
+4. Never report success by silently weakening the predicate, scope, or checks.
+
+Evidence: the predicate, per-iteration commands and results, keep/discard
+decisions, and the stop reason.
+Mandatory reply shape: `Predicate`, `Decision log`, `Final evidence`,
+`Stop reason`.
 
 ## Language
 

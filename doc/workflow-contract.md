@@ -18,6 +18,14 @@ loops with single-pass read-only reviewer invocations.
 - **Evidence-first**: verify behavior on the real surface, report the commands
   and observed results or artifacts, and require a concrete failure mechanism
   for blocking review findings rather than speculation.
+- **Shared working contract**: every role follows the compact contract in
+  `skills/conventions/SKILL.md` — no extra approval gates above the stated
+  policy, decide reversible choices without asking, report pre-existing
+  unrelated problems in one line, stop for irreversible actions, keep diffs and
+  communication concise and evidence-bearing, and use the matching task
+  playbook (bug fix, feature, refactoring, investigation/performance, long
+  unattended work) with named engineering principles cited only when they
+  changed a concrete decision.
 
 ## Roles and boundaries
 

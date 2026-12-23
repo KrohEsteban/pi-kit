@@ -97,6 +97,21 @@ test("README skills contract lists twelve packaged skills including pi-kit-maint
   assert.match(readme, /eleven\s+(?:generic\s+)?developer skills/i);
   assert.match(readme, /pi-kit-maintenance/);
   assert.match(readme, /update, restart, verifying,\s+and rolling back|updating, restarting, verifying,\s+and rolling back/i);
+  assert.match(readme, /shared working contract/i);
+  assert.match(readme, /named engineering principles/i);
+  assert.match(readme, /task playbooks/i);
+});
+
+test("README and architecture document the Phase 2 working contract, principles, and task playbooks", () => {
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /shared working contract/i, `${label} must document the shared working contract`);
+    assert.match(flat, /named engineering principles/i, `${label} must document named engineering principles`);
+    assert.match(flat, /task playbooks/i, `${label} must document task playbooks`);
+  }
 });
 
 test("docs document the optional packaged-skills diagnostic and neutral host override guidance", () => {

@@ -841,7 +841,11 @@ The package ships exactly twelve packaged skills under `skills/<name>/SKILL.md`:
 developer skills (`architecture`, `build-project`, `ci-cd`, `code-review`, `conventions`,
 `create-pr`, `docker`, `project-layout`, `quality-gates`, `security`, and `testing`) plus
 `pi-kit-maintenance`, which documents the safe host procedure for updating, restarting, verifying,
-and rolling back pi-kit. `package.json` exposes them through `pi.skills` (`["./skills"]`) and
+and rolling back pi-kit. `conventions` is the entry point for the shared working contract,
+named engineering principles, and task playbooks (bug fix, feature, refactoring,
+investigation/performance, and long unattended work), with each playbook defining ownership,
+ordered steps, evidence rules, and a mandatory reply shape. `package.json` exposes them through
+`pi.skills` (`["./skills"]`) and
 includes `skills/` in the published `files` whitelist. Their Agent Skills frontmatter is validated
 by `make lint-skills`, which is part of `make check`; the developer skills are generic to any host
 and project, while `pi-kit-maintenance` is specific to pi-kit hosts. Pi keeps the first discovered

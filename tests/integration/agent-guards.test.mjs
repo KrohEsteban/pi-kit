@@ -25,6 +25,7 @@ import {
   assertNoUnqualifiedForcePushBans,
   assertSafeForcePushReworkRule,
   assertSharedAgentsInstructions,
+  assertSharedWorkingContract,
   assertWorkflowContractDoc,
   assertDynamicSkillUsageRule,
   hasQualifiedForcePushBan,
@@ -400,6 +401,7 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
 
   const developer = readFileSync(resolve("roles/developer.md"), "utf8");
   assertDynamicSkillUsageRule(developer, { label: "roles/developer.md" });
+  assertSharedWorkingContract(developer, { label: "roles/developer.md" });
   assert.match(developer, /Do not commit, push, merge, rebase, switch branches, clean, or call `gh`/);
   assert.match(developer, /no separate plan mode|there is no separate plan mode/i);
   assert.match(developer, /too large/i);
@@ -411,9 +413,14 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(developer, /inconclusive/i);
   assert.match(developer, /root-cause and evidence rules/i);
   assert.match(developer, /verify the premise directly/i);
+  assert.match(developer, /task playbook/i);
+  assert.match(developer, /mandatory reply shape/i);
 
   const reviewer = readFileSync(resolve("roles/reviewer.md"), "utf8");
   assertDynamicSkillUsageRule(reviewer, { label: "roles/reviewer.md" });
+  assertSharedWorkingContract(reviewer, { label: "roles/reviewer.md" });
+  assert.match(reviewer, /task playbook/i);
+  assert.match(reviewer, /mandatory reply shape/i);
   assert.match(reviewer, /fresh, independent, and read-only/i);
   assert.match(reviewer, /issue or request/i);
   assert.match(reviewer, /acceptance criteria/i);
