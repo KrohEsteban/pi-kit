@@ -103,6 +103,13 @@ chat switch/delete/resync, submit, choose, or Escape). Focus stays in the textar
 ArrowUp/ArrowDown wrap the active option with `scrollIntoView`, and Enter/Tab/click/tap fill
 `/name` followed by a space without submitting; Escape only hides it. TUI built-in commands are out
 of scope: only commands returned by Pi's `get_commands` are shown.
+Chat creation is single-flight across prompt submission on the landing, **New chat**, and `/`
+command loading: concurrent triggers share one `POST /api/sessions`, one session-list refresh, and
+one selection/focus. An explicit chat selection made during creation wins and leaves the newly
+created chat unselected without moving the draft or opening the palette. Failed creation attempts
+refresh the session list once, release the guard for retry, keep the composer draft and attachments
+(and a `/` draft) in place, and show an accessible error. `/` on the landing still creates a chat
+and opens the palette, and the composer, mobile, and IME contracts are unchanged.
 Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
 `defaultModel`) before chatting. You talk only to the orchestrator in this chat; it delegates
