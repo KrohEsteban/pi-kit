@@ -83,6 +83,9 @@ suite catches real regressions without becoming slow or flaky.
   preserve before changing structure.
 - Report the exact test or check commands run and their observed results or
   artifacts; never claim a check passed without executing it.
+- When the project keeps a verification recipe (see `project-verification`),
+  run the relevant real-app flows, capture the evidence, and clean up; report
+  `inconclusive` when the running surface is unavailable.
 - If the verification surface cannot be reached, report `inconclusive` and why
   instead of treating it as a pass.
 

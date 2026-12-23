@@ -248,6 +248,9 @@ Mandatory reply shape: `Predicate`, `Decision log`, `Final evidence`,
 - Report the exact commands run and the observed results or artifacts. If the
   matching surface cannot be reached, report `inconclusive` and why instead of
   claiming a pass.
+- When the project keeps a verification recipe or project-local verification
+  skill, use it to prove changed flows on the real app surface and keep its
+  feature-to-evidence map current (see `project-verification`).
 
 ## Code quality
 

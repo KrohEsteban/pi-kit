@@ -963,8 +963,8 @@ invocations. Delegated agent invocations load the package extension explicitly w
 are active in real Pi processes. Chat RPC sessions pass `--extension extensions/index.ts` without
 disabling discovered resources, so the orchestrator tools and `/pi-kit` load even when the package
 is not registered in global Pi settings, while globally enabled prompts, skills, and extensions
-remain available. The package also ships thirteen packaged skills under `skills/<name>/SKILL.md`
-(twelve generic developer skills plus `pi-kit-maintenance` for the safe host
+remain available. The package also ships fourteen packaged skills under `skills/<name>/SKILL.md`
+(thirteen generic developer skills plus `pi-kit-maintenance` for the safe host
 update/restart/verify/rollback procedure), exposed through `pi.skills` (`["./skills"]`) in
 `package.json` and included in the published `files` whitelist, so Pi discovers them as explicit
 package resources; the `conventions` skill carries the shared working contract, the named
@@ -974,7 +974,10 @@ and mandatory reply shapes, and the role prompts and review/PR skills reference 
 `self-correction` skill carries the reflect/correct/no-prose audit procedure, grouping repeated
 mistake classes from the second occurrence, fixing them at the highest effective level
 (architecture, types, lint/CI, tests, docs last), and recording a rule-to-enforcement table with
-evidence; `make lint-skills` validates their Agent Skills frontmatter as part of
+evidence; the `project-verification` skill covers creating, using, and maintaining a committed
+project-local `.pi/skills/verify-<project>/SKILL.md` recipe with launch, doctor/health, changed
+flows, evidence capture, cleanup, and feature-to-evidence map drift reporting; `make lint-skills`
+validates their Agent Skills frontmatter as part of
 `make check`. Pi keeps the first discovered skill when names collide. `pi-kit doctor` includes an
 optional, read-only `packaged-skills` diagnostic that discovers package skills dynamically under
 `skills/*/SKILL.md` and scans Pi's default user auto roots (`<agentDirectory>/skills` then
