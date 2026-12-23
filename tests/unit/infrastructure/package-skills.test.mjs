@@ -24,6 +24,7 @@ const DEVELOPER_SKILLS = [
   "project-layout",
   "quality-gates",
   "security",
+  "self-correction",
   "testing",
 ];
 const EXPECTED_SKILLS = [...DEVELOPER_SKILLS, "pi-kit-maintenance"].sort();
@@ -44,7 +45,7 @@ function expectContentError(content, directoryName, pattern) {
   assert.match(errors.join("\n"), pattern);
 }
 
-test("ships exactly the twelve packaged skills and no other entries", () => {
+test("ships exactly the thirteen packaged skills and no other entries", () => {
   const entries = readdirSync(SKILLS_ROOT, { withFileTypes: true });
   assert.deepEqual(entries.map((entry) => entry.name).sort(), EXPECTED_SKILLS);
   for (const entry of entries) {
@@ -184,7 +185,7 @@ test("directory validation fails loudly on missing roots, missing SKILL.md, and 
 test("validator CLI succeeds on the repository skills directory", () => {
   const cli = spawnSync(process.execPath, [resolve("scripts/validate-skills.mjs"), "skills"], { encoding: "utf8" });
   assert.equal(cli.status, 0, cli.stderr);
-  assert.match(cli.stdout, /Validated 12 skill\(s\) in skills/);
+  assert.match(cli.stdout, /Validated 13 skill\(s\) in skills/);
 });
 
 test("package manifest ships and exposes the skills directory", () => {
@@ -402,6 +403,9 @@ test("AC-3: code-review is read-only and matches the reviewer verdict and sectio
   assert.match(content, /Evidence and playbook/i);
   assert.match(content, /matching task playbook's\s+evidence rules and mandatory reply shape/i);
   assert.match(content, /Pre-existing unrelated problems belong in Out-of-scope\s+findings as one line/i);
+  assert.match(content, /Structural correction/i);
+  assert.match(content, /rule-to-enforcement row/i);
+  assert.match(content, /self-correction/i);
 
   const sections = ["## Blocking findings", "## Non-blocking findings", "## Out-of-scope findings"];
   let previous = -1;
@@ -601,6 +605,47 @@ test("issue #211 Phase 2: conventions packages task playbooks, named principles,
   const testing = readSkill("testing").replace(/\s+/g, " ");
   assert.match(testing, /matching task playbook in `conventions`/i);
   assert.match(testing, /required\s+evidence and mandatory reply shape/i);
+});
+
+test("issue #211 Phase 3: self-correction packages reflect, correct, no-prose, enforcement order, and rule evidence", () => {
+  const content = readSkill("self-correction");
+  const flat = content.replace(/\s+/g, " ");
+
+  assert.match(content, /## Reflect/);
+  assert.match(content, /## Correct/);
+  assert.match(content, /## No-prose audit/);
+  assert.match(flat, /failing command or output/i);
+  assert.match(flat, /Extract one lesson per class/i);
+  assert.match(flat, /smallest edit to an existing skill or instruction/i);
+  assert.match(flat, /stage a concise proposal for operator review/i);
+  assert.match(flat, /instead of silently changing shared instructions or identity files/i);
+
+  assert.match(flat, /a class counts after it happens twice/i);
+  assert.match(flat, /highest effective level, in order/i);
+  const architecture = content.indexOf("1. architecture or design");
+  const types = content.indexOf("2. types and explicit contracts");
+  const lint = content.indexOf("3. lint, static analysis, or CI");
+  const tests = content.indexOf("4. tests and contract tests");
+  const docs = content.indexOf("5. docs or prose last");
+  assert.ok(
+    architecture !== -1 && types > architecture && lint > types && tests > lint && docs > tests,
+    "self-correction must order enforcement architecture -> types -> lint/CI -> tests -> docs",
+  );
+  assert.match(flat, /never weaken,\s+skip, or delete existing checks/i);
+  assert.match(flat, /\| Rule \| Enforced by \| Evidence \|/);
+  assert.match(flat, /prose-only gap/i);
+  assert.match(flat, /report `inconclusive`/i);
+
+  assert.match(flat, /Audit only agent-facing markdown/i);
+  assert.match(flat, /leave operator-facing runbooks and required contracts intact/i);
+  assert.match(flat, /narrates what code already shows/i);
+  assert.match(flat, /never\s+delete safety, security, or operational requirements to shrink text/i);
+  assert.match(flat, /Do not add prose to compensate for a missing check/i);
+  assert.match(flat, /Every proposed rule has a rule-to-enforcement row and an evidence reference/i);
+  assert.match(flat, /No silent instruction edits/i);
+
+  const conventions = readSkill("conventions");
+  assert.match(conventions, /use the `self-correction` procedure for a repeated class/i);
 });
 
 test("generic workflow skills keep policy-relative wording and no hardcoded numeric cap", () => {

@@ -94,6 +94,10 @@ Within them:
   documented root cause, a tracked removal item and an expiry, every suppression
   carries explicit operator approval, a recorded justification and an expiry
   recorded at the suppression; flag missing, expired or permanent exceptions.
+- **Structural correction**: if the change responds to a repeated correction,
+  is the mistake class fixed at the highest effective level (architecture,
+  types, lint/CI, tests) with a rule-to-enforcement row and evidence, rather
+  than only more prose? (see `self-correction`).
 - **Security**: auth/authorization, input validation, secrets, injection,
   exposure (see `security`).
 - **Performance**: obvious N+1, unbounded loops/queries, unnecessary work on hot

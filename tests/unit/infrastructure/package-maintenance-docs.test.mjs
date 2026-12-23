@@ -92,14 +92,17 @@ test("README commands, schema, and notifications document detached update help a
   assert.match(readme, /v8 additively adds `kind`,\s+`previous_revision`, and `current_revision`/);
 });
 
-test("README skills contract lists twelve packaged skills including pi-kit-maintenance", () => {
-  assert.match(readme, /twelve packaged skills/i);
-  assert.match(readme, /eleven\s+(?:generic\s+)?developer skills/i);
+test("README skills contract lists thirteen packaged skills including pi-kit-maintenance", () => {
+  assert.match(readme, /thirteen packaged skills/i);
+  assert.match(readme, /twelve\s+(?:generic\s+)?developer skills/i);
   assert.match(readme, /pi-kit-maintenance/);
-  assert.match(readme, /update, restart, verifying,\s+and rolling back|updating, restarting, verifying,\s+and rolling back/i);
-  assert.match(readme, /shared working contract/i);
-  assert.match(readme, /named engineering principles/i);
-  assert.match(readme, /task playbooks/i);
+  assert.match(readme, /updating,\s+restarting,\s+verifying,\s+and rolling back/i);
+  assert.match(readme, /shared\s+working contract/i);
+  assert.match(readme, /named\s+engineering principles/i);
+  assert.match(readme, /task\s+playbooks/i);
+  assert.match(readme, /self-correction/);
+  assert.match(readme, /reflect\/correct\/no-prose/i);
+  assert.match(readme, /rule-to-enforcement\s+table/i);
 });
 
 test("README and architecture document the Phase 2 working contract, principles, and task playbooks", () => {
@@ -134,7 +137,7 @@ test("docs document the optional packaged-skills diagnostic and neutral host ove
   assert.match(doctor, /default user auto\s+roots/);
   assert.match(doctor, /optional failures do not change the exit status/);
 
-  const skillsArchitecture = architecture.slice(architecture.indexOf("The package also ships twelve packaged skills"));
+  const skillsArchitecture = architecture.slice(architecture.indexOf("The package also ships thirteen packaged skills"));
   assert.match(skillsArchitecture, /optional, read-only `packaged-skills` diagnostic/);
   assert.match(skillsArchitecture, /default user auto roots/);
   assert.match(skillsArchitecture, /project-local skills and custom\s+settings roots remain covered by Pi's startup collision warning/);
@@ -146,13 +149,14 @@ test("docs document the optional packaged-skills diagnostic and neutral host ove
   assert.match(doctorSection, /project-local skills or\s+custom settings roots remain covered by Pi's startup collision warning/);
 });
 
-test("runbook New host installs the unpinned package and documents twelve skills", () => {
+test("runbook New host installs the unpinned package and documents thirteen skills", () => {
   const newHost = section(runbook, "## New host");
   assert.match(newHost, /pi install git:github\.com\/KrohEsteban\/pi-kit(?![@\w-])/);
   assert.match(newHost, /unpinned/i);
   assert.match(newHost, /`main`/);
-  assert.match(newHost, /twelve packaged skills/);
+  assert.match(newHost, /thirteen packaged skills/);
   assert.match(newHost, /pi-kit-maintenance/);
+  assert.match(newHost, /self-correction/);
   assert.doesNotMatch(runbook, /@v0\.1\.0/);
 });
 
@@ -369,7 +373,7 @@ test("runbook cross-references the host-terminal rule and labels v0.2.0 as a fut
   assert.doesNotMatch(runbook.slice(0, runbook.indexOf("## Releases")), /@v0\.2\.0/);
 });
 
-test("architecture distinguishes package code updates from restart transactions and lists twelve skills", () => {
+test("architecture distinguishes package code updates from restart transactions and lists thirteen skills", () => {
   const updates = section(architecture, "## Package code updates and restart transactions");
   assert.match(updates, /Pi owns the installed git package\s+checkout/);
   assert.match(updates, /pi update git:github\.com\/KrohEsteban\/pi-kit/);
@@ -402,8 +406,9 @@ test("architecture distinguishes package code updates from restart transactions 
   assert.match(updates, /Failure policy is fail-loud with no automatic rollback/);
   assert.match(updates, /engine remains\s+stopped/);
   assert.match(updates, /update-operation` check \(status, id, kind,\s+revisions/);
-  assert.match(architecture, /twelve packaged skills/);
+  assert.match(architecture, /thirteen packaged skills/);
   assert.match(architecture, /pi-kit-maintenance/);
+  assert.match(architecture, /self-correction/);
 });
 
 test("README, runbook, architecture, and maintenance skill agree on detached update and optional tunnel", () => {

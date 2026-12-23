@@ -831,20 +831,23 @@ engine working directory, so absolute paths are recommended). Dream history/rest
 | `.docker/` | Compose file, toolchain and web images, SearXNG settings |
 | `service/` | systemd user unit template |
 | `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions) |
-| `skills/` | Twelve packaged skills (eleven developer skills plus `pi-kit-maintenance`) shipped as `skills/<name>/SKILL.md` |
+| `skills/` | Thirteen packaged skills (twelve developer skills plus `pi-kit-maintenance`) shipped as `skills/<name>/SKILL.md` |
 | `tests/` | Unit, integration, and browser E2E tests |
 | `doc/` | Architecture, runbook, and workflow contract |
 
 ## Developer skills
 
-The package ships exactly twelve packaged skills under `skills/<name>/SKILL.md`: eleven generic
+The package ships exactly thirteen packaged skills under `skills/<name>/SKILL.md`: twelve generic
 developer skills (`architecture`, `build-project`, `ci-cd`, `code-review`, `conventions`,
-`create-pr`, `docker`, `project-layout`, `quality-gates`, `security`, and `testing`) plus
-`pi-kit-maintenance`, which documents the safe host procedure for updating, restarting, verifying,
-and rolling back pi-kit. `conventions` is the entry point for the shared working contract,
-named engineering principles, and task playbooks (bug fix, feature, refactoring,
+`create-pr`, `docker`, `project-layout`, `quality-gates`, `security`, `self-correction`, and
+`testing`) plus `pi-kit-maintenance`, which documents the safe host procedure for updating,
+restarting, verifying, and rolling back pi-kit. `conventions` is the entry point for the shared
+working contract, named engineering principles, and task playbooks (bug fix, feature, refactoring,
 investigation/performance, and long unattended work), with each playbook defining ownership,
-ordered steps, evidence rules, and a mandatory reply shape. `package.json` exposes them through
+ordered steps, evidence rules, and a mandatory reply shape. `self-correction` packages the
+reflect/correct/no-prose procedure: repeated mistake classes count from their second occurrence,
+are fixed at the highest effective level (architecture, types, lint/CI, tests) with docs or prose
+last, and carry a rule-to-enforcement table. `package.json` exposes them through
 `pi.skills` (`["./skills"]`) and
 includes `skills/` in the published `files` whitelist. Their Agent Skills frontmatter is validated
 by `make lint-skills`, which is part of `make check`; the developer skills are generic to any host
