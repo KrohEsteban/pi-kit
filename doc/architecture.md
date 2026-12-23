@@ -290,6 +290,23 @@ hides at the end; selecting a chat updates the active row without refetching the
 rename/delete/reconnect refresh the first page with the active filter. All sidebar rendering stays
 DOM-only.
 
+Chat creation is single-flight in the web client: prompt submit on the landing, the **New chat**
+button, and slash-input command loading share one `createChatInFlight` promise returning
+`{ session, selected }`, so concurrent triggers issue one `POST /api/sessions`, one session-list
+refresh, one selection/stream open, and one prompt focus. Creation captures `selectionSequence`
+before the POST; if an explicit chat selection happens while creation is in flight, the attempt
+refreshes the list and returns `selected: false` without selecting the created chat, loading its
+commands or palette, focusing the composer, or sending a prompt to it, leaving the explicitly
+selected chat's title, URL, messages, active row, and busy state untouched. Any attempt failure
+(rejected POST, invalid/incomplete response, refresh failure, or selection failure) performs one
+best-effort `GET /api/sessions` resync for all shared callers (calling `markConnectionLost()` if
+that resync also fails) and rethrows the original error, with an identity-checked guard release so
+a later retry can create a chat. Submit failures preserve the composer draft and pending
+attachments, report `#composer-error`, and do not clear the busy state of a newer selection; `/`
+on the landing keeps creating a chat and opening the palette on success and preserves its draft for
+retry on failure. Issue #203's landing `/` behavior is unchanged and no optimistic new-chat row
+(#213) is implemented.
+
 Prompt requests may include up to 10 base64 attachments (10 MiB each, 25 MiB total) and share a
 40 MiB request-body cap that covers base64 expansion and JSON framing. `domain/prompt.ts` stays
 platform-neutral and owns shared prompt constants, validation, and canonical composition: it

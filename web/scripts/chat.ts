@@ -22,6 +22,11 @@ interface ChatSummary {
   busy: boolean;
 }
 
+interface CreateChatResult {
+  session: ChatSummary;
+  selected: boolean;
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "tool";
@@ -217,7 +222,7 @@ let commandsGenerationCounter = 0;
 let slashItems: PiCommand[] = [];
 let slashOptionElements: HTMLButtonElement[] = [];
 let slashIndex = 0;
-let creatingForCommands: Promise<void> | null = null;
+let createChatInFlight: Promise<CreateChatResult> | null = null;
 let chatBusy = false;
 let attachmentGeneration = 0;
 let attachmentQueue: Promise<void> = Promise.resolve();
@@ -1721,15 +1726,12 @@ async function ensureCommandsLoaded(chatId: string): Promise<void> {
 
 function ensureCommandsSession(): Promise<void> {
   if (currentChatId !== null) return Promise.resolve();
-  if (creatingForCommands !== null) return creatingForCommands;
-  creatingForCommands = createChat()
-    .then(async () => {
-      if (currentChatId === null) return;
-      await ensureCommandsLoaded(currentChatId);
+  return createChat()
+    .then(async (result) => {
+      if (!result.selected || currentChatId !== result.session.id) return;
+      await ensureCommandsLoaded(result.session.id);
     })
-    .catch(showError)
-    .finally(() => { creatingForCommands = null; });
-  return creatingForCommands;
+    .catch(showError);
 }
 
 function toBase64(buffer: ArrayBuffer): string {
@@ -2256,11 +2258,48 @@ async function restoreSelectionFromLocation(): Promise<void> {
   }
 }
 
-async function createChat(): Promise<void> {
-  const data = await api<{ session: ChatSummary }>("/api/sessions", { method: "POST" });
-  await loadSessions();
-  await selectChat(data.session.id);
-  promptInput.focus();
+function createChat(): Promise<CreateChatResult> {
+  if (createChatInFlight !== null) return createChatInFlight;
+  const attempt = createChatOnce();
+  createChatInFlight = attempt;
+  const release = (): void => {
+    if (createChatInFlight === attempt) createChatInFlight = null;
+  };
+  attempt.then(release, release);
+  return attempt;
+}
+
+async function createChatOnce(): Promise<CreateChatResult> {
+  const selectionAtStart = selectionSequence;
+  const currentChatAtStart = currentChatId;
+  try {
+    const data = await api<{ session?: ChatSummary }>("/api/sessions", { method: "POST" });
+    const session = data.session;
+    if (
+      session === undefined
+      || session === null
+      || typeof session !== "object"
+      || typeof session.id !== "string"
+      || session.id.length === 0
+    ) {
+      throw new Error(t("chat.error"));
+    }
+    await loadSessions();
+    if (selectionSequence !== selectionAtStart || currentChatId !== currentChatAtStart) {
+      return { session, selected: false };
+    }
+    await selectChat(session.id);
+    const selected = currentChatId === session.id;
+    if (selected) promptInput.focus();
+    return { session, selected };
+  } catch (error) {
+    try {
+      await loadSessions();
+    } catch {
+      markConnectionLost();
+    }
+    throw error;
+  }
 }
 
 function ensureThinkingPanel(): HTMLDetailsElement {
@@ -2305,6 +2344,8 @@ promptForm.addEventListener("submit", (event) => {
   if (sendButton.hidden || promptSubmitInFlight) return;
   promptSubmitInFlight = true;
   void (async () => {
+    let promptChatId: string | null = null;
+    let promptSent = false;
     try {
       await drainAttachmentQueue();
       const text = promptInput.value;
@@ -2320,10 +2361,15 @@ promptForm.addEventListener("submit", (event) => {
         mimeType: attachment.mimeType,
         data: attachment.data,
       }));
-      if (currentChatId === null) await createChat();
+      if (currentChatId === null) {
+        const result = await createChat();
+        if (!result.selected || currentChatId !== result.session.id) return;
+      }
       if (currentChatId === null) return;
+      promptChatId = currentChatId;
       hideSlashMenu();
       setBusy(true);
+      promptSent = true;
       await api(`/api/sessions/${encodeURIComponent(currentChatId)}/prompt`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -2338,7 +2384,7 @@ promptForm.addEventListener("submit", (event) => {
       }
       renderAttachments();
     } catch (error) {
-      setBusy(false);
+      if (promptSent && (promptChatId === null || currentChatId === promptChatId)) setBusy(false);
       const message = error instanceof Error ? error.message : t("chat.error");
       setComposerError(message);
     } finally {

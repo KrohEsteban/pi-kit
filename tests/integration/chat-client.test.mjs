@@ -5346,3 +5346,582 @@ test("mobile Enter uses maxTouchPoints only when width is unknown", { timeout: 2
   const enter = chat.elements["prompt-input"].dispatchEvent("keydown", { key: "Enter" });
   assert.equal(enter.defaultPrevented, false);
 });
+
+test("double submit on landing shares one chat creation, snapshot, prompt, and row", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  let created = false;
+  let createPosts = 0;
+  let promptBody;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        await gate.promise;
+        created = true;
+        return jsonResponse({ session });
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: created ? [session] : [] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: session, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptBody = JSON.parse(init.body);
+        return jsonResponse({ accepted: true });
+      }
+      return undefined;
+    },
+  });
+
+  const input = chat.elements["prompt-input"];
+  input.value = "hello twice";
+  chat.elements["prompt-form"].requestSubmit();
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(createPosts, 1, "double submit starts one POST /api/sessions");
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.method === "POST" && call.path === "/api/sessions").length,
+    1,
+  );
+
+  gate.resolve();
+  await flush(30);
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.method === "POST" && call.path === "/api/sessions").length,
+    1,
+    "no second chat is created",
+  );
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-new?limit=30").length,
+    1,
+    "the created chat snapshot is selected once",
+  );
+  const promptCalls = chat.fetchCalls.filter((call) => (
+    call.method === "POST" && call.path === "/api/sessions/chat-new/prompt"
+  ));
+  assert.equal(promptCalls.length, 1);
+  assert.deepEqual(promptBody, { text: "hello twice", attachments: [] });
+  assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(chat.historyCalls.length, 1);
+  assert.equal(input.value, "");
+});
+
+test("double clicking new chat creates and selects one chat with one focus", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  let created = false;
+  let createPosts = 0;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        await gate.promise;
+        created = true;
+        return jsonResponse({ session });
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: created ? [session] : [] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: session, messages: [] });
+      }
+      return undefined;
+    },
+  });
+
+  chat.elements["new-chat"].click();
+  chat.elements["new-chat"].click();
+  await flush();
+  assert.equal(createPosts, 1, "double click starts one POST /api/sessions");
+  gate.resolve();
+  await flush(30);
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.method === "POST" && call.path === "/api/sessions").length,
+    1,
+  );
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-new?limit=30").length,
+    1,
+    "one selection snapshot",
+  );
+  assert.equal(chat.historyCalls.length, 1, "one URL selection");
+  assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
+  assert.equal(chat.elements["prompt-input"].focusCount, 1, "prompt focus happens once");
+  assert.equal(chat.elements["messages"].querySelector(".message-error"), null);
+});
+
+test("slash creation on landing and immediate submit attach to the same created chat", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  let created = false;
+  let createPosts = 0;
+  let commandsCalls = 0;
+  let promptPath = null;
+  let promptBody;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        await gate.promise;
+        created = true;
+        return jsonResponse({ session });
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: created ? [session] : [] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: session, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/commands") {
+        commandsCalls += 1;
+        return jsonResponse({
+          commands: [{ name: "pi-kit", description: "Operate the runtime", source: "extension" }],
+        });
+      }
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptPath = path;
+        promptBody = JSON.parse(init.body);
+        return jsonResponse({ accepted: true });
+      }
+      return undefined;
+    },
+  });
+
+  const input = chat.elements["prompt-input"];
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(createPosts, 1, "slash input starts chat creation on the landing");
+  input.value = "race prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(createPosts, 1, "submit joins the in-flight creation");
+  gate.resolve();
+  await flush(40);
+
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.method === "POST" && call.path === "/api/sessions").length,
+    1,
+  );
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-new?limit=30").length, 1);
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.method === "POST" && call.path.endsWith("/prompt")).length,
+    1,
+  );
+  assert.equal(promptPath, "/api/sessions/chat-new/prompt");
+  assert.deepEqual(promptBody, { text: "race prompt", attachments: [] });
+  assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
+  assert.equal(commandsCalls, 1, "commands for the created chat load once");
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(commandsCalls, 1, "cached commands are reused by the palette");
+  assert.equal(chat.elements["slash-menu"].hidden, false);
+  assert.ok(chat.elements["slash-menu"].textContent.includes("pi-kit"));
+});
+
+test("failed creation resyncs once, preserves draft and attachments, and retries", { timeout: 20_000 }, async (t) => {
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  let failed = false;
+  let created = false;
+  let createPosts = 0;
+  let promptBody;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        if (!failed) {
+          failed = true;
+          throw new Error("network down");
+        }
+        created = true;
+        return jsonResponse({ session });
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: created ? [session] : [] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: session, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptBody = JSON.parse(init.body);
+        return jsonResponse({ accepted: true });
+      }
+      return undefined;
+    },
+  });
+
+  const input = chat.elements["prompt-input"];
+  input.value = "keep draft";
+  chat.elements["file-input"].files = [new File(["draft"], "note.txt", { type: "text/plain" })];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+  assert.equal(chat.elements.attachments.children.length, 1);
+  const listGetsBefore = chat.fetchCalls.filter((call) => (
+    call.method === "GET" && call.path === "/api/sessions"
+  )).length;
+
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(30);
+  assert.equal(createPosts, 1);
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.method === "GET" && call.path === "/api/sessions").length,
+    listGetsBefore + 1,
+    "a failed creation refreshes the session list exactly once",
+  );
+  assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length, 0);
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements["composer-error"].getAttribute("role"), "alert");
+  assert.equal(chat.elements["composer-error"].textContent, "network down");
+  assert.equal(input.value, "keep draft");
+  assert.equal(chat.elements.attachments.children.length, 1);
+
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(40);
+  assert.equal(createPosts, 2, "the retry creates a new chat");
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-new?limit=30").length,
+    1,
+  );
+  const promptCalls = chat.fetchCalls.filter((call) => (
+    call.method === "POST" && call.path === "/api/sessions/chat-new/prompt"
+  ));
+  assert.equal(promptCalls.length, 1);
+  assert.equal(promptBody.text, "keep draft");
+  assert.equal(promptBody.attachments.length, 1);
+  assert.equal(promptBody.attachments[0].name, "note.txt");
+  assert.equal(input.value, "");
+  assert.equal(chat.elements.attachments.children.length, 0);
+  assert.equal(chat.elements["composer-error"].hidden, true);
+  assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
+});
+
+test("invalid creation response on slash input preserves the slash draft and retries", { timeout: 20_000 }, async (t) => {
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  let created = false;
+  let createPosts = 0;
+  let commandsCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        if (createPosts === 1) return jsonResponse({});
+        created = true;
+        return jsonResponse({ session });
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: created ? [session] : [] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: session, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/commands") {
+        commandsCalls += 1;
+        return jsonResponse({
+          commands: [{ name: "pi-kit", description: "Operate the runtime", source: "extension" }],
+        });
+      }
+      return undefined;
+    },
+  });
+
+  const input = chat.elements["prompt-input"];
+  const listGetsBefore = chat.fetchCalls.filter((call) => (
+    call.method === "GET" && call.path === "/api/sessions"
+  )).length;
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush(30);
+  assert.equal(createPosts, 1);
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.method === "GET" && call.path === "/api/sessions").length,
+    listGetsBefore + 1,
+    "invalid creation response triggers one resync",
+  );
+  assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/commands")).length, 0);
+  assert.equal(commandsCalls, 0);
+  assert.equal(input.value, "/");
+  assert.equal(chat.elements["slash-menu"].hidden, true);
+  const error = chat.elements["messages"].querySelector(".message-error");
+  assert.ok(error !== null, "creation failure surfaces an accessible error");
+  assert.equal(error.getAttribute("role"), "alert");
+  assert.equal(error.textContent, "Something went wrong. Try again.");
+  assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length, 0);
+
+  input.dispatchEvent("input");
+  await flush(40);
+  assert.equal(createPosts, 2, "the slash retry creates a new chat");
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-new?limit=30").length,
+    1,
+  );
+  assert.equal(commandsCalls, 1);
+  assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
+  assert.equal(input.value, "/");
+  assert.equal(chat.elements["slash-menu"].hidden, false);
+  assert.ok(chat.elements["slash-menu"].textContent.includes("pi-kit"));
+});
+
+test("callers sharing a failed creation trigger only one resync and then retry", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  let createPosts = 0;
+  let created = false;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        if (createPosts === 1) {
+          await gate.promise;
+          throw new Error("shared boom");
+        }
+        created = true;
+        return jsonResponse({ session });
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: created ? [session] : [] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: session, messages: [] });
+      }
+      return undefined;
+    },
+  });
+
+  const input = chat.elements["prompt-input"];
+  input.value = "shared draft";
+  const listGetsBefore = chat.fetchCalls.filter((call) => (
+    call.method === "GET" && call.path === "/api/sessions"
+  )).length;
+  chat.elements["prompt-form"].requestSubmit();
+  chat.elements["new-chat"].click();
+  await flush();
+  assert.equal(createPosts, 1, "submit and new chat share one POST");
+  gate.resolve();
+  await flush(30);
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.method === "GET" && call.path === "/api/sessions").length,
+    listGetsBefore + 1,
+    "two callers share one resync",
+  );
+  assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length, 0);
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements["composer-error"].textContent, "shared boom");
+  assert.equal(input.value, "shared draft");
+  const messageErrors = chat.elements["messages"].querySelectorAll(".message-error");
+  assert.equal(messageErrors.length, 1);
+  assert.equal(messageErrors[0].getAttribute("role"), "alert");
+
+  chat.elements["new-chat"].click();
+  await flush(40);
+  assert.equal(createPosts, 2, "the guard releases for a retry");
+  assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
+});
+
+test("explicit selection during slash creation keeps the selected chat and slash draft", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const chatA = { id: "chat-a", title: "Chat A", busy: true };
+  const created = { id: "chat-new", title: "New chat", busy: false };
+  let isCreated = false;
+  let createPosts = 0;
+  let newSnapshots = 0;
+  let newCommands = 0;
+  const chat = await mountChat(t, {
+    sessions: [chatA],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        await gate.promise;
+        isCreated = true;
+        return jsonResponse({ session: created });
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: isCreated ? [created, chatA] : [chatA] });
+      }
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: chatA,
+          messages: [{ id: "m1", role: "assistant", text: "A history" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        return jsonResponse({ commands: [{ name: "cmd-a", description: "A", source: "extension" }] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        newSnapshots += 1;
+        return jsonResponse({ summary: created, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/commands") {
+        newCommands += 1;
+        return jsonResponse({ commands: [{ name: "cmd-new", description: "New", source: "extension" }] });
+      }
+      return undefined;
+    },
+  });
+
+  const input = chat.elements["prompt-input"];
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(createPosts, 1);
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-a");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true");
+  assert.equal(chat.elements["cancel-run"].hidden, false);
+
+  gate.resolve();
+  await flush(40);
+  assert.equal(createPosts, 1);
+  assert.equal(newSnapshots, 0, "the created chat snapshot is never loaded");
+  assert.equal(newCommands, 0, "the created chat commands are never loaded");
+  assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length, 0);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-a");
+  assert.ok(chat.elements["messages"].textContent.includes("A history"));
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true");
+  assert.equal(chat.elements["cancel-run"].hidden, false);
+  assert.equal(chat.elements["prompt-input"].value, "/");
+  assert.equal(chat.elements["slash-menu"].hidden, true);
+  assert.equal(input.focusCount, 0, "the created chat does not steal focus");
+  const rows = chat.elements["session-list"].querySelectorAll(".session-row");
+  assert.equal(rows.length, 2, "the session list refreshes with the created chat");
+  const rowA = rows.find((row) => row.dataset.sessionId === "chat-a");
+  const rowNew = rows.find((row) => row.dataset.sessionId === "chat-new");
+  assert.ok(rowA !== undefined && rowNew !== undefined);
+  assert.equal(rowA.dataset.active, "true");
+  assert.equal(rowNew.dataset.active, "false");
+});
+
+test("explicit selection during submit creation sends no prompt and preserves the draft", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const chatA = { id: "chat-a", title: "Chat A", busy: true };
+  const created = { id: "chat-new", title: "New chat", busy: false };
+  let isCreated = false;
+  let createPosts = 0;
+  let newSnapshots = 0;
+  const chat = await mountChat(t, {
+    sessions: [chatA],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        await gate.promise;
+        isCreated = true;
+        return jsonResponse({ session: created });
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: isCreated ? [created, chatA] : [chatA] });
+      }
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: chatA,
+          messages: [{ id: "m1", role: "user", text: "A message" }],
+        });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        newSnapshots += 1;
+        return jsonResponse({ summary: created, messages: [] });
+      }
+      return undefined;
+    },
+  });
+
+  const input = chat.elements["prompt-input"];
+  input.value = "keep this draft";
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(createPosts, 1);
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+
+  gate.resolve();
+  await flush(40);
+  assert.equal(createPosts, 1);
+  assert.equal(newSnapshots, 0);
+  assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length, 0);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.ok(chat.elements["messages"].textContent.includes("A message"));
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true");
+  assert.equal(chat.elements["cancel-run"].hidden, false);
+  assert.equal(input.value, "keep this draft");
+  assert.equal(input.focusCount, 0);
+  const rows = chat.elements["session-list"].querySelectorAll(".session-row");
+  const rowA = rows.find((row) => row.dataset.sessionId === "chat-a");
+  const rowNew = rows.find((row) => row.dataset.sessionId === "chat-new");
+  assert.ok(rowA !== undefined && rowNew !== undefined);
+  assert.equal(rowA.dataset.active, "true");
+  assert.equal(rowNew.dataset.active, "false");
+});
+
+test("failed creation does not clear the busy state of a newer selection", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const chatA = { id: "chat-a", title: "Chat A", busy: true };
+  let createPosts = 0;
+  const chat = await mountChat(t, {
+    sessions: [chatA],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        await gate.promise;
+        throw new Error("late failure");
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: [chatA] });
+      }
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: chatA, messages: [] });
+      }
+      return undefined;
+    },
+  });
+
+  const input = chat.elements["prompt-input"];
+  input.value = "still here";
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(createPosts, 1);
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true");
+
+  gate.resolve();
+  await flush(40);
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements["composer-error"].textContent, "late failure");
+  assert.equal(input.value, "still here");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true");
+  assert.equal(chat.elements["cancel-run"].hidden, false);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+});
