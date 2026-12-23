@@ -10,7 +10,7 @@ import {
   validateSkillDirectory,
   validateSkillsDirectory,
 } from "../../../scripts/validate-skills.mjs";
-import { assertGenericSkillPolicyWording, assertNoHardcodedNumericReviewCap } from "../../helpers/agents-doc.mjs";
+import { assertGenericSkillPolicyWording, assertNoHardcodedNumericReviewCap, assertNoRetiredWorkflowWording } from "../../helpers/agents-doc.mjs";
 
 const SKILLS_ROOT = resolve("skills");
 const DEVELOPER_SKILLS = [
@@ -324,14 +324,18 @@ test("pi-kit-maintenance carries the canonical host update, restart, verificatio
   assert.match(content, /\[Upgrades runbook\]\(\.\.\/\.\.\/doc\/runbook\.md#upgrades\)/);
 });
 
-test("AC-3: create-pr documents the opt-in strict PR, finding loop, and ready flow", () => {
+test("AC-3: create-pr documents the quality-build published PR delivery, finding loop, and ready flow", () => {
   const content = readSkill("create-pr");
   assert.match(content, /explicit operator confirmation/i);
   assert.match(content, /the orchestrator is the only agent that acts as git and `gh` hands/i);
   assert.match(content, /`developer` and `reviewer` never\s+commit, push, post comments, or call `gh`/i);
   assert.match(content, /gh pr create --draft/);
-  assert.match(content, /opt-in/i);
-  assert.match(content, /lightweight/i);
+  assert.match(content, /fast build/i);
+  assert.match(content, /quality build/i);
+  assert.match(content, /decision rule/i);
+  assert.match(content, /published delivery/i);
+  assert.match(content, /no review loop/i);
+  assertNoRetiredWorkflowWording(content, { label: "create-pr" });
   assert.match(content, /blocking/i);
   assert.match(content, /advisory/i);
   assert.match(content, /grouped/i);
@@ -727,11 +731,13 @@ test("generic workflow skills keep policy-relative wording and no hardcoded nume
     assertGenericSkillPolicyWording(readSkill(name), { label: name });
   }
   const buildProject = readSkill("build-project");
-  assert.match(buildProject, /lightweight default/i);
-  assert.match(buildProject, /opt-in/i);
-  assert.match(buildProject, /strict\s+(?:pull-request|PR)/i);
-  assert.match(buildProject, /chosen workflow policy/i);
+  assert.match(buildProject, /fast build/i);
+  assert.match(buildProject, /quality build/i);
+  assert.match(buildProject, /decision rule/i);
+  assert.match(buildProject, /chosen flow/i);
+  assert.doesNotMatch(buildProject, /workflow policy/i);
   assert.match(buildProject, /short ADRs under `doc\/`/);
   assert.match(buildProject, /opening a pull request unless the operator asks/i);
   assert.doesNotMatch(buildProject, /^### 7\. Publish and first pull request/m);
+  assertNoRetiredWorkflowWording(buildProject, { label: "build-project" });
 });

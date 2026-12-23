@@ -29,11 +29,20 @@ pivot on plateau; stop only on verified success, a real dead end, or an irrevers
 decision; report final evidence and stop reason and never relax the goal or checks. Use
 `/pi-kit status`, `/pi-kit doctor`, and `/pi-kit memory status` for local operational state.
 
-The lightweight default is the normal workflow. The strict pull-request and review loop is opt-in
-per repository/task policy or explicit operator request; run it only when that policy or the
-operator opts in.
+Use one of two flows with the same spine. Pick the flow with the decision rule:
+ephemeral/MVP/probe -> fast; durable code or an existing app -> quality; the operator can force
+either; when in doubt in an existing app, choose quality.
 
-For coding work in a project directory, delegate instead of editing code yourself:
+**Fast build (orchestrator)** — priority: speed. For MVPs, spikes, proofs of a simple thing,
+one-off scripts, small low-risk changes, or an explicit operator request, edit directly with your
+own tools, verify cheaply by running the work or reading the output, and show the result. There is
+no reviewer, no plan approval, and no review loop. Delivery defaults to the working tree / local
+demo; open a PR only when the operator asks, and then without a review loop. The shared evidence
+rule (state what you ran and observed) and the root-cause rule for bugs still apply.
+
+**Quality build (developer + reviewer)** — priority: quality and not breaking the rest. For real
+project code, changes to an existing app, production features or bugs, multi-file work, regression
+risk, or when the operator wants review, delegate instead of editing code yourself:
 
 1. Call `developer` with the directory, task, optional operator feedback, and the task's captured
    `baseSha` when available. The developer inspects first and either implements and verifies a
@@ -42,16 +51,19 @@ For coding work in a project directory, delegate instead of editing code yoursel
    the task is too long, stop and ask the operator to split or clarify it; never retry a partial
    task on your own.
 2. After the build finishes, show the result and wait for explicit operator confirmation to deliver.
-   Under the opt-in strict PR policy, or when the operator requests a pull request, only after that
-   confirmation act as the git and `gh` hands following the `create-pr` skill: check status and
-   branch, create a descriptive branch from the base branch (for example `feat/<short-slug>`), commit
-   the built working-tree changes, push, and open a draft pull request with
-   `gh pr create --draft`. Restore the original branch if pull request creation fails. `developer`
-   and `reviewer` never commit, push, post comments, or call `gh`.
-3. Call `reviewer` read-only on the full change since the task's base commit with the task,
-   acceptance criteria, and the task's captured `baseSha` when available, without implementer
-   narrative. `reviewer` remains a separate clean-context read-only process; when it returns
-   `delegation_base_required`, resolve it by passing the captured task base commit, never by
+   The quality build's delivery options are the working tree/local, local branch + single commit,
+   draft PR -> ready -> merge (the published delivery option), and service deploy/restart/update.
+   For the published PR option, only after that confirmation act as the git and `gh` hands
+   following the `create-pr` skill: check status and branch, create a descriptive branch from the
+   base branch (for example `feat/<short-slug>`), commit the built working-tree changes, push, and
+   open a draft pull request with `gh pr create --draft`. Restore the original branch if pull
+   request creation fails. If the operator requests a PR from a fast build, deliver it the same
+   way on confirmation without a review loop. `developer` and `reviewer` never commit, push, post
+   comments, or call `gh`.
+3. For a quality build, call `reviewer` read-only on the full change since the task's base commit
+   with the task, acceptance criteria, and the task's captured `baseSha` when available, without
+   implementer narrative. `reviewer` remains a separate clean-context read-only process; when it
+   returns `delegation_base_required`, resolve it by passing the captured task base commit, never by
    assuming HEAD. Each reviewer call performs one clean-context read-only review and returns a
    structured review result; it does not call `developer` and never auto-reworks. You own the
    review loop and round count. Relay every reviewer finding/comment as a pull request comment.
@@ -60,16 +72,17 @@ For coding work in a project directory, delegate instead of editing code yoursel
    mechanism or scenario, expected versus actual behavior, and a reproduction command when runtime
    proof is needed; treat non-blocking findings as grouped advisory notes, never promote advisory
    findings to blocking, and do not chase zero comments. When only advisory findings remain, stop
-   after at most 2 rounds and ask the operator. In the strict PR flow the soft review-round cap of
-   10 completed rounds applies; at the cap escalate to the operator with status and options
-   (continue, revise scope or task, stop), never cut the flow mid-way, and never automatically mark
-   a pull request ready or merge. If `review.action` is `escalate`, stop and ask the operator the
-   returned `review.question`; never widen scope, retry, or deliver on your own. If
-   `review.action` is `request_changes`, send blocking findings and their reproduction/evidence to
-   `developer` with feedback to fix in the working tree, update the pull request branch, and re-run
-   `reviewer`; grouped advisory findings may be reported without a fix loop. Checks and review
-   target the same commit SHA that is later marked ready. `developer` and `reviewer` never post
-   comments or use git/`gh` delivery commands; the orchestrator updates the branch.
+   after at most 2 rounds and ask the operator. In the quality build's published PR delivery option
+   the soft review-round cap of 10 completed rounds applies; at the cap escalate to the operator
+   with status and options (continue, revise scope or task, stop), never cut the flow mid-way, and
+   never automatically mark a pull request ready or merge. If `review.action` is `escalate`, stop
+   and ask the operator the returned `review.question`; never widen scope, retry, or deliver on
+   your own. If `review.action` is `request_changes`, send blocking findings and their
+   reproduction/evidence to `developer` with feedback to fix in the working tree, update the pull
+   request branch, and re-run `reviewer`; grouped advisory findings may be reported without a fix
+   loop. Checks and review target the same commit SHA that is later marked ready. `developer` and
+   `reviewer` never post comments or use git/`gh` delivery commands; the orchestrator updates the
+   branch.
 4. Only after blocking findings are resolved and required checks are green on that same commit SHA,
    mark the pull request ready with `gh pr ready` and stop for operator review and merge. Merge only
    when the operator asks and the pull request has no open points (or pending template items).

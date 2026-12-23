@@ -66,15 +66,47 @@ const OLD_DELIVERY_CONTRACT_PHRASES = [
   /default when the operator does not specify another delivery form/i,
 ];
 
+const RETIRED_WORKFLOW_PHRASES = [
+  /the orchestrator is not the main implementation agent/i,
+  /orchestrator is not the main implementation/i,
+  /not the main implementation(?: agent)?/i,
+  /\bStrict PR\b/i,
+  /Quick local\/demo/i,
+  /Persistent local\/Raspberry Pi service/i,
+  /Exploratory spikes/i,
+  /four (?:named |separate )?flows/i,
+  /opt-in\s+(?:strict\s+)?(?:pull[-\s]?request|PR)/i,
+  /\b(?:strict\s+)?(?:pull[-\s]?request|PR)(?:\s+(?:(?:and|\/)\s+)?review)?\s+(?:policy|loop)\b[^.]{0,80}\bopt-in\b/i,
+  /lightweight\s+(?:workflow\s+)?(?:is\s+the\s+)?default\b/i,
+];
+
+export function assertNoRetiredWorkflowWording(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  for (const pattern of RETIRED_WORKFLOW_PHRASES) {
+    assert.doesNotMatch(flat, pattern, `${label} must not reintroduce retired workflow wording: ${pattern}`);
+  }
+}
+
 export function assertDraftPrFirstContract(content, { label = "document" } = {}) {
   const flat = content.replace(/\s+/g, " ");
   assert.match(flat, /explicit operator confirmation/i, `${label} must require explicit operator confirmation`);
   assert.match(flat, /built working-tree changes/i, `${label} must commit the built working-tree changes`);
   assert.match(flat, /draft (?:pull request|PR)/i, `${label} must open a draft pull request before review`);
   assert.match(flat, /gh pr create --draft/, `${label} must open the draft pull request with gh pr create --draft`);
-  assert.match(flat, /opt-in/i, `${label} must document the opt-in strict PR policy`);
-  assert.match(flat, /lightweight/i, `${label} must document the lightweight default`);
-  assert.match(flat, /strict (?:PR|pull request)/i, `${label} must name the strict PR flow`);
+  assert.match(flat, /fast build/i, `${label} must name the fast build flow`);
+  assert.match(flat, /quality build/i, `${label} must name the quality build flow`);
+  assert.match(flat, /priority:?\s*speed/i, `${label} must state the fast build priority is speed`);
+  assert.match(flat, /priority:?\s*quality/i, `${label} must state the quality build priority is quality`);
+  assert.match(flat, /decision rule/i, `${label} must state the flow decision rule`);
+  assert.match(flat, /ephemeral|MVP|probe/i, `${label} must route ephemeral/MVP/probe work to the fast build`);
+  assert.match(flat, /durable code|existing app/i, `${label} must route durable code or existing apps to the quality build`);
+  assert.match(flat, /operator can force either/i, `${label} must let the operator force either flow`);
+  assert.match(flat, /when in doubt/i, `${label} must default to quality when in doubt`);
+  assert.match(flat, /working tree|local demo/i, `${label} must document the working tree/local demo delivery`);
+  assert.match(flat, /local branch/i, `${label} must document local branch delivery`);
+  assert.match(flat, /published delivery/i, `${label} must name PR delivery as the published quality-build option`);
+  assert.match(flat, /service deploy|deploy\/restart\/update/i, `${label} must document service delivery`);
+  assert.match(flat, /no review loop|without a review loop/i, `${label} must document the fast build has no review loop`);
   assert.match(flat, /relay(?:s|ing)? every reviewer(?: finding\/comment| comment)/i, `${label} must relay every reviewer finding/comment`);
   assert.match(flat, /pull request comment|PR comment/i, `${label} must post findings as pull request comments`);
   assert.match(flat, /blocking/i, `${label} must distinguish blocking findings`);
@@ -95,6 +127,7 @@ export function assertDraftPrFirstContract(content, { label = "document" } = {})
   for (const pattern of OLD_DELIVERY_CONTRACT_PHRASES) {
     assert.doesNotMatch(flat, pattern, `${label} still carries old delivery contract wording: ${pattern}`);
   }
+  assertNoRetiredWorkflowWording(content, { label });
 }
 
 export function assertCurrentRuntimeGuidance(content, { label = "src/pi/extension.ts" } = {}) {
@@ -261,9 +294,16 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /gh pr create/);
   assertDynamicSkillUsageRule(instructions, { label: "roles/AGENTS.md" });
   assertSharedWorkingContract(instructions, { label: "roles/AGENTS.md" });
-  assert.match(flat, /lightweight default/i);
-  assert.match(flat, /opt-in/i);
-  assert.match(flat, /strict (?:PR|pull request)/i);
+  assert.match(flat, /fast build/i);
+  assert.match(flat, /quality build/i);
+  assert.match(flat, /decision rule/i);
+  assert.match(flat, /operator can force either/i);
+  assert.match(flat, /when in doubt/i);
+  assert.match(flat, /edits? directly/i);
+  assert.match(flat, /no reviewer, no plan approval, and no review loop/i);
+  assert.match(flat, /local branch \+ single commit/i);
+  assert.match(flat, /service deploy\/restart\/update/i);
+  assertNoRetiredWorkflowWording(instructions, { label: "roles/AGENTS.md" });
   assert.match(flat, /draft pull request/i);
   assert.match(flat, /built working-tree changes/i);
   assert.doesNotMatch(flat, /commit the reviewed changes/i);
@@ -379,6 +419,7 @@ export function assertGenericSkillPolicyWording(content, { label = "skill" } = {
     /revise scope or plan/i,
     `${label} must not offer a retired plan option at the cap`,
   );
+  assertNoRetiredWorkflowWording(content, { label });
 }
 
 export function assertWorkflowContractDoc(content, { label = "doc/workflow-contract.md" } = {}) {
@@ -388,16 +429,28 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /documentation and\s+instruction/i, `${label} must state the docs/instructions scope`);
   assert.match(flat, /orchestrator-owned review\s+loop/i, `${label} must state the orchestrator owns review loops`);
   assert.match(flat, /single-pass read-only `reviewer` invocation/i, `${label} must describe single-pass read-only reviewer`);
-  assert.match(flat, /lightweight default/i, `${label} must state the lightweight default`);
-  assert.match(flat, /opt-in/i, `${label} must state the strict PR loop is opt-in`);
-  assert.match(flat, /strict PR|strict pull-request/i, `${label} must name the strict PR flow`);
+  assert.match(flat, /issue #231/i, `${label} must identify issue #231`);
   assert.match(flat, /orchestrator.{0,250}conversation/i, `${label} must assign conversation to the orchestrator`);
   assert.match(flat, /approvals/i, `${label} must assign approvals to the orchestrator`);
   assert.match(flat, /routing/i, `${label} must assign routing to the orchestrator`);
   assert.match(flat, /run state/i, `${label} must assign run state to the orchestrator`);
   assert.match(flat, /git and `gh`/i, `${label} must assign git/gh to the orchestrator`);
   assert.match(flat, /deployment/i, `${label} must assign deployment to the orchestrator`);
-  assert.match(flat, /not the main implementation/i, `${label} must state the orchestrator is not the main implementer`);
+  assert.match(flat, /fast build/i, `${label} must describe the fast build flow`);
+  assert.match(flat, /quality build/i, `${label} must describe the quality build flow`);
+  assert.match(flat, /priority:?\s*speed/i, `${label} must state the fast build priority is speed`);
+  assert.match(flat, /priority:?\s*quality/i, `${label} must state the quality build priority is quality`);
+  assert.match(flat, /decision rule/i, `${label} must state the flow decision rule`);
+  assert.match(flat, /ephemeral|MVP|probe/i, `${label} must route ephemeral/MVP/probe work to the fast build`);
+  assert.match(flat, /durable code|existing app/i, `${label} must route durable code or existing apps to the quality build`);
+  assert.match(flat, /operator can force either/i, `${label} must let the operator force either flow`);
+  assert.match(flat, /when in doubt/i, `${label} must default to quality when in doubt`);
+  assert.match(flat, /working tree|local demo/i, `${label} must document the working tree/local demo delivery`);
+  assert.match(flat, /local branch \+ single commit/i, `${label} must document local branch + single commit delivery`);
+  assert.match(flat, /published delivery option/i, `${label} must name PR delivery as the published quality-build option`);
+  assert.match(flat, /service deploy\/restart\/update/i, `${label} must document service delivery`);
+  assert.match(flat, /no reviewer, no plan approval, no review loop/i, `${label} must state the fast build has no review loop`);
+  assert.match(flat, /legitimate fast builder|edits directly/i, `${label} must allow the orchestrator as a fast builder`);
   assert.match(flat, /single `developer` invocation/i, `${label} must describe the single developer invocation`);
   assert.match(flat, /no separate plan mode or plan approval/i, `${label} must remove plan mode and plan approval`);
   assert.match(flat, /inspects.*first/i, `${label} must require inspecting before acting`);
@@ -425,10 +478,6 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /decision log/i, `${label} must require a decision log`);
   assert.match(flat, /plateau means\s+pivot/i, `${label} must require pivoting on plateau`);
   assert.match(flat, /stop reason reported/i, `${label} must require reporting the stop reason`);
-  assert.match(flat, /strict PR/i, `${label} must describe the strict PR flow`);
-  assert.match(flat, /quick local\/demo/i, `${label} must describe the quick local/demo flow`);
-  assert.match(flat, /persistent local\/Raspberry Pi service/i, `${label} must describe the persistent local service flow`);
-  assert.match(flat, /exploratory/i, `${label} must describe exploratory spikes/small changes`);
   assert.match(flat, /bugs/i, `${label} must list bugs as blocking`);
   assert.match(flat, /security risks/i, `${label} must list security as blocking`);
   assert.match(flat, /unmet acceptance criteria/i, `${label} must list unmet acceptance criteria as blocking`);
@@ -476,7 +525,7 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /Current implementation versus follow-ups/i, `${label} must compare current implementation with follow-ups`);
   assert.match(flat, /Current runtime behavior includes/i, `${label} must describe the current runtime behavior`);
   assert.match(flat, /single `developer` role without plan\/build\s+modes/i, `${label} must describe the single developer role`);
-  assert.match(flat, /declines too-large work/i, `${label} must describe declining too-large work`);
+  assert.match(flat, /declines.*too[- ]large/i, `${label} must describe declining too-large work`);
   assert.match(flat, /single-pass read-only `reviewer` invocation/i, `${label} must describe the single-pass read-only reviewer`);
   assert.match(flat, /orchestrator-owned review loop/i, `${label} must describe the orchestrator-owned review loop`);
   assert.match(flat, /no runtime `review_rework_rounds` limit/i, `${label} must state the runtime rework limit was removed`);
@@ -489,4 +538,5 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.doesNotMatch(flat, /src\/pi\/extension\.ts/i, `${label} must not list updated promptGuidelines as pending`);
   assert.doesNotMatch(flat, /promptGuidelines/i, `${label} must not reference pending promptGuidelines`);
   assertNoNineReviewCap(flat, { label });
+  assertNoRetiredWorkflowWording(content, { label });
 }
