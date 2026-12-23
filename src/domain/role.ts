@@ -1,11 +1,28 @@
-export const ROLE_IDS = ["developer-plan", "developer-build", "reviewer", "dream"] as const;
+export const ROLE_IDS = ["developer", "reviewer", "dream"] as const;
 export type RoleId = (typeof ROLE_IDS)[number];
 
 export const PI_CHILD_ROLES = ["developer", "reviewer", "dream"] as const;
 export type PiChildRole = (typeof PI_CHILD_ROLES)[number];
 
-export const ROLE_MODES = ["plan", "build"] as const;
-export type RoleMode = (typeof ROLE_MODES)[number];
+export const DELEGATED_ROLE_IDS = ["developer", "reviewer"] as const satisfies readonly RoleId[];
+export type DelegatedRoleId = (typeof DELEGATED_ROLE_IDS)[number];
+
+export type DelegatedBasePolicy = "capture" | "require";
+export type DelegatedResultKind = "text" | "review";
+
+export interface DelegatedRolePolicy {
+  readonly basePolicy: DelegatedBasePolicy;
+  readonly resultKind: DelegatedResultKind;
+}
+
+export const DELEGATED_ROLES: Readonly<Record<DelegatedRoleId, DelegatedRolePolicy>> = Object.freeze({
+  developer: Object.freeze({ basePolicy: "capture", resultKind: "text" }),
+  reviewer: Object.freeze({ basePolicy: "require", resultKind: "review" }),
+});
+
+export function isDelegatedRoleId(value: unknown): value is DelegatedRoleId {
+  return typeof value === "string" && (DELEGATED_ROLE_IDS as readonly string[]).includes(value);
+}
 
 export const ROLE_TOOL_NAMES = [
   "read",
@@ -41,7 +58,6 @@ export interface RoleArtifactPolicy {
 export interface RoleDefinition {
   readonly id: RoleId;
   readonly role: PiChildRole;
-  readonly mode?: RoleMode;
   readonly label: string;
   readonly prompt: string;
   readonly tools: readonly RoleToolName[];

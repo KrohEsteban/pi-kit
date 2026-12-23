@@ -99,7 +99,7 @@ test("shows delegated tool progress and cancels it", async ({ page, app }) => {
   await expect(card).toHaveAttribute("data-status", "running");
   await expect(card.locator(".tool-status")).toHaveText("Running");
   await card.locator("summary").first().click();
-  await expect(card.locator(".tool-output pre")).toHaveText("developer (plan) started");
+  await expect(card.locator(".tool-output pre")).toHaveText("developer started");
   await expect(page.locator("#cancel-run")).toBeVisible();
 
   await page.locator("#cancel-run").click();

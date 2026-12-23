@@ -2,31 +2,9 @@
   "version": 1,
   "roles": [
     {
-      "id": "developer-plan",
+      "id": "developer",
       "role": "developer",
-      "mode": "plan",
-      "label": "developer (plan)",
-      "prompt": "developer.md",
-      "tools": ["read", "grep", "find", "ls", "web_search", "web_fetch"],
-      "guardProfile": "none",
-      "context": {
-        "mode": "clean",
-        "session": "none",
-        "appendSystemPromptFiles": []
-      },
-      "timeoutMs": 1200000,
-      "workspace": "git",
-      "driftSupervision": false,
-      "artifacts": {
-        "requireOutput": true,
-        "files": ["output.md"]
-      }
-    },
-    {
-      "id": "developer-build",
-      "role": "developer",
-      "mode": "build",
-      "label": "developer (build)",
+      "label": "developer",
       "prompt": "developer.md",
       "tools": ["read", "write", "edit", "grep", "find", "ls", "bash", "web_search", "web_fetch"],
       "guardProfile": "developer",

@@ -11,8 +11,7 @@ import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
 
 const ROLES = loadRoleRegistry(process.cwd());
-const DEVELOPER_PLAN_TOOLS = ROLES.get("developer-plan").tools.join(",");
-const DEVELOPER_BUILD_TOOLS = ROLES.get("developer-build").tools.join(",");
+const DEVELOPER_TOOLS = ROLES.get("developer").tools.join(",");
 const REVIEWER_TOOLS = ROLES.get("reviewer").tools.join(",");
 
 function git(cwd, args) {
@@ -77,48 +76,21 @@ function setup(t) {
 test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_000 }, async (t) => {
   const context = setup(t);
   const task = "Add a delegated feature file with verification.";
-  const plan = "# Plan\n\n1. Create delegated-feature.txt and verify it exists.";
   const progress = [];
   const record = (message) => progress.push(message);
-
-  const planRequest = context.runtime.validate({
-    role: "developer",
-    mode: "plan",
-    directory: context.project,
-    task,
-  });
-  const firstPlan = await context.runtime.run("chat-flow", planRequest, record);
-  assert.match(firstPlan.output, /^# Plan/);
-  assert.equal(firstPlan.baseSha, context.initialSha);
-  assert.equal(firstPlan.role, "developer");
-  assert.equal(firstPlan.mode, "plan");
-
-  const revisedPlan = await context.runtime.run(
-    "chat-flow",
-    context.runtime.validate({
-      role: "developer",
-      mode: "plan",
-      directory: context.project,
-      task,
-      feedback: "Keep the verification step explicit.",
-    }),
-    record,
-  );
-  assert.match(revisedPlan.output, /# Plan/);
 
   const build = await context.runtime.run(
     "chat-flow",
     context.runtime.validate({
       role: "developer",
-      mode: "build",
       directory: context.project,
       task,
-      plan,
     }),
     record,
   );
   assert.match(build.output, /implemented delegated feature/);
   assert.equal(build.baseSha, context.initialSha);
+  assert.equal(build.role, "developer");
   assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 1\n");
 
   const firstReview = await context.runtime.run(
@@ -127,7 +99,6 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
       role: "reviewer",
       directory: context.project,
       task,
-      plan,
     }),
     record,
   );
@@ -143,10 +114,8 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
     "chat-flow",
     context.runtime.validate({
       role: "developer",
-      mode: "build",
       directory: context.project,
       task,
-      plan,
       feedback: "- fix the implementation",
     }),
     record,
@@ -161,7 +130,6 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
       role: "reviewer",
       directory: context.project,
       task,
-      plan,
     }),
     record,
   );
@@ -172,12 +140,11 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
   assert.equal(review.review?.question, null);
   assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 2\n");
 
-  assert.equal(progress.filter((message) => message.includes("developer (plan) started")).length, 2);
-  assert.equal(progress.filter((message) => message.includes("developer (build) started")).length, 2);
+  assert.equal(progress.filter((message) => message.includes("developer started")).length, 2);
   assert.equal(progress.filter((message) => message.includes("reviewer started")).length, 2);
 
   const runs = readdirSync(context.paths.agentRunsDirectory);
-  assert.equal(runs.length, 6);
+  assert.equal(runs.length, 4);
   for (const runId of runs) {
     const directory = join(context.paths.agentRunsDirectory, runId);
     assert.ok(existsSync(join(directory, "prompt.md")));
@@ -190,16 +157,9 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
   }
 
   const argsLines = readFileSync(context.argsLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  assert.equal(argsLines.length, 6);
+  assert.equal(argsLines.length, 4);
   const roles = argsLines.map((args) => args[args.indexOf("--append-system-prompt") + 1].split("/").at(-1));
-  assert.deepEqual(roles, [
-    "developer.md",
-    "developer.md",
-    "developer.md",
-    "reviewer.md",
-    "developer.md",
-    "reviewer.md",
-  ]);
+  assert.deepEqual(roles, ["developer.md", "reviewer.md", "developer.md", "reviewer.md"]);
   for (const args of argsLines) {
     assert.ok(!args.includes("--print"));
     assert.equal(args[args.indexOf("--mode") + 1], "rpc");
@@ -210,26 +170,23 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
     assert.ok(args.includes("--tools"));
     assert.ok(!args.some((arg) => arg.includes("Task:")), "prompts travel over stdin, not argv");
   }
-  assert.equal(argsLines[0][argsLines[0].indexOf("--tools") + 1], DEVELOPER_PLAN_TOOLS);
-  assert.equal(argsLines[1][argsLines[1].indexOf("--tools") + 1], DEVELOPER_PLAN_TOOLS);
-  assert.equal(argsLines[2][argsLines[2].indexOf("--tools") + 1], DEVELOPER_BUILD_TOOLS);
+  assert.equal(argsLines[0][argsLines[0].indexOf("--tools") + 1], DEVELOPER_TOOLS);
+  assert.equal(argsLines[1][argsLines[1].indexOf("--tools") + 1], REVIEWER_TOOLS);
+  assert.equal(argsLines[2][argsLines[2].indexOf("--tools") + 1], DEVELOPER_TOOLS);
   assert.equal(argsLines[3][argsLines[3].indexOf("--tools") + 1], REVIEWER_TOOLS);
   const prompts = readFileSync(context.promptLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  assert.equal(prompts.length, 6);
+  assert.equal(prompts.length, 4);
   assert.deepEqual(prompts.map((prompt) => prompt.role), [
-    "developer",
-    "developer",
     "developer",
     "reviewer",
     "developer",
     "reviewer",
   ]);
-  assert.match(prompts[1].message, /Keep the verification step explicit/);
-  assert.match(prompts[2].message, /Approved plan:/);
+  assert.match(prompts[0].message, new RegExp(`Base commit: ${context.initialSha}`));
+  assert.match(prompts[1].message, new RegExp(`Base commit: ${context.initialSha}`));
+  assert.match(prompts[2].message, /Feedback:/);
+  assert.match(prompts[2].message, /fix the implementation/);
   assert.match(prompts[3].message, new RegExp(`Base commit: ${context.initialSha}`));
-  assert.match(prompts[4].message, /Review findings to address:/);
-  assert.match(prompts[4].message, /fix the implementation/);
-  assert.match(prompts[5].message, new RegExp(`Base commit: ${context.initialSha}`));
 });
 
 test("delegation works in a non-git directory and rejects concurrent runs on one directory", { timeout: 30_000 }, async (t) => {
@@ -240,13 +197,12 @@ test("delegation works in a non-git directory and rejects concurrent runs on one
     "chat-plain",
     context.runtime.validate({
       role: "developer",
-      mode: "plan",
       directory: plain,
-      task: "Plan a change in a plain directory.",
+      task: "Implement a change in a plain directory.",
     }),
   );
   assert.equal(result.baseSha, null);
-  assert.match(result.output, /# Plan/);
+  assert.match(result.output, /implemented delegated feature/);
 
   const pidFile = join(context.root, "delegate.pid");
   setEnv(t, "FAKE_DELEGATE_HANG", "1");
@@ -255,7 +211,6 @@ test("delegation works in a non-git directory and rejects concurrent runs on one
     "chat-busy",
     context.runtime.validate({
       role: "developer",
-      mode: "plan",
       directory: context.project,
       task: "Hang while testing concurrency.",
     }),
@@ -270,7 +225,6 @@ test("delegation works in a non-git directory and rejects concurrent runs on one
       "chat-other",
       context.runtime.validate({
         role: "developer",
-        mode: "plan",
         directory: context.project,
         task: "Second run in the same directory.",
       }),
@@ -292,19 +246,18 @@ test("same-tick runs reserve the directory synchronously", { timeout: 30_000 }, 
   const context = setup(t);
   const request = (task) => context.runtime.validate({
     role: "developer",
-    mode: "plan",
     directory: context.project,
     task,
   });
-  const first = context.runtime.run("chat-race-a", request("First same-tick plan."));
-  const second = context.runtime.run("chat-race-b", request("Second same-tick plan."));
+  const first = context.runtime.run("chat-race-a", request("First same-tick task."));
+  const second = context.runtime.run("chat-race-b", request("Second same-tick task."));
   await assert.rejects(() => second, (error) => {
     assert.equal(error.code, "delegation_busy");
     assert.equal(error.httpStatus, 409);
     return true;
   });
   const firstResult = await first;
-  assert.match(firstResult.output, /# Plan/);
+  assert.match(firstResult.output, /implemented delegated feature/);
   assert.equal(context.runtime.isDirectoryBusy(context.project), false);
   assert.equal(context.locks.isLocked(context.project), false);
 });
@@ -328,7 +281,6 @@ test("cancellation during base-SHA resolution prevents spawning and releases the
     "chat-early-cancel",
     runtime.validate({
       role: "developer",
-      mode: "plan",
       directory: context.project,
       task: "Cancel while resolving base SHA.",
     }),
@@ -347,10 +299,9 @@ test("cancellation during base-SHA resolution prevents spawning and releases the
     "chat-after-cancel",
     runtime.validate({
       role: "developer",
-      mode: "plan",
       directory: context.project,
       task: "Run after a cancelled early start.",
     }),
   );
-  assert.match(next.output, /# Plan/);
+  assert.match(next.output, /implemented delegated feature/);
 });

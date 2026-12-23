@@ -232,7 +232,7 @@ test("bash guard blocks delivery for developer and only allows read-only git for
   }
 });
 
-test("extension selects role guards from definition guard profiles and keeps plan read-only", { timeout: 20_000 }, async (t) => {
+test("extension selects role guards from definition guard profiles", { timeout: 20_000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-agent-guard-test-"));
   const workspace = join(root, "workspace");
   const home = join(root, "state");
@@ -299,20 +299,16 @@ test("extension selects role guards from definition guard profiles and keeps pla
   applyEnv({ PI_KIT_HOME: home });
   assert.equal(register().has("tool_call"), false, "chat sessions must not register delegated guards");
 
-  const plan = roleEnv("developer-plan");
-  assert.deepEqual(plan.extraEnv, {}, "developer plan must not add guard env");
-  for (const blockedTool of ["write", "edit", "bash"]) {
-    assert.ok(!plan.definition.tools.includes(blockedTool), `plan allowlist must exclude ${blockedTool}`);
-  }
-  applyEnv({ PI_KIT_HOME: home, ...plan.extraEnv });
-  assert.equal(register().has("tool_call"), false, "developer plan is read-only via allowlist, not a guard handler");
-
-  const build = roleEnv("developer-build");
-  assert.deepEqual(build.extraEnv, {
+  const developer = roleEnv("developer");
+  assert.equal(developer.definition.label, "developer");
+  assert.deepEqual(developer.extraEnv, {
     PI_KIT_DEVELOPER_MODE: "1",
     PI_KIT_DELEGATION_CWD: workspace,
   });
-  applyEnv({ PI_KIT_HOME: home, ...build.extraEnv });
+  for (const allowedTool of ["write", "edit", "bash"]) {
+    assert.ok(developer.definition.tools.includes(allowedTool), `developer allowlist must include ${allowedTool}`);
+  }
+  applyEnv({ PI_KIT_HOME: home, ...developer.extraEnv });
   const developerToolCall = register().get("tool_call");
   assert.ok(developerToolCall);
   assert.equal(developerToolCall({ toolName: "write", input: { path: "new.txt" } }), undefined);
@@ -405,20 +401,29 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   const developer = readFileSync(resolve("roles/developer.md"), "utf8");
   assertDynamicSkillUsageRule(developer, { label: "roles/developer.md" });
   assert.match(developer, /Do not commit, push, merge, rebase, switch branches, clean, or call `gh`/);
-  assert.match(developer, /plan mode/i);
-  assert.match(developer, /approved plan/i);
+  assert.match(developer, /no separate plan mode|there is no separate plan mode/i);
+  assert.match(developer, /too large/i);
+  assert.match(developer, /propose how to split or clarify it/i);
+  assert.match(developer, /Do not take on only part of the task/i);
   assert.match(developer, /opt-in/i);
   assert.match(developer, /strict pull-request/i);
-  assert.match(developer, /single-session plan\/build workflow/i);
-  assert.match(developer, /separate clean invocations/i);
+  assert.match(developer, /exact verification commands and observed results or artifacts/i);
+  assert.match(developer, /inconclusive/i);
+  assert.match(developer, /root-cause and evidence rules/i);
+  assert.match(developer, /verify the premise directly/i);
 
   const reviewer = readFileSync(resolve("roles/reviewer.md"), "utf8");
   assertDynamicSkillUsageRule(reviewer, { label: "roles/reviewer.md" });
   assert.match(reviewer, /fresh, independent, and read-only/i);
   assert.match(reviewer, /issue or request/i);
-  assert.match(reviewer, /approved plan/i);
+  assert.match(reviewer, /acceptance criteria/i);
+  assert.doesNotMatch(reviewer, /approved plan/i);
   assert.match(reviewer, /without implementer narrative/i);
   assert.match(reviewer, /blocking findings are bugs, security risks, unmet acceptance criteria, or failing checks/i);
+  assert.match(reviewer, /concrete failure mechanism or scenario/i);
+  assert.match(reviewer, /expected versus actual behavior/i);
+  assert.match(reviewer, /reproduction or verification command/i);
+  assert.match(reviewer, /speculation without evidence is advisory/i);
   assert.match(reviewer, /advisory and grouped/i);
   assert.match(reviewer, /never promoted to blocking/i);
   assert.match(reviewer, /do not require chasing zero comments/i);

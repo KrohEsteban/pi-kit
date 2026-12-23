@@ -496,9 +496,8 @@ test("delegation git probes strip engine secrets while resolving the repository 
     "chat-host-env",
     runtime.validate({
       role: "developer",
-      mode: "plan",
       directory: repo,
-      task: "Plan the delegated host environment fixture.",
+      task: "Run the delegated host environment fixture.",
     }),
   );
   assert.equal(result.baseSha, initialSha);

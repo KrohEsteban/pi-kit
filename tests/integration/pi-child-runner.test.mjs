@@ -76,8 +76,7 @@ async function waitFor(check, description) {
 }
 
 function baseRequest(runId, role, artifactDirectory, project, overrides = {}) {
-  const roleId = role === "developer" ? "developer-plan" : role;
-  const definition = ROLES.get(roleId);
+  const definition = ROLES.get(role);
   const tools = definition.tools.join(",");
   const rolePath = resolve("roles", definition.prompt);
   return {
@@ -123,7 +122,7 @@ test("shared runner launches all roles over RPC, sends prompts on stdin, and wri
   const cases = [
     {
       role: "developer",
-      expected: "# Plan",
+      expected: "implemented delegated feature",
       extraEnv: {},
     },
     {
@@ -230,7 +229,7 @@ test("auto-cancels extension UI dialogs so a child cannot block", { timeout: 15_
     { timeoutMs: 12_000 },
   ));
   assert.equal(outcome.status, "completed", outcome.error);
-  assert.match(outcome.output, /# Plan/);
+  assert.match(outcome.output, /implemented delegated feature/);
   assert.ok(Date.now() - started < 5_000, "auto-cancelled dialog must not wait for the dialog timeout");
   const responses = readFileSync(responseLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(responses, [{ id: "fake-dialog-1", cancelled: true }]);
@@ -258,13 +257,13 @@ test("emits throttled periodic progress with bounded fields between milestones",
   assert.ok(periodic.length <= 10, `progress must be throttled, got ${periodic.length} records`);
   assert.ok(periodic.some((event) => event.elapsedMs > 0));
   assert.ok(periodic.every((event) => event.message.length <= 600));
-  assert.ok(periodic.some((event) => event.currentTool === "read"));
-  assert.ok(periodic.some((event) => event.filesTouched.includes("README.md")));
+  assert.ok(periodic.some((event) => event.currentTool === "write"));
+  assert.ok(periodic.some((event) => event.filesTouched.includes("delegated-feature.txt")));
   assert.ok(periodic.some((event) => event.lastThinking.includes("Thinking")));
-  assert.ok(periodic.some((event) => event.lastAssistantText.includes("# Plan")));
+  assert.ok(periodic.some((event) => event.lastAssistantText.includes("implemented delegated feature")));
 });
 
-test("reviewer returns request_changes without auto-rework and developer build progress surfaces git-observed files", { timeout: 30_000 }, async (t) => {
+test("reviewer returns request_changes without auto-rework and developer progress surfaces git-observed files", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);
   mkdirSync(context.home, { recursive: true });
   git(context.project, ["init", "-b", "main"]);
@@ -298,7 +297,6 @@ test("reviewer returns request_changes without auto-rework and developer build p
       role: "reviewer",
       directory: context.project,
       task: "Review the delegated change.",
-      plan: "# Plan\n\n1. Implement and verify the change.",
       baseSha: initialSha,
     }),
     (message, meta) => reviewProgress.push({ message, ...meta }),
@@ -313,10 +311,8 @@ test("reviewer returns request_changes without auto-rework and developer build p
     "rework-chat",
     runtime.validate({
       role: "developer",
-      mode: "build",
       directory: context.project,
       task: "Review the delegated change.",
-      plan: "# Plan\n\n1. Implement and verify the change.",
       feedback: "- `src/a.ts:1` fix the bug",
       baseSha: initialSha,
     }),
@@ -329,12 +325,12 @@ test("reviewer returns request_changes without auto-rework and developer build p
     "the default interval must not rely on periodic ticks for git-observed files",
   );
   const buildStart = buildProgress.find(
-    (event) => event.kind === "start" && event.message.startsWith("developer (build) started"),
+    (event) => event.kind === "start" && event.message.startsWith("developer started"),
   );
   assert.ok(buildStart?.message.includes("untracked-notes.txt"), "build start must include git-observed files");
   assert.equal(buildStart.message.includes("build-git-observed.txt"), false);
   const buildEnd = buildProgress.find(
-    (event) => event.kind === "end" && event.message.startsWith("developer (build) finished"),
+    (event) => event.kind === "end" && event.message.startsWith("developer finished"),
   );
   assert.ok(buildEnd?.message.includes("untracked-notes.txt"));
   assert.ok(
@@ -388,7 +384,6 @@ test("cancellation and timeout write partial output and map typed delegation err
     "cancel-chat",
     runtime.validate({
       role: "developer",
-      mode: "plan",
       directory: context.project,
       task: "Cancel with partial output.",
     }),
@@ -423,7 +418,6 @@ test("cancellation and timeout write partial output and map typed delegation err
       "timeout-chat",
       timeoutRuntime.validate({
         role: "developer",
-        mode: "plan",
         directory: context.project,
         task: "Timeout with partial output.",
       }),
@@ -573,7 +567,6 @@ test("engine streams NDJSON progress and extension tool updates without touching
     headers: { authorization: `Bearer ${credential.token}`, "content-type": "application/json" },
     body: JSON.stringify({
       role: "developer",
-      mode: "plan",
       directory: project,
       task: "Stream progress through the engine.",
       sessionId: "progress-session-1",
@@ -587,12 +580,12 @@ test("engine streams NDJSON progress and extension tool updates without touching
   assert.ok(progressRecords.every((record) => typeof record.message === "string"));
   assert.equal(progressRecords[0].kind, "start");
   assert.equal(typeof progressRecords[0].elapsedMs, "number");
-  assert.match(progressRecords[0].message, /developer \(plan\) started/);
+  assert.match(progressRecords[0].message, /developer started/);
   assert.ok(progressRecords.some((record) => record.kind === "periodic"));
   assert.equal(progressRecords.at(-1).kind, "end");
   const resultRecord = records.find((record) => record.type === "result");
   assert.equal(resultRecord.result.role, "developer");
-  assert.match(resultRecord.result.output, /# Plan/);
+  assert.match(resultRecord.result.output, /implemented delegated feature/);
   assert.ok(existsSync(join(resultRecord.result.artifactDirectory, "prompt.md")));
   assert.ok(existsSync(join(resultRecord.result.artifactDirectory, "output.md")));
   assert.ok(existsSync(join(resultRecord.result.artifactDirectory, "meta.json")));
@@ -628,19 +621,19 @@ test("engine streams NDJSON progress and extension tool updates without touching
   const updates = [];
   const toolResult = await tools.get("developer").execute(
     "call-progress",
-    { directory: project, mode: "plan", task: "Stream progress to the extension tool." },
+    { directory: project, task: "Stream progress to the extension tool." },
     undefined,
     (update) => updates.push(update),
     { sessionManager: { getSessionId: () => "progress-session-2" }, mode: "tui" },
   );
   assert.ok(updates.length >= 3, `expected tool progress updates, got ${updates.length}`);
-  assert.match(updates[0].details.progress, /developer \(plan\) started/);
+  assert.match(updates[0].details.progress, /developer started/);
   assert.ok(updates.some((update) => update.details.progress.includes("running")));
-  assert.match(toolResult.content[0].text, /developer \(plan\) completed/);
+  assert.match(toolResult.content[0].text, /developer completed/);
   assert.equal(toolResult.details.role, "developer");
 
   const historyFile = join(home, "memory", "history.jsonl");
   const history = existsSync(historyFile) ? readFileSync(historyFile, "utf8") : "";
-  assert.doesNotMatch(history, /developer \(plan\) started|running|elapsed|progress/);
+  assert.doesNotMatch(history, /developer started|running|elapsed|progress/);
   assert.equal(history.trim(), "", "delegation progress must never enter memory history");
 });

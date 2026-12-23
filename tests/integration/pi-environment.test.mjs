@@ -160,10 +160,8 @@ test("developer delegation strips engine secrets and sets developer mode flags",
   });
   const request = runtime.validate({
     role: "developer",
-    mode: "build",
     directory: project,
-    task: "Create the delegated feature file.",
-    plan: "Write delegated-feature.txt and verify it exists.",
+    task: "Create the delegated feature file and verify it exists.",
   });
   const result = await runtime.run("chat-env", request);
   assert.match(result.output, /implemented delegated feature/);

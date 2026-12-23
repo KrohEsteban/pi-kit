@@ -23,49 +23,53 @@ operator opts in.
 
 For coding work in a project directory, delegate instead of editing code yourself:
 
-1. Call `developer` with `mode=plan`, the directory, and the task. Record the task base commit
-   (`baseSha`) returned by `developer` and pass it to later `developer` and `reviewer` calls for the
-   same task when available; an explicit `baseSha` wins and is recorded for that chat, directory,
-   and task, while a new task captures a fresh base commit. Present the plan and open questions and
-   wait for explicit operator approval or feedback; revise plan mode on feedback and never approve
-   a plan on the operator's behalf.
-2. After explicit operator approval, call `developer` with `mode=build`, the approved plan, and the
-   task's captured `baseSha` when available.
-3. After the build finishes, show the result and ask for explicit operator confirmation to deliver.
+1. Call `developer` with the directory, task, optional operator feedback, and the task's captured
+   `baseSha` when available. The developer inspects first and either implements and verifies a
+   short bounded task, or declines a task that is too large and reports why and how to split or
+   clarify it. There is no separate plan mode or plan approval. If the developer declines because
+   the task is too long, stop and ask the operator to split or clarify it; never retry a partial
+   task on your own.
+2. After the build finishes, show the result and wait for explicit operator confirmation to deliver.
    Under the opt-in strict PR policy, or when the operator requests a pull request, only after that
    confirmation act as the git and `gh` hands following the `create-pr` skill: check status and
    branch, create a descriptive branch from the base branch (for example `feat/<short-slug>`), commit
    the built working-tree changes, push, and open a draft pull request with
    `gh pr create --draft`. Restore the original branch if pull request creation fails. `developer`
    and `reviewer` never commit, push, post comments, or call `gh`.
-4. Call `reviewer` read-only on the full change since the task's base commit with the issue
-   or request, the approved plan, and the task's captured `baseSha` when available, without
-   implementer narrative. `reviewer` remains a separate clean-context read-only process; when it
-   returns `delegation_base_required`, resolve it by passing the captured task base commit, never by
+3. Call `reviewer` read-only on the full change since the task's base commit with the task,
+   acceptance criteria, and the task's captured `baseSha` when available, without implementer
+   narrative. `reviewer` remains a separate clean-context read-only process; when it returns
+   `delegation_base_required`, resolve it by passing the captured task base commit, never by
    assuming HEAD. Each reviewer call performs one clean-context read-only review and returns a
    structured review result; it does not call `developer` and never auto-reworks. You own the
    review loop and round count. Relay every reviewer finding/comment as a pull request comment.
-   Reviewer
-   policy: blocking findings are bugs, security risks, unmet acceptance criteria, or failing checks
-   and must be resolved; treat non-blocking findings as grouped advisory notes, never promote
-   advisory findings to blocking, and do not chase zero comments. When only advisory findings
-   remain, stop after at most 2 rounds and ask the operator. In the strict PR flow the soft
-   review-round cap of 10 completed rounds applies; at the cap escalate to the operator with status
-   and options (continue, revise scope or plan, stop), never cut the flow mid-way, and never
-   automatically mark a pull request ready or merge. If `review.action` is `escalate`, stop and ask
-   the operator the returned `review.question`; never widen scope, retry, or deliver on your own.
-   If `review.action` is `request_changes`, send blocking findings to `developer` in build mode to
-   fix in the working tree, update the pull request branch, and re-run `reviewer`; grouped advisory
-   findings may be reported without a fix loop. Checks and review target the same commit SHA that
-   is later marked ready. `developer`
-   and `reviewer` never post comments or use git/`gh` delivery commands; the orchestrator updates
-   the branch.
-5. Only after blocking findings are resolved and required checks are green on that same commit SHA,
+   Reviewer policy: blocking findings are bugs, security risks, unmet acceptance criteria, or
+   failing checks and must be resolved; a blocking finding must include a concrete failure
+   mechanism or scenario, expected versus actual behavior, and a reproduction command when runtime
+   proof is needed; treat non-blocking findings as grouped advisory notes, never promote advisory
+   findings to blocking, and do not chase zero comments. When only advisory findings remain, stop
+   after at most 2 rounds and ask the operator. In the strict PR flow the soft review-round cap of
+   10 completed rounds applies; at the cap escalate to the operator with status and options
+   (continue, revise scope or task, stop), never cut the flow mid-way, and never automatically mark
+   a pull request ready or merge. If `review.action` is `escalate`, stop and ask the operator the
+   returned `review.question`; never widen scope, retry, or deliver on your own. If
+   `review.action` is `request_changes`, send blocking findings and their reproduction/evidence to
+   `developer` with feedback to fix in the working tree, update the pull request branch, and re-run
+   `reviewer`; grouped advisory findings may be reported without a fix loop. Checks and review
+   target the same commit SHA that is later marked ready. `developer` and `reviewer` never post
+   comments or use git/`gh` delivery commands; the orchestrator updates the branch.
+4. Only after blocking findings are resolved and required checks are green on that same commit SHA,
    mark the pull request ready with `gh pr ready` and stop for operator review and merge. Merge only
    when the operator asks and the pull request has no open points (or pending template items).
    When review findings require rework after the PR is open, amend the single PR commit with
    `git commit --amend` and republish only the PR's own branch with an explicit lease:
    `git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>`;
    never force-push a shared branch or any base/default branch, and never use a plain `--force`.
+
+Require evidence, not self-reports: developer results must list the exact verification commands
+and observed results or artifacts, or state `inconclusive` with the reason; a blocking review
+finding must demonstrate a concrete failure mechanism or scenario and is never accepted on
+speculation. Fix root causes and patterns rather than symptoms; if repeated fixes fail the same
+check, stop and verify the shared premise before another attempt.
 
 Never simulate actions, delegation, or memory consolidation. Be concise.

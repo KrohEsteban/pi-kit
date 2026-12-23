@@ -7,7 +7,15 @@ import { resolveSupervisionConfig } from "../../../dist/application/pi-child.js"
 import { buildRoleRunRequest } from "../../../dist/application/role-spec.js";
 import { DreamService } from "../../../dist/application/dream-service.js";
 import { MemoryService } from "../../../dist/application/memory-service.js";
-import { guardProfileEnv, guardProfileFromEnv, ROLE_IDS, ROLE_TOOL_NAMES } from "../../../dist/domain/role.js";
+import {
+  DELEGATED_ROLE_IDS,
+  DELEGATED_ROLES,
+  guardProfileEnv,
+  guardProfileFromEnv,
+  isDelegatedRoleId,
+  ROLE_IDS,
+  ROLE_TOOL_NAMES,
+} from "../../../dist/domain/role.js";
 import { buildPiChildArgs } from "../../../dist/infrastructure/pi-child-runner.js";
 import { PiDelegationRuntime } from "../../../dist/infrastructure/pi-delegation-runtime.js";
 import { MemoryStore } from "../../../dist/infrastructure/memory-store.js";
@@ -65,27 +73,15 @@ function buildRequest(id, overrides = {}) {
   });
 }
 
-test("manifest loads exactly four validated role definitions", () => {
+test("manifest loads exactly three validated role definitions", () => {
   const roles = loadRoleRegistry(process.cwd());
   assert.deepEqual([...roles.keys()], [...ROLE_IDS]);
 
-  const plan = roles.get("developer-plan");
-  assert.equal(plan.role, "developer");
-  assert.equal(plan.mode, "plan");
-  assert.equal(plan.label, "developer (plan)");
-  assert.equal(plan.prompt, "developer.md");
-  assert.deepEqual(plan.tools, ["read", "grep", "find", "ls", "web_search", "web_fetch"]);
-  assert.equal(plan.guardProfile, "none");
-  assert.deepEqual(plan.context, { mode: "clean", session: "none", appendSystemPromptFiles: [] });
-  assert.equal(plan.timeoutMs, 1_200_000);
-  assert.equal(plan.workspace, "git");
-  assert.equal(plan.driftSupervision, false);
-  assert.deepEqual(plan.artifacts, { requireOutput: true, files: ["output.md"] });
-
-  const build = roles.get("developer-build");
-  assert.equal(build.mode, "build");
-  assert.equal(build.label, "developer (build)");
-  assert.deepEqual(build.tools, [
+  const developer = roles.get("developer");
+  assert.equal(developer.role, "developer");
+  assert.equal(developer.label, "developer");
+  assert.equal(developer.prompt, "developer.md");
+  assert.deepEqual(developer.tools, [
     "read",
     "write",
     "edit",
@@ -96,18 +92,20 @@ test("manifest loads exactly four validated role definitions", () => {
     "web_search",
     "web_fetch",
   ]);
-  assert.equal(build.guardProfile, "developer");
-  assert.equal(build.driftSupervision, true);
+  assert.equal(developer.guardProfile, "developer");
+  assert.deepEqual(developer.context, { mode: "clean", session: "none", appendSystemPromptFiles: [] });
+  assert.equal(developer.timeoutMs, 1_200_000);
+  assert.equal(developer.workspace, "git");
+  assert.equal(developer.driftSupervision, true);
+  assert.deepEqual(developer.artifacts, { requireOutput: true, files: ["output.md"] });
 
   const reviewer = roles.get("reviewer");
   assert.equal(reviewer.role, "reviewer");
-  assert.equal(reviewer.mode, undefined);
   assert.equal(reviewer.guardProfile, "reviewer");
   assert.deepEqual(reviewer.tools, ["read", "grep", "find", "ls", "bash", "web_search", "web_fetch"]);
 
   const dream = roles.get("dream");
   assert.equal(dream.role, "dream");
-  assert.equal(dream.mode, undefined);
   assert.equal(dream.guardProfile, "dream");
   assert.deepEqual(dream.context.appendSystemPromptFiles, ["memory/context.md"]);
   assert.equal(dream.timeoutMs, 900_000);
@@ -126,7 +124,20 @@ test("manifest loads exactly four validated role definitions", () => {
   }
 });
 
-test("builder emits exact spawn args, env, and policies for all four role definitions", () => {
+test("delegated role policies describe base and result behavior", () => {
+  assert.deepEqual([...DELEGATED_ROLE_IDS], Object.keys(DELEGATED_ROLES));
+  for (const id of DELEGATED_ROLE_IDS) assert.ok(ROLE_IDS.includes(id));
+  assert.deepEqual(DELEGATED_ROLES, {
+    developer: { basePolicy: "capture", resultKind: "text" },
+    reviewer: { basePolicy: "require", resultKind: "review" },
+  });
+  assert.equal(isDelegatedRoleId("developer"), true);
+  assert.equal(isDelegatedRoleId("reviewer"), true);
+  assert.equal(isDelegatedRoleId("dream"), false);
+  assert.equal(isDelegatedRoleId("unknown"), false);
+});
+
+test("builder emits exact spawn args, env, and policies for all three role definitions", () => {
   const packageRoot = resolve(".");
   const baseEnv = {
     PATH: "/usr/bin",
@@ -134,22 +145,9 @@ test("builder emits exact spawn args, env, and policies for all four role defini
     PI_KIT_HOME: "/state/pi-kit",
   };
   const cases = {
-    "developer-plan": {
+    developer: {
       role: "developer",
-      label: "developer (plan)",
-      prompt: resolve(packageRoot, "roles/developer.md"),
-      extraPrompts: [],
-      tools: "read,grep,find,ls,web_search,web_fetch",
-      env: {},
-      timeoutMs: 1_200_000,
-      requireOutput: true,
-      files: ["output.md"],
-      driftSupervision: false,
-      workspace: { git: true, baseSha: "abc1234" },
-    },
-    "developer-build": {
-      role: "developer",
-      label: "developer (build)",
+      label: "developer",
       prompt: resolve(packageRoot, "roles/developer.md"),
       extraPrompts: [],
       tools: "read,write,edit,grep,find,ls,bash,web_search,web_fetch",
@@ -236,7 +234,7 @@ test("builder honors timeout overrides, optional callbacks, and safe workspace r
   const postRun = () => {};
   const signal = new AbortController().signal;
   const now = () => new Date("2026-12-14T12:00:00.000Z");
-  const request = buildRequest("developer-plan", {
+  const request = buildRequest("developer", {
     timeoutMs: 42,
     progressIntervalMs: 25,
     onProgress,
@@ -309,20 +307,16 @@ test("validator rejects malformed root, role IDs, and definition fields", () => 
   expectRoleError(() => validate(unknownId), "invalid_role_manifest", /unknown or missing role id/);
 
   const unknownField = cloneManifest();
-  roleOf(unknownField, "developer-plan").model = "x";
+  roleOf(unknownField, "developer").model = "x";
   expectRoleError(() => validate(unknownField), "invalid_role_manifest", /unknown field model/);
 
   const wrongRole = cloneManifest();
   roleOf(wrongRole, "dream").role = "reviewer";
   expectRoleError(() => validate(wrongRole), "invalid_role_manifest", /invalid role/);
 
-  const wrongMode = cloneManifest();
-  roleOf(wrongMode, "developer-build").mode = "plan";
-  expectRoleError(() => validate(wrongMode), "invalid_role_manifest", /requires mode build/);
-
-  const reviewerMode = cloneManifest();
-  roleOf(reviewerMode, "reviewer").mode = "plan";
-  expectRoleError(() => validate(reviewerMode), "invalid_role_manifest", /unknown field mode/);
+  const retiredMode = cloneManifest();
+  roleOf(retiredMode, "developer").mode = "build";
+  expectRoleError(() => validate(retiredMode), "invalid_role_manifest", /unknown field mode/);
 
   const emptyLabel = cloneManifest();
   roleOf(emptyLabel, "reviewer").label = "";
@@ -333,21 +327,21 @@ test("validator rejects malformed root, role IDs, and definition fields", () => 
   expectRoleError(() => validate(wrongWorkspace), "invalid_role_manifest", /workspace must be git or none/);
 
   const wrongDrift = cloneManifest();
-  roleOf(wrongDrift, "developer-build").driftSupervision = "yes";
+  roleOf(wrongDrift, "developer").driftSupervision = "yes";
   expectRoleError(() => validate(wrongDrift), "invalid_role_manifest", /driftSupervision must be a boolean/);
 });
 
 test("validator rejects missing, traversing, absolute, and symlink-escaping prompts", (t) => {
   const missing = cloneManifest();
-  roleOf(missing, "developer-plan").prompt = "missing.md";
+  roleOf(missing, "developer").prompt = "missing.md";
   expectRoleError(() => validate(missing), "missing_role_prompt", /missing/);
 
   const traversal = cloneManifest();
-  roleOf(traversal, "developer-plan").prompt = "../developer.md";
+  roleOf(traversal, "developer").prompt = "../developer.md";
   expectRoleError(() => validate(traversal), "missing_role_prompt", /safe relative path/);
 
   const absolute = cloneManifest();
-  roleOf(absolute, "developer-plan").prompt = "/etc/passwd";
+  roleOf(absolute, "developer").prompt = "/etc/passwd";
   expectRoleError(() => validate(absolute), "missing_role_prompt", /safe relative path/);
 
   const root = mkdtempSync(join(tmpdir(), "pi-kit-role-prompt-test-"));
@@ -365,7 +359,7 @@ test("validator rejects missing, traversing, absolute, and symlink-escaping prom
 
 test("validator rejects unknown, duplicate, and empty role tools", () => {
   const unknown = cloneManifest();
-  roleOf(unknown, "developer-plan").tools.push("developer");
+  roleOf(unknown, "developer").tools.push("developer");
   expectRoleError(() => validate(unknown), "unknown_role_tool", /unknown tool/);
 
   const unknownCustom = cloneManifest();
@@ -387,7 +381,7 @@ test("validator rejects unknown, duplicate, and empty role tools", () => {
 
 test("validator rejects unknown and mismatched guard profiles", () => {
   const unknown = cloneManifest();
-  roleOf(unknown, "developer-build").guardProfile = "sandbox";
+  roleOf(unknown, "developer").guardProfile = "sandbox";
   expectRoleError(() => validate(unknown), "unknown_guard_profile", /unknown guard profile/);
 
   const missing = cloneManifest();
@@ -395,8 +389,7 @@ test("validator rejects unknown and mismatched guard profiles", () => {
   expectRoleError(() => validate(missing), "unknown_guard_profile", /unknown guard profile/);
 
   for (const [id, profile] of [
-    ["developer-plan", "developer"],
-    ["developer-build", "reviewer"],
+    ["developer", "none"],
     ["reviewer", "none"],
     ["dream", "developer"],
   ]) {
@@ -426,7 +419,7 @@ test("validator rejects the retired loop field and unknown role fields", () => {
   expectRoleError(() => validate(loop), "invalid_role_manifest", /unknown field loop/);
 
   const nested = cloneManifest();
-  roleOf(nested, "developer-plan").extra = true;
+  roleOf(nested, "developer").extra = true;
   expectRoleError(() => validate(nested), "invalid_role_manifest", /unknown field extra/);
 });
 

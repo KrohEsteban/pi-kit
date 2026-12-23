@@ -75,6 +75,12 @@ the existing code contradicts a rule here, raise it — do not silently mix styl
 - Fix the primary cause in the layer that owns it. No symptom patches,
   caller-specific special cases, failure-hiding defensive fallbacks, or
   workarounds that leave the cause in place.
+- Fix the pattern, not one instance.
+- Attack the premise: if two or more fixes that share one premise fail the same
+  check, stop stacking assumptions, write the premise down, and test it directly
+  before another fix.
+- A guard is a fix only when the state it handles is legitimate; never use a
+  defensive fallback to hide invalid state produced elsewhere.
 - An unavoidable temporary workaround requires explicit operator approval, a
   documented root cause, a tracked removal item and an expiry. Record where the
   workaround lives and remove it at expiry; a workaround is never silent or
@@ -88,6 +94,21 @@ the existing code contradicts a rule here, raise it — do not silently mix styl
 - A workaround or suppression never weakens a fail-closed security or gate rule;
   domain-specific exception rules still apply (see `security` and
   `quality-gates`).
+
+## Prove it works
+
+- Verify behavior on the real surface: run the feature, reproduce the original
+  failure, read the stored value, or compare before/after output. Compilation and
+  self-reports do not count as verification.
+- For a bug fix, capture a failing reproduction or regression test before the
+  fix and confirm it passes after.
+- For a refactor, freeze the existing behavior with a baseline or
+  characterization check before moving structure.
+- For features and performance work, state the observable expected result (and
+  the baseline for measurements) and verify against it.
+- Report the exact commands run and the observed results or artifacts. If the
+  matching surface cannot be reached, report `inconclusive` and why instead of
+  claiming a pass.
 
 ## Code quality
 

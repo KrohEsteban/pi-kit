@@ -32,7 +32,6 @@ function resultFor(body) {
     return {
       runId: "run-review",
       role: "reviewer",
-      mode: null,
       directory: body.directory,
       baseSha: "abc1234",
       artifactDirectory: "/tmp/agent-runs/run-review",
@@ -51,13 +50,12 @@ function resultFor(body) {
     };
   }
   return {
-    runId: "run-plan",
+    runId: "run-build",
     role: "developer",
-    mode: body.mode ?? "plan",
     directory: body.directory,
     baseSha: "abc1234",
-    artifactDirectory: "/tmp/agent-runs/run-plan",
-    output: "# Plan\n\n1. Do it.\n",
+    artifactDirectory: "/tmp/agent-runs/run-build",
+    output: "implemented and verified\n",
     review: null,
   };
 }
@@ -120,7 +118,7 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
   await assert.rejects(
     () => tools.get("developer").execute(
       "call-missing",
-      { directory: "/projects/demo", mode: "plan", task: "Plan it." },
+      { directory: "/projects/demo", task: "Implement it." },
       undefined,
       undefined,
       tuiContext("tui-session-1"),
@@ -131,14 +129,14 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
   expectedToken = rotateDelegationCredential(paths, url);
 
   const progressUpdates = [];
-  const plan = await tools.get("developer").execute(
-    "call-plan",
-    { directory: "/projects/demo", mode: "plan", task: "Plan it." },
+  const build = await tools.get("developer").execute(
+    "call-build",
+    { directory: "/projects/demo", task: "Implement it." },
     undefined,
     (update) => progressUpdates.push(update),
     tuiContext("tui-session-1"),
   );
-  assert.match(plan.content[0].text, /developer \(plan\) completed/);
+  assert.match(build.content[0].text, /developer completed/);
   assert.deepEqual(
     progressUpdates.map((update) => update.details.progress),
     ["developer started", "developer running"],
@@ -149,8 +147,7 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
     body: {
       role: "developer",
       directory: "/projects/demo",
-      mode: "plan",
-      task: "Plan it.",
+      task: "Implement it.",
       sessionId: "tui-session-1",
       sessionMode: "tui",
     },
@@ -158,7 +155,7 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
 
   const review = await tools.get("reviewer").execute(
     "call-review",
-    { directory: "/projects/demo", task: "Plan it.", plan: "# Plan", baseSha: "abc1234" },
+    { directory: "/projects/demo", task: "Implement it.", baseSha: "abc1234" },
     undefined,
     undefined,
     tuiContext("tui-session-2"),
@@ -174,7 +171,7 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
   assert.notEqual(expectedToken, previousToken);
   await tools.get("developer").execute(
     "call-rotated",
-    { directory: "/projects/demo", mode: "plan", task: "After rotation.", baseSha: "def5678" },
+    { directory: "/projects/demo", task: "After rotation.", baseSha: "def5678" },
     undefined,
     undefined,
     tuiContext("tui-session-1"),
@@ -186,7 +183,7 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
   await assert.rejects(
     () => tools.get("reviewer").execute(
       "call-insecure",
-      { directory: "/projects/demo", task: "Plan it.", plan: "# Plan" },
+      { directory: "/projects/demo", task: "Implement it." },
       undefined,
       undefined,
       tuiContext("tui-session-1"),
@@ -199,7 +196,7 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
   await assert.rejects(
     () => tools.get("reviewer").execute(
       "call-insecure-dir",
-      { directory: "/projects/demo", task: "Plan it.", plan: "# Plan" },
+      { directory: "/projects/demo", task: "Implement it." },
       undefined,
       undefined,
       tuiContext("tui-session-1"),
@@ -212,7 +209,7 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
   await assert.rejects(
     () => tools.get("developer").execute(
       "call-partial-env",
-      { directory: "/projects/demo", mode: "plan", task: "Partial env." },
+      { directory: "/projects/demo", task: "Partial env." },
       undefined,
       undefined,
       tuiContext("tui-session-1"),
@@ -227,7 +224,7 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
   await assert.rejects(
     () => tools.get("developer").execute(
       "call-rejected",
-      { directory: "/projects/demo", mode: "plan", task: "Rejected." },
+      { directory: "/projects/demo", task: "Rejected." },
       undefined,
       undefined,
       tuiContext("tui-session-1"),
@@ -241,7 +238,7 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
   await assert.rejects(
     () => tools.get("developer").execute(
       "call-unreachable",
-      { directory: "/projects/demo", mode: "plan", task: "Unreachable." },
+      { directory: "/projects/demo", task: "Unreachable." },
       undefined,
       undefined,
       tuiContext("tui-session-1"),

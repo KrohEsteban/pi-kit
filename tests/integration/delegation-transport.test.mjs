@@ -73,11 +73,10 @@ test("delegation client ignores Pi's global fetch HTTP idle timeout", { timeout:
       const result = {
         runId: "run-slow",
         role: "developer",
-        mode: "plan",
         directory: "/projects/demo",
         baseSha: "abc1234",
         artifactDirectory: "/tmp/agent-runs/run-slow",
-        output: "# Slow Plan\n",
+        output: "slow work complete\n",
         review: null,
       };
       response.write(`${JSON.stringify({ type: "result", result })}\n`);
@@ -103,22 +102,22 @@ test("delegation client ignores Pi's global fetch HTTP idle timeout", { timeout:
 
   const tools = await loadExtensionTools(t, url);
   const started = Date.now();
-  const plan = await tools.get("developer").execute(
+  const build = await tools.get("developer").execute(
     "call-slow",
-    { directory: "/projects/demo", mode: "plan", task: "slow" },
+    { directory: "/projects/demo", task: "slow" },
   );
   const elapsed = Date.now() - started;
   assert.equal(fetchCalls, 0, "delegation must not use Pi's global fetch dispatcher");
   assert.ok(elapsed >= 150, `expected delayed response, took ${elapsed}ms`);
-  assert.match(plan.content[0].text, /developer \(plan\) completed/);
-  assert.match(plan.content[0].text, /# Slow Plan/);
+  assert.match(build.content[0].text, /developer completed/);
+  assert.match(build.content[0].text, /slow work complete/);
 
   const controller = new AbortController();
   let progressSeen;
   const sawProgress = new Promise((resolvePromise) => { progressSeen = resolvePromise; });
   const pending = tools.get("developer").execute(
     "call-hang",
-    { directory: "/projects/demo", mode: "plan", task: "hang" },
+    { directory: "/projects/demo", task: "hang" },
     controller.signal,
     () => progressSeen(),
   );
@@ -159,7 +158,7 @@ test("NDJSON stream errors preserve the engine error code in the thrown tool err
   await assert.rejects(
     () => tools.get("reviewer").execute(
       "call-missing-base",
-      { directory: "/projects/demo", task: "missing base", plan: "# Plan" },
+      { directory: "/projects/demo", task: "missing base" },
     ),
     (error) => {
       assert.equal(error.code, "delegation_base_required");
@@ -171,7 +170,7 @@ test("NDJSON stream errors preserve the engine error code in the thrown tool err
   await assert.rejects(
     () => tools.get("developer").execute(
       "call-plain",
-      { directory: "/projects/demo", mode: "plan", task: "plain failure" },
+      { directory: "/projects/demo", task: "plain failure" },
     ),
     (error) => {
       assert.equal(error.code, undefined);
@@ -187,9 +186,9 @@ test("HTTP non-2xx engine errors preserve the error code in the thrown tool erro
       code: "invalid_base_sha",
       message: "baseSha must be a hexadecimal git revision",
     },
-    plan_required: {
-      code: "plan_required",
-      message: "developer build requires the approved plan in plan",
+    invalid_task: {
+      code: "invalid_task",
+      message: "task must be a non-empty string",
     },
     invalid_directory: {
       code: "invalid_directory",
@@ -216,7 +215,6 @@ test("HTTP non-2xx engine errors preserve the error code in the thrown tool erro
         `call-${task}`,
         {
           directory: "/projects/demo",
-          mode: task === "plan_required" ? "build" : "plan",
           task,
           ...(task === "invalid_base_sha" ? { baseSha: "not-a-sha" } : {}),
         },
@@ -250,7 +248,7 @@ test("errors thrown by the progress callback reject the tool instead of crashing
   await assert.rejects(
     () => tools.get("developer").execute(
       "call-throw",
-      { directory: "/projects/demo", mode: "plan", task: "slow" },
+      { directory: "/projects/demo", task: "slow" },
       undefined,
       () => { throw new Error("onUpdate failed"); },
     ),

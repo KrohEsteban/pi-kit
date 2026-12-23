@@ -104,7 +104,6 @@ function reviewRequest(context, task = "Implement the feature.") {
     role: "reviewer",
     directory: context.project,
     task,
-    plan: "# Plan\n\n1. Implement and verify the change.",
     baseSha: context.initialSha,
   });
 }
@@ -209,7 +208,7 @@ test("out-of-scope findings escalate without developer calls", { timeout: 30_000
   assert.equal(result.review.escalationReason, "out_of_scope");
   assert.deepEqual(result.review.blocking, ["`src/a.ts:1` fix the bug"]);
   assert.deepEqual(result.review.outOfScope, ["Blocking: `docs/other.md:3` unrelated rewrite"]);
-  assert.match(result.review.question, /outside the approved plan/);
+  assert.match(result.review.question, /outside the task scope/);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
 });
 

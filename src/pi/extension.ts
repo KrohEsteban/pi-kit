@@ -25,7 +25,14 @@ import {
   type JobRecord,
   type JobRunRecord,
 } from "../domain/job.js";
-import { guardProfileFromEnv, type GuardProfile } from "../domain/role.js";
+import {
+  DELEGATED_ROLE_IDS,
+  DELEGATED_ROLES,
+  guardProfileFromEnv,
+  isDelegatedRoleId,
+  type DelegatedRoleId,
+  type GuardProfile,
+} from "../domain/role.js";
 import { readDelegationCredential, readSearxngBaseUrl, resolveRuntimePaths } from "../infrastructure/runtime-config.js";
 import { parseCommandArgs } from "../presentation/command-args.js";
 import {
@@ -226,13 +233,20 @@ interface SupervisionRecord {
 interface DelegationResultRecord {
   runId: string;
   role: string;
-  mode: string | null;
   directory: string;
   baseSha: string | null;
   artifactDirectory: string;
   output: string;
   review?: ReviewDecisionRecord | null;
   supervision?: SupervisionRecord[];
+}
+
+interface DelegationToolSpec {
+  role: DelegatedRoleId;
+  label: string;
+  description: string;
+  promptSnippet: string;
+  promptGuidelines: string[];
 }
 
 function errorMessage(error: unknown): string {
@@ -318,14 +332,14 @@ function formatSupervision(events: SupervisionRecord[] | undefined): string[] {
 }
 
 function formatDelegationResult(result: DelegationResultRecord): string {
-  const label = result.role === "developer" ? `developer (${result.mode ?? "plan"})` : "reviewer";
   const header = [
-    `${label} completed in ${result.directory}.`,
+    `${result.role} completed in ${result.directory}.`,
     result.baseSha === null ? null : `Base commit: ${result.baseSha}`,
     `Run artifacts: ${result.artifactDirectory}`,
   ].filter((line): line is string => line !== null);
   const supervision = formatSupervision(result.supervision);
-  if (result.role === "reviewer" && result.review !== undefined && result.review !== null) {
+  const resultKind = isDelegatedRoleId(result.role) ? DELEGATED_ROLES[result.role].resultKind : "text";
+  if (resultKind === "review" && result.review !== undefined && result.review !== null) {
     const review = result.review;
     return [
       ...header,
@@ -781,25 +795,50 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     },
   });
 
+  const delegationTools: Record<DelegatedRoleId, DelegationToolSpec> = {
+    developer: {
+      role: "developer",
+      label: "Developer Agent",
+      description: "Delegate a task to the developer agent in a project directory. The developer inspects first, implements and verifies a short bounded task, or declines a task that is too large and reports how to split it. Captures or uses the task base commit.",
+      promptSnippet: "Delegate coding work to the developer agent",
+      promptGuidelines: [
+        "Call developer with the directory, task, and optional feedback after the operator defines the work; there is no separate plan mode or plan approval.",
+        "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task, while a new task captures a fresh base commit from repository HEAD.",
+        "If the developer declines because the task is too large, stop and ask the operator to split or clarify it; do not retry a partial task on your own.",
+        "After the build finishes, show the result and wait for explicit operator confirmation; only then follow the create-pr skill to create a branch, commit the built working-tree changes, push, and open a draft pull request with gh pr create --draft.",
+        "Relay every reviewer finding/comment as a pull request comment, send blocking findings back to developer with feedback to fix in the working tree, update the pull request branch, and re-run reviewer until the structured review action is approved; only then mark the pull request ready with gh pr ready and stop for operator review and merge.",
+        "developer and reviewer never commit, push, post comments, or call gh; the orchestrator updates the branch with git commit --amend and git push --force-with-lease on the pull request's own branch only, never a shared/base branch or plain force.",
+      ],
+    },
+    reviewer: {
+      role: "reviewer",
+      label: "Reviewer Agent",
+      description: "Delegate a clean-context read-only review of the full change since the base commit (committed and uncommitted) against the task and its acceptance criteria.",
+      promptSnippet: "Delegate a read-only review to the reviewer agent",
+      promptGuidelines: [
+        "After explicit operator confirmation opens the draft pull request, call reviewer read-only on its diff with the task and acceptance criteria.",
+        "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task. Reviewer requires an explicit or persisted base for the task and returns delegation_base_required instead of assuming HEAD; reviewer remains a separate clean-context read-only process.",
+        "The reviewer call performs exactly one clean-context read-only review and returns a structured review result; it never calls developer and never auto-reworks. You own the review loop and round count.",
+        "If review.action is request_changes, relay every reviewer finding/comment as a pull request comment, send every blocking finding back to developer with feedback to fix in the working tree, update the pull request branch, and call reviewer again; non-blocking advisory findings are grouped notes, are never promoted to blocking, and do not require chasing zero comments.",
+        "If the structured review action is escalate, stop and ask the operator the explicit review.question included in the result; never widen scope, retry, or deliver on your own.",
+        "Use git commit --amend and git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch> on the pull request's own branch only (never a shared/base branch or plain --force) and mark the pull request ready with gh pr ready only after blocking findings are resolved, review.action is approved, and required checks are green on the same commit SHA; developer and reviewer never commit, push, post comments, or call gh.",
+      ],
+    },
+  };
+  for (const role of DELEGATED_ROLE_IDS) registerDelegationTool(pi, delegationTools[role]);
+}
+
+function registerDelegationTool(pi: ExtensionAPI, spec: DelegationToolSpec): void {
   pi.registerTool({
-    name: "developer",
-    label: "Developer Agent",
-    description: "Delegate planning or implementation to the developer agent in a project directory. Plan mode is read-only; build mode writes code and runs checks using the operator-approved plan. Captures or uses the task base commit and returns it.",
-    promptSnippet: "Delegate plan or build work to the developer agent",
-    promptGuidelines: [
-      "Call developer with mode=plan first, present the plan to the operator, and call mode=build only after the operator approves it.",
-      "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task, while a new task captures a fresh base commit from repository HEAD.",
-      "For plan revisions, call developer with mode=plan and pass the operator's feedback.",
-      "After the build finishes, show the result and wait for explicit operator confirmation; only then follow the create-pr skill to create a branch, commit the built working-tree changes, push, and open a draft pull request with gh pr create --draft.",
-      "Relay every reviewer finding/comment as a pull request comment, send blocking findings back to developer in build mode to fix in the working tree, update the pull request branch, and re-run reviewer until the structured review action is approved; only then mark the pull request ready with gh pr ready and stop for operator review and merge.",
-      "developer and reviewer never commit, push, post comments, or call gh; the orchestrator updates the branch with git commit --amend and git push --force-with-lease on the pull request's own branch only, never a shared/base branch or plain force.",
-    ],
+    name: spec.role,
+    label: spec.label,
+    description: spec.description,
+    promptSnippet: spec.promptSnippet,
+    promptGuidelines: spec.promptGuidelines,
     parameters: Type.Object({
       directory: Type.String({ description: "Project directory to work in", minLength: 1 }),
-      mode: StringEnum(["plan", "build"] as const, { description: "Plan (read-only) or build (write and verify)" }),
       task: Type.String({ description: "Task description and constraints", minLength: 1 }),
-      plan: Type.Optional(Type.String({ description: "Approved plan; required for mode=build" })),
-      feedback: Type.Optional(Type.String({ description: "Operator feedback for a plan revision or review findings for build rework" })),
+      feedback: Type.Optional(Type.String({ description: "Optional operator feedback or previous review findings to address" })),
       baseSha: Type.Optional(Type.String({ description: "Optional base git commit for this task; overrides and records the task base" })),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
@@ -807,59 +846,10 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         const result = await postToEngine(
           "/v1/delegations",
           delegationRequestPayload({
-            role: "developer",
+            role: spec.role,
             directory: params.directory,
-            mode: params.mode,
             task: params.task,
-            ...(params.plan === undefined ? {} : { plan: params.plan }),
             ...(params.feedback === undefined ? {} : { feedback: params.feedback }),
-            ...(params.baseSha === undefined ? {} : { baseSha: params.baseSha }),
-          }, ctx),
-          signal,
-          (message) => onUpdate?.({
-            content: [{ type: "text", text: message }],
-            details: { progress: message },
-          }),
-        );
-        const delegation = result as DelegationResultRecord;
-        return {
-          content: [{ type: "text", text: formatDelegationResult(delegation) }],
-          details: delegation,
-        };
-      } catch (error) {
-        throwDelegationToolError(error);
-      }
-    },
-  });
-
-  pi.registerTool({
-    name: "reviewer",
-    label: "Reviewer Agent",
-    description: "Delegate a clean-context read-only review of the full change since the base commit (committed and uncommitted) against the approved plan.",
-    promptSnippet: "Delegate a read-only review to the reviewer agent",
-    promptGuidelines: [
-      "After explicit operator confirmation opens the draft pull request, call reviewer read-only on its diff and pass the operator-approved plan.",
-      "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task. Reviewer requires an explicit or persisted base for the task and returns delegation_base_required instead of assuming HEAD; reviewer remains a separate clean-context read-only process.",
-      "The reviewer call performs exactly one clean-context read-only review and returns a structured review result; it never calls developer and never auto-reworks. You own the review loop and round count.",
-      "If review.action is request_changes, relay every reviewer finding/comment as a pull request comment, send every blocking finding back to developer in build mode to fix in the working tree, update the pull request branch, and call reviewer again; non-blocking advisory findings are grouped notes, are never promoted to blocking, and do not require chasing zero comments.",
-      "If the structured review action is escalate, stop and ask the operator the explicit review.question included in the result; never widen scope, retry, or deliver on your own.",
-      "Use git commit --amend and git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch> on the pull request's own branch only (never a shared/base branch or plain --force) and mark the pull request ready with gh pr ready only after blocking findings are resolved, review.action is approved, and required checks are green on the same commit SHA; developer and reviewer never commit, push, post comments, or call gh.",
-    ],
-    parameters: Type.Object({
-      directory: Type.String({ description: "Project directory whose working tree was changed", minLength: 1 }),
-      task: Type.String({ description: "Task description and constraints", minLength: 1 }),
-      plan: Type.String({ description: "The operator-approved plan", minLength: 1 }),
-      baseSha: Type.Optional(Type.String({ description: "Optional base git commit for this task; overrides and records the task base" })),
-    }),
-    async execute(_toolCallId, params, signal, onUpdate, ctx) {
-      try {
-        const result = await postToEngine(
-          "/v1/delegations",
-          delegationRequestPayload({
-            role: "reviewer",
-            directory: params.directory,
-            task: params.task,
-            plan: params.plan,
             ...(params.baseSha === undefined ? {} : { baseSha: params.baseSha }),
           }, ctx),
           signal,

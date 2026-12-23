@@ -27,14 +27,19 @@ import {
   type DelegationBaseRecord,
 } from "../domain/delegation-base.js";
 import { AppError } from "../domain/errors.js";
-import type { RoleDefinition, RoleId, RoleRegistry } from "../domain/role.js";
+import {
+  DELEGATED_ROLES,
+  isDelegatedRoleId,
+  type DelegatedRoleId,
+  type RoleDefinition,
+  type RoleRegistry,
+} from "../domain/role.js";
 import { FileDelegationBaseStore } from "./delegation-base-store.js";
 import { RpcPiChildRunner } from "./pi-child-runner.js";
 import { loadRoleRegistry, requireRoleDefinition } from "./role-registry.js";
 import { TERMINATE_GRACE_MS } from "./subprocess.js";
 
-export type DelegationRole = "developer" | "reviewer";
-export type DelegationMode = "plan" | "build";
+export type DelegationRole = DelegatedRoleId;
 
 export interface DelegationProgressMeta {
   kind?: string;
@@ -45,8 +50,6 @@ export interface DelegationRequest {
   role: DelegationRole;
   directory: string;
   task: string;
-  mode: DelegationMode | null;
-  plan: string;
   feedback: string;
   baseSha: string | null;
 }
@@ -54,7 +57,6 @@ export interface DelegationRequest {
 export interface DelegationResult {
   runId: string;
   role: DelegationRole;
-  mode: DelegationMode | null;
   directory: string;
   baseSha: string | null;
   artifactDirectory: string;
@@ -68,8 +70,22 @@ export function parseDelegationRequest(input: unknown, home: string): Delegation
     throw new AppError("invalid_delegation", "Delegation request must be a JSON object", 400);
   }
   const record = input as Record<string, unknown>;
-  if (record.role !== "developer" && record.role !== "reviewer") {
-    throw new AppError("invalid_delegation_role", "role must be developer or reviewer", 400);
+  if (Object.hasOwn(record, "mode")) {
+    throw new AppError(
+      "invalid_delegation_mode",
+      "mode is no longer supported; developer has no plan or build mode",
+      400,
+    );
+  }
+  if (Object.hasOwn(record, "plan")) {
+    throw new AppError(
+      "invalid_plan",
+      "plan is no longer supported; include requirements and acceptance criteria in task",
+      400,
+    );
+  }
+  if (!isDelegatedRoleId(record.role)) {
+    throw new AppError("invalid_delegation_role", "role must be a delegated role", 400);
   }
   const role: DelegationRole = record.role;
   if (typeof record.directory !== "string" || record.directory.trim() === "") {
@@ -83,11 +99,6 @@ export function parseDelegationRequest(input: unknown, home: string): Delegation
     throw new AppError("invalid_task", "task must be a non-empty string", 400);
   }
   const task = record.task.trim();
-  const rawPlan = record.plan;
-  if (rawPlan !== undefined && typeof rawPlan !== "string") {
-    throw new AppError("invalid_plan", "plan must be a string when present", 400);
-  }
-  const plan = typeof rawPlan === "string" ? rawPlan.trim() : "";
   const rawFeedback = record.feedback;
   if (rawFeedback !== undefined && typeof rawFeedback !== "string") {
     throw new AppError("invalid_feedback", "feedback must be a string when present", 400);
@@ -101,20 +112,7 @@ export function parseDelegationRequest(input: unknown, home: string): Delegation
   if (baseSha !== null && !/^[0-9a-fA-F]{7,64}$/.test(baseSha)) {
     throw new AppError("invalid_base_sha", "baseSha must be a hexadecimal git revision", 400);
   }
-
-  let mode: DelegationMode | null = null;
-  if (role === "developer") {
-    if (record.mode !== "plan" && record.mode !== "build") {
-      throw new AppError("invalid_delegation_mode", "developer mode must be plan or build", 400);
-    }
-    mode = record.mode;
-    if (mode === "build" && plan === "") {
-      throw new AppError("plan_required", "developer build requires the approved plan in plan", 400);
-    }
-  } else if (plan === "") {
-    throw new AppError("plan_required", "reviewer requires the approved plan in plan", 400);
-  }
-  return { role, directory, task, mode, plan, feedback, baseSha };
+  return { role, directory, task, feedback, baseSha };
 }
 
 interface ActiveDelegation {
@@ -138,7 +136,6 @@ interface RunMeta {
   id: string;
   chatId: string;
   role: DelegationRole;
-  mode: DelegationMode | null;
   directory: string;
   status: "running" | "completed" | "failed" | "cancelled" | "timed_out";
   startedAt: string;
@@ -246,11 +243,12 @@ export class PiDelegationRuntime {
       const baseSha = await this.#resolveTaskBase(entry, chatId, request);
       if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
       const invocation = await this.#invoke(entry, chatId, request, baseSha, onProgress, origin);
-      const review = request.role === "reviewer" ? buildReviewDecision(invocation.output) : null;
+      const review = DELEGATED_ROLES[request.role].resultKind === "review"
+        ? buildReviewDecision(invocation.output)
+        : null;
       return {
         runId: invocation.runId,
         role: request.role,
-        mode: request.mode,
         directory,
         baseSha,
         artifactDirectory: invocation.artifactDirectory,
@@ -288,7 +286,6 @@ export class PiDelegationRuntime {
       id: runId,
       chatId,
       role: request.role,
-      mode: request.mode,
       directory: request.directory,
       status: "running",
       startedAt: this.#now().toISOString(),
@@ -408,19 +405,18 @@ export class PiDelegationRuntime {
     }
     const persisted = this.#loadPersistedBase(contextKey, taskFingerprint);
     if (persisted !== null) return persisted;
-    if (request.role === "developer") {
+    if (DELEGATED_ROLES[request.role].basePolicy === "capture") {
       const head = await this.#resolveHead(request.directory);
       if (entry.cancelled) throw new AppError("delegation_cancelled", "Delegated run cancelled", 409);
-      // Intentional fail-closed behavior (AC-3): non-git directories have no captured base, so
-      // developer returns null and records no base; reviewer never assumes HEAD or a marker and
-      // requires an explicit or persisted base, otherwise returning delegation_base_required.
+      // Intentional fail-closed behavior: non-git directories have no captured base, so the
+      // capturing role returns null and records no base; required-base roles never assume HEAD.
       if (head === null) return null;
       this.#persistBase(contextKey, taskFingerprint, head);
       return head;
     }
     throw new AppError(
       "delegation_base_required",
-      "No base commit is recorded for this reviewer task. Pass the task's base commit as baseSha or run developer for the same chat, directory, and task first; reviewer delegation never assumes HEAD.",
+      `No base commit is recorded for this ${request.role} task. Pass the task's base commit as baseSha or run developer for the same chat, directory, and task first; delegated review never assumes HEAD.`,
       400,
     );
   }
@@ -454,10 +450,7 @@ export class PiDelegationRuntime {
   }
 
   #definitionFor(request: DelegationRequest): RoleDefinition {
-    const id: RoleId = request.role === "developer"
-      ? (request.mode === "build" ? "developer-build" : "developer-plan")
-      : "reviewer";
-    return requireRoleDefinition(this.#roles, id);
+    return requireRoleDefinition(this.#roles, request.role);
   }
 
   #prompt(request: DelegationRequest, baseSha: string | null): string {
@@ -467,44 +460,10 @@ export class PiDelegationRuntime {
       "",
       `Working directory: ${request.directory}`,
     ];
-    if (request.role === "developer" && request.mode === "plan") {
-      lines.push(
-        "",
-        "Produce one concrete implementation plan as Markdown. Name the files to change, the verification commands, and measurable success criteria. Do not edit files.",
-      );
-      if (request.feedback.length > 0) {
-        lines.push(
-          "",
-          "Operator feedback on the previous plan (include any previous plan details in this feedback):",
-          request.feedback,
-        );
-      }
-      return lines.join("\n");
+    if (baseSha !== null) lines.push("", `Base commit: ${baseSha}`);
+    if (request.feedback.length > 0) {
+      lines.push("", "Feedback:", request.feedback);
     }
-    if (request.role === "developer") {
-      lines.push(
-        "",
-        "Approved plan:",
-        request.plan,
-        "",
-        "Implement the approved plan in the working tree. Run the relevant checks and fix failures. Do not commit, push, switch branches, or call gh.",
-      );
-      if (request.feedback.length > 0) {
-        lines.push("", "Review findings to address:", request.feedback);
-      }
-      return lines.join("\n");
-    }
-    lines.push(
-      "",
-      "Approved plan:",
-      request.plan,
-      "",
-      `Base commit: ${baseSha ?? "not available"}`,
-      "Review the full change since the base commit (committed and uncommitted) against the approved plan using read-only commands.",
-      "Use git diff <base>..HEAD for committed changes and git diff <base> plus git status for uncommitted changes; never infer the base commit from HEAD.",
-      "Start your answer with exactly one verdict line: VERDICT: APPROVE, VERDICT: REQUEST CHANGES, or VERDICT: COMMENT.",
-      "Then list Blocking findings and Non-blocking findings with file and line references, and list out-of-scope findings separately. Do not edit files.",
-    );
     return lines.join("\n");
   }
 

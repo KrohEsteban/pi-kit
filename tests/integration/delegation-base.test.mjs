@@ -101,33 +101,20 @@ function setup(t, options = {}) {
   };
 }
 
-function planRequest(runtime, project, task, extra = {}) {
+function developerRequest(runtime, project, task, extra = {}) {
   return runtime.validate({
     role: "developer",
-    mode: "plan",
     directory: project,
     task,
     ...extra,
   });
 }
 
-function buildRequest(runtime, project, task, plan = "# Plan\n\n1. Implement and verify.", extra = {}) {
-  return runtime.validate({
-    role: "developer",
-    mode: "build",
-    directory: project,
-    task,
-    plan,
-    ...extra,
-  });
-}
-
-function reviewRequest(runtime, project, task, plan = "# Plan\n\n1. Implement and verify.", extra = {}) {
+function reviewRequest(runtime, project, task, extra = {}) {
   return runtime.validate({
     role: "reviewer",
     directory: project,
     task,
-    plan,
     ...extra,
   });
 }
@@ -165,28 +152,28 @@ async function stopEngine(child) {
   if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
 }
 
-test("tasks capture fresh bases per chat and task while plan and build share a base across HEAD changes", { timeout: 60_000 }, async (t) => {
+test("developer runs capture fresh bases per chat and task and reuse the task base across HEAD changes", { timeout: 60_000 }, async (t) => {
   const context = setup(t);
   const taskA = "Task alpha";
   const taskB = "Task beta";
 
   const planA = await context.runtime.run(
     "chat-1",
-    planRequest(context.runtime, context.project, taskA),
+    developerRequest(context.runtime, context.project, taskA),
   );
   assert.equal(planA.baseSha, context.initialSha);
 
   const firstCommit = commitFile(context.project, "first.txt", "first\n", "first task commit");
   const planB = await context.runtime.run(
     "chat-1",
-    planRequest(context.runtime, context.project, taskB),
+    developerRequest(context.runtime, context.project, taskB),
   );
   assert.equal(planB.baseSha, firstCommit);
 
   const secondCommit = commitFile(context.project, "second.txt", "second\n", "second task commit");
   const planAOtherChat = await context.runtime.run(
     "chat-2",
-    planRequest(context.runtime, context.project, taskA),
+    developerRequest(context.runtime, context.project, taskA),
   );
   assert.equal(planAOtherChat.baseSha, secondCommit);
 
@@ -194,7 +181,7 @@ test("tasks capture fresh bases per chat and task while plan and build share a b
   assert.notEqual(thirdCommit, secondCommit);
   const buildAOtherChat = await context.runtime.run(
     "chat-2",
-    buildRequest(context.runtime, context.project, taskA),
+    developerRequest(context.runtime, context.project, taskA),
   );
   assert.equal(buildAOtherChat.baseSha, secondCommit);
   assert.equal(readMeta(buildAOtherChat).baseSha, secondCommit);
@@ -202,7 +189,7 @@ test("tasks capture fresh bases per chat and task while plan and build share a b
 
   const buildAChatOne = await context.runtime.run(
     "chat-1",
-    buildRequest(context.runtime, context.project, taskA),
+    developerRequest(context.runtime, context.project, taskA),
   );
   assert.equal(buildAChatOne.baseSha, context.initialSha);
 
@@ -232,7 +219,7 @@ test("explicit baseSha overrides and updates persisted records for developer and
 
   const plan = await context.runtime.run(
     "chat-explicit",
-    planRequest(context.runtime, context.project, task, { baseSha: context.initialSha }),
+    developerRequest(context.runtime, context.project, task, { baseSha: context.initialSha }),
   );
   assert.equal(plan.baseSha, context.initialSha);
   assert.equal(readMeta(plan).baseSha, context.initialSha);
@@ -248,7 +235,7 @@ test("explicit baseSha overrides and updates persisted records for developer and
   nowMs += 1_000;
   const build = await context.runtime.run(
     "chat-explicit",
-    buildRequest(context.runtime, context.project, task, "# Plan\n\n1. Build.", { baseSha: secondSha }),
+    developerRequest(context.runtime, context.project, task, { baseSha: secondSha }),
   );
   assert.equal(build.baseSha, secondSha);
   assert.equal(readMeta(build).baseSha, secondSha);
@@ -266,7 +253,7 @@ test("explicit baseSha overrides and updates persisted records for developer and
 
   const overridden = await context.runtime.run(
     "chat-explicit",
-    reviewRequest(context.runtime, context.project, task, "# Plan\n\n1. Review.", {
+    reviewRequest(context.runtime, context.project, task, {
       baseSha: context.initialSha,
     }),
   );
@@ -288,10 +275,10 @@ test("explicit baseSha overrides and updates persisted records for developer and
 test("commit between build and review keeps the stored base and reviewer prompt covers committed plus uncommitted changes", { timeout: 60_000 }, async (t) => {
   const context = setup(t);
   const task = "Commit between build and review";
-  await context.runtime.run("chat-commit-review", planRequest(context.runtime, context.project, task));
+  await context.runtime.run("chat-commit-review", developerRequest(context.runtime, context.project, task));
   const build = await context.runtime.run(
     "chat-commit-review",
-    buildRequest(context.runtime, context.project, task),
+    developerRequest(context.runtime, context.project, task),
   );
   assert.equal(build.baseSha, context.initialSha);
 
@@ -311,9 +298,11 @@ test("commit between build and review keeps the stored base and reviewer prompt 
   assert.equal(readMeta(review).baseSha, context.initialSha);
   const prompt = context.prompts().at(-1).message;
   assert.match(prompt, new RegExp(`Base commit: ${context.initialSha}`));
-  assert.match(prompt, /committed and uncommitted/i);
-  assert.match(prompt, /git diff <base>\.\.HEAD/);
-  assert.match(prompt, /never infer the base commit from HEAD/i);
+  const reviewerRole = readFileSync(resolve("roles/reviewer.md"), "utf8");
+  assert.match(reviewerRole, /committed changes/i);
+  assert.match(reviewerRole, /uncommitted changes/i);
+  assert.match(reviewerRole, /git diff <base>\.\.HEAD/);
+  assert.match(reviewerRole, /never infer the base commit from HEAD/i);
   const start = progress.find((event) => event.kind === "start");
   assert.ok(start);
   assert.match(start.message, /delegated-feature\.txt/);
@@ -329,7 +318,7 @@ test("a fresh runtime instance reuses the persisted task base after a restart", 
   const task = "Runtime restart task";
   const plan = await context.runtime.run(
     "chat-runtime-restart",
-    planRequest(context.runtime, context.project, task),
+    developerRequest(context.runtime, context.project, task),
   );
   assert.equal(plan.baseSha, context.initialSha);
   commitFile(context.project, "after-plan.txt", "after plan\n", "commit after plan");
@@ -408,15 +397,14 @@ test("engine restart preserves the persisted task base", { timeout: 90_000 }, as
 
   let baseUrl = await start();
   let credential = JSON.parse(readFileSync(join(home, "run", "delegation.json"), "utf8"));
-  const plan = await postDelegation(baseUrl, {
+  const build = await postDelegation(baseUrl, {
     role: "developer",
-    mode: "plan",
     directory: project,
     task,
     sessionId: "engine-chat",
     sessionMode: "tui",
   }, credential.token);
-  assert.equal(plan.baseSha, initialSha);
+  assert.equal(build.baseSha, initialSha);
   await stop();
 
   commitFile(project, "engine-restart.txt", "after plan\n", "commit before engine restart");
@@ -426,7 +414,6 @@ test("engine restart preserves the persisted task base", { timeout: 90_000 }, as
     role: "reviewer",
     directory: project,
     task,
-    plan: "# Plan\n\n1. Implement and verify.",
     sessionId: "engine-chat",
     sessionMode: "tui",
   }, credential.token);
@@ -442,7 +429,7 @@ test("non-git directory captures no base and reviewer fails closed with delegati
   const task = "Task in a non-git directory";
   const plan = await context.runtime.run(
     "chat-non-git",
-    planRequest(context.runtime, plain, task),
+    developerRequest(context.runtime, plain, task),
   );
   assert.equal(plan.baseSha, null);
   assert.equal(readMeta(plan).baseSha, null);
@@ -513,7 +500,7 @@ test("orchestrator-driven rework preserves the stored base across commits", { ti
   const task = "Rework keeps base";
   const plan = await context.runtime.run(
     "chat-rework-base",
-    planRequest(context.runtime, context.project, task),
+    developerRequest(context.runtime, context.project, task),
   );
   assert.equal(plan.baseSha, context.initialSha);
 
@@ -523,17 +510,17 @@ test("orchestrator-driven rework preserves the stored base across commits", { ti
   );
   assert.equal(firstReview.review?.action, "request_changes");
   assert.equal(firstReview.baseSha, context.initialSha);
-  assert.equal(git(context.project, ["rev-parse", "HEAD"]), context.initialSha);
+  const headBeforeRework = git(context.project, ["rev-parse", "HEAD"]);
 
   const build = await context.runtime.run(
     "chat-rework-base",
-    buildRequest(context.runtime, context.project, task, "# Plan\n\n1. Implement and verify.", {
+    developerRequest(context.runtime, context.project, task, {
       feedback: "- `src/a.ts:1` fix the bug",
       baseSha: context.initialSha,
     }),
   );
   assert.equal(build.baseSha, context.initialSha);
-  assert.notEqual(git(context.project, ["rev-parse", "HEAD"]), context.initialSha);
+  assert.notEqual(git(context.project, ["rev-parse", "HEAD"]), headBeforeRework);
 
   const review = await context.runtime.run(
     "chat-rework-base",
@@ -562,7 +549,7 @@ test("drift probes exclude a prior task commit while counting pre-existing uncom
   const nextTask = "Next task";
   const priorPlan = await context.runtime.run(
     "chat-drift-base",
-    planRequest(context.runtime, context.project, priorTask),
+    developerRequest(context.runtime, context.project, priorTask),
   );
   assert.equal(priorPlan.baseSha, context.initialSha);
   const priorCommit = commitFile(
@@ -576,7 +563,7 @@ test("drift probes exclude a prior task commit while counting pre-existing uncom
   const progress = [];
   const build = await context.runtime.run(
     "chat-drift-base",
-    buildRequest(context.runtime, context.project, nextTask),
+    developerRequest(context.runtime, context.project, nextTask),
     (message, meta) => progress.push({ message, ...meta }),
   );
   assert.equal(build.baseSha, priorCommit);
@@ -596,7 +583,7 @@ test("corrupt and evicted records are never reused and reviewer never falls back
   const task = "Corrupt or evicted base";
   const plan = await context.runtime.run(
     "chat-corrupt-base",
-    planRequest(context.runtime, context.project, task),
+    developerRequest(context.runtime, context.project, task),
   );
   assert.equal(plan.baseSha, context.initialSha);
   const argsBefore = context.argsCount();

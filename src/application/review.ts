@@ -174,7 +174,7 @@ export function escalationQuestion(reason: ReviewEscalationReason): string {
     case "invalid_verdict":
       return "The reviewer response started with an unrecognized verdict. Based on the raw review, would you like me to approve, request changes, or stop?";
     case "out_of_scope":
-      return "The reviewer reported findings outside the approved plan. Would you like me to expand the scope or leave them out of scope, and how do you want to proceed?";
+      return "The reviewer reported findings outside the task scope. Would you like me to expand the scope or leave them out of scope, and how do you want to proceed?";
     case "disagreement":
       return "The reviewer verdict conflicts with its findings. How do you want to proceed: approve, request changes, or stop?";
   }

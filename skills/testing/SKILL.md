@@ -72,6 +72,17 @@ suite catches real regressions without becoming slow or flaky.
   new fields and edge cases, not just that a line executed.
 - Exclude generated code from the count, not hand-written logic.
 
+## Evidence
+
+- A bug fix starts with a failing reproduction or regression test and records
+  the red-to-green result.
+- A refactor captures a baseline or characterization check of the behavior to
+  preserve before changing structure.
+- Report the exact test or check commands run and their observed results or
+  artifacts; never claim a check passed without executing it.
+- If the verification surface cannot be reached, report `inconclusive` and why
+  instead of treating it as a pass.
+
 ## Rules
 
 - Every bug fix includes a test that fails before and passes after.

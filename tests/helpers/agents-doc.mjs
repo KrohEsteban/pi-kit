@@ -225,7 +225,6 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /pi-kit orchestrator/);
   assert.match(flat, /developer/);
   assert.match(flat, /reviewer/);
-  assert.match(flat, /explicit operator approval/);
   assert.match(flat, /structured review result/);
   assert.match(flat, /review\.question/);
   assert.match(flat, /explicit operator confirmation/);
@@ -239,6 +238,11 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.doesNotMatch(flat, /commit the reviewed changes/i);
   assert.match(flat, /does not call `developer` and never auto-reworks/i);
   assert.match(flat, /request_changes/i);
+  assert.match(flat, /no separate plan mode or plan approval/i);
+  assert.match(flat, /declines.*too large/i);
+  assert.match(flat, /Require evidence, not self-reports/i);
+  assert.match(flat, /blocking finding must include a concrete failure mechanism/i);
+  assert.match(flat, /inconclusive/i);
   assert.match(flat, /gh pr ready/);
   assert.match(flat, /blocking/i);
   assert.match(flat, /advisory/i);
@@ -330,6 +334,11 @@ export function assertGenericSkillPolicyWording(content, { label = "skill" } = {
     /until zero comments|zero comments remain|zero-comment review/i,
     `${label} must not carry old mandatory zero-comment wording`,
   );
+  assert.doesNotMatch(
+    flat,
+    /revise scope or plan/i,
+    `${label} must not offer a retired plan option at the cap`,
+  );
 }
 
 export function assertWorkflowContractDoc(content, { label = "doc/workflow-contract.md" } = {}) {
@@ -349,15 +358,17 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /git and `gh`/i, `${label} must assign git/gh to the orchestrator`);
   assert.match(flat, /deployment/i, `${label} must assign deployment to the orchestrator`);
   assert.match(flat, /not the main implementation/i, `${label} must state the orchestrator is not the main implementer`);
-  assert.match(flat, /single[- ]session implementer/i, `${label} must describe the target single-session implementer`);
-  assert.match(flat, /read-only plan/i, `${label} must describe the read-only plan`);
-  assert.match(flat, /explicit operator checkpoint/i, `${label} must describe the explicit operator checkpoint`);
-  assert.match(flat, /same session/i, `${label} must describe building in the same session`);
-  assert.match(flat, /not yet implemented/i, `${label} must mark the single-session implementer not yet implemented`);
+  assert.match(flat, /single `developer` invocation/i, `${label} must describe the single developer invocation`);
+  assert.match(flat, /no separate plan mode or plan approval/i, `${label} must remove plan mode and plan approval`);
+  assert.match(flat, /inspects.*first/i, `${label} must require inspecting before acting`);
+  assert.match(flat, /too large/i, `${label} must document too-large task handling`);
+  assert.match(flat, /declines/i, `${label} must document that the developer declines oversized work`);
   assert.match(flat, /fresh, independent, read-only/i, `${label} must define a fresh independent read-only reviewer`);
   assert.match(flat, /issue or request/i, `${label} must include the issue/request in reviewer input`);
-  assert.match(flat, /approved plan/i, `${label} must include the approved plan in reviewer input`);
+  assert.match(flat, /acceptance criteria/i, `${label} must include acceptance criteria in reviewer input`);
+  assert.match(flat, /concrete failure mechanism or scenario/i, `${label} must require demonstrable blocking findings`);
   assert.match(flat, /diff without implementer narrative/i, `${label} must give the reviewer the diff without implementer narrative`);
+  assert.match(flat, /Evidence-first/i, `${label} must state the evidence-first principle`);
   assert.match(flat, /strict PR/i, `${label} must describe the strict PR flow`);
   assert.match(flat, /quick local\/demo/i, `${label} must describe the quick local/demo flow`);
   assert.match(flat, /persistent local\/Raspberry Pi service/i, `${label} must describe the persistent local service flow`);
@@ -382,7 +393,7 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /at the cap, escalate to the operator/i, `${label} must escalate to the operator at the cap`);
   assert.match(flat, /status and options/i, `${label} must escalate with status and options`);
   assert.match(flat, /continue/i, `${label} must offer continue at the cap`);
-  assert.match(flat, /revise scope\/plan/i, `${label} must offer revise scope/plan at the cap`);
+  assert.match(flat, /revise scope\/task/i, `${label} must offer revise scope/task at the cap`);
   assert.match(flat, /stop/i, `${label} must offer stop at the cap`);
   assert.match(flat, /never cut the flow mid-way/i, `${label} must never cut the flow mid-way`);
   assert.match(flat, /never automatically mark a pull request ready or merge/i, `${label} must never auto ready/merge`);
@@ -408,6 +419,8 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /runtime, CLI\/API, schema, or dependency changes/i, `${label} must exclude runtime/schema changes`);
   assert.match(flat, /Current implementation versus follow-ups/i, `${label} must compare current implementation with follow-ups`);
   assert.match(flat, /Current runtime behavior includes/i, `${label} must describe the current runtime behavior`);
+  assert.match(flat, /single `developer` role without plan\/build\s+modes/i, `${label} must describe the single developer role`);
+  assert.match(flat, /declines too-large work/i, `${label} must describe declining too-large work`);
   assert.match(flat, /single-pass read-only `reviewer` invocation/i, `${label} must describe the single-pass read-only reviewer`);
   assert.match(flat, /orchestrator-owned review loop/i, `${label} must describe the orchestrator-owned review loop`);
   assert.match(flat, /no runtime `review_rework_rounds` limit/i, `${label} must state the runtime rework limit was removed`);

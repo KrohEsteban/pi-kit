@@ -626,23 +626,32 @@ The operator talks only to the orchestrator in the web chat or a terminal `pi` s
 lightweight workflow is the default; the strict pull-request and review loop is opt-in per
 repository/task policy or explicit operator request. The [workflow contract](workflow-contract.md)
 records the agreed target contract; the runtime uses single-pass read-only reviewer invocations and
-the orchestrator owns the review loop. The single-session implementer, engine enforcement/config
-of reviewer policy and cap, per-project workflow policy configuration, optional task notes, and
-local service management are follow-ups that are not yet implemented.
+the orchestrator owns the review loop. Engine enforcement/config of reviewer policy and cap,
+per-project workflow policy configuration, optional task notes, and local service management are
+follow-ups that are not yet implemented.
 
-Coding work is delegated synchronously in the chat turn: the orchestrator calls `developer` in
-`mode=plan` and waits for explicit operator approval before calling `developer` in `mode=build` in
-the working tree. After the build finishes it shows the result and waits for explicit operator
-confirmation; under the opt-in strict PR policy, or when the operator asks for a pull request, only
-then does it act as the git and `gh` hands following `roles/AGENTS.md` and `create-pr` to create a
-descriptive branch from the base, commit the built working-tree changes, push, and open a draft PR
-with `gh pr create --draft` before requesting review. `developer` and `reviewer` never commit,
-push, post comments, or call `gh`.
+Coding work is delegated synchronously in the chat turn: the orchestrator calls `developer` once
+with the task in the working tree; there is no separate plan mode or plan approval. The developer
+inspects repository instructions, patterns, tests, constraints, and task scope before editing and
+either implements and verifies a short bounded task or declines oversized/ambiguous work without
+editing, explaining why and proposing a split or clarification that the orchestrator takes back to
+the operator. It finishes with the root cause, changes, and exact verification commands and observed
+results or artifacts, or `inconclusive` with the reason. After the build finishes the orchestrator
+shows the result and waits for explicit operator confirmation; under the opt-in strict PR policy,
+or when the operator asks for a pull request, only then does it act as the git and `gh` hands
+following `roles/AGENTS.md` and `create-pr` to create a descriptive branch from the base, commit the
+built working-tree changes, push, and open a draft PR with `gh pr create --draft` before requesting
+review. `developer` and `reviewer` never commit, push, post comments, or call `gh`.
 After the draft PR is open, the orchestrator calls `reviewer` read-only on the full change since
-the task's base commit and approved plan, with the issue or request and without implementer
+the task's base commit with the issue or request and its acceptance criteria, without implementer
 narrative. The reviewer prompt always shows `Base commit: <sha>` and reviews committed changes with
 `git diff <base>..HEAD` plus uncommitted changes with `git diff <base>` and `git status`; it never
-infers the base from HEAD.
+infers the base from HEAD. A blocking finding must demonstrate a concrete failure mechanism or
+scenario with a file/line reference, expected versus actual behavior, the violated acceptance
+criterion or task requirement, and a reproduction command when runtime proof is needed; because
+the reviewer is read-only, evidence may be a demonstrable code path from the diff or a reproduction
+command for the orchestrator/developer, while speculation without evidence is advisory or escalated
+when the reviewer cannot conclude.
 The reviewer call performs one clean-context read-only review and returns a structured review
 result; it does not call `developer` and never auto-reworks. The orchestrator owns the review loop
 and round count. `review.action` is `approved` (APPROVE without blocking findings),
@@ -655,15 +664,16 @@ findings are grouped advisory notes, are never promoted to blocking, and do not 
 zero comments. When only advisory findings remain, stop after at most 2 rounds and ask the
 operator. In the opt-in strict PR flow, the soft review-round cap of 10 completed rounds applies
 (historical max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3 margin rounded to 10); at the
-cap escalate to the operator with status and options (continue, revise scope or plan, stop), never
+cap escalate to the operator with status and options (continue, revise scope or task, stop), never
 cut the flow mid-way, and never automatically mark a pull request ready or merge. On
 `request_changes`, the orchestrator relays every reviewer finding/comment as a PR comment, sends
-blocking findings back to `developer` in build mode to fix in the working tree, updates the PR
-branch, and calls `reviewer` again; grouped advisory findings may be reported without a fix loop.
+blocking findings and their evidence back to `developer` with feedback to fix in the working tree,
+updates the PR branch, and calls `reviewer` again; grouped advisory findings may be reported
+without a fix loop.
 Checks and review target the same commit SHA that is later marked ready. Only after blocking
 findings are resolved and required checks are green on that same commit SHA does it mark the PR
-ready with `gh pr ready` and stop for operator review and merge; only the operator approves the
-plan, confirms delivery, and decides when to merge. Branch updates amend the single PR commit with
+ready with `gh pr ready` and stop for operator review and merge; only the operator defines the
+task, confirms delivery, and decides when to merge. Branch updates amend the single PR commit with
 `git commit --amend` and use `git push --force-with-lease=<branch>:<sha> --force-if-includes origin
 <branch>` on the PR's own branch only, never a shared or base branch and never a plain `--force`.
 
@@ -682,7 +692,7 @@ directory. A task key hashes the chat id, resolved directory, and normalized tas
 collapsed whitespace, case preserved) together with the task fingerprint. `developer` returns its
 resolved `baseSha` (the new task's repository `HEAD`, or `null` in a non-git directory, which has no
 captured base and stores no record) and stores it; the orchestrator passes that captured `baseSha` to
-`developer` build and `reviewer` calls for the same task when available. An explicit `baseSha` on
+`developer` rework and `reviewer` calls for the same task when available. An explicit `baseSha` on
 `developer` or `reviewer` always wins and
 updates the persisted record for the task. Otherwise the persisted record is reused across commits,
 engine or Pi restarts, and orchestrator review/rework loops; one resolved base is passed to every
@@ -722,29 +732,33 @@ never to `memory/history.jsonl`.
 
 ### Role definitions
 
-`roles/roles.json` is the validated manifest for the closed set of four roles; its prompts remain
+`roles/roles.json` is the validated manifest for the closed set of three roles; its prompts remain
 the Markdown files under `roles/`:
 
 | Role ID | Prompt | Tools | Guard profile / env | Timeout | Artifacts and limits |
 | --- | --- | --- | --- | --- | --- |
-| `developer-plan` | `roles/developer.md` | `read,grep,find,ls,web_search,web_fetch` | `none`, no guard env | 20 min | `output.md`; read-only by tool allowlist, no drift |
-| `developer-build` | `roles/developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | 20 min | `output.md`; writes confined to project, delivery and `gh` blocked, git drift supervision |
+| `developer` | `roles/developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | 20 min | `output.md`; writes confined to project, delivery and `gh` blocked, git drift supervision |
 | `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 20 min | `output.md`; write/edit blocked, bash limited to read-only git, no drift |
 | `dream` | `roles/dream.md` | `read,write,edit,grep,find,ls,memory_search` | `PI_KIT_DREAM_MODE=1` | 15 min | `output.md`, `report.md`; writes limited to `memory/MEMORY.md` and `memory/wiki/`, appends `memory/context.md`, no git workspace/drift |
 
 All definitions use clean context (`--no-session --no-context-files`). Change a role in one place:
 edit `roles/roles.json` (prompt filename, tool allowlist, context, timeout,
 workspace/drift flag, or artifact policy), and edit the Markdown prompt file only if the prompt
-itself changes. The `id`, `role`, `mode`, and `guardProfile` values are fixed per role ID by the
-validator (for example `developer-plan` must be `none`, `developer-build` must be `developer`,
-`reviewer` must be `reviewer`, and `dream` must be `dream`); `guardProfile` cannot be changed
-independently of the role ID, and changing a role's guard requires code and validator changes.
+itself changes. The `id`, `role`, and `guardProfile` values are fixed per role ID by the
+validator (for example `developer` must use the `developer` profile, `reviewer` the `reviewer`
+profile, and `dream` the `dream` profile); role definitions no longer have plan/build modes or a
+`mode` field, and `guardProfile` cannot be changed independently of the role ID. Changing a role's
+guard or adding a delegated role requires explicit code support: a manifest entry, a policy entry
+in `DELEGATED_ROLES` (`basePolicy` and `resultKind`, currently `developer` captures a base and
+returns text while `reviewer` requires a base and returns a structured review), and tool metadata
+with its own guard handling. Generic base resolution, prompt envelope, result formatting, and tool
+registration are shared by role policy.
 The engine validates the manifest eagerly when `PiDelegationRuntime` or `DreamService` starts,
 failing loudly with typed `AppError` codes (`invalid_role_manifest`,
 `missing_role_prompt`, `unknown_role_tool`, `unknown_guard_profile`, `invalid_role_timeout`,
 `invalid_role_context`, `invalid_role_artifact_policy`) on unknown fields,
 tools, profiles, duplicate/missing role IDs, unsafe paths, or guard-profile mismatches. Adding a
-fifth role is not supported by the validator.
+new role is not supported by the validator alone.
 
 ### Supervision
 
@@ -769,9 +783,9 @@ compaction can trigger the default 300 s warning and 600 s abort; raise
 `delegation_stall_timeout_seconds` (or the multiplier) for long commands, or set it to `0` to
 disable stall supervision.
 
-Drift supervision applies only to writing invocations (developer build)
-inside a git repository with a captured `baseSha`. Developer plan, reviewer, Dream,
-and non-git directories skip drift and only report changed files. Changed files count tracked,
+Drift supervision applies only to writing invocations (the single `developer` role)
+inside a git repository with a captured `baseSha`. Reviewer, Dream, and non-git directories skip
+drift and only report changed files. Changed files count tracked,
 untracked, staged, and committed changes since `baseSha`, including pre-existing uncommitted
 working-tree changes. Because `baseSha` is the per-task base, prior committed tasks already in the
 new base are excluded while pre-existing uncommitted working-tree changes remain counted. Crossing the soft limit records `drift_warning` and sends exactly one bounded
@@ -805,14 +819,14 @@ the built working-tree changes, push, and open a draft PR with `gh pr create --d
 operator asks for `commit` or `push`, delivery stops at that step). The repository must be a git
 repository with an `origin` remote and `gh` authenticated. The orchestrator restores the original
 branch if PR creation fails. The reviewer is called read-only on the draft PR diff with the issue
-or request and approved plan, without implementer narrative; each call performs one
+or request and acceptance criteria, without implementer narrative; each call performs one
 clean-context read-only review and returns a structured result without calling developer or
 auto-reworking. The orchestrator owns the review loop and relays every reviewer finding/comment
 as a PR comment; on `request_changes` it sends blocking findings back to developer to fix in the
 working tree, updates the PR branch, and calls reviewer again. Non-blocking findings are grouped
 advisory notes, never promoted to blocking, and do not require chasing zero comments. In the strict PR flow the soft review-round cap of 10
 completed rounds applies; at the cap escalate to the operator with status and options (continue,
-revise scope or plan, stop), never cut the flow mid-way, and never automatically mark a pull
+revise scope or task, stop), never cut the flow mid-way, and never automatically mark a pull
 request ready or merge. Checks and review target the same commit SHA that is later marked ready.
 Only after blocking findings are resolved and required checks are green on that same commit SHA
 does the orchestrator mark the PR ready with `gh pr ready` and stop for operator review and merge.
@@ -820,7 +834,7 @@ Branch updates amend the single PR commit with `git commit --amend` and use
 `git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own
 branch only, never a shared or base branch and never a plain `--force`.
 
-Guards are mechanical over Pi tool calls, not an OS sandbox: developer build blocks writes outside
+Guards are mechanical over Pi tool calls, not an OS sandbox: developer blocks writes outside
 the target directory or inside `PI_KIT_HOME` and blocks git delivery commands and `gh`; reviewer
 allows only read-only git commands in `bash` and rejects write/edit. `web_search` uses the local
 SearXNG service; `PI_KIT_SEARXNG_URL` overrides the `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT`

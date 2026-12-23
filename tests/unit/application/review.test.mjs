@@ -122,7 +122,7 @@ test("buildReviewDecision returns structured single-pass results and escalation 
   );
   assert.equal(escalated.action, "escalate");
   assert.equal(escalated.escalationReason, "out_of_scope");
-  assert.match(escalated.question, /outside the approved plan/);
+  assert.match(escalated.question, /outside the task scope/);
 
   for (const reason of ["comment", "missing_verdict", "invalid_verdict", "out_of_scope", "disagreement"]) {
     const question = escalationQuestion(reason);

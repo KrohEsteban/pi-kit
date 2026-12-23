@@ -133,12 +133,11 @@ function runtimeFor(root, options = {}) {
   });
 }
 
-function developerPlanRequest(runtime, project) {
+function developerRequest(runtime, project) {
   return runtime.validate({
     role: "developer",
-    mode: "plan",
     directory: project,
-    task: "Plan the change.",
+    task: "Implement the change.",
   });
 }
 
@@ -187,7 +186,7 @@ test("SystemProcessRunner escalates timeouts to SIGKILL and settles after exit",
 test("delegation runtime times out a hanging child with SIGKILL escalation", { timeout: 20_000 }, async (t) => {
   const context = setupHang(t);
   const runtime = runtimeFor(context.root, { timeoutMs: STARTUP_TIMEOUT_MS });
-  const request = developerPlanRequest(runtime, context.project);
+  const request = developerRequest(runtime, context.project);
   const started = Date.now();
   await assert.rejects(() => runtime.run("chat-1", request), (error) => {
     assert.equal(error.code, "delegation_timeout");
@@ -228,7 +227,7 @@ test("delegation runtime truncates oversized captured output", { timeout: 15_000
   setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runtime = runtimeFor(root, { timeoutMs: 5_000 });
-  const result = await runtime.run("chat-1", developerPlanRequest(runtime, project));
+  const result = await runtime.run("chat-1", developerRequest(runtime, project));
   assert.ok(result.output.endsWith("\n[truncated]"));
   assert.equal(result.output.length, MAX_CAPTURE_CHARS + "\n[truncated]".length);
 });
@@ -236,7 +235,7 @@ test("delegation runtime truncates oversized captured output", { timeout: 15_000
 test("delegation runtime cancellation settles when a descendant keeps stdout open", { timeout: 20_000 }, async (t) => {
   const context = setupGrandchild(t);
   const runtime = runtimeFor(context.root, { timeoutMs: 60_000 });
-  const request = developerPlanRequest(runtime, context.project);
+  const request = developerRequest(runtime, context.project);
   const pending = runtime.run("chat-1", request);
   await waitFor(() => existsSync(context.pidFile), "grandchild pid file");
   const started = Date.now();
