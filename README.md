@@ -57,7 +57,12 @@ grep '^PI_KIT_WEB_TOKEN=' ~/.pi-kit/.env
 ```
 
 Open <http://127.0.0.1:7777> and sign in with that token. The engine validates the token and issues an opaque server-side session: the browser receives only a random session id in an `HttpOnly`, `SameSite=Strict` cookie with a 7-day absolute lifetime, and the session row is stored hashed in SQLite. Sessions survive engine and web restarts until they expire, logout or `pi-kit rotate-secrets` revokes them, and failed logins are throttled to 5 attempts per 15 minutes per client key with `429` and `Retry-After`. The web container never receives `PI_KIT_WEB_TOKEN`; only the engine reads it from `~/.pi-kit/.env`. Cookies get `Secure` behind HTTPS (`x-forwarded-proto: https`) or when `PI_KIT_WEB_SECURE_COOKIES=1`; enable `PI_KIT_WEB_TRUST_PROXY=1` only behind Cloudflare Tunnel so throttling uses `cf-connecting-ip`/`X-Forwarded-For` instead of the Astro peer address. The chat composer supports image and
-file attachments (up to 10 files, 10 MiB each, 25 MiB total), limits trimmed user prompt text to
+file attachments (up to 10 files, 10 MiB each, 25 MiB total), including pasting clipboard images
+into the prompt textarea and selecting, pasting, or dropping multiple files at once; clipboard files
+take precedence over clipboard items, duplicate names receive deterministic suffixes before the
+extension, empty pasted names become `pasted-image-N.ext`/`pasted-file-N.ext`, and valid files are
+kept while empty, unreadable, oversized, or over-limit files report localized composer errors
+without thumbnails or object URLs. It limits trimmed user prompt text to
 32,000 UTF-16 code units (`413 prompt_too_long`; generated attachment lines and the image-only
 fallback are appended after validation and never truncated; the textarea `maxlength` shares the
 same constant as a raw-value browser guard), stages uploads transactionally after chat/busy/length

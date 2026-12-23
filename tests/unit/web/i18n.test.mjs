@@ -38,6 +38,9 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
     "chat.attachment_count",
     "chat.attachment_size",
     "chat.attachment_total",
+    "chat.attachment_empty",
+    "chat.attachment_read",
+    "chat.remove_label",
     "chat.rename",
     "chat.rename_label",
     "chat.rename_title",
@@ -89,6 +92,12 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
   }
   assert.equal(translate("es", "chat.attachment_image_prompt"), "Imagen adjunta");
   assert.equal(translate("en", "chat.attachment_image_prompt"), "Attached image");
+  assert.equal(translate("es", "chat.attachment_empty"), "El archivo \"{name}\" está vacío.");
+  assert.equal(translate("en", "chat.attachment_empty"), "\"{name}\" is empty.");
+  assert.equal(translate("es", "chat.attachment_read"), "No se pudo leer \"{name}\".");
+  assert.equal(translate("en", "chat.attachment_read"), "Could not read \"{name}\".");
+  assert.equal(translate("es", "chat.remove_label"), "Quitar adjunto {name}");
+  assert.equal(translate("en", "chat.remove_label"), "Remove attachment {name}");
   assert.equal(translate("es", "chat.avatar_user"), "TÚ");
   assert.equal(translate("en", "chat.avatar_user"), "YOU");
   assert.equal(translate("es", "chat.tool_output"), "Resultado");
@@ -145,6 +154,12 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
     "At most",
     "exceeds 10 MiB",
     "Attachments exceed",
+    "is empty.",
+    "Could not read ",
+    "está vacío",
+    "No se pudo leer ",
+    "Remove attachment ",
+    "Quitar adjunto ",
     "Acción requerida",
     "Elegí una opción",
     "No se pudo enviar la respuesta",
@@ -177,6 +192,9 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
   assert.match(chat, /formatMessage\("chat\.attachment_count"/);
   assert.match(chat, /formatMessage\("chat\.attachment_size"/);
   assert.match(chat, /t\("chat\.attachment_total"\)/);
+  assert.match(chat, /formatMessage\("chat\.attachment_empty"/);
+  assert.match(chat, /formatMessage\("chat\.attachment_read"/);
+  assert.match(chat, /formatMessage\("chat\.remove_label"/);
   assert.match(chat, /formatMessage\("chat\.rename_label"/);
   assert.match(chat, /formatMessage\("chat\.delete_label"/);
   assert.match(chat, /formatMessage\("chat\.delete_confirm"/);

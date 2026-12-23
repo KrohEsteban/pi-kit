@@ -20,7 +20,7 @@ async function waitFor(check, description) {
   throw lastError ?? new Error(`Timed out waiting for ${description}`);
 }
 
-test("accepts image and file attachments and streams thinking, tool, and text events", { timeout: 45_000 }, async (t) => {
+test("accepts multiple image and file attachments and streams thinking, tool, and text events", { timeout: 45_000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-attachments-test-"));
   const bin = join(root, "bin");
   const home = join(root, "home");
@@ -86,6 +86,7 @@ test("accepts image and file attachments and streams thinking, tool, and text ev
   })();
 
   const imageBase64 = Buffer.from("fake-png").toString("base64");
+  const secondImageBase64 = Buffer.from("fake-jpeg").toString("base64");
   const fileBase64 = Buffer.from("hola archivo\n").toString("base64");
   const promptResponse = await fetch(`${baseUrl}/v1/sessions/${chatId}/prompt`, {
     method: "POST",
@@ -95,6 +96,7 @@ test("accepts image and file attachments and streams thinking, tool, and text ev
       attachments: [
         { name: "pixel.png", mimeType: "image/png", data: imageBase64 },
         { name: "notes.txt", mimeType: "text/plain", data: fileBase64 },
+        { name: "photo.jpg", mimeType: "image/jpeg", data: secondImageBase64 },
       ],
     }),
   });
@@ -111,15 +113,17 @@ test("accepts image and file attachments and streams thinking, tool, and text ev
 
   const prompts = readFileSync(promptLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(prompts.length, 1);
-  assert.equal(prompts[0].images, 1);
+  assert.equal(prompts[0].images, 2);
   assert.match(prompts[0].message, /Attached file:/);
   assert.match(prompts[0].message, /notes\.txt/);
 
   const uploads = join(home, "uploads", chatId);
   assert.ok(existsSync(uploads));
   const files = readdirSync(uploads).sort();
-  assert.equal(files.length, 2);
+  assert.equal(files.length, 3);
   assert.equal(files.some((name) => name.endsWith(".tmp")), false);
+  assert.ok(files.some((name) => name.endsWith("pixel.png")));
+  assert.ok(files.some((name) => name.endsWith("photo.jpg")));
   const textFile = files.find((name) => name.endsWith("notes.txt"));
   assert.ok(textFile);
   assert.equal(readFileSync(join(uploads, textFile), "utf8"), "hola archivo\n");

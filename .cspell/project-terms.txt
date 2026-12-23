@@ -43,6 +43,7 @@ esac
 Escribí
 Español
 Esperando
+está
 estos
 Fallida
 falló

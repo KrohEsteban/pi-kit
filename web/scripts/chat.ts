@@ -1,10 +1,11 @@
 import { catalogs, type Locale, type TranslationKey } from "../i18n/catalogs.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import {
-  MAX_ATTACHMENTS,
-  MAX_ATTACHMENT_BYTES,
-  MAX_TOTAL_ATTACHMENT_BYTES,
-} from "../../src/domain/attachments.js";
+  type AttachmentFile,
+  type AttachmentIssue,
+  extractClipboardFiles,
+  screenAttachmentBatch,
+} from "../lib/attachment-input.js";
 import {
   MAX_CHAT_TITLE_CHARS,
   validateChatTitle,
@@ -207,6 +208,7 @@ let lastLiveRenderAt = 0;
 let thinkingPanel: HTMLDetailsElement | null = null;
 const toolCards = new Map<string, HTMLDetailsElement>();
 const pendingAttachments: PendingAttachment[] = [];
+attachmentsBox.setAttribute("aria-busy", "false");
 let commands: PiCommand[] = [];
 const commandsCache = new Map<string, PiCommand[]>();
 const commandsInFlight = new Map<string, Promise<PiCommand[] | null>>();
@@ -216,6 +218,16 @@ let slashItems: PiCommand[] = [];
 let slashOptionElements: HTMLButtonElement[] = [];
 let slashIndex = 0;
 let creatingForCommands: Promise<void> | null = null;
+let chatBusy = false;
+let attachmentGeneration = 0;
+let attachmentQueue: Promise<void> = Promise.resolve();
+let attachmentBatchCount = 0;
+let attachmentReservationSequence = 0;
+let promptSubmitInFlight = false;
+const attachmentReservations = new Map<number, {
+  attachments: Array<{ name: string; size: number }>;
+  bytes: number;
+}>();
 let historyNextCursor: string | null = null;
 let historyLoading = false;
 let renderedHistoryEntryIds = new Set<string>();
@@ -555,6 +567,7 @@ async function loadNotificationBadge(): Promise<void> {
 }
 
 function setBusy(busy: boolean): void {
+  chatBusy = busy;
   chatStatusText.textContent = busy ? t("chat.busy") : t("chat.ready");
   chatStatus.dataset.busy = String(busy);
   sendButton.hidden = busy;
@@ -1729,10 +1742,37 @@ function toBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+function attachmentIssueMessage(issue: AttachmentIssue): string {
+  switch (issue.key) {
+    case "chat.attachment_empty":
+      return formatMessage("chat.attachment_empty", { name: issue.name });
+    case "chat.attachment_count":
+      return formatMessage("chat.attachment_count", { count: issue.count });
+    case "chat.attachment_size":
+      return formatMessage("chat.attachment_size", { name: issue.name });
+    case "chat.attachment_total":
+      return t("chat.attachment_total");
+    case "chat.attachment_read":
+      return formatMessage("chat.attachment_read", { name: issue.name });
+  }
+}
+
+function updateAttachmentBusyState(): void {
+  attachmentsBox.setAttribute("aria-busy", String(attachmentBatchCount > 0));
+}
+
+function invalidateAttachmentIngestion(): void {
+  attachmentGeneration += 1;
+  attachmentQueue = Promise.resolve();
+  attachmentReservations.clear();
+  attachmentBatchCount = 0;
+  updateAttachmentBusyState();
+}
+
 function renderAttachments(): void {
   attachmentsBox.replaceChildren();
   attachmentsBox.hidden = pendingAttachments.length === 0;
-  pendingAttachments.forEach((attachment, index) => {
+  pendingAttachments.forEach((attachment) => {
     const chip = document.createElement("span");
     chip.className = "attachment-chip";
     const name = document.createElement("span");
@@ -1741,44 +1781,111 @@ function renderAttachments(): void {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "attachment-remove";
-    remove.title = t("chat.remove");
-    remove.setAttribute("aria-label", t("chat.remove"));
+    const removeLabel = formatMessage("chat.remove_label", { name: attachment.name });
+    remove.title = removeLabel;
+    remove.setAttribute("aria-label", removeLabel);
     remove.append(iconSvg("M6 6l12 12M18 6 6 18"));
     remove.addEventListener("click", () => {
+      const index = pendingAttachments.indexOf(attachment);
+      if (index < 0) return;
       pendingAttachments.splice(index, 1);
       fileInput.value = "";
       renderAttachments();
+      const nextIndex = Math.min(index, pendingAttachments.length - 1);
+      if (nextIndex >= 0) {
+        const nextChip = attachmentsBox.children[nextIndex];
+        const nextRemove = nextChip?.querySelector<HTMLButtonElement>(".attachment-remove");
+        if (nextRemove !== null && nextRemove !== undefined) {
+          focusElement(nextRemove);
+          return;
+        }
+      }
+      focusElement(promptInput);
     });
     chip.append(name, remove);
     attachmentsBox.append(chip);
   });
 }
 
-async function addFiles(files: FileList | File[]): Promise<void> {
-  setComposerError(null);
-  for (const file of Array.from(files)) {
-    if (pendingAttachments.length >= MAX_ATTACHMENTS) {
-      setComposerError(formatMessage("chat.attachment_count", { count: MAX_ATTACHMENTS }));
-      break;
-    }
-    if (file.size > MAX_ATTACHMENT_BYTES) {
-      setComposerError(formatMessage("chat.attachment_size", { name: file.name }));
-      continue;
-    }
-    const total = pendingAttachments.reduce((sum, attachment) => sum + attachment.size, 0) + file.size;
-    if (total > MAX_TOTAL_ATTACHMENT_BYTES) {
-      setComposerError(t("chat.attachment_total"));
-      break;
-    }
-    const buffer = await file.arrayBuffer();
-    pendingAttachments.push({
-      name: file.name,
-      mimeType: file.type.length > 0 ? file.type : "application/octet-stream",
-      data: toBase64(buffer),
-      size: file.size,
+async function ingestAttachmentFiles(
+  files: readonly AttachmentFile[],
+  generation: number,
+): Promise<void> {
+  if (generation !== attachmentGeneration) return;
+  const reservationId = ++attachmentReservationSequence;
+  try {
+    const existing = [
+      ...pendingAttachments.map((attachment) => ({
+        name: attachment.name,
+        size: attachment.size,
+      })),
+      ...Array.from(attachmentReservations.values()).flatMap((reservation) => reservation.attachments),
+    ];
+    const screening = screenAttachmentBatch(existing, files);
+    attachmentReservations.set(reservationId, {
+      attachments: screening.accepted.map(({ file, name }) => ({ name, size: file.size })),
+      bytes: screening.reservedBytes,
     });
+    const results = await Promise.allSettled(
+      screening.accepted.map(async ({ file, name }) => {
+        const buffer = await file.arrayBuffer();
+        const mimeType = typeof file.type === "string" && file.type.length > 0
+          ? file.type
+          : "application/octet-stream";
+        return {
+          name,
+          mimeType,
+          data: toBase64(buffer),
+          size: file.size,
+        } satisfies PendingAttachment;
+      }),
+    );
+    if (generation !== attachmentGeneration) return;
+    const issues: AttachmentIssue[] = [...screening.issues];
+    const accepted: PendingAttachment[] = [];
+    results.forEach((result, index) => {
+      const screened = screening.accepted[index];
+      if (result.status === "fulfilled") {
+        accepted.push(result.value);
+        return;
+      }
+      if (screened !== undefined) {
+        issues.push({ key: "chat.attachment_read", name: screened.name });
+      }
+    });
+    if (accepted.length > 0) pendingAttachments.push(...accepted);
+    const firstIssue = issues[0];
+    setComposerError(firstIssue === undefined ? null : attachmentIssueMessage(firstIssue));
+  } catch (error) {
+    if (generation === attachmentGeneration) {
+      setComposerError(error instanceof Error ? error.message : t("chat.error"));
+    }
+  } finally {
+    attachmentReservations.delete(reservationId);
+    if (generation === attachmentGeneration) {
+      attachmentBatchCount = Math.max(0, attachmentBatchCount - 1);
+      updateAttachmentBusyState();
+      renderAttachments();
+    }
   }
-  renderAttachments();
+}
+
+function enqueueAttachmentFiles(files: readonly AttachmentFile[]): void {
+  if (chatBusy || files.length === 0) return;
+  const generation = attachmentGeneration;
+  attachmentBatchCount += 1;
+  updateAttachmentBusyState();
+  const run = (): Promise<void> => ingestAttachmentFiles(files, generation);
+  attachmentQueue = attachmentQueue.then(run, run);
+}
+
+async function drainAttachmentQueue(): Promise<void> {
+  let tail = attachmentQueue;
+  while (true) {
+    await tail;
+    if (attachmentQueue === tail) return;
+    tail = attachmentQueue;
+  }
 }
 
 function sessionsUrl(cursor: string | null): string {
@@ -2026,6 +2133,7 @@ function renderEmptyState(): void {
 
 function resetSelectedChat(options: { history?: "replace" | "none" } = {}): void {
   const historyMode = options.history ?? "replace";
+  invalidateAttachmentIngestion();
   currentChatId = null;
   closeExtensionUiStream();
   selectionSequence += 1;
@@ -2087,6 +2195,7 @@ async function selectChat(
     throw error;
   }
   if (sequence !== selectionSequence) return;
+  if (currentChatId !== chatId) invalidateAttachmentIngestion();
   currentChatId = chatId;
   showSessionError(null);
   resetLiveState();
@@ -2193,9 +2302,11 @@ function handleToolEvent(event: Extract<ChatEvent, { type: "tool" }>): void {
 
 promptForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  if (sendButton.hidden) return;
+  if (sendButton.hidden || promptSubmitInFlight) return;
+  promptSubmitInFlight = true;
   void (async () => {
     try {
+      await drainAttachmentQueue();
       const text = promptInput.value;
       if (text.trim().length === 0 && pendingAttachments.length === 0) {
         setComposerError(t("chat.empty_prompt"));
@@ -2203,14 +2314,15 @@ promptForm.addEventListener("submit", (event) => {
         return;
       }
       setComposerError(null);
-      if (currentChatId === null) await createChat();
-      if (currentChatId === null) return;
-      hideSlashMenu();
-      const attachments = pendingAttachments.map((attachment) => ({
+      const submittedAttachments = pendingAttachments.slice();
+      const attachments = submittedAttachments.map((attachment) => ({
         name: attachment.name,
         mimeType: attachment.mimeType,
         data: attachment.data,
       }));
+      if (currentChatId === null) await createChat();
+      if (currentChatId === null) return;
+      hideSlashMenu();
       setBusy(true);
       await api(`/api/sessions/${encodeURIComponent(currentChatId)}/prompt`, {
         method: "POST",
@@ -2220,12 +2332,17 @@ promptForm.addEventListener("submit", (event) => {
       promptInput.value = "";
       promptInput.style.height = "auto";
       fileInput.value = "";
-      pendingAttachments.length = 0;
+      for (const attachment of submittedAttachments) {
+        const index = pendingAttachments.indexOf(attachment);
+        if (index >= 0) pendingAttachments.splice(index, 1);
+      }
       renderAttachments();
     } catch (error) {
       setBusy(false);
       const message = error instanceof Error ? error.message : t("chat.error");
       setComposerError(message);
+    } finally {
+      promptSubmitInFlight = false;
     }
   })();
 });
@@ -2268,18 +2385,28 @@ promptInput.addEventListener("input", () => {
   updateSlashMenu();
 });
 
+promptInput.addEventListener("paste", (event) => {
+  const files = extractClipboardFiles(event.clipboardData ?? null);
+  if (files.length === 0) return;
+  event.preventDefault();
+  if (chatBusy) return;
+  enqueueAttachmentFiles(files);
+});
 fileInput.addEventListener("change", () => {
   const files = Array.from(fileInput.files ?? []);
   fileInput.value = "";
-  void addFiles(files);
+  if (chatBusy) return;
+  enqueueAttachmentFiles(files);
 });
 for (const target of [promptForm, messages]) {
   target.addEventListener("dragover", (event) => { event.preventDefault(); target.classList.add("dragging"); });
   target.addEventListener("dragleave", () => { target.classList.remove("dragging"); });
   target.addEventListener("drop", (event) => {
+    const files = Array.from(event.dataTransfer?.files ?? []);
     event.preventDefault();
     target.classList.remove("dragging");
-    if (event.dataTransfer?.files !== undefined) void addFiles(event.dataTransfer.files);
+    if (chatBusy) return;
+    enqueueAttachmentFiles(files);
   });
 }
 
