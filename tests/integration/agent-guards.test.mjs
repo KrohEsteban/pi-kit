@@ -419,6 +419,9 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(developer, /highest effective level/i);
   assert.match(developer, /project-local verification recipe/i);
   assert.match(developer, /feature-to-evidence map/i);
+  assert.match(developer, /autonomous-run/i);
+  assert.match(developer, /checkable predicate/i);
+  assert.match(developer, /decision log/i);
 
   const reviewer = readFileSync(resolve("roles/reviewer.md"), "utf8");
   assertDynamicSkillUsageRule(reviewer, { label: "roles/reviewer.md" });
@@ -428,6 +431,8 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(reviewer, /structural fix is needed/i);
   assert.match(reviewer, /verification recipe or feature-to-evidence map/i);
   assert.match(reviewer, /concrete broken flow/i);
+  assert.match(reviewer, /predicate, decision log, and final stop reason/i);
+  assert.match(reviewer, /weakening the goal or checks is a blocking finding/i);
   assert.match(reviewer, /fresh, independent, and read-only/i);
   assert.match(reviewer, /issue or request/i);
   assert.match(reviewer, /acceptance criteria/i);

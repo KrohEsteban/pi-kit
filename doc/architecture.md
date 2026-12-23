@@ -963,8 +963,8 @@ invocations. Delegated agent invocations load the package extension explicitly w
 are active in real Pi processes. Chat RPC sessions pass `--extension extensions/index.ts` without
 disabling discovered resources, so the orchestrator tools and `/pi-kit` load even when the package
 is not registered in global Pi settings, while globally enabled prompts, skills, and extensions
-remain available. The package also ships fourteen packaged skills under `skills/<name>/SKILL.md`
-(thirteen generic developer skills plus `pi-kit-maintenance` for the safe host
+remain available. The package also ships fifteen packaged skills under `skills/<name>/SKILL.md`
+(fourteen generic developer skills plus `pi-kit-maintenance` for the safe host
 update/restart/verify/rollback procedure), exposed through `pi.skills` (`["./skills"]`) in
 `package.json` and included in the published `files` whitelist, so Pi discovers them as explicit
 package resources; the `conventions` skill carries the shared working contract, the named
@@ -976,7 +976,10 @@ mistake classes from the second occurrence, fixing them at the highest effective
 (architecture, types, lint/CI, tests, docs last), and recording a rule-to-enforcement table with
 evidence; the `project-verification` skill covers creating, using, and maintaining a committed
 project-local `.pi/skills/verify-<project>/SKILL.md` recipe with launch, doctor/health, changed
-flows, evidence capture, cleanup, and feature-to-evidence map drift reporting; `make lint-skills`
+flows, evidence capture, cleanup, and feature-to-evidence map drift reporting; the `autonomous-run`
+skill carries the long/unattended work contract (checkable predicate, budget, guardrails,
+append-only decision log, keep/discard iteration loop, plateau pivot, and stop conditions without
+relaxing the goal); `make lint-skills`
 validates their Agent Skills frontmatter as part of
 `make check`. Pi keeps the first discovered skill when names collide. `pi-kit doctor` includes an
 optional, read-only `packaged-skills` diagnostic that discovers package skills dynamically under

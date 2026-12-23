@@ -15,6 +15,7 @@ import { assertGenericSkillPolicyWording, assertNoHardcodedNumericReviewCap } fr
 const SKILLS_ROOT = resolve("skills");
 const DEVELOPER_SKILLS = [
   "architecture",
+  "autonomous-run",
   "build-project",
   "ci-cd",
   "code-review",
@@ -46,7 +47,7 @@ function expectContentError(content, directoryName, pattern) {
   assert.match(errors.join("\n"), pattern);
 }
 
-test("ships exactly the fourteen packaged skills and no other entries", () => {
+test("ships exactly the fifteen packaged skills and no other entries", () => {
   const entries = readdirSync(SKILLS_ROOT, { withFileTypes: true });
   assert.deepEqual(entries.map((entry) => entry.name).sort(), EXPECTED_SKILLS);
   for (const entry of entries) {
@@ -186,7 +187,7 @@ test("directory validation fails loudly on missing roots, missing SKILL.md, and 
 test("validator CLI succeeds on the repository skills directory", () => {
   const cli = spawnSync(process.execPath, [resolve("scripts/validate-skills.mjs"), "skills"], { encoding: "utf8" });
   assert.equal(cli.status, 0, cli.stderr);
-  assert.match(cli.stdout, /Validated 14 skill\(s\) in skills/);
+  assert.match(cli.stdout, /Validated 15 skill\(s\) in skills/);
 });
 
 test("package manifest ships and exposes the skills directory", () => {
@@ -677,6 +678,44 @@ test("issue #211 Phase 4: project-verification packages create, use, and maintai
   assert.match(flat, /Never put secrets in the recipe, logs, or captured evidence/i);
   assert.match(flat, /Do not add approval gates or delivery autonomy/i);
   assert.match(readSkill("build-project"), /project-verification/);
+  assert.match(readSkill("conventions"), /autonomous-run/);
+});
+
+test("issue #211 Phase 5: autonomous-run packages predicate, budget, decision log, pivot, and stop conditions", () => {
+  const content = readSkill("autonomous-run");
+  const flat = content.replace(/\s+/g, " ");
+
+  assert.match(content, /## Define the contract before iterating/);
+  assert.match(content, /## Iteration loop/);
+  assert.match(content, /## Plateau and pivot/);
+  assert.match(content, /## Stop conditions/);
+  assert.match(content, /## Decision log/);
+  assert.match(flat, /checkable predicate/i);
+  assert.match(flat, /command, check, measurement, or artifact\s+result/i);
+  assert.match(flat, /fail before progress and pass only\s+when the goal is achieved/i);
+  assert.match(flat, /Scope and non-goals/i);
+  assert.match(flat, /Budget and guardrails/i);
+  assert.match(flat, /Irreversible actions/i);
+  assert.match(flat, /Decision-log location/i);
+  assert.match(flat, /smallest\s+justified change/i);
+  assert.match(flat, /\*\*keep\*\* when the result advances the predicate/i);
+  assert.match(flat, /commit only when the task or repository policy explicitly\s+authorizes commits/i);
+  assert.match(flat, /\*\*discard\*\* when the result does not advance/i);
+  assert.match(flat, /restoring the previous state cleanly/i);
+  assert.match(flat, /\*\*pivot\*\* when the approach plateaus/i);
+  assert.match(flat, /Append the decision-log row immediately/i);
+  assert.match(flat, /survives context loss/i);
+  assert.match(flat, /summarize predicate, final evidence, and stop reason/i);
+  assert.match(flat, /A plateau is repeated iterations without moving the predicate/i);
+  assert.match(flat, /Never treat a plateau as success/i);
+  assert.match(flat, /Never stop by weakening the goal/i);
+  assert.match(flat, /report `inconclusive` and the missing prerequisite/i);
+  assert.match(flat, /\| Iteration \| Hypothesis \/ action \| Change \| Verification command and result \| Decision \| Evidence \|/);
+  assert.match(flat, /keep, discard, pivot, stop-success, stop-dead-end, or stop-for-operator/i);
+  assert.match(flat, /append-only table/i);
+  assert.match(flat, /free of secrets or personal data/i);
+  assert.match(flat, /no blind sleeps/i);
+  assert.match(flat, /never commit, push, merge, or call\s+destructive commands from a role that is not authorized/i);
 });
 
 test("generic workflow skills keep policy-relative wording and no hardcoded numeric cap", () => {

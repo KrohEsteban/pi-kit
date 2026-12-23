@@ -37,6 +37,13 @@ loops with single-pass read-only reviewer invocations.
   use it to prove changed flows on the real surface, capture exact evidence,
   clean up, and maintain the map as behavior changes; drift is reported rather
   than silently dropping coverage.
+- **Autonomous runs**: long or unattended work starts with a checkable
+  predicate, scope, budget, guardrails, and decision log as defined in
+  `skills/autonomous-run/SKILL.md`. Each iteration makes the smallest justified
+  change, verifies it, and keeps or discards it from evidence; a plateau means
+  pivot, not stop or relax the goal; the run stops only for verified success, a
+  real dead end, or an irreversible/operator decision, with final evidence and
+  stop reason reported.
 
 ## Roles and boundaries
 

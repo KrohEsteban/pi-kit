@@ -41,14 +41,15 @@
    systemctl --user list-timers pi-kit-dream.timer
    ```
 
-   The package ships fourteen packaged skills under `skills/<name>/SKILL.md`: the thirteen generic
-   developer skills (`architecture`, `build-project`, `ci-cd`, `code-review`, `conventions`,
-   `create-pr`, `docker`, `project-layout`, `project-verification`, `quality-gates`, `security`,
-   `self-correction`, `testing`) plus `pi-kit-maintenance` for the safe host
+   The package ships fifteen packaged skills under `skills/<name>/SKILL.md`: the fourteen generic
+   developer skills (`architecture`, `autonomous-run`, `build-project`, `ci-cd`, `code-review`,
+   `conventions`, `create-pr`, `docker`, `project-layout`, `project-verification`, `quality-gates`,
+   `security`, `self-correction`, `testing`) plus `pi-kit-maintenance` for the safe host
    update/restart/verify/rollback procedure. The `self-correction` skill packages the
    reflect/correct/no-prose audit procedure, rule-to-enforcement table, and highest-effective-level
    fix order; `project-verification` covers project-local verification recipes and
-   feature-to-evidence map drift. Pi discovers
+   feature-to-evidence map drift; `autonomous-run` covers checkable predicates, decision logs,
+   plateau pivots, and stop conditions for long unattended work. Pi discovers
    them with the package and makes them available through skill discovery and `/skill:<name>`.
    If the host also has skills under Pi's default user skill roots (`~/.pi/agent/skills/` or
    `~/.agents/skills/`), Pi keeps the first discovered copy when skill names collide and warns at

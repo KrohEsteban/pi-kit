@@ -162,6 +162,8 @@ Evidence: the predicate, per-iteration commands and results, keep/discard
 decisions, and the stop reason.
 Mandatory reply shape: `Predicate`, `Decision log`, `Final evidence`,
 `Stop reason`.
+Use the `autonomous-run` skill for the full contract, decision-log template, and
+stop conditions.
 
 ## Language
 

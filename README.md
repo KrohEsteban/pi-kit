@@ -831,17 +831,17 @@ engine working directory, so absolute paths are recommended). Dream history/rest
 | `.docker/` | Compose file, toolchain and web images, SearXNG settings |
 | `service/` | systemd user unit template |
 | `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions) |
-| `skills/` | Fourteen packaged skills (thirteen developer skills plus `pi-kit-maintenance`) shipped as `skills/<name>/SKILL.md` |
+| `skills/` | Fifteen packaged skills (fourteen developer skills plus `pi-kit-maintenance`) shipped as `skills/<name>/SKILL.md` |
 | `tests/` | Unit, integration, and browser E2E tests |
 | `doc/` | Architecture, runbook, and workflow contract |
 
 ## Developer skills
 
-The package ships exactly fourteen packaged skills under `skills/<name>/SKILL.md`: thirteen generic
-developer skills (`architecture`, `build-project`, `ci-cd`, `code-review`, `conventions`,
-`create-pr`, `docker`, `project-layout`, `project-verification`, `quality-gates`, `security`,
-`self-correction`, and `testing`) plus `pi-kit-maintenance`, which documents the safe host procedure
-for updating, restarting, verifying, and rolling back pi-kit. `conventions` is the entry point for
+The package ships exactly fifteen packaged skills under `skills/<name>/SKILL.md`: fourteen generic
+developer skills (`architecture`, `autonomous-run`, `build-project`, `ci-cd`, `code-review`,
+`conventions`, `create-pr`, `docker`, `project-layout`, `project-verification`, `quality-gates`,
+`security`, `self-correction`, and `testing`) plus `pi-kit-maintenance`, which documents the safe
+host procedure for updating, restarting, verifying, and rolling back pi-kit. `conventions` is the entry point for
 the shared working contract, named engineering principles, and task playbooks (bug fix, feature,
 refactoring, investigation/performance, and long unattended work), with each playbook defining
 ownership, ordered steps, evidence rules, and a mandatory reply shape. `self-correction` packages
@@ -850,7 +850,9 @@ occurrence, are fixed at the highest effective level (architecture, types, lint/
 docs or prose last, and carry a rule-to-enforcement table. `project-verification` covers creating,
 using, and maintaining a committed project-local verification recipe under
 `.pi/skills/verify-<project>/SKILL.md` (launch, doctor/health, changed flows, evidence capture,
-cleanup, and feature-to-evidence map drift reporting). `package.json` exposes them through
+cleanup, and feature-to-evidence map drift reporting). `autonomous-run` defines the long/unattended
+work contract: checkable predicate, budget, guardrails, append-only decision log, keep/discard
+iteration loop, plateau pivot, and stop conditions without relaxing the goal. `package.json` exposes them through
 `pi.skills` (`["./skills"]`) and
 includes `skills/` in the published `files` whitelist. Their Agent Skills frontmatter is validated
 by `make lint-skills`, which is part of `make check`; the developer skills are generic to any host
