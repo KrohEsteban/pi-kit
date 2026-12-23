@@ -17,11 +17,31 @@ export interface WaitForAbortStep {
   waitForAbort: true;
 }
 
+export interface HoldPromptResponseStep {
+  holdPromptResponse: string;
+}
+
+export interface DelayPromptResponseStep {
+  delayPromptResponseMs: number;
+}
+
+export interface FailPromptStep {
+  failPrompt: { code: string; message: string } | string;
+}
+
+export interface PromptDispositionStep {
+  promptDisposition: "started" | "queued" | "handled";
+}
+
 export type ChatScriptStep =
   | EmitStep
   | AppendHistoryStep
   | WaitForReleaseStep
-  | WaitForAbortStep;
+  | WaitForAbortStep
+  | HoldPromptResponseStep
+  | DelayPromptResponseStep
+  | FailPromptStep
+  | PromptDispositionStep;
 
 export interface UiScriptEntry {
   id: string;

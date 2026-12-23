@@ -190,6 +190,14 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 .message-text.markdown th { background: var(--panel-soft); font-weight: 600; }
 .message-user .message-body { padding: .75rem .95rem; border: 1px solid var(--border); border-radius: .85rem; background: var(--panel); }
 .message-streaming .message-text::after, .message.streaming .message-text::after { content: "▍"; margin-left: 2px; color: var(--accent-soft); animation: pulse .8s infinite; }
+.message-pending { min-width: 0; }
+.message-pending .message-body { min-width: 0; overflow-wrap: anywhere; }
+.message-pending .message-text { min-width: 0; overflow-wrap: anywhere; }
+.message-pending-label { display: inline-block; max-width: 100%; margin-top: .35rem; color: var(--muted); font-size: .7rem; line-height: 1.3; overflow-wrap: anywhere; animation: pulse 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .message-pending,
+  .message-pending-label { animation: none; }
+}
 
 /* Thinking and tool activity cards */
 .thinking-panel { margin: .5rem auto 1rem; padding: .65rem .85rem; border: 1px solid var(--border); border-radius: .7rem; background: rgba(27, 27, 31, .55); color: var(--muted); font-size: .8rem; }

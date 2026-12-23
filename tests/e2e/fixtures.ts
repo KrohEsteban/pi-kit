@@ -1,7 +1,9 @@
 import { test as base, expect, type Page } from "@playwright/test";
 import { startStack, type Stack } from "./support/stack.js";
 
-export const test = base.extend<{ app: Stack; browserGuard: void }>({
+export const test = base.extend<{ app: Stack; browserGuard: void; expectedConsoleErrors: RegExp[] }>({
+  expectedConsoleErrors: [[], { option: true }],
+
   app: async ({}, use, testInfo) => {
     const app = await startStack();
     try {
@@ -17,7 +19,7 @@ export const test = base.extend<{ app: Stack; browserGuard: void }>({
     }
   },
 
-  browserGuard: [async ({ page, context, app }, use, testInfo) => {
+  browserGuard: [async ({ page, context, app, expectedConsoleErrors }, use, testInfo) => {
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
     const blockedRequests: string[] = [];
@@ -62,9 +64,12 @@ export const test = base.extend<{ app: Stack; browserGuard: void }>({
         contentType: "application/json",
       });
     }
+    const unexpectedConsoleErrors = consoleErrors.filter((error) => (
+      !expectedConsoleErrors.some((pattern) => pattern.test(error))
+    ));
     expect(blockedRequests, `Blocked external browser requests at ${currentUrl}`).toEqual([]);
     expect(pageErrors, `Uncaught page errors at ${currentUrl}`).toEqual([]);
-    expect(consoleErrors, `Browser console errors at ${currentUrl}`).toEqual([]);
+    expect(unexpectedConsoleErrors, `Browser console errors at ${currentUrl}`).toEqual([]);
   }, { auto: true }],
 });
 

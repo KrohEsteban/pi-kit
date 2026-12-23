@@ -489,7 +489,7 @@ test("live transcript filtering, mobile tables, composer focus, and jump-latest 
   assert.match(script, /isLiveVisibleMessage/);
   assert.match(script, /message\.role !== "user" && message\.role !== "assistant"/);
   assert.match(script, /\[tool:/);
-  assert.match(script, /event\.type === "message"[\s\S]*isLiveVisibleMessage\(event\.message\)/);
+  assert.match(script, /event\.type === "message"[\s\S]*handleLiveMessage\(event\.chatId, event\.message\)/);
   assert.match(script, /for \(const message of legacyMessages\) appendMessage\(message\)/);
   assert.match(script, /content\.args\.trim\(\)\.length > 0/);
   assert.match(script, /\(pointer: coarse\)/);
@@ -693,4 +693,91 @@ test("mobile web install prompt component, controller, and in-flow styles are wi
   assert.match(css, /\.chat-panel > \.install-prompt \{[^}]*width: min\(820px, calc\(100% - 1\.5rem\)\)/s);
   assert.match(css, /\.install-prompt-action, \.install-prompt-dismiss \{[^}]*min-height: 2\.75rem;/s);
   assert.match(css, /\.install-prompt-description, \.install-prompt-ios \{[^}]*overflow-wrap: anywhere;/s);
+});
+
+test("optimistic chat prompts, cancel guards, safe API/SSE parsing, tool validation, and localization contracts are wired", () => {
+  const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+  const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
+  const fakePi = readFileSync(resolve("tests/integration/fake-pi.mjs"), "utf8");
+
+  assert.match(script, /new AbortController\(\)/);
+  assert.match(script, /const \{ timeoutMs, signal: externalSignal, \.\.\.requestInit \} = init;/);
+  assert.match(script, /signal: controller\.signal/);
+  assert.match(script, /if \(timer !== undefined\) clearTimeout\(timer\);/);
+  assert.match(script, /removeEventListener\("abort", onExternalAbort\)/);
+  assert.doesNotMatch(script, /AbortSignal\.any/);
+  assert.match(script, /timeoutMs: PROMPT_REQUEST_TIMEOUT_MS/);
+  assert.match(script, /await response\.text\(\)/);
+  assert.match(script, /body = JSON\.parse\(rawText\);/);
+  assert.match(script, /chat\.error_timeout/);
+  assert.match(script, /chat\.error_network/);
+  assert.match(script, /code: "timeout"/);
+  assert.match(script, /code: "aborted"/);
+  assert.match(script, /code: "network"/);
+  assert.match(script, /message-pending/);
+  assert.match(script, /message-pending-label/);
+  assert.match(script, /pendingId/);
+  assert.match(script, /aria-busy", "true"/);
+  assert.match(script, /chat\.prompt_pending/);
+  assert.match(script, /chat\.prompt_too_long/);
+  assert.match(script, /chat\.prompt_invalid/);
+  assert.match(script, /chat\.prompt_attachments_rejected/);
+  assert.match(script, /chat\.prompt_not_found/);
+  assert.match(script, /chat\.prompt_network/);
+  assert.match(script, /chat\.prompt_timeout/);
+  assert.match(script, /promptLocks/);
+  assert.match(script, /pendingPrompts/);
+  assert.match(script, /promptTracks/);
+  assert.match(script, /snapshotMessageId/);
+  assert.match(script, /cancelInFlight/);
+  assert.match(script, /function submitExistingChatPrompt\(\): void/);
+  assert.match(script, /function reconcileUserMessage\(/);
+  assert.match(script, /function pendingMatchesMessage\(/);
+  assert.match(script, /MAX_LIVE_PROMPT_TEXT_CHARS = 20_000/);
+  assert.match(script, /PROMPT_TRUNCATED_SUFFIX/);
+  assert.match(script, /function sanitizedAttachmentBasename\(/);
+  assert.match(script, /function integratePromptOverlaysWithSnapshot\(/);
+  assert.match(script, /function settlePendingPromptsForChat\(/);
+  assert.match(script, /function settlePendingPromptsForSnapshot\(/);
+  assert.match(script, /function isConfirmedPendingPrompt\(/);
+  assert.doesNotMatch(script, /\.then\(\(\) => setBusy\(false\)\)/);
+  assert.match(script, /cancelButton\.disabled = true/);
+  assert.match(script, /timeoutMs: CANCEL_REQUEST_TIMEOUT_MS/);
+  assert.match(script, /pending\.controller\.abort\(\)/);
+  assert.match(script, /const output = typeof event\.output === "string" \? event\.output : undefined;/);
+  assert.match(script, /typeof event\.durationMs === "number"/);
+  assert.match(script, /Number\.isFinite\(event\.durationMs\)/);
+  assert.match(script, /event\.durationMs >= 0/);
+  assert.match(script, /let event: ChatEvent;[\s\S]*?try \{[\s\S]*?JSON\.parse\(message\.data as string\)[\s\S]*?\} catch \{[\s\S]*?return;[\s\S]*?\}/);
+
+  assert.match(css, /\.message-pending \{/);
+  assert.match(css, /\.message-pending \.message-text \{[^}]*overflow-wrap: anywhere;/s);
+  assert.match(css, /\.message-pending-label \{[^}]*display: inline-block;[^}]*overflow-wrap: anywhere;/s);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[^}]*\.message-pending[\s\S]*?animation: none;/s);
+  assert.match(page, /id="composer-error"[^>]*role="alert"/);
+  assert.match(page, /id="composer-error"[^>]*hidden/);
+
+  for (const key of [
+    "chat.prompt_pending",
+    "chat.prompt_too_long",
+    "chat.prompt_invalid",
+    "chat.prompt_attachments_rejected",
+    "chat.prompt_not_found",
+    "chat.prompt_network",
+    "chat.prompt_timeout",
+    "chat.error_network",
+    "chat.error_timeout",
+  ]) {
+    assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
+    assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
+  }
+
+  assert.match(fakePi, /holdPromptResponse/);
+  assert.match(fakePi, /delayPromptResponseMs/);
+  assert.match(fakePi, /failPrompt/);
+  assert.match(fakePi, /promptDisposition/);
+  assert.match(fakePi, /FAKE_PROMPT_DISPOSITION/);
+  assert.match(fakePi, /FAKE_PROMPT_DELAY_MS/);
+  assert.match(fakePi, /FAKE_PROMPT_FAILURE/);
 });

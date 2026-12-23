@@ -307,6 +307,58 @@ on the landing keeps creating a chat and opening the palette on success and pres
 retry on failure. Issue #203's landing `/` behavior is unchanged and no optimistic new-chat row
 (#213) is implemented.
 
+Existing-chat prompt submission is optimistic in `web/scripts/chat.ts`. On submit it snapshots the
+draft, attachments, and height, renders a `.message-pending` user bubble synchronously with
+`aria-busy="true"` and the localized `chat.prompt_pending` label, clears the composer and chips,
+and sets busy state before awaiting the attachment drain or prompt request. A per-chat
+`promptLocks` entry rejects duplicate submits while `pendingPrompts` tracks the local id, abort
+controller, phase, and last draft revision. User `message` SSE events reconcile the matching
+pending bubble in place against the backend's live representation (20,000-character truncation
+suffix, localized image-only fallback, and sanitized `Attached file:` attachment names) and dedupe by
+message id; a `handled` disposition removes the bubble, lock, and busy state without adding
+transcript content; and `status busy:false` settles pending prompts for that chat, releases its
+lock, and strips pending indicators without extra snapshot probes. The cancel guard is not released
+by status settlement or `selectChat`; it stays live only until the in-flight cancel request reaches
+its `finally`, and `cancelButton.disabled` follows `cancelInFlight.has(chatId)`. A `busy:false`
+snapshot on selection or reconnect resync settles only confirmed (`started`/`queued`/`reconciled`
+or snapshot-confirmed) prompts; unconfirmed `pending`/`requesting` prompts are aborted and rolled
+back with their intact draft and attachments restored so a stale POST cannot dispatch without a
+bubble or lock. Same-chat snapshots and resyncs preserve the canonical history plus optimistic
+overlay: a snapshot that already rendered the prompt message adopts that node (keeping its history
+`entryId` while updating `dataset.messageId` to a live replay id) and a snapshot that omits it
+re-inserts exactly one pending or canonical bubble, with a prompt track retaining content identity
+across settlement so a later live SSE updates the same node instead of adding a duplicate. Only a
+real chat switch or an actual composer edit increments `composerRevision`, so a same-chat resync
+keeps the intact draft snapshot for a delayed rejection or cancel. Late responses and rejections
+are bounded to their original chat id and never overwrite a newer selection or edited draft.
+Deterministic `400`/`404`/`413` and non-JSON rejections remove the pending bubble, restore the
+draft/attachments only when the composer revision is unchanged, focus `#prompt-input`, and show a
+localized `#composer-error` (`role="alert"`) without automatic retry; network and request-timeout
+failures use localized generic/prompt messages. `api()` wraps `fetch` with a timeout and external
+abort signal, parses response text safely without assuming JSON, and exposes typed error codes.
+Cancel is single-flight per chat with a disabled button and a bounded request timeout and aborts the
+in-flight prompt controller. Confirmed prompts leave busy clearing to the authoritative SSE
+idle/error state or a `busy:false` snapshot; a pre-dispatch cancel rolls back the optimistic
+bubble and restores the intact draft/attachments immediately, while an unconfirmed request with
+uncertain dispatch settles deterministically when the cancel request completes so a held or
+offline prompt POST that never reaches the engine cannot wedge pending state, locks, busy, or
+`aria-busy`.
+
+Design note and prior art: the transcript is a canonical layer (history entries and confirmed live
+messages) with an optimistic pending overlay, following the same shape as Open WebUI's
+`mergeChatMessages`/overlay handling, Mattermost pending-post reconciliation, Matrix local/remote
+echo identity mapping, and React's `useOptimistic`. The client never assumes a live message id
+equals a history entry id and never blindly replaces the transcript while a send is in flight; it
+merges pending overlays by content/attachment match plus rendered-node identity, adopts canonical
+nodes rather than duplicating them, and only consumes a pending record after its rendered node is
+verified. This intentionally stays bounded: uncertain reconciliation probes remain in issue #214,
+cross-chat switch/delete/draft interactions in issue #205, and deterministic server-side prompt
+correlation via a future `clientPromptId` belongs to issues #204/#214 rather than this change.
+Tool SSE events coerce only valid string output and finite non-negative durations, and malformed
+SSE JSON is ignored. ES/EN catalogs add `chat.prompt_*` and `chat.error_*` keys, CSS styles the
+pending bubble with reduced-motion support, and busy-chat `409 chat_busy` interaction remains
+scoped to issue #214.
+
 Prompt requests may include up to 10 base64 attachments (10 MiB each, 25 MiB total) and share a
 40 MiB request-body cap that covers base64 expansion and JSON framing. `domain/prompt.ts` stays
 platform-neutral and owns shared prompt constants, validation, and canonical composition: it

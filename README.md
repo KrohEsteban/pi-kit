@@ -110,6 +110,28 @@ created chat unselected without moving the draft or opening the palette. Failed 
 refresh the session list once, release the guard for retry, keep the composer draft and attachments
 (and a `/` draft) in place, and show an accessible error. `/` on the landing still creates a chat
 and opens the palette, and the composer, mobile, and IME contracts are unchanged.
+Prompt submission in an existing chat is optimistic: the composer renders a `.message-pending` user
+bubble with `aria-busy="true"` and a localized pending label immediately, clears the textarea and
+attachment chips synchronously, locks the chat against duplicate submits, and pads the POST with a
+30-second timeout and abort signal. Matching user SSE messages reconcile that bubble in place and
+dedupe by message id against the backend's live representation (the 20,000-character `[truncated]`
+cap, localized image-only fallback, and sanitized `Attached file:` attachment names); a `handled` response
+removes the bubble without adding a transcript entry, and `status busy:false` releases pending state
+and the per-chat lock without releasing an in-flight cancel guard. Deterministic 400/404/413 and
+non-JSON rejections roll back the bubble, restore the draft and attachments only when the composer
+is still intact, focus `#prompt-input`, and show a localized `#composer-error` with `role="alert"`
+without automatic retry, while network and timeout failures use their localized messages. Cancel is
+single-flight with a 10-second timeout and a disabled button and aborts the in-flight prompt
+request: confirmed prompts keep busy until authoritative SSE idle, a pre-dispatch cancel rolls the
+pending bubble back immediately, and an unconfirmed request with unknown dispatch acceptance
+settles after the cancel response so a held or offline POST cannot wedge busy state, locks, or
+`aria-busy`. A `busy:false` snapshot on selection or reconnect resync settles confirmed pending
+prompts and releases that chat's lock, while unconfirmed pending/requesting prompts are aborted and
+their intact draft and attachments restored so no stale POST is dispatched and no concurrent submit
+is allowed. Same-chat snapshots and resyncs merge the canonical history with the pending overlay
+(adopting a rendered prompt node or re-attaching exactly one bubble) rather than duplicating it, and
+only a real chat switch or composer edit invalidates the intact draft snapshot. Busy-chat
+`409 chat_busy` UX remains outside this change (tracked by issue #214).
 Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
 `defaultModel`) before chatting. You talk only to the orchestrator in this chat; it delegates
