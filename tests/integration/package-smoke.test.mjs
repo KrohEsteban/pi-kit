@@ -53,6 +53,36 @@ test("CLI errors preserve the typed AppError code", () => {
   }
 });
 
+test("CLI rejects invalid command arguments with structured usage errors", () => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-cli-args-test-"));
+  try {
+    const env = { ...process.env, PI_KIT_HOME: join(home, "state") };
+    for (const [argv, code, fragment] of [
+      [["backup", "--tunnel"], "invalid_command_usage", "--tunnel"],
+      [["backup", "/tmp/a", "/tmp/b"], "invalid_command_usage", "/tmp/b"],
+      [["memory"], "invalid_command_usage", "status"],
+      [["bogus"], "invalid_command", undefined],
+    ]) {
+      const result = spawnSync(process.execPath, [resolve("dist/cli.js"), ...argv], {
+        env,
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 2, `${JSON.stringify(argv)}: ${result.stderr}`);
+      assert.equal(result.stderr, "");
+      const payload = JSON.parse(result.stdout);
+      assert.equal(payload.code, code, JSON.stringify(argv));
+      assert.match(payload.usage, /^pi-kit </);
+      if (fragment === undefined) {
+        assert.equal(payload.message, undefined);
+      } else {
+        assert.match(payload.message, new RegExp(fragment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+      }
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("CLI doctor emits structured checks and exits zero when required tools pass", () => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-cli-test-"));
   try {

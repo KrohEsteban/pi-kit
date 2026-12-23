@@ -6,7 +6,7 @@ import {
   runInternalUpdateActivation,
   runInternalUpdateTransaction,
 } from "./presentation/operations-factory.js";
-import { parseCommandArgs } from "./presentation/command-args.js";
+import { parseCommandArgs, type CommandInvocation } from "./presentation/command-args.js";
 import { JOB_USAGE, parseJobArgs } from "./presentation/job-args.js";
 import { startEngine } from "./presentation/engine.js";
 import { AppError } from "./domain/errors.js";
@@ -66,11 +66,43 @@ async function main(): Promise<void> {
     await runInternalUpdateCommand(process.argv[3], process.argv.slice(4));
     return;
   }
-  const { command, subcommand, args, tunnel } = parseCommandArgs(process.argv.slice(2));
-  if (command === "serve") {
+  const argv = process.argv.slice(2);
+  if (argv[0] === "serve") {
     await startEngine();
     return;
   }
+  if (argv[0] === "job") {
+    try {
+      const result = runJobCommand(argv.slice(1));
+      console.log(JSON.stringify(result, null, 2));
+    } catch (error) {
+      if (error instanceof AppError && error.code === "invalid_job_usage") {
+        console.log(JSON.stringify({ code: error.code, message: error.message, usage: JOB_USAGE }, null, 2));
+        process.exitCode = 2;
+        return;
+      }
+      throw error;
+    }
+    return;
+  }
+  const usage = "pi-kit <start|stop|restart|update|status|doctor|memory status|dream [--recover-lock]|backup|rotate-secrets|serve|service install|job ...> [--tunnel]";
+  let invocation: CommandInvocation;
+  try {
+    invocation = parseCommandArgs(argv);
+  } catch (error) {
+    if (error instanceof AppError && error.code === "invalid_command") {
+      console.log(JSON.stringify({ code: error.code, usage }, null, 2));
+      process.exitCode = 2;
+      return;
+    }
+    if (error instanceof AppError && error.code === "invalid_command_usage") {
+      console.log(JSON.stringify({ code: error.code, message: error.message, usage }, null, 2));
+      process.exitCode = 2;
+      return;
+    }
+    throw error;
+  }
+  const { command, subcommand, tunnel, recoverLock, destination } = invocation;
   const operations = createOperations();
   let result: unknown;
   try {
@@ -90,28 +122,13 @@ async function main(): Promise<void> {
     }
     else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
     else if (command === "dream") {
-      result = args.includes("--recover-lock") ? operations.recoverDreamLock() : await operations.dream();
+      result = recoverLock ? operations.recoverDreamLock() : await operations.dream();
     }
-    else if (command === "backup") result = await operations.backup(args[0]);
+    else if (command === "backup") result = await operations.backup(destination);
     else if (command === "rotate-secrets") result = await operations.rotateSecrets();
     else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
-    else if (command === "job") {
-      try {
-        result = runJobCommand(args);
-      } catch (error) {
-        if (error instanceof AppError && error.code === "invalid_job_usage") {
-          console.log(JSON.stringify({ code: error.code, message: error.message, usage: JOB_USAGE }, null, 2));
-          process.exitCode = 2;
-          return;
-        }
-        throw error;
-      }
-    }
     else {
-      result = {
-        code: "invalid_command",
-        usage: "pi-kit <start|stop|restart|update|status|doctor|memory status|dream [--recover-lock]|backup|rotate-secrets|serve|service install|job ...> [--tunnel]",
-      };
+      result = { code: "invalid_command", usage };
       process.exitCode = 2;
     }
   } finally {
