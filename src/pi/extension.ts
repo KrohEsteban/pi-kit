@@ -420,9 +420,17 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     description: "Operate the pi-kit engine and Docker services, including detached /pi-kit restart and /pi-kit update transactions (--tunnel optional); rotate-secrets is supported only from an external host terminal or terminal Pi session outside pi-kit-engine.service",
     handler: async (args, ctx) => {
       try {
-        const { command, subcommand, args: restArgs, tunnel } = parseCommandArgs(
-          args.trim().split(/\s+/).filter(Boolean),
-        );
+        let invocation;
+        try {
+          invocation = parseCommandArgs(args.trim().split(/\s+/).filter(Boolean));
+        } catch (error) {
+          if (error instanceof AppError && error.code === "invalid_command") {
+            ctx.ui.notify(JSON.stringify({ code: "invalid_command", message: usage() }, null, 2), "info");
+            return;
+          }
+          throw error;
+        }
+        const { command, subcommand, tunnel, recoverLock, destination } = invocation;
         const operations = createOperations();
         let result: unknown;
         try {
@@ -434,11 +442,11 @@ export default function registerPiKit(pi: ExtensionAPI): void {
           else if (command === "doctor") result = await operations.doctor();
           else if (command === "memory" && subcommand === "status") result = operations.memoryStatus();
           else if (command === "dream") {
-            result = restArgs.includes("--recover-lock")
+            result = recoverLock
               ? operations.recoverDreamLock()
               : await operations.dream();
           }
-          else if (command === "backup") result = await operations.backup(restArgs[0]);
+          else if (command === "backup") result = await operations.backup(destination);
           else if (command === "rotate-secrets") result = await operations.rotateSecrets();
           else if (command === "service" && subcommand === "install") result = await operations.serviceInstall();
           else result = { code: "invalid_command", message: usage() };
