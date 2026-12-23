@@ -99,6 +99,7 @@ test("accepts image and file attachments and streams thinking, tool, and text ev
     }),
   });
   assert.equal(promptResponse.status, 202);
+  assert.deepEqual(await promptResponse.json(), { accepted: true, disposition: "started" });
   await streamDone;
   await reader.cancel();
 

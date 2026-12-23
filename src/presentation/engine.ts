@@ -13,7 +13,7 @@ import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
 import { OperationService } from "../application/operation-service.js";
 import { WebAuthService } from "../application/web-auth-service.js";
-import type { ChatEvent, ChatListQuery } from "../domain/chat.js";
+import type { ChatEvent, ChatListQuery, PromptAcceptedResponse } from "../domain/chat.js";
 import type { ChatHistoryQuery } from "../domain/chat-history.js";
 import type { OperationEvent } from "../domain/operation.js";
 import { JOB_POLL_INTERVAL_MS } from "../domain/job.js";
@@ -506,12 +506,13 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           }
           const attachments = parsePromptAttachments(input.attachments);
           const text = typeof input.text === "string" ? input.text : "";
-          await chats.promptWithAttachments(chatId, {
+          const disposition = await chats.promptWithAttachments(chatId, {
             text,
             attachments,
             imageOnlyFallback: translate(readConfiguredLocale(paths), "chat.attachment_image_prompt"),
           });
-          return json(response, 202, { accepted: true });
+          const accepted: PromptAcceptedResponse = { accepted: true, disposition };
+          return json(response, 202, accepted);
         }
         if (action === "commands" && request.method === "GET") {
           return json(response, 200, { commands: await chats.listCommands(chatId) });

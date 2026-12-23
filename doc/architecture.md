@@ -372,7 +372,14 @@ payloads warn and are ignored, while `notify` remains unchanged.
 Every `prompt` RPC response carries `data.disposition`. `started` and `queued` keep the chat busy
 until `agent_settled`, while `handled` means an extension command or input handler consumed the
 prompt without starting a run, so the engine clears busy and arms idle reaping immediately instead
-of waiting for an `agent_settled` event that never arrives.
+of waiting for an `agent_settled` event that never arrives. The engine
+`POST /v1/sessions/:id/prompt` route returns `202 { accepted: true, disposition }` with that same
+`started`, `queued`, or `handled` value; when the backend returns `undefined`/`void` or an
+unrecognized disposition, `ChatService` normalizes it to `started` (`DEFAULT_PROMPT_DISPOSITION`
+and `normalizePromptDisposition` in `domain/chat.ts`). Validation, error status codes, and chat
+metadata behavior are unchanged. The Astro BFF `POST /api/sessions/:id/prompt` keeps its
+authentication and body validation and proxies the request, status, and response body unchanged,
+including the disposition.
 
 Each backend prompt owns a per-chat attempt token and abort signal. The attempt is checked before
 and after allocation-lock waits, capacity/context evictions and victim stops, process startup, and

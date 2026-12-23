@@ -128,6 +128,7 @@ test("lists Pi's dynamic commands and streams command notices", { timeout: 45_00
     body: JSON.stringify({ text: "/pi-kit doctor" }),
   });
   assert.equal(promptResponse.status, 202);
+  assert.deepEqual(await promptResponse.json(), { accepted: true, disposition: "handled" });
   const event = await notice;
   assert.equal(event.type, "notice");
   assert.equal(event.level, "info");
