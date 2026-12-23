@@ -26,6 +26,11 @@ loops with single-pass read-only reviewer invocations.
   playbook (bug fix, feature, refactoring, investigation/performance, long
   unattended work) with named engineering principles cited only when they
   changed a concrete decision.
+- **Structural self-correction**: when a mistake class repeats (a class counts
+  from the second occurrence), fix it at the highest effective level —
+  architecture, then types, lint/CI, and tests, with docs or prose last — keep a
+  rule-to-enforcement table with evidence, and audit agent-facing markdown with
+  the no-prose procedure in `skills/self-correction/SKILL.md`.
 
 ## Roles and boundaries
 

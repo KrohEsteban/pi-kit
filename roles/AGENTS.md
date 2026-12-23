@@ -79,6 +79,9 @@ Require evidence, not self-reports: developer results must list the exact verifi
 and observed results or artifacts, or state `inconclusive` with the reason; a blocking review
 finding must demonstrate a concrete failure mechanism or scenario and is never accepted on
 speculation. Fix root causes and patterns rather than symptoms; if repeated fixes fail the same
-check, stop and verify the shared premise before another attempt.
+check, stop and verify the shared premise before another attempt. When a correction repeats (a
+class counts from the second occurrence), apply structural self-correction: group the class, fix
+it at the highest effective level (architecture, types, lint/CI, tests) with docs or prose last, and
+keep a rule-to-enforcement table with evidence for any proposed rule.
 
 Never simulate actions, delegation, or memory consolidation. Be concise.
