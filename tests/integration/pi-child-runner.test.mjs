@@ -140,7 +140,14 @@ test("shared runner launches all roles over RPC, sends prompts on stdin, and wri
     const runId = `run-${index}`;
     const artifactDirectory = join(paths.agentRunsDirectory, runId);
     const progress = [];
+    const session = testCase.role === "dream"
+      ? {}
+      : {
+        sessionDir: join(paths.sessionsDirectory, "delegated", testCase.role),
+        sessionId: (testCase.role === "developer" ? "a" : "b").repeat(64),
+      };
     const outcome = await runner.run(baseRequest(runId, testCase.role, artifactDirectory, context.project, {
+      ...session,
       extraEnv: testCase.extraEnv,
       onProgress: (event) => progress.push(event),
     }));
@@ -159,6 +166,17 @@ test("shared runner launches all roles over RPC, sends prompts on stdin, and wri
       assert.equal(statSync(join(artifactDirectory, "report.md")).mode & 0o777, 0o600);
     } else {
       assert.equal(existsSync(join(artifactDirectory, "report.md")), false);
+      assert.equal(statSync(session.sessionDir).mode & 0o777, 0o700);
+      const sessionMatches = readdirSync(session.sessionDir)
+        .filter((name) => name.endsWith(`_${session.sessionId}.jsonl`));
+      assert.equal(sessionMatches.length, 1, "role session file must use Pi naming");
+      assert.match(sessionMatches[0], new RegExp(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z_${session.sessionId}\\.jsonl$`));
+      const sessionFile = join(session.sessionDir, sessionMatches[0]);
+      assert.equal(existsSync(sessionFile), true, "role session file must be written");
+      assert.equal(statSync(sessionFile).mode & 0o777, 0o600);
+      const records = readFileSync(sessionFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      assert.ok(records.some((record) => record.type === "message" && record.message?.role === "user"));
+      assert.ok(records.some((record) => record.type === "message" && record.message?.role === "assistant"));
     }
     const meta = JSON.parse(readFileSync(join(artifactDirectory, "meta.json"), "utf8"));
     assert.equal(meta.status, "completed");
@@ -179,9 +197,24 @@ test("shared runner launches all roles over RPC, sends prompts on stdin, and wri
   const argsLines = readFileSync(argsLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(argsLines.length, 3);
   for (const [index, args] of argsLines.entries()) {
+    const role = cases[index].role;
     assert.ok(!args.includes("--print"), "no role child may use --print");
     assert.equal(args[args.indexOf("--mode") + 1], "rpc");
-    assert.ok(args.includes("--no-session"));
+    if (role === "dream") {
+      assert.ok(args.includes("--no-session"));
+      assert.ok(!args.includes("--session-dir"));
+      assert.ok(!args.includes("--session-id"));
+    } else {
+      assert.ok(!args.includes("--no-session"));
+      assert.equal(
+        args[args.indexOf("--session-dir") + 1],
+        join(paths.sessionsDirectory, "delegated", role),
+      );
+      assert.equal(
+        args[args.indexOf("--session-id") + 1],
+        (role === "developer" ? "a" : "b").repeat(64),
+      );
+    }
     assert.ok(args.includes("--no-context-files"));
     assert.ok(args.includes("--no-extensions"));
     assert.ok(args.includes("--extension"));
@@ -227,6 +260,34 @@ function isolationProbes() {
     readSelfCgroup: () => "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pi-kit-engine.service\n",
   };
 }
+
+test("delegated session files are created mode 0600 before child completion", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const pidFile = join(context.root, "session-mode.pid");
+  setEnv(t, "FAKE_ROLE_HANG", "1");
+  setEnv(t, "FAKE_ROLE_HANG_READY_FILE", pidFile);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const sessionDir = join(paths.sessionsDirectory, "delegated", "developer");
+  const sessionId = "e".repeat(64);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner(), { terminateGraceMs: 50 });
+  const controller = new AbortController();
+  const pending = runner.run(baseRequest(
+    "session-mode-run",
+    "developer",
+    join(paths.agentRunsDirectory, "session-mode-run"),
+    context.project,
+    { sessionDir, sessionId, signal: controller.signal, timeoutMs: 10_000 },
+  ));
+  await waitFor(() => existsSync(pidFile), "hanging child ready after writing its session");
+  const matches = readdirSync(sessionDir).filter((name) => name.endsWith(`_${sessionId}.jsonl`));
+  assert.equal(matches.length, 1, "child must create one Pi-style session file");
+  const sessionFile = join(sessionDir, matches[0]);
+  assert.equal(statSync(sessionFile).mode & 0o777, 0o600, "session file must be 0600 before completion");
+  controller.abort();
+  const outcome = await pending;
+  assert.equal(outcome.status, "cancelled");
+});
 
 test("isolated Pi child falls back to direct spawn when systemd-run dispatch fails", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);

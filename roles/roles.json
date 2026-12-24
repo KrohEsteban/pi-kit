@@ -10,7 +10,7 @@
       "guardProfile": "developer",
       "context": {
         "mode": "clean",
-        "session": "none",
+        "session": "per-task",
         "appendSystemPromptFiles": []
       },
       "timeoutMs": 1800000,
@@ -30,7 +30,7 @@
       "guardProfile": "reviewer",
       "context": {
         "mode": "clean",
-        "session": "none",
+        "session": "per-task",
         "appendSystemPromptFiles": []
       },
       "timeoutMs": 1800000,

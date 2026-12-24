@@ -314,7 +314,7 @@ test("retention archives old artifacts, removes inactive chats as a unit, and sk
   assert.equal(notification.ref, "/operations");
   assert.match(notification.body, /Sessions: 2 files, 1 inactive chats, 1 orphan files/);
   assert.match(notification.body, /Agent runs: 1 runs/);
-  assert.match(notification.body, /Skipped active chats: 1, busy chats: 1/);
+  assert.match(notification.body, /Skipped active chats: 1, active delegated sessions: 0, busy chats: 1/);
   assert.ok(notification.body.length <= 4000);
 });
 
@@ -906,4 +906,65 @@ test("retention lock classification fails closed without a processStatus probe o
     assert.equal(readFileSync(lockPath, "utf8"), raw, "unverifiable lock must be preserved");
     assert.ok(existsSync(session));
   }
+});
+
+test("retention parses Pi-style delegated session filenames and skips active ones", (t) => {
+  const { paths } = fixture(t);
+  const stamp = "2026-01-01T00-00-00-000Z";
+  const oldId = "a".repeat(64);
+  const activeId = "b".repeat(64);
+  const activeRunId = "d".repeat(64);
+  const recentId = "c".repeat(64);
+  const oldFile = join(paths.sessionsDirectory, "delegated", "developer", `${stamp}_${oldId}.jsonl`);
+  writeArtifact(oldFile, "old delegated session\n");
+  const activeFile = join(paths.sessionsDirectory, "delegated", "reviewer", `${stamp}_${activeId}.jsonl`);
+  writeArtifact(activeFile, "active delegated session\n");
+  const activeRunFile = join(paths.sessionsDirectory, "delegated", "developer", `${stamp}_${activeRunId}.jsonl`);
+  writeArtifact(activeRunFile, "active run delegated session\n");
+  const recentFile = join(paths.sessionsDirectory, "delegated", "developer", `${stamp}_${recentId}.jsonl`);
+  writeArtifact(recentFile, "recent delegated session\n", RECENT);
+
+  const service = new RetentionService(paths, {
+    now: () => NOW,
+    isDelegatedSessionActive: (role, sessionId) => role === "reviewer" && sessionId === activeId,
+    isAgentRunActive: (runId) => runId === activeRunId,
+  });
+  const stats = service.stats();
+  assert.equal(stats.sessions.files, 4);
+  assert.equal(
+    stats.sessions.bytes,
+    Buffer.byteLength("old delegated session\n")
+      + Buffer.byteLength("active delegated session\n")
+      + Buffer.byteLength("active run delegated session\n")
+      + Buffer.byteLength("recent delegated session\n"),
+  );
+
+  const dryRun = service.run({ sessions: true, dryRun: true });
+  assert.equal(dryRun.sessions.files, 1);
+  assert.equal(dryRun.sessions.orphanFiles, 1);
+  assert.equal(dryRun.sessions.skippedActive, 2);
+  assert.equal(dryRun.sessions.skippedActiveDelegated, 2);
+  assert.deepEqual(dryRun.sessions.items, [`sessions/delegated/developer/${stamp}_${oldId}.jsonl`]);
+  assert.ok(existsSync(oldFile));
+  assert.ok(existsSync(activeFile));
+  assert.ok(existsSync(activeRunFile));
+  assert.ok(existsSync(recentFile));
+
+  const result = service.run({ sessions: true });
+  assert.equal(result.sessions.files, 1);
+  assert.equal(result.sessions.orphanFiles, 1);
+  assert.equal(result.sessions.skippedActive, 2);
+  assert.equal(result.sessions.skippedActiveDelegated, 2);
+  assert.deepEqual(result.sessions.items, [`sessions/delegated/developer/${stamp}_${oldId}.jsonl`]);
+  assert.equal(existsSync(oldFile), false);
+  assert.ok(existsSync(activeFile), "active delegated session must be preserved");
+  assert.ok(existsSync(activeRunFile), "active-run delegated session must be preserved");
+  assert.ok(existsSync(recentFile), "recent delegated session must be preserved");
+  assert.equal(
+    gunzipSync(
+      readFileSync(join(paths.archiveDirectory, "sessions", "delegated", "developer", `${stamp}_${oldId}.jsonl.gz`)),
+    ).toString("utf8"),
+    "old delegated session\n",
+  );
+  assert.equal(service.stats().sessions.files, 3);
 });

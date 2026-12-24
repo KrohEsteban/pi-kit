@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -160,15 +160,43 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
   assert.equal(argsLines.length, 4);
   const roles = argsLines.map((args) => args[args.indexOf("--append-system-prompt") + 1].split("/").at(-1));
   assert.deepEqual(roles, ["developer.md", "reviewer.md", "developer.md", "reviewer.md"]);
-  for (const args of argsLines) {
+  const sessionIds = [];
+  for (const [index, args] of argsLines.entries()) {
     assert.ok(!args.includes("--print"));
     assert.equal(args[args.indexOf("--mode") + 1], "rpc");
-    assert.ok(args.includes("--no-session"));
+    assert.ok(!args.includes("--no-session"));
+    assert.equal(
+      args[args.indexOf("--session-dir") + 1],
+      join(context.paths.sessionsDirectory, "delegated", roles[index].replace(/\.md$/, "")),
+    );
+    const sessionId = args[args.indexOf("--session-id") + 1];
+    assert.match(sessionId, /^[0-9a-f]{64}$/);
+    sessionIds.push(sessionId);
     assert.ok(args.includes("--no-context-files"));
     assert.ok(args.includes("--no-extensions"));
     assert.ok(args.includes("--extension"));
     assert.ok(args.includes("--tools"));
     assert.ok(!args.some((arg) => arg.includes("Task:")), "prompts travel over stdin, not argv");
+  }
+  assert.equal(sessionIds[0], sessionIds[2], "developer rework resumes the same task session");
+  assert.equal(sessionIds[1], sessionIds[3], "reviewer re-review resumes the same task session");
+  assert.notEqual(sessionIds[0], sessionIds[1], "developer and reviewer never share a session");
+  assert.equal(
+    statSync(join(context.paths.sessionsDirectory, "delegated", "developer")).mode & 0o777,
+    0o700,
+  );
+  assert.equal(
+    statSync(join(context.paths.sessionsDirectory, "delegated", "reviewer")).mode & 0o777,
+    0o700,
+  );
+  for (const [role, sessionId] of [["developer", sessionIds[0]], ["reviewer", sessionIds[1]]]) {
+    const directory = join(context.paths.sessionsDirectory, "delegated", role);
+    const matches = readdirSync(directory).filter((name) => name.endsWith(`_${sessionId}.jsonl`));
+    assert.equal(matches.length, 1, `expected one Pi session file for ${role}`);
+    assert.match(matches[0], new RegExp(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z_${sessionId}\\.jsonl$`));
+    const sessionFile = join(directory, matches[0]);
+    assert.equal(existsSync(sessionFile), true);
+    assert.equal(statSync(sessionFile).mode & 0o777, 0o600);
   }
   assert.equal(argsLines[0][argsLines[0].indexOf("--tools") + 1], DEVELOPER_TOOLS);
   assert.equal(argsLines[1][argsLines[1].indexOf("--tools") + 1], REVIEWER_TOOLS);

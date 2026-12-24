@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { AppError } from "../domain/errors.js";
 import { guardProfileEnv, type RoleDefinition } from "../domain/role.js";
 import {
   isValidGitRevision,
@@ -13,6 +14,8 @@ export interface RoleRunRequestInput {
   prompt: string;
   artifactDirectory: string;
   cwd: string;
+  sessionDir?: string;
+  sessionId?: string;
   meta: Record<string, unknown>;
   packageRoot: string;
   runtimeHome: string;
@@ -41,6 +44,34 @@ export function buildRoleRunRequest(
     ? { git: true, baseSha: input.baseSha }
     : undefined;
   const extraEnv = guardProfileEnv(definition.guardProfile, resolve(input.cwd));
+  const hasSessionDir = input.sessionDir !== undefined;
+  const hasSessionId = input.sessionId !== undefined;
+  let session: { sessionDir?: string; sessionId?: string } = {};
+  if (definition.context.session === "none") {
+    if (hasSessionDir || hasSessionId) {
+      throw new AppError(
+        "invalid_role_session",
+        `Role ${definition.id} session policy is none and cannot receive sessionDir/sessionId`,
+        500,
+      );
+    }
+  } else {
+    const sessionDir = input.sessionDir;
+    const sessionId = input.sessionId;
+    if (
+      typeof sessionDir !== "string"
+      || sessionDir.length === 0
+      || typeof sessionId !== "string"
+      || sessionId.length === 0
+    ) {
+      throw new AppError(
+        "invalid_role_session",
+        `Role ${definition.id} session policy is per-task and requires sessionDir and sessionId`,
+        500,
+      );
+    }
+    session = { sessionDir, sessionId };
+  }
 
   return {
     runId: input.runId,
@@ -51,6 +82,7 @@ export function buildRoleRunRequest(
     systemPromptPaths,
     tools: definition.tools.join(","),
     cwd: input.cwd,
+    ...session,
     extraEnv,
     timeoutMs: input.timeoutMs ?? definition.timeoutMs,
     requireOutput: definition.artifacts.requireOutput,

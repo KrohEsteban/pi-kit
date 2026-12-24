@@ -5,8 +5,9 @@ two-flow workflow, by issue #233 with tiered review phases, file-type skill
 coverage, blame traceability, and review/merge authority, by issue #237 with
 memory/context handoff (delegated developer/reviewer runs receive no memory or
 identity context; the optional bounded developer-only `delegation_memory_chars`
-slice remains a future follow-up), and by issue #250 with the developer
-local-verification completion rule. This is a
+slice remains a future follow-up), by issue #250 with the developer
+local-verification completion rule, and by issue #254 with per-task delegated
+sessions (clean context per task, resumed within the same task). This is a
 documentation and instruction decision record; the runtime now uses
 orchestrator-owned review loops with single-pass read-only reviewer invocations.
 
@@ -75,9 +76,12 @@ orchestrator-owned review loops with single-pass read-only reviewer invocations.
   failures, and reports exact commands and observed results or `inconclusive`
   with the reason. There is no separate plan mode or plan approval; the operator
   defines the task and confirms delivery.
-- **Reviewer**: fresh, independent, read-only context. It receives the issue or
-  request, its acceptance criteria, and the diff without implementer narrative,
-  and returns findings to the orchestrator. A blocking finding must demonstrate
+- **Reviewer**: fresh, independent, read-only context per task. It receives the
+  issue or request, its acceptance criteria, and the diff without implementer
+  narrative, and returns findings to the orchestrator. The reviewer's own
+  session resumes within the same task across re-review rounds (keeping only its
+  own prior rounds, never developer history or implementer narrative); a new
+  task starts fresh, and developer and reviewer sessions never share. A blocking finding must demonstrate
   a concrete failure mechanism or scenario with expected versus actual behavior
   and the violated acceptance criterion; speculation is advisory or escalated.
 
@@ -93,6 +97,19 @@ wiki pages). The orchestrator receives a small pointer section instead of the wi
 `memory_search` for detail. An optional bounded developer-only memory slice
 (`delegation_memory_chars`, default 0, never for the reviewer) remains a possible future option,
 not implemented here.
+
+Delegated sessions are per task and per role: a clean context per task, resumed
+within the same task. The session id is deterministic from the role, chat id,
+resolved directory, and normalized task fingerprint, so continuations of the
+same task (rework with feedback, re-review rounds, or resuming after a timeout)
+must keep the same `task` text and put deltas in `feedback` to resume that
+role's history, while a new task or split sub-task starts a fresh session.
+Developer and reviewer sessions are separate even for the same task, and
+sessions never cross chats or directories. Dream runs without a session
+(`--no-session`). Guard profiles, tools, role prompts, and `--no-context-files`
+behavior are unchanged on first run and resume. Delegated session files live under
+`PI_KIT_HOME/sessions/delegated/<role>/` and are cleaned by the session
+retention window and archive/remove policy (including the active-run guard).
 
 ## Review protocol
 
@@ -230,7 +247,8 @@ first and implements and verifies short bounded tasks (or declines too-large
 work), an independent single-pass read-only `reviewer` invocation that returns
 structured findings to the orchestrator without calling `developer` or
 auto-reworking, and an orchestrator-owned review loop with no runtime
-`review_rework_rounds` limit. The soft review-round cap of 10, the tiered review
+`review_rework_rounds` limit, and per-task delegated Pi sessions (clean context
+per task, resumed within the same task). The soft review-round cap of 10, the tiered review
 protocol, and the merge-after-review opt-in remain instruction/orchestrator
 policy, not engine-enforced settings.
 

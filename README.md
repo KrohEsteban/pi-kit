@@ -533,8 +533,9 @@ management remain follow-ups that are not yet implemented.
   defaults to the working tree / local demo; a PR only when the operator asks and without a review
   loop. The shared evidence rule (state what was run and observed) and the root-cause rule for bugs
   still apply.
-- **Quality build (developer + reviewer)**: `developer` runs a single clean-context invocation in
-  the project directory using `read,write,edit,grep,find,ls,bash,web_search,web_fetch`. It inspects
+- **Quality build (developer + reviewer)**: `developer` runs in the project directory with a
+  clean context per task, resumed within the same task across continuations, using
+  `read,write,edit,grep,find,ls,bash,web_search,web_fetch`. It inspects
   repository instructions, existing patterns, tests, constraints, and task scope before editing.
   There is no separate plan mode or plan approval: it either implements and verifies a short
   bounded task, or declines work that is too large, spans independent changes, needs a broad
@@ -559,8 +560,11 @@ management remain follow-ups that are not yet implemented.
   The orchestrator restores the original branch if pull request creation fails. A PR requested
   from a fast build has no review loop. `developer` and `reviewer` never commit, push, post PR
   comments, or open pull requests.
-- `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`), where `bash`
-  is restricted mechanically to read-only git commands. It receives the issue or request, its
+- `reviewer` runs a read-only invocation with a clean context per task, resumed within the same
+  task across review rounds (`read,grep,find,ls,bash,web_search,web_fetch`), where `bash`
+  is restricted mechanically to read-only git commands. Its session is separate from the
+  developer session even for the same task, so it sees only its own prior rounds and never
+  developer history or implementer narrative. It receives the issue or request, its
   acceptance criteria, and the full change since the task's base commit (committed changes with
   `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and `git status`), without
   implementer narrative; its prompt always shows `Base commit: <sha>`, and its first non-empty line
@@ -576,7 +580,7 @@ management remain follow-ups that are not yet implemented.
   implementation details), stops at the first phase with a blocking finding, loads each changed
   file type's governing packaged skill before judging it, and uses `git blame` to place
   pre-existing unmodified-line findings in Out-of-scope findings with the blamed commit.
-- The reviewer delegation call performs one clean-context read-only review and returns a structured
+- The reviewer delegation call performs one read-only review pass and returns a structured
   review result; it does not call `developer` and never auto-reworks. The orchestrator owns the
   review loop and round count. `review.action` is `approved` (APPROVE without blocking findings),
   `request_changes` (REQUEST CHANGES with blocking findings), or `escalate` (`COMMENT`, missing or
@@ -638,6 +642,20 @@ when provided. Drift probes are unchanged and count tracked, untracked, staged, 
 changes since the per-task base, so prior committed tasks captured in a new base are excluded
 while pre-existing uncommitted changes remain counted.
 
+Delegated developer and reviewer runs keep one Pi session per task and role with a clean context
+per task, resumed within the same task. The deterministic session id hashes the role, chat id,
+resolved directory, and normalized task fingerprint; `--session-dir` is
+`PI_KIT_HOME/sessions/delegated/<role>/` (mode 0700, session JSONL files mode 0600). Continuations
+of the same task (rework with feedback, re-review rounds, or resuming after a timeout) resume the
+role's session when they keep the same `task` text and put deltas in `feedback`; a different
+`task` text (a new task or split sub-task) starts a fresh session. Developer and reviewer sessions
+are separate even for the same task, so the reviewer sees only its own prior rounds and never
+developer history or implementer narrative, and sessions never cross chats or directories. Dream
+keeps `--no-session` and the delegated guard profiles, tools, role prompts, and
+`--no-context-files` behavior are unchanged on first run and resume. Delegated session files
+follow the session retention window and archive/remove policy, with an active-session guard, and
+are included in retention stats and the doctor retention check.
+
 Delegation tools are backed by the engine through an authenticated local channel. A web chat's Pi
 RPC child receives its own per-chat token in `PI_KIT_DELEGATION_URL`/`PI_KIT_DELEGATION_TOKEN`;
 a terminal `pi` session (no env token) reads the local operator credential at
@@ -648,8 +666,9 @@ identity semantics (`chatId` for web chat, Pi session id for terminal sessions).
 engine rotates the local credential; a running terminal session re-reads it on the next call and
 does not need to restart Pi. The local channel is same-user trust, not a sandbox: any process
 running as the operator can read the credential file. The engine spawns every delegated and Dream child through one shared
-streaming runner (`pi --mode rpc --no-session --no-context-files --no-extensions` with the role
-prompt and tool allowlist, prompt sent on stdin), waits for `agent_settled`, auto-cancels
+streaming runner (`pi --mode rpc --session-dir <sessions>/delegated/<role> --session-id <id>
+--no-context-files --no-extensions` for developer/reviewer, and `--no-session` for Dream, with the
+role prompt and tool allowlist, prompt sent on stdin), waits for `agent_settled`, auto-cancels
 extension UI dialogs, tracks activity from valid RPC records, and terminates the POSIX child
 process group with SIGTERM then SIGKILL on cancellation, timeout, or shutdown. It streams concise
 progress as chat tool updates at start/end milestones and every
@@ -714,7 +733,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
 | `run/memory-health.json` | Memory-health monitor's last observed state (`healthy` or `unhealthy:<signature>`) plus a random epoch and monotonic transition counter; rewritten atomically with mode 600, and treated as unknown fail-safe (publishing unhealthy state and rewriting) when missing, corrupt, or unreadable |
 | `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `memory_context_section_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`, and opt-in `session_retention_days`/`agent_run_retention_days`/`memory_history_retention_days` defaulting to `0` = never touch) |
-| `sessions/` | Pi session JSONL files |
+| `sessions/` | Pi session JSONL files; delegated per-task role sessions live under `sessions/delegated/<role>/` |
 | `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v8) with chat metadata, durable notifications (including `dedupe_key` unique-when-present idempotency and newest-first keyset index), scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations` with `kind` restart/update and previous/current revisions, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
 | `memory/MEMORY.md` | Seeded short curated long-term memory core (target at most 5,000 characters; detail lives in `memory/wiki/` pages) |
@@ -912,7 +931,9 @@ inactive chats (no session files or uploads) still count as `chats/<chat-id>` it
 notifications and the doctor overdue check include them, and archive collisions never overwrite
 an existing archive (typed `archive_collision_exhausted`); dry-run chat store read failures
 surface as `chat_store_read_failed` instead of listing every session as an orphan. Orphaned session
-JSONL files and upload directories (no chat row) older than the window, and
+JSONL files and upload directories (no chat row) older than the window, delegated session JSONL
+files under `sessions/delegated/<role>/` older than the same session window (skipping sessions
+whose id is active in the delegation runtime), and
 `agent-runs/<runId>/` directories older than `agent_run_retention_days`, are archived and
 removed. Memory history prunes only records older than `memory_history_retention_days`: old lines
 are archived to `archive/memory/history-<timestamp>.jsonl.gz`, newer and unparseable lines

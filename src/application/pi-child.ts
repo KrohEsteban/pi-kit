@@ -79,6 +79,8 @@ export interface PiChildRunRequest {
   systemPromptPaths: string[];
   tools: string;
   cwd: string;
+  sessionDir?: string;
+  sessionId?: string;
   extraEnv?: Record<string, string>;
   timeoutMs: number;
   requireOutput?: boolean;

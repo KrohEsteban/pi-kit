@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
+import { AppError } from "./errors.js";
 
 export const DELEGATION_BASE_SCHEMA_VERSION = 1;
 export const MAX_DELEGATION_BASE_ENTRIES = 256;
@@ -7,6 +8,8 @@ export const MAX_DELEGATION_BASE_FILE_BYTES = 262_144;
 
 const TASK_FINGERPRINT_PREFIX = "pi-kit-delegation-task-v1\n";
 const BASE_CONTEXT_KEY_PREFIX = "pi-kit-delegation-base-v1";
+const DELEGATED_SESSIONS_SUBDIRECTORY = "delegated";
+const SESSION_ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
 const SHA_256_HEX = /^[0-9a-f]{64}$/;
 const BASE_SHA_HEX = /^[0-9a-fA-F]{7,64}$/;
 const RECORD_FIELDS = ["contextKey", "taskFingerprint", "baseSha", "updatedAt"] as const;
@@ -19,6 +22,13 @@ export interface DelegationBaseRecord {
 }
 
 export interface DelegationBaseContextInput {
+  chatId: string;
+  directory: string;
+  task: string;
+}
+
+export interface DelegationSessionInput {
+  role: string;
   chatId: string;
   directory: string;
   task: string;
@@ -47,6 +57,35 @@ export function delegationBaseContextKey(input: DelegationBaseContextInput): str
     resolve(input.directory),
     fingerprint,
   ]));
+}
+
+/**
+ * Deterministic per-task delegated session id: role, chat, resolved directory, and normalized
+ * task fingerprint. Continuations with the same task (new feedback) keep the id; a new task,
+ * chat, directory, or role gets a fresh session.
+ */
+export function delegationSessionId(input: DelegationSessionInput): string {
+  const fingerprint = delegationTaskFingerprint(input.task);
+  return sha256Hex([
+    input.role,
+    input.chatId,
+    resolve(input.directory),
+    fingerprint,
+  ].join("|"));
+}
+
+/** Returns the role-scoped delegated sessions directory under the runtime sessions root. */
+export function delegatedSessionDirectory(sessionsDirectory: string, role: string): string {
+  if (!SESSION_ROLE.test(role)) {
+    throw new AppError("invalid_delegation_session", `Invalid delegated session role: ${role}`, 500);
+  }
+  const root = resolve(sessionsDirectory);
+  const base = resolve(root, DELEGATED_SESSIONS_SUBDIRECTORY);
+  const directory = resolve(base, role);
+  if (!directory.startsWith(`${base}${sep}`)) {
+    throw new AppError("invalid_delegation_session", "Delegated session directory escapes sessions", 500);
+  }
+  return directory;
 }
 
 export function isValidDelegationBaseContextKey(value: unknown): value is string {

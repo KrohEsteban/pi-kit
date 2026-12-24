@@ -1218,3 +1218,60 @@ test("docs and changelog pin the prompt acceptance decision record and measured 
   assert.match(unreleased, /clientPromptId/);
   assert.match(unreleased, /no runtime\/API\/UI\/schema\/dependency\/lockfile changes/i);
 });
+
+test("docs, roles, and changelog document per-task delegated sessions (issue #254)", () => {
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+    ["doc/workflow-contract.md", workflowContract],
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+    ["roles/developer.md", readFileSync(resolve("roles/developer.md"), "utf8")],
+    ["roles/reviewer.md", readFileSync(resolve("roles/reviewer.md"), "utf8")],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /clean context per task, resumed within the same task/i, `${label} must describe per-task session lifecycle`);
+    assert.match(flat, /same `task` text/i, `${label} must require keeping the same task text for continuations`);
+    assert.match(flat, /`feedback`/, `${label} must direct deltas to feedback`);
+    assert.match(flat, /separate/i, `${label} must state developer/reviewer session isolation`);
+  }
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+    ["doc/workflow-contract.md", workflowContract],
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /`--no-session`/, `${label} must keep Dream without a session`);
+    assert.match(content, /--no-context-files/, `${label} must keep --no-context-files unchanged`);
+  }
+  const readmeSection = section(readme, "## Orchestrator delegation");
+  assert.match(readmeSection, /sessions\/delegated\/<role>\//);
+  assert.match(readmeSection, /session-dir/);
+  assert.match(readmeSection, /session-id/);
+  assert.match(readmeSection, /archive\/remove/);
+  assert.match(architecture, /delegationSessionId/);
+  assert.match(architecture, /sessions\/delegated\/<role>\//);
+  assert.match(architecture, /active.*delegation runtime|active-session guard/i);
+  assert.match(runbook, /sessions\/delegated\/<role>\//);
+  assert.match(runbook, /active-session guard/i);
+  const entry254 = section(changelog, "## [Unreleased]")
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #254)"));
+  assert.ok(entry254, "CHANGELOG must include an issue #254 entry");
+  assert.match(entry254, /clean context per task, resumed within the same task/i);
+  assert.match(entry254, /context\.session/i);
+  assert.match(entry254, /roles\/roles\.json/);
+  assert.match(entry254, /no new dependencies or schema changes/i);
+  const manifest = JSON.parse(readFileSync(resolve("roles/roles.json"), "utf8"));
+  assert.equal(manifest.roles.find((role) => role.id === "developer").context.session, "per-task");
+  assert.equal(manifest.roles.find((role) => role.id === "reviewer").context.session, "per-task");
+  assert.equal(manifest.roles.find((role) => role.id === "dream").context.session, "none");
+  const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
+  assert.match(extension, /per-task Pi session/i);
+  assert.match(extension, /clean context per task, resumed within the same task/i);
+  assert.match(extension, /same `task` text/i);
+  assert.match(extension, /deltas.*`feedback`/i);
+  assert.doesNotMatch(extension, /clean-context read-only review across/i);
+});

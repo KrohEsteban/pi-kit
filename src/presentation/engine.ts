@@ -207,7 +207,6 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   const systemdManager = new SystemdManager(packageRoot, paths, processRunner, composeManager);
   const updateRepository = new UpdateRepository(paths.databaseFile);
   const childRunner = new RpcPiChildRunner(processRunner);
-  const doctorService = new DoctorService(packageRoot, paths, processRunner);
   const backupService = new BackupService(paths, processRunner, undefined, undefined, notifications);
   const dreamService = new DreamService(memory, memoryStore, paths, childRunner, packageRoot, {
     progressIntervalMs: delegationRuntimeConfig.progressIntervalMs,
@@ -234,6 +233,11 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       tokenForChat: (chatId) => delegations.issueChatToken(chatId),
     },
   });
+  const doctorService = new DoctorService(packageRoot, paths, processRunner, {
+    isBusy: (chatId) => backend.isBusy(chatId),
+    isAgentRunActive: (runId) => delegations.isRunActive(runId) || dreamService.isRunActive(runId),
+    isDelegatedSessionActive: (_role, sessionId) => delegations.isSessionActive(sessionId),
+  });
   const chats = new ChatService(
     repository,
     backend,
@@ -251,6 +255,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     notifications,
     isBusy: (chatId) => backend.isBusy(chatId),
     isAgentRunActive: (runId) => delegations.isRunActive(runId) || dreamService.isRunActive(runId),
+    isDelegatedSessionActive: (_role, sessionId) => delegations.isSessionActive(sessionId),
     onChatDeleted: (chatId) => {
       retentionRemovals.push(backend.removeChat(chatId).catch((error: unknown) => {
         console.error(JSON.stringify({

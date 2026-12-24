@@ -4,6 +4,7 @@ import {
   GUARD_PROFILES,
   PI_CHILD_ROLES,
   ROLE_IDS,
+  ROLE_SESSION_POLICIES,
   ROLE_TOOL_NAMES,
   ROLE_WORKSPACES,
   type GuardProfile,
@@ -13,6 +14,7 @@ import {
   type RoleDefinition,
   type RoleId,
   type RoleRegistry,
+  type RoleSessionPolicy,
   type RoleToolName,
   type RoleWorkspace,
 } from "../domain/role.js";
@@ -150,7 +152,13 @@ function validateContext(value: unknown, roleId: string, manifestPath: string): 
     }
   }
   if (value.mode !== "clean") throw invalid("mode must be clean");
-  if (value.session !== "none") throw invalid("session must be none");
+  if (
+    typeof value.session !== "string"
+    || !(ROLE_SESSION_POLICIES as readonly string[]).includes(value.session)
+  ) {
+    throw invalid("session must be none or per-task");
+  }
+  const session = value.session as RoleSessionPolicy;
   if (!Array.isArray(value.appendSystemPromptFiles)) {
     throw invalid("appendSystemPromptFiles must be an array");
   }
@@ -161,7 +169,7 @@ function validateContext(value: unknown, roleId: string, manifestPath: string): 
     }
     appendSystemPromptFiles.push(file);
   }
-  return { mode: "clean", session: "none", appendSystemPromptFiles };
+  return { mode: "clean", session, appendSystemPromptFiles };
 }
 
 function validateArtifacts(value: unknown, roleId: string, manifestPath: string): RoleArtifactPolicy {

@@ -2,7 +2,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
@@ -110,7 +110,21 @@ const sessionDir = sessionDirIndex >= 0 && typeof argv[sessionDirIndex + 1] === 
 const sessionId = sessionIdIndex >= 0 && typeof argv[sessionIdIndex + 1] === "string" && argv[sessionIdIndex + 1].length > 0
   ? argv[sessionIdIndex + 1]
   : null;
-const sessionFile = sessionDir !== null && sessionId !== null ? join(sessionDir, `${sessionId}.jsonl`) : null;
+function roleSessionFile(directory, id) {
+  try {
+    for (const name of readdirSync(directory)) {
+      if (name.endsWith(`_${id}.jsonl`)) return join(directory, name);
+    }
+  } catch {
+    // The session directory is created on demand below.
+  }
+  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return join(directory, `${timestamp}_${id}.jsonl`);
+}
+
+const sessionFile = sessionDir !== null && sessionId !== null
+  ? (roleName !== null ? roleSessionFile(sessionDir, sessionId) : join(sessionDir, `${sessionId}.jsonl`))
+  : null;
 
 function readSessionRecords() {
   if (sessionFile === null || !existsSync(sessionFile)) return [];
@@ -440,6 +454,7 @@ function emitPartial(text) {
 
 async function handleRolePrompt(command) {
   appendPromptLog({ role: roleName, message: command.message, images: 0 });
+  appendSessionMessage(promptMessage(command));
   response(command, { disposition: "started" });
   write({ type: "agent_start" });
 
@@ -513,6 +528,7 @@ async function handleRolePrompt(command) {
     isError: false,
     durationMs: 5,
   });
+  appendSessionMessage(message("assistant", output));
   write({ type: "message_end", message: message("assistant", output) });
 
   const exitCode = Number(process.env.FAKE_ROLE_EXIT_CODE ?? "0");
