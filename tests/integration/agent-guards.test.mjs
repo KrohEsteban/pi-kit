@@ -27,6 +27,8 @@ import {
   assertSafeForcePushReworkRule,
   assertSharedAgentsInstructions,
   assertSharedWorkingContract,
+  assertReviewMergeAuthorityContract,
+  assertReviewProtocolContract,
   assertWorkflowContractDoc,
   assertDynamicSkillUsageRule,
   hasQualifiedForcePushBan,
@@ -449,6 +451,8 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   const reviewer = readFileSync(resolve("roles/reviewer.md"), "utf8");
   assertDynamicSkillUsageRule(reviewer, { label: "roles/reviewer.md" });
   assertSharedWorkingContract(reviewer, { label: "roles/reviewer.md" });
+  assertReviewProtocolContract(reviewer, { label: "roles/reviewer.md" });
+  assertReviewMergeAuthorityContract(reviewer, { label: "roles/reviewer.md" });
   assert.match(reviewer, /task playbook/i);
   assert.match(reviewer, /mandatory reply shape/i);
   assert.match(reviewer, /structural fix is needed/i);

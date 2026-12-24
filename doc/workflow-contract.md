@@ -1,9 +1,10 @@
 # Workflow contract
 
 Status: agreed target contract for issue #179, updated by issue #231 to a
-two-flow workflow. This is a documentation and instruction decision record; the
-runtime now uses orchestrator-owned review loops with single-pass read-only
-reviewer invocations.
+two-flow workflow and by issue #233 with tiered review phases, file-type skill
+coverage, blame traceability, and review/merge authority. This is a
+documentation and instruction decision record; the runtime now uses
+orchestrator-owned review loops with single-pass read-only reviewer invocations.
 
 ## Principles
 
@@ -72,6 +73,62 @@ reviewer invocations.
   a concrete failure mechanism or scenario with expected versus actual behavior
   and the violated acceptance criterion; speculation is advisory or escalated.
 
+## Review protocol
+
+Acceptance criteria come first: a clean diff that misses an acceptance criterion
+is a blocking finding. Then review in three ordered phases, each a gate. If a
+blocking finding exists at a phase, stop at that phase and report it; lower
+phases are not reviewed until blocking issues at that phase are resolved. State
+which phase was reached.
+
+1. **Phase 1 — Architecture and design alignment**: task and acceptance-criteria
+   fit, design consistency, layering, dependency direction, module boundaries,
+   root-cause fix, and structural correction.
+2. **Phase 2 — Contracts, interfaces, and correctness**: behavior and edge cases,
+   public contracts and interfaces, tests, security, dependencies and lockfiles,
+   containers and images, and infrastructure as code (IaC), plus checks/evidence
+   and operations.
+3. **Phase 3 — Implementation details**: naming, style and formatting,
+   conventions, comments, and documentation.
+
+### File-type skill coverage gate
+
+Before judging the changed files, load the packaged skill(s) that govern each
+changed file type and judge file-specific findings against that policy.
+
+| Changed file type | Governing packaged skill(s) |
+| --- | --- |
+| Docker/compose | `docker` + `security` |
+| Dependencies/lockfiles | `security` |
+| Tests | `testing` |
+| CI/pipelines | `ci-cd` + `quality-gates` |
+| New project layout | `project-layout` + `architecture` |
+| Web/UI contracts | the project's verification recipe when present |
+
+If a governing skill cannot be loaded, do not judge that file type from general
+knowledge; report the missing skill coverage.
+
+### Blame traceability for unmodified lines
+
+When a finding targets lines the diff did not add or modify, use `git blame` to
+establish provenance. A finding introduced by the PR stays in scope (blocking or
+advisory); a pre-existing finding goes to Out-of-scope findings with the blamed
+commit instead of blocking the PR.
+
+## Review and merge authority
+
+Mixed authority model: the reviewer is the independent read-only review gate and
+never merges; the orchestrator owns the quality flow's review completion and
+delivery as the delivery authority (the TL-equivalent role). Default
+(operator-only) path: without a repository or task merge-after-review opt-in,
+the orchestrator stops and asks the operator to review and merge.
+Merge-after-review opt-in: when the repository or task policy opts into
+merge-after-review, the orchestrator may squash-merge the pull request once the
+reviewer returns APPROVE with no blocking in-scope findings and all required
+checks are green on the same commit SHA, without another operator confirmation
+round. Never automatically mark a pull request ready or merge outside those
+conditions.
+
 ## Flows
 
 - **Fast build (orchestrator)** — priority: speed. For MVPs, spikes, proofs of a
@@ -110,8 +167,7 @@ reviewer invocations.
   historical maximum was 7 rounds, median and mode were 2, and the mean was
   2.33; a +3 margin over the observed maximum rounds to 10.
 - At the cap, escalate to the operator with status and options: continue, revise
-  scope/task, or stop. Never cut the flow mid-way on your own, and never
-  automatically mark a pull request ready or merge it.
+  scope/task, or stop. Never cut the flow mid-way on your own.
 - Required checks and review target the same commit SHA that is later marked
   ready.
 
@@ -133,7 +189,7 @@ units with linger support. This target is **not yet implemented**.
 - No generic workflow engine.
 - No rigid profiles.
 - No heavy task notes system.
-- No runtime, CLI/API, schema, or dependency changes in issue #179 or #231.
+- No runtime, CLI/API, schema, or dependency changes in issues #179, #231, or #233.
 
 ## Current implementation versus follow-ups
 
@@ -143,8 +199,9 @@ first and implements and verifies short bounded tasks (or declines too-large
 work), an independent single-pass read-only `reviewer` invocation that returns
 structured findings to the orchestrator without calling `developer` or
 auto-reworking, and an orchestrator-owned review loop with no runtime
-`review_rework_rounds` limit. The soft review-round cap of 10 remains an
-instruction/orchestrator rule, not an engine-enforced cap.
+`review_rework_rounds` limit. The soft review-round cap of 10, the tiered review
+protocol, and the merge-after-review opt-in remain instruction/orchestrator
+policy, not engine-enforced settings.
 
 Follow-ups not yet implemented:
 

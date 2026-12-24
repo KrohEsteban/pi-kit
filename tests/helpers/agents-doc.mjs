@@ -130,6 +130,74 @@ export function assertDraftPrFirstContract(content, { label = "document" } = {})
   assertNoRetiredWorkflowWording(content, { label });
 }
 
+function findMatchingDelimiter(content, openIndex, openChar, closeChar) {
+  let depth = 0;
+  let quote = null;
+  let escaped = false;
+  for (let index = openIndex; index < content.length; index += 1) {
+    const char = content[index];
+    if (quote !== null) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === openChar) depth += 1;
+    else if (char === closeChar) {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+export function extractRolePromptGuidelines(content, role) {
+  const tableStart = content.indexOf("const delegationTools");
+  assert.notEqual(tableStart, -1, "src/pi/extension.ts must define delegationTools");
+  const tableOpen = content.indexOf("{", tableStart);
+  const tableClose = findMatchingDelimiter(content, tableOpen, "{", "}");
+  assert.notEqual(tableClose, -1, "delegationTools must be a balanced object literal");
+  const table = content.slice(tableOpen, tableClose + 1);
+  const roleMatch = new RegExp(`\\b${role}:\\s*{`).exec(table);
+  assert.ok(roleMatch, `delegationTools must define ${role}`);
+  const roleOpen = table.indexOf("{", roleMatch.index);
+  const roleClose = findMatchingDelimiter(table, roleOpen, "{", "}");
+  assert.notEqual(roleClose, -1, `${role} guidelines must be a balanced object literal`);
+  const roleBlock = table.slice(roleOpen, roleClose + 1);
+  const guidelinesMatch = /\bpromptGuidelines:\s*\[/.exec(roleBlock);
+  assert.ok(guidelinesMatch, `${role} must define promptGuidelines`);
+  const guidelinesOpen = roleBlock.indexOf("[", guidelinesMatch.index);
+  const guidelinesClose = findMatchingDelimiter(roleBlock, guidelinesOpen, "[", "]");
+  assert.notEqual(guidelinesClose, -1, `${role} promptGuidelines must be a balanced array literal`);
+  return roleBlock.slice(guidelinesOpen, guidelinesClose + 1);
+}
+
+const RUNTIME_AUTHORITY_GUIDANCE_ASSERTIONS = [
+  [/reviewer is the read-only review gate and never merges/i, "must state the reviewer is the read-only gate"],
+  [/you own the quality flow's review completion and delivery/i, "must assign review completion and delivery to the orchestrator"],
+  [/merge-after-review opt-in/i, "must document the merge-after-review opt-in"],
+  [/squash-merge the pull request/i, "must document squash-merging after review"],
+  [/APPROVE with no blocking in-scope findings/i, "must require APPROVE with no blocking in-scope findings"],
+  [/required checks are green on the same commit SHA/i, "must require green checks on the same commit SHA"],
+  [/without another operator confirmation round/i, "must merge without another operator confirmation round"],
+  [/otherwise stop and ask the operator to review and merge/i, "must keep operator-only merge as the default path"],
+];
+
+function assertRuntimeAuthorityGuidance(content, label) {
+  for (const [pattern, message] of RUNTIME_AUTHORITY_GUIDANCE_ASSERTIONS) {
+    assert.match(content, pattern, `${label} ${message}`);
+  }
+  assert.doesNotMatch(content, /stop for operator review and merge/i, `${label} must not keep stale stop-for-operator-review wording`);
+}
+
 export function assertCurrentRuntimeGuidance(content, { label = "src/pi/extension.ts" } = {}) {
   assert.match(content, /performs exactly one clean-context read-only review/i, `${label} must describe one read-only reviewer pass`);
   assert.match(content, /never calls developer and never auto-reworks/i, `${label} must state the reviewer does not call developer`);
@@ -141,6 +209,10 @@ export function assertCurrentRuntimeGuidance(content, { label = "src/pi/extensio
   assert.match(content, /gh pr ready/, `${label} must keep the ready guidance`);
   assert.match(content, /git commit --amend/, `${label} must keep safe amend guidance`);
   assert.match(content, /force-with-lease/, `${label} must keep lease-protected branch updates`);
+  assertRuntimeAuthorityGuidance(content, label);
+  for (const role of ["developer", "reviewer"]) {
+    assertRuntimeAuthorityGuidance(extractRolePromptGuidelines(content, role), `${label} ${role} promptGuidelines`);
+  }
   assert.doesNotMatch(content, /possibly auto-rework|engine loop may internally auto-rework|up to the configured limit/i, `${label} must not claim internal reviewer rework`);
   assert.doesNotMatch(content, /review round has zero comments/i, `${label} must not require chasing zero comments`);
   assert.doesNotMatch(content, /soft\s+review[-\s]round\s+cap\s+(?:of|is)\s+10\b/i, `${label} must not claim the target cap is already implemented`);
@@ -222,6 +294,150 @@ export function assertSafeForcePushReworkRule(content, { label = "document" } = 
   );
   assert.match(content, PLAIN_FORCE_BAN, `${label} must prohibit plain force pushes`);
   assertNoUnqualifiedForcePushBans(content, label);
+}
+
+export function assertReviewProtocolContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /three ordered phases, each a gate/i, `${label} must define three review phases as gates`);
+  assert.match(
+    flat,
+    /Phase 1[^.]{0,80}architecture and design alignment/i,
+    `${label} must define Phase 1 architecture and design alignment`,
+  );
+  assert.match(
+    flat,
+    /Phase 2[^.]{0,120}contracts, interfaces, and correctness/i,
+    `${label} must define Phase 2 contracts, interfaces, and correctness`,
+  );
+  assert.match(
+    flat,
+    /Phase 3[^.]{0,80}implementation details/i,
+    `${label} must define Phase 3 implementation details`,
+  );
+  assert.match(
+    flat,
+    /If a blocking finding exists at a phase, stop at that phase and report it/i,
+    `${label} must stop at the first phase with a blocking finding`,
+  );
+  assert.match(
+    flat,
+    /lower phases are not reviewed until blocking issues at that phase are resolved/i,
+    `${label} must defer lower phases until blocking issues are resolved`,
+  );
+  const phase2Start = flat.search(/Phase 2[^.]{0,120}contracts, interfaces, and correctness/i);
+  const phase3Start = flat.search(/Phase 3[^.]{0,80}implementation details/i);
+  assert.ok(phase2Start !== -1 && phase3Start > phase2Start, `${label} must list Phase 2 before Phase 3`);
+  const phase2 = flat.slice(phase2Start, phase3Start);
+  for (const term of [/tests/i, /security/i, /dependencies and lockfiles/i, /containers and images/i, /infrastructure as code \(IaC\)/i]) {
+    assert.match(phase2, term, `${label} Phase 2 must cover ${term}`);
+  }
+  const phase3End = flat.search(/File-type skill coverage gate/i);
+  const phase3 = flat.slice(phase3Start, phase3End > phase3Start ? phase3End : undefined);
+  for (const term of [/naming/i, /style/i, /documentation/i]) {
+    assert.match(phase3, term, `${label} Phase 3 must cover ${term}`);
+  }
+
+  assert.match(
+    flat,
+    /Before judging the changed files, load the packaged skill\(s\) that govern each changed file type/i,
+    `${label} must require loading governing skills before judging changed files`,
+  );
+  assert.match(flat, /judge file-specific findings against that policy/i, `${label} must judge findings against the governing skill policy`);
+  for (const row of [
+    /Docker\/compose \| `docker` \+ `security`/i,
+    /Dependencies\/lockfiles \| `security`/i,
+    /Tests \| `testing`/i,
+    /CI\/pipelines \| `ci-cd` \+ `quality-gates`/i,
+    /New project layout \| `project-layout` \+ `architecture`/i,
+    /Web\/UI contracts \| the project's verification recipe when present/i,
+  ]) {
+    assert.match(flat, row, `${label} must map changed file types to governing skills: ${row}`);
+  }
+  assert.match(
+    flat,
+    /If a governing skill cannot be loaded, do not judge that file type from general knowledge; report/i,
+    `${label} must report missing governing skill coverage instead of judging from general knowledge`,
+  );
+
+  assert.match(flat, /git blame/i, `${label} must use git blame for provenance`);
+  assert.match(flat, /lines the diff did not add or modify/i, `${label} must scope blame to unmodified lines`);
+  assert.match(
+    flat,
+    /finding introduced by the PR stays in scope \(blocking or advisory\)/i,
+    `${label} must keep PR-introduced findings on unmodified lines in scope`,
+  );
+  assert.match(
+    flat,
+    /pre-existing finding goes to Out-of-scope findings with the blamed commit instead of blocking the PR/i,
+    `${label} must move pre-existing unmodified-line findings to Out-of-scope findings with the blamed commit`,
+  );
+}
+
+export function assertReviewMergeAuthorityContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /Mixed authority model/i, `${label} must state the mixed authority model`);
+  assert.match(
+    flat,
+    /reviewer is the independent read-only review gate and never merges/i,
+    `${label} must define the reviewer as the independent read-only gate that never merges`,
+  );
+  assert.match(
+    flat,
+    /orchestrator owns the quality flow's review completion and delivery as the delivery authority \(the TL-equivalent role\)/i,
+    `${label} must assign review completion and delivery to the orchestrator as delivery authority`,
+  );
+  assert.match(
+    flat,
+    /Default \(operator-only\) path: without a repository or task merge-after-review opt-in, the orchestrator stops and asks the operator to review and merge/i,
+    `${label} must keep operator-only merge as the default path`,
+  );
+  assert.match(
+    flat,
+    /Merge-after-review opt-in: when the repository or task policy opts into merge-after-review/i,
+    `${label} must define the merge-after-review opt-in policy`,
+  );
+  assert.match(flat, /squash-merge the pull request/i, `${label} must document squash merge after review`);
+  assert.match(
+    flat,
+    /reviewer returns APPROVE with no blocking in-scope findings/i,
+    `${label} must require APPROVE with no blocking in-scope findings`,
+  );
+  assert.match(flat, /required checks are green on the same commit SHA/i, `${label} must require green checks on the same commit SHA`);
+  assert.match(flat, /without another operator confirmation round/i, `${label} must merge without another operator confirmation round`);
+}
+
+export function assertPostMergeCleanupContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /After a successful merge/i, `${label} must define post-merge cleanup`);
+  assert.match(flat, /delete_branch_on_merge/, `${label} must note delete_branch_on_merge`);
+  assert.match(
+    flat,
+    /If the repository enables `delete_branch_on_merge`, the merge removes the remote branch; otherwise delete it with `git push origin --delete <branch>`/i,
+    `${label} must conditionally delete the remote branch based on delete_branch_on_merge`,
+  );
+  assert.match(flat, /Never delete a base or protected branch/i, `${label} must protect base/protected branches from cleanup`);
+  assert.match(flat, /Delete the pull request branch/i, `${label} must delete the pull request branch`);
+  assert.match(flat, /git push origin --delete <branch>/, `${label} must document deleting a remaining remote branch`);
+  assert.match(flat, /delete the local branch/i, `${label} must delete the local branch`);
+  assert.match(flat, /git branch -D <branch>/, `${label} must document force-aware deletion of the local PR branch`);
+  assert.doesNotMatch(flat, /git branch -d <branch>/, `${label} must not use non-force deletion that fails after squash/rebase merges`);
+  assert.match(flat, /force-aware deletion/i, `${label} must explain why local deletion is force-aware`);
+  assert.match(flat, /Remove the pull request worktree first if one was used/i, `${label} must remove the pull request worktree first`);
+  assert.match(flat, /git worktree remove <path>/, `${label} must document removing the worktree`);
+  assert.match(flat, /Fast-forward the base branch/i, `${label} must fast-forward the base branch`);
+  assert.match(flat, /git pull --ff-only/, `${label} must document fast-forwarding the base branch`);
+  assert.match(
+    flat,
+    /If the working tree is dirty, skip the cleanup and print the manual commands instead of forcing/i,
+    `${label} must skip cleanup and print manual commands when the working tree is dirty`,
+  );
+  const worktreeIndex = flat.indexOf("Remove the pull request worktree");
+  const localBranchIndex = flat.indexOf("Delete the local branch");
+  const baseIndex = flat.indexOf("Fast-forward the base branch");
+  assert.ok(
+    worktreeIndex !== -1 && localBranchIndex > worktreeIndex && baseIndex > localBranchIndex,
+    `${label} must remove the worktree before deleting the local branch and fast-forwarding the base branch`,
+  );
 }
 
 export function assertDynamicSkillUsageRule(content, { label = "document" } = {}) {
@@ -336,7 +552,9 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /relay every reviewer(?: finding\/comment| comment) as a pull request comment/i);
   assert.match(flat, /reviewer.*read-only/i);
   assert.match(flat, /never commit, push, post comments, or call `gh`/i);
-  assert.match(flat, /Merge only when the operator asks/i);
+  assertReviewMergeAuthorityContract(instructions, { label: "roles/AGENTS.md" });
+  assert.match(flat, /review phases/i);
+  assert.match(flat, /git blame/i);
   assert.doesNotMatch(flat, /call `reviewer` once/i);
   assert.doesNotMatch(flat, /If `review\.action` is `approved`/i);
   assert.doesNotMatch(flat, /After review approval, show the result and ask whether to deliver/i);
@@ -537,6 +755,8 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /local service management/i, `${label} must list local service management as follow-up`);
   assert.doesNotMatch(flat, /src\/pi\/extension\.ts/i, `${label} must not list updated promptGuidelines as pending`);
   assert.doesNotMatch(flat, /promptGuidelines/i, `${label} must not reference pending promptGuidelines`);
+  assertReviewProtocolContract(content, { label });
+  assertReviewMergeAuthorityContract(content, { label });
   assertNoNineReviewCap(flat, { label });
   assertNoRetiredWorkflowWording(content, { label });
 }

@@ -56,7 +56,7 @@ Required on the default branch:
   required QA status check; a separate `Guard` pull-request policy workflow may
   also be required where branch protection enforces it and is not part of the QA
   aggregate.
-- The user reviews before merge.
+- Review is required before merge.
 - History stays linear: prefer rebase or squash over a merge commit.
 - Branch name pattern: `<type>/<short-slug>`, checked by the PR guard workflow
   (required where the plan can enforce checks).
@@ -96,12 +96,19 @@ Required on the default branch:
 - Merge only after required checks are green on the same commit SHA that was
   reviewed, the `create-pr` blocking-finding review loop is complete under the
   project/operator-configured soft review-round cap (escalating to the operator at
-  the cap without cutting the flow mid-way), the pull request is ready for
-  operator review, and the operator approves; then delete the branch.
-  Do not chase zero comments: non-blocking findings are grouped advisory notes and
-  never promoted to blocking. Never automatically mark the pull request ready or
-  merge. The pull request already arrives as one commit, so the merge method does
-  not change the shape of the history.
+  the cap without cutting the flow mid-way), and the pull request is ready.
+  The reviewer is the independent read-only gate and never merges. Default
+  (operator-only) path: the orchestrator stops and asks the operator to review
+  and merge, and only merges when the operator approves. With a repository/task
+  merge-after-review opt-in, the orchestrator owns delivery and may squash-merge
+  once the reviewer returns APPROVE with no blocking in-scope findings and all
+  required checks are green on the same commit SHA, without another operator
+  confirmation round. Never automatically mark the pull request ready or merge
+  outside those conditions. After merge, delete the branch (see the `create-pr`
+  post-merge cleanup). Do not chase zero comments: non-blocking findings are
+  grouped advisory notes and never promoted to blocking. The pull request already
+  arrives as one commit, so the merge method does not change the shape of the
+  history.
 
 ## Releases
 

@@ -718,11 +718,11 @@ pass `--no-context-files`, so they never receive the orchestrator file.
 The operator talks only to the orchestrator in the main chat. The orchestrator has the full Pi
 toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
 `web_fetch`, `developer`, `reviewer`, `notifications_list`, and `notify`. It acts directly when the
-operator asks and asks the operator before decisions; only the operator defines the task,
-confirms delivery, and decides when to merge. It builds directly on the fast path or delegates a
+operator asks and asks the operator before decisions; only the operator defines the task and
+confirms delivery. It builds directly on the fast path or delegates a
 quality build synchronously in the same chat turn. The [workflow contract](workflow-contract.md)
-records the agreed two-flow target contract (issue #179, updated by issue #231): a **fast build
-(orchestrator)** with priority speed for MVPs, spikes, proofs of a simple thing, one-off scripts,
+records the agreed two-flow target contract (issue #179, updated by issues #231 and #233): a
+**fast build (orchestrator)** with priority speed for MVPs, spikes, proofs of a simple thing, one-off scripts,
 small low-risk changes, or an explicit operator request, and a **quality build (developer +
 reviewer)** with priority quality and not breaking the rest for real project code, changes to an
 existing app, production features or bugs, multi-file work, regression risk, or when the operator
@@ -777,10 +777,16 @@ The **quality build** delegates coding work synchronously within the same chat t
    acceptance criterion or task requirement, and a reproduction command when runtime proof is
    needed; because reviewers are read-only, evidence may be a demonstrable code path from the diff
    or a reproduction command for the orchestrator/developer, while speculation without evidence is
-   advisory or escalated when the reviewer cannot conclude.
+   advisory or escalated when the reviewer cannot conclude. The review is gated in three phases
+   (architecture and design alignment; contracts, interfaces, and correctness; implementation
+   details), stops at the first phase with a blocking finding, loads each changed file type's
+   governing packaged skill before judging it, and uses `git blame` to place pre-existing
+   unmodified-line findings in Out-of-scope findings with the blamed commit.
 4. The reviewer delegation call performs one clean-context read-only review and returns a structured
    `review` object; it does not call `developer` and never auto-reworks. The orchestrator owns the
-   review loop and round count. `review.action` is `approved` (APPROVE without blocking findings),
+   review loop, review completion, round count, and delivery as the delivery authority; the
+   reviewer remains the independent read-only review gate and never merges. `review.action` is
+   `approved` (APPROVE without blocking findings),
    `request_changes` (REQUEST CHANGES with blocking findings), or `escalate` (`COMMENT`, missing or
    invalid verdict, out-of-scope findings, or verdict/finding disagreement); escalation returns an
    explicit `review.question` and the orchestrator asks that question in chat instead of retrying or
@@ -790,16 +796,20 @@ The **quality build** delegates coding work synchronously within the same chat t
    findings remain, stop after at most 2 rounds and ask the operator. In the quality build's
    published PR delivery option, the soft review-round cap of 10 completed rounds applies
    (historical max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3 margin rounded to 10); at the
-   cap escalate to the operator with status and options (continue, revise scope or task, stop), never
-   cut the flow mid-way, and never automatically mark a pull request ready or merge. On
+   cap escalate to the operator with status and options (continue, revise scope or task, stop),
+   never cut the flow mid-way. On
    `request_changes`, the orchestrator relays every reviewer finding/comment as a pull request
    comment, sends blocking findings and their evidence back to `developer` with feedback to fix in
    the working tree, updates the draft PR branch, and calls `reviewer` again; grouped advisory
    findings may be reported without a fix loop. Checks and review target the same commit SHA that
    is later marked ready.
 5. Only after blocking findings are resolved and required checks are green on that same commit SHA,
-   the orchestrator marks the PR ready with `gh pr ready` and stops for operator review and merge;
-   merge only when the operator asks and `Open points` (or pending template items) is empty. Branch
+   the orchestrator marks the PR ready with `gh pr ready`. Default (operator-only) path: stop and
+   ask the operator to review and merge. With a repository or task merge-after-review opt-in,
+   follow the [review and merge authority](workflow-contract.md#review-and-merge-authority) to
+   squash-merge without another operator confirmation round; never automatically mark a pull
+   request ready or merge outside those conditions. Merge only when approved under that policy
+   and `Open points` (or pending template items) is empty. Branch
    updates amend the single PR commit with `git commit --amend` and use `git push --force-with-lease=<branch>:<sha>
    --force-if-includes origin <branch>` on the PR's own branch only, never a shared or base branch,
    and never a plain `--force`.

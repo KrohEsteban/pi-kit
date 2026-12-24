@@ -1,6 +1,6 @@
 ---
 name: create-pr
-description: Delivers a quality-build change as a draft pull request with exactly one commit of its own — branch from the task's base, squash, rebase, verify, open the draft PR, loop blocking review findings back to the developer under the configured soft review-round cap, and only then mark it ready for operator review. Use when delivering quality-build work or opening or updating a pull request after explicit operator confirmation; a requested fast-build PR has no review loop.
+description: Delivers a quality-build change as a draft pull request with exactly one commit of its own — branch from the task's base, squash, rebase, verify, open the draft PR, loop blocking review findings back to the developer under the configured soft review-round cap, and only then mark it ready under the merge policy. Use when delivering quality-build work or opening or updating a pull request after explicit operator confirmation; a requested fast-build PR has no review loop.
 ---
 
 # Create a Pull Request
@@ -9,7 +9,7 @@ description: Delivers a quality-build change as a draft pull request with exactl
 
 Deliver one logical quality-build change as exactly one commit of its own in one
 pull request, run the blocking-finding review loop, and only then mark the pull
-request ready for the operator to review and merge. The pull request is the
+request ready under the merge policy. The pull request is the
 published delivery option of the quality build; a fast-build pull request is
 requested explicitly and has no review loop.
 
@@ -23,8 +23,8 @@ requested explicitly and has no review loop.
 
 ## Authority and roles
 
-- Delivery happens only after **explicit operator confirmation**. Never deliver
-  on your own initiative.
+- Opening the pull request happens only after **explicit operator confirmation**.
+  Never open a pull request on your own initiative.
 - There are two flows with one spine: a fast build (the orchestrator edits
   directly, verifies cheaply, and has no reviewer, no plan approval, and no
   review loop; delivery defaults to the working tree or a local demo, with a PR
@@ -43,9 +43,17 @@ requested explicitly and has no review loop.
   acceptance criteria, and the diff without implementer narrative; its findings
   are returned to the orchestrator, which posts them.
 - If the operator asks for `commit` or `push` only, stop at that step.
-- The operator is the only approver and the only one who merges; never request
-  approvals from anyone else, never add reviewers, and never merge on your own
-  initiative.
+- Mixed authority model: the reviewer is the independent read-only review gate
+  and never merges; the orchestrator owns the quality flow's review completion
+  and delivery as the delivery authority (the TL-equivalent role). Default
+  (operator-only) path: without a repository or task merge-after-review opt-in,
+  the orchestrator stops and asks the operator to review and merge.
+  Merge-after-review opt-in: when the repository or task policy opts into
+  merge-after-review, the orchestrator may squash-merge the pull request once the
+  reviewer returns APPROVE with no blocking in-scope findings and all required
+  checks are green on the same commit SHA, without another operator confirmation
+  round. Never automatically mark the pull request ready or merge outside those
+  conditions. Never request approvals from anyone else and never add reviewers.
 
 ## Before you start
 
@@ -110,16 +118,31 @@ requested explicitly and has no review loop.
 8. Re-run the review after each update. Continue the loop while blocking findings
    remain, subject to the project/operator-configured soft review-round cap. At
    the cap, escalate to the operator with status and options (continue, revise
-   scope or task, stop); never cut the flow mid-way, and never automatically mark
-   the pull request ready or merge. Required checks and review target the same
-   commit SHA that is later marked ready.
+   scope or task, stop); never cut the flow mid-way. Required checks and review
+   target the same commit SHA that is later marked ready.
 9. Only after blocking findings are resolved and required checks are green on
-   that same commit SHA: mark the draft ready (`gh pr ready <number>`), and stop
-   for the operator to review and merge. Merge only when the operator asks and
-   **Open points** is empty.
+   that same commit SHA: mark the draft ready (`gh pr ready <number>`), then
+   apply the merge policy in Authority and roles; merge only when approved under
+   that policy and **Open points** (or pending template items) is empty.
 10. Confirm `git log --oneline <base>..HEAD` shows exactly one commit of its own
     (plus the parent's commits when the task is stacked) and that the changed
     files match the description.
+11. After a successful merge, perform the post-merge cleanup below.
+
+## Post-merge cleanup
+
+- Remove the pull request worktree first if one was used:
+  `git worktree remove <path>`.
+- Delete the pull request branch. If the repository enables
+  `delete_branch_on_merge`, the merge removes the remote branch; otherwise delete
+  it with `git push origin --delete <branch>`. Never delete a base or protected
+  branch. Delete the local branch with force-aware deletion,
+  `git branch -D <branch>`, because squash and rebase merges do not keep the
+  branch tip as an ancestor of the base branch.
+- Fast-forward the base branch: fetch, switch to the base branch, and
+  `git pull --ff-only`.
+- If the working tree is dirty, skip the cleanup and print the manual commands
+  instead of forcing a reset, stash, or branch deletion.
 
 ## Updating the pull request branch
 
@@ -140,7 +163,7 @@ requested explicitly and has no review loop.
 
 - Never push to the default branch.
 - Never post a pull request review state to approve or request changes; the
-  verdict lives in the comment body and the operator decides.
+  verdict lives in the comment body and merge follows the merge policy above.
 - Follow the shared working contract: do not add approval gates or ceremony above
   the stated policy or task bar, decide reversible choices yourself, and report
   pre-existing unrelated problems in one line instead of expanding scope.

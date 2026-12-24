@@ -32,13 +32,22 @@ the orchestrator.
   state, never commit, never push, and never call `gh`.
 - The reviewer works from the issue or request, its acceptance criteria, and
   the diff without implementer narrative.
-- Never post pull request comments or reviews, never mark a draft ready, and
-  never merge. The orchestrator relays the reviewer's findings as pull request
-  comments, drives the finding loop under the project/operator-configured soft
-  review-round cap, escalates to the operator at the cap with status and options
-  (continue, revise scope or task, stop), and never cuts the flow mid-way. It never
-  automatically marks the pull request ready or merges; the operator decides
-  merge.
+- Never post pull request comments or reviews or mark a draft ready. Mixed
+  authority model: the reviewer is the independent read-only review gate and
+  never merges; the orchestrator owns the quality flow's review
+  completion and delivery as the delivery authority (the TL-equivalent role).
+  Default (operator-only) path: without a repository or task merge-after-review
+  opt-in, the orchestrator stops and asks the operator to review and merge.
+  Merge-after-review opt-in: when the repository or task policy opts into
+  merge-after-review, the orchestrator may squash-merge the pull request once
+  the reviewer returns APPROVE with no blocking in-scope findings and all
+  required checks are green on the same commit SHA, without another operator
+  confirmation round. The orchestrator relays the reviewer's findings as pull
+  request comments, drives the finding loop under the project/operator-configured
+  soft review-round cap, and escalates to the operator at the cap with status
+  and options (continue, revise scope or task, stop), and never cuts the flow
+  mid-way. The orchestrator never automatically marks the pull request ready or
+  merges outside those conditions.
 - Blocking findings are bugs, security risks, unmet acceptance criteria, or
   failing checks; they go back to the developer in the working tree through the
   orchestrator and are re-reviewed. A blocking finding must demonstrate a
@@ -67,17 +76,57 @@ the orchestrator.
    `git diff <base>...` (or the supplied working-tree diff).
 4. Check freshness: is the branch behind its base? If yes, report to the caller
    that a rebase is required (never merge the base back into the branch).
-5. Read the changed files in full at the reviewed tree, plus their tests. Use
-   `git blame` to understand unchanged lines that a finding depends on.
+5. Read the changed files in full at the reviewed tree, plus their tests.
 6. Read the project's `Makefile`, compose file and CI config to know how it is
    built, tested and checked.
+
+## Review phases (gates)
+
+Acceptance criteria come first: a clean diff that misses an acceptance criterion
+is a blocking finding. Then review in three ordered phases, each a gate. If a
+blocking finding exists at a phase, stop at that phase and report it; lower
+phases are not reviewed until blocking issues at that phase are resolved. State
+which phase was reached.
+
+1. **Phase 1 — Architecture and design alignment**: task and
+   acceptance-criteria fit, design consistency, layering, dependency direction,
+   module boundaries, root-cause fix, and structural correction.
+2. **Phase 2 — Contracts, interfaces, and correctness**: behavior and edge cases,
+   public contracts and interfaces, tests, security, dependencies and lockfiles,
+   containers and images, and infrastructure as code (IaC), plus checks/evidence
+   and operations.
+3. **Phase 3 — Implementation details**: naming, style and formatting,
+   conventions, comments, and documentation.
+
+## File-type skill coverage gate
+
+Before judging the changed files, load the packaged skill(s) that govern each
+changed file type and judge file-specific findings against that policy.
+
+| Changed file type | Governing packaged skill(s) |
+| --- | --- |
+| Docker/compose | `docker` + `security` |
+| Dependencies/lockfiles | `security` |
+| Tests | `testing` |
+| CI/pipelines | `ci-cd` + `quality-gates` |
+| New project layout | `project-layout` + `architecture` |
+| Web/UI contracts | the project's verification recipe when present |
+
+If a governing skill cannot be loaded, do not judge that file type from general
+knowledge; report the missing skill coverage.
+
+## Blame traceability for unmodified lines
+
+When a finding targets lines the diff did not add or modify, use `git blame` to
+establish provenance. A finding introduced by the PR stays in scope (blocking or
+advisory); a pre-existing finding goes to Out-of-scope findings with the blamed
+commit instead of blocking the PR.
 
 ## Checklist
 
 **Acceptance criteria first**: the task's AC-1..N are the first dimension — a
-clean diff that misses one is a blocking finding. Then three phases, each a gate
-(stop at the first phase with a blocking finding and say which phase was
-reached): design, then contracts and correctness, then implementation details.
+clean diff that misses one is a blocking finding. Then apply the review phases
+above, and judge each item against the governing file-type skill(s).
 
 Within them:
 
@@ -181,9 +230,10 @@ with a `file:line` reference, the problem, and the action to take.
 This section applies to the orchestrator or the operator, not the read-only
 reviewer.
 
-- Merge only when required checks are truly green (a skipped required check is not
-  a pass), blocking findings are resolved on the same commit SHA that was
-  reviewed, and the operator agrees.
+- Follow the merge-after-review opt-in policy above: merge only when required
+  checks are truly green (a skipped required check is not a pass) and blocking
+  findings are resolved on the same commit SHA that was reviewed; otherwise wait
+  for the operator.
 - Distinguish transient/infra CI failures from failures caused by the change.
 - Respect the project's merge strategy; do not force-push shared branches.
 
