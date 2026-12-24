@@ -12,6 +12,7 @@ import { JobScheduler } from "../application/job-scheduler.js";
 import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
 import { OperationService } from "../application/operation-service.js";
+import { RETENTION_INTERVAL_MS, RetentionService } from "../application/retention-service.js";
 import { WebAuthService } from "../application/web-auth-service.js";
 import type { ChatEvent, ChatListQuery, PromptAcceptedResponse } from "../domain/chat.js";
 import type { ChatHistoryQuery } from "../domain/chat-history.js";
@@ -234,6 +235,40 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     new PiSessionHistory(paths),
     new PromptAttachmentStore(paths),
   );
+  const retentionRemovals: Promise<void>[] = [];
+  const retentionService = new RetentionService(paths, {
+    chats: {
+      listAll: () => repository.listAll(),
+      delete: (chatId) => repository.delete(chatId),
+    },
+    notifications,
+    isBusy: (chatId) => backend.isBusy(chatId),
+    isAgentRunActive: (runId) => delegations.isRunActive(runId) || dreamService.isRunActive(runId),
+    onChatDeleted: (chatId) => {
+      retentionRemovals.push(backend.removeChat(chatId).catch((error: unknown) => {
+        console.error(JSON.stringify({
+          level: "error",
+          event: "retention_chat_cleanup_failed",
+          chat_id: chatId,
+          message: errorMessage(error),
+        }));
+      }));
+    },
+  });
+  const runRetention = async (): Promise<void> => {
+    try {
+      retentionService.run({ isBusy: (chatId) => backend.isBusy(chatId) });
+    } catch (error) {
+      console.error(JSON.stringify({
+        level: "error",
+        event: "retention_failed",
+        message: errorMessage(error),
+      }));
+    }
+    const removals = retentionRemovals.splice(0);
+    if (removals.length > 0) await Promise.allSettled(removals);
+  };
+  void runRetention();
   const jobScheduler = new JobScheduler(jobsRepository, new ChatJobActionRunner(chats), notifications, {
     runTimeoutMs: jobTimeoutMs,
   });
@@ -650,6 +685,8 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     });
   }, JOB_POLL_INTERVAL_MS);
   jobPoll.unref?.();
+  const retentionPoll = setInterval(() => { void runRetention(); }, RETENTION_INTERVAL_MS);
+  retentionPoll.unref?.();
   const updatePoll = setInterval(() => {
     if (shuttingDown) return;
     updateTick = (async () => {
@@ -669,6 +706,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(jobPoll);
+    clearInterval(retentionPoll);
     clearInterval(updatePoll);
     const pendingUpdateTick = updateTick;
     for (const stream of streams) stream.end();

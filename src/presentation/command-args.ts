@@ -37,7 +37,7 @@ const COMMAND_SPECS = new Map<string, CommandSpec>([
   ["service", { flags: [], requiredSubcommand: "install", maxPositionals: 1 }],
 ]);
 
-const CLI_ONLY_COMMANDS = new Set(["job", "serve"]);
+const CLI_ONLY_COMMANDS = new Set(["job", "serve", "prune"]);
 const EXTENSION_ONLY_COMMANDS = new Set(["compact"]);
 
 function usageError(command: string, detail: string): AppError {

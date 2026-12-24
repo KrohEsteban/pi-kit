@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { Operations } from "../../../dist/application/operations.js";
 import { AppError } from "../../../dist/domain/errors.js";
+import { writeEngineRecord } from "../../../dist/infrastructure/process-liveness.js";
+import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+import { createEngineRunning } from "../../../dist/presentation/operations-factory.js";
 
 function fixture(origin) {
   const scheduleCalls = [];
@@ -24,6 +30,54 @@ function fixture(origin) {
   );
   return { operations, scheduleCalls };
 }
+
+test("engineRunning fails closed on an engine record without a processStatus probe", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-engine-running-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: join(root, "state"), HOME: root });
+  writeEngineRecord(paths, {
+    version: 1,
+    pid: 12345,
+    bootId: "boot-a",
+    starttime: "engine-start",
+    startedAt: "2026-12-14T12:00:00.000Z",
+  });
+  const baseLiveness = {
+    currentBootId: () => "boot-a",
+    selfStarttime: () => "self-start",
+    isAlive: () => false,
+    readParentPid: () => null,
+    readStarttime: () => null,
+  };
+  let systemdChecked = false;
+  const unverifiable = createEngineRunning(paths, baseLiveness, {
+    engineActive: async () => {
+      systemdChecked = true;
+      return false;
+    },
+  });
+  assert.equal(await unverifiable(), true, "missing processStatus must refuse mutating prune");
+  assert.equal(systemdChecked, false);
+
+  const throwingProbe = createEngineRunning(
+    paths,
+    {
+      ...baseLiveness,
+      processStatus: () => {
+        throw new Error("stat unreadable");
+      },
+    },
+    { engineActive: async () => false },
+  );
+  assert.equal(await throwingProbe(), true, "failed processStatus probe must refuse mutating prune");
+
+  const provenDead = createEngineRunning(
+    paths,
+    { ...baseLiveness, processStatus: () => "dead" },
+    { engineActive: async () => false },
+  );
+  assert.equal(await provenDead(), false);
+});
 
 test("update from an in-tree caller schedules a kind=update host transaction with tunnel flag", async () => {
   const { operations, scheduleCalls } = fixture({

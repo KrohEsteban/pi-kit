@@ -10,12 +10,16 @@ import {
   DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS,
   DEFAULT_DELEGATION_STALL_ABORT_MULTIPLIER,
   DEFAULT_DELEGATION_STALL_TIMEOUT_SECONDS,
+  DEFAULT_AGENT_RUN_RETENTION_DAYS,
   DEFAULT_JOB_RUN_TIMEOUT_SECONDS,
   DEFAULT_MAX_RESIDENT_CHATS,
+  DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
+  DEFAULT_SESSION_RETENTION_DAYS,
   MAX_PROGRESS_INTERVAL_MS,
   type ChatLifecycleConfig,
   type DelegationRuntimeConfig,
   type EngineSettings,
+  type RetentionConfig,
   type RuntimePaths,
 } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
@@ -67,6 +71,7 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
     sessionsDirectory: join(home, "sessions"),
     agentRunsDirectory: join(home, "agent-runs"),
     memoryDirectory: join(home, "memory"),
+    archiveDirectory: join(home, "archive"),
     databaseFile: join(home, "tasks", "pi-kit.sqlite"),
     currentLink: join(home, "current"),
     serviceFile: join(userHome, ".config", "systemd", "user", "pi-kit-engine.service"),
@@ -226,6 +231,9 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
         delegation_drift_grace_seconds: DEFAULT_DELEGATION_DRIFT_GRACE_SECONDS,
         delegation_drift_hard_max_changed_files: DEFAULT_DELEGATION_DRIFT_HARD_MAX_CHANGED_FILES,
         job_run_timeout_seconds: DEFAULT_JOB_RUN_TIMEOUT_SECONDS,
+        session_retention_days: DEFAULT_SESSION_RETENTION_DAYS,
+        agent_run_retention_days: DEFAULT_AGENT_RUN_RETENTION_DAYS,
+        memory_history_retention_days: DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
       }, null, 2)}\n`,
       0o600,
     );
@@ -509,6 +517,63 @@ export function readDelegationRuntimeConfig(paths: RuntimePaths): DelegationRunt
     maxChangedFiles: resolved.maxChangedFiles,
     driftGraceMs: resolved.driftGraceMs,
     driftHardMaxChangedFiles: resolved.driftHardMaxChangedFiles,
+  };
+}
+
+function retentionDays(
+  config: Record<string, unknown>,
+  key: string,
+  fallback: number,
+  code: string,
+): number {
+  const value = config[key];
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new AppError(code, `${key} must be a finite non-negative number`, 500);
+  }
+  if (value > 0 && !Number.isFinite(value * 86_400_000)) {
+    throw new AppError(code, `${key} must be a finite non-negative number`, 500);
+  }
+  return value;
+}
+
+export function readRetentionConfig(paths: RuntimePaths): RetentionConfig {
+  if (!existsSync(paths.configFile)) {
+    return {
+      sessionRetentionDays: DEFAULT_SESSION_RETENTION_DAYS,
+      agentRunRetentionDays: DEFAULT_AGENT_RUN_RETENTION_DAYS,
+      memoryHistoryRetentionDays: DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
+  } catch {
+    throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new AppError("invalid_config", "config.json must contain an object", 500);
+  }
+  const config = parsed as Record<string, unknown>;
+  return {
+    sessionRetentionDays: retentionDays(
+      config,
+      "session_retention_days",
+      DEFAULT_SESSION_RETENTION_DAYS,
+      "invalid_session_retention",
+    ),
+    agentRunRetentionDays: retentionDays(
+      config,
+      "agent_run_retention_days",
+      DEFAULT_AGENT_RUN_RETENTION_DAYS,
+      "invalid_agent_run_retention",
+    ),
+    memoryHistoryRetentionDays: retentionDays(
+      config,
+      "memory_history_retention_days",
+      DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
+      "invalid_memory_history_retention",
+    ),
   };
 }
 

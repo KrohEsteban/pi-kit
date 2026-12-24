@@ -113,6 +113,8 @@ test("rejects unknown and CLI-only commands with invalid_command", () => {
     [["job", "list"], "job"],
     [["serve"], "serve"],
     [["serve", "--tunnel"], "serve"],
+    [["prune"], "prune"],
+    [["prune", "--dry-run"], "prune"],
     [["unknown"], "unknown"],
     [["--tunnel"], "--tunnel"],
   ]) {

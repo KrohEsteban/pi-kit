@@ -117,6 +117,7 @@ export function parseDelegationRequest(input: unknown, home: string): Delegation
 
 interface ActiveDelegation {
   runId: string;
+  artifactRunId: string | null;
   chatId: string;
   directory: string;
   controller: AbortController | null;
@@ -208,6 +209,13 @@ export class PiDelegationRuntime {
     return this.#locks.isLocked(directory);
   }
 
+  public isRunActive(runId: string): boolean {
+    for (const entry of this.#activeByDirectory.values()) {
+      if (entry.artifactRunId === runId) return true;
+    }
+    return false;
+  }
+
   public async run(
     chatId: string,
     request: DelegationRequest,
@@ -227,6 +235,7 @@ export class PiDelegationRuntime {
     const closed = new Promise<void>((resolvePromise) => { resolveClosed = resolvePromise; });
     const entry: ActiveDelegation = {
       runId,
+      artifactRunId: null,
       chatId,
       directory,
       controller: null,
@@ -278,6 +287,7 @@ export class PiDelegationRuntime {
     origin: string | null,
   ): Promise<InvocationResult> {
     const runId = randomUUID();
+    entry.artifactRunId = runId;
     const artifactDirectory = join(this.paths.agentRunsDirectory, runId);
     const prompt = this.#prompt(request, baseSha);
     const definition = this.#definitionFor(request);

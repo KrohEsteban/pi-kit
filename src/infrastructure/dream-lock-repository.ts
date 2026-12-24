@@ -1,4 +1,6 @@
-import type { DatabaseSync } from "node:sqlite";
+import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import type { DreamLockChildIdentity, DreamLockStore } from "../application/ports.js";
 import {
   DREAM_LOCK_BUSY_TIMEOUT_MS,
@@ -57,6 +59,43 @@ function rowToRecord(row: DreamLockRow): DreamLockRecord | null {
 
 export interface DreamLockRepositoryOptions {
   busyTimeoutMs?: number;
+}
+
+/**
+ * Reads the shared Dream lease without migrating, creating, or modifying the database. Missing
+ * databases or pre-Dream-lock schemas report an empty lease so read-only callers stay side-effect free.
+ */
+export function readDreamLockReadOnly(databaseFile: string): DreamLockReadResult {
+  if (!existsSync(databaseFile)) return { status: "empty" };
+  let database: DatabaseSync | null = null;
+  try {
+    if (existsSync(`${databaseFile}-wal`)) {
+      database = new DatabaseSync(databaseFile, { readOnly: true });
+    } else {
+      const url = pathToFileURL(databaseFile);
+      url.searchParams.set("immutable", "1");
+      database = new DatabaseSync(url, { readOnly: true });
+    }
+    database.exec("PRAGMA busy_timeout = 1000");
+    let row: DreamLockRow | undefined;
+    try {
+      row = database.prepare(
+        `SELECT ${DREAM_LOCK_COLUMNS} FROM dream_locks WHERE id = ?`,
+      ).get(DREAM_LOCK_ID) as unknown as DreamLockRow | undefined;
+    } catch (error) {
+      if (error instanceof Error && /no such table:\s*dream_locks/i.test(error.message)) {
+        return { status: "empty" };
+      }
+      throw error;
+    }
+    if (row === undefined) return { status: "empty" };
+    const record = rowToRecord(row);
+    return record === null
+      ? { status: "corrupt", reason: DREAM_LOCK_CORRUPT_REASON }
+      : { status: "record", record };
+  } finally {
+    database?.close();
+  }
 }
 
 export class DreamLockRepository implements DreamLockStore {

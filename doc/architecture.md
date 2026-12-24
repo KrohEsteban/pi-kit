@@ -127,9 +127,9 @@ and other in-engine callers are refused by both `Operations.rotateSecrets()` and
 | Layer | Responsibility |
 | --- | --- |
 | `domain/` | Chat, notification, job/cron schedule, delegation base contracts, and configuration contracts, application errors |
-| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, job service/scheduler, and lifecycle use cases; guards; ports for external boundaries including delegation base records |
+| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, retention janitor, job service/scheduler, and lifecycle use cases; guards; ports for external boundaries including delegation base records |
 | `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime and delegation base store, shared SQLite database helper with chat/notification/job repositories, Docker Compose, systemd, process runner, config |
-| `presentation/` | HTTP engine and CLI composition roots (including `job` argument parsing) |
+| `presentation/` | HTTP engine and CLI composition roots (including `job` and `prune` argument parsing) |
 | `pi/` | Pi extension registering the `/pi-kit` command, memory/web/notification/cron/delegation tools, and role guards |
 
 ## Conversation flow
@@ -1346,6 +1346,58 @@ notification SSE push (the inbox uses bounded polling), and no browser-side loca
 notification bodies. Job-run notifications (#54) use this same contract without changing
 notification routes, UI, or storage semantics.
 
+## Retention and artifact pruning
+
+`src/application/retention-service.ts` owns opt-in retention for durable artifacts. The config
+keys `session_retention_days`, `agent_run_retention_days`, and `memory_history_retention_days`
+in `config.json` default to `0` (disabled, never touch) and are validated as finite non-negative
+numbers (`invalid_session_retention`, `invalid_agent_run_retention`,
+`invalid_memory_history_retention`). Pruning is archive-by-default rather than destructive:
+regular files are gzip-compressed into `PI_KIT_HOME/archive/` at `archive/<relative-path>.gz`
+with mode 600 files in mode 700 directories before the source is removed, and memory history old
+records go to `archive/memory/history-<timestamp>.jsonl.gz`. Archives are never deleted
+automatically. The service reads chat rows (read-only SQLite when only planning or running
+`doctor`; the engine's `ChatRepository` otherwise) and uses file mtimes plus `chats.updated_at`.
+Session pruning never touches busy (`backend.isBusy`) or active chats: a chat-linked session is
+selected only when the chat row and all its session/upload mtimes are older than the window (an
+invalid timestamp skips it safely). Inactive chats are archived and removed as a unit — the chat
+row and `chat_notices` are deleted first, then the session JSONL files and
+`uploads/<chat-id>/` are archived and removed — so no chat row remains with a missing session
+that would render history empty, and a failed file step leaves orphan files for a later run.
+Row-only inactive chats (no session files or uploads) count as `chats/<chat-id>` items so
+notifications and the doctor overdue check include them; archive suffix collisions never
+overwrite an existing archive and exhaust with typed `archive_collision_exhausted`; dry-run chat
+store read failures surface as typed `chat_store_read_failed` instead of treating all sessions as
+orphans. Orphan session JSONL files and upload directories with no chat row are archived/removed
+by age; `agent-runs/<runId>/` directories older than `agent_run_retention_days` are
+archived/removed while active run directories tracked by the delegation runtime and Dream are
+skipped. Memory history removes only records with parseable timestamps older than the window,
+keeps newer and unparseable lines in `memory/history.jsonl`, and rebases `memory/.dream_cursor`
+so processed kept records remain processed. When the shared Dream lease is active, unverifiable
+(missing or failed liveness probe), or corrupt, retention skips all agent-run and memory-history
+pruning for that run (not only per-run active directories or cursor rebase), leaving both
+artifact sets and the memory cursor untouched and recording the lease reason; the shared
+`classifyDreamLockWithLiveness` classifier and engine-record liveness check treat a missing or
+failing `processStatus` probe as unknown/unverifiable instead of falling back to `isAlive`. When
+anything is pruned a single bounded info notification is published with `source: retention`,
+`ref: /operations`, counts/bytes, skipped active/busy chat counts, and any skipped Dream lease
+reason; nothing is sent when nothing is pruned, and publish failures are logged without
+discarding the prune result. The janitor runs synchronously at engine startup and on a
+24-hour `RETENTION_INTERVAL_MS` engine interval (unref'd and cleared on shutdown), and calls are
+skipped entirely when all configured days are 0. It is the single writer for live state and calls
+`backend.removeChat(chatId)` after deleting a chat row to drop the resident Pi process and
+caches. `pi-kit prune` (`src/presentation/prune-args.ts`) parses `--sessions`, `--agent-runs`,
+`--older-than Nd`, `--dry-run` and rejects unknown, duplicate, positional, or malformed input
+with typed `invalid_prune_usage` (CLI exit 2); mutating CLI runs refuse with typed
+`prune_requires_engine_stopped` while the engine unit or live/unverifiable engine record is
+running, dry-run returns candidate paths/counts/bytes without touching files, rows, archive,
+cursor, or notifications, and every mutating run (janitor or standalone CLI) holds exclusive
+`run/retention.lock` with stale-lock recovery so pruning is single-writer. `DoctorService` adds
+an optional read-only `retention` check reporting sessions/agent-runs/uploads/memory-history
+sizes/counts plus a dry-run plan (including the Dream lease skip reason) without mutating
+anything; optional failure does not change required-only `ok`. Retention requires
+no schema change, new dependency, or change to the existing chat-delete path.
+
 ## Operations web surface
 
 The engine composes the existing `MemoryService`, `DreamService`, `DoctorService`, and
@@ -1407,7 +1459,9 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   custom settings roots remain covered by Pi's startup collision warning. The optional
   `memory-context` check composes the bounded memory context read-only and reports `ok: false`
   with the truncated/omitted section summary when a section overflows its budget, so the operator
-  can prune the source. Optional failure does not change required-only overall `ok` or CLI exit
+  can prune the source. The optional read-only `retention` check reports sessions/agent-runs/
+  uploads/memory-history sizes and counts plus a dry-run of the configured policy without mutating
+  files or the database. Optional failure does not change required-only overall `ok` or CLI exit
   status.
 - `BackupService` (`pi-kit backup [path]`) resolves the default destination under the runtime
   `paths.userHome` (`join(paths.userHome, "pi-kit-backups", "pi-kit-<timestamp>.tar.gz")`) rather

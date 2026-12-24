@@ -13,6 +13,7 @@ import {
   readDelegationRuntimeConfig,
   readJobRunTimeoutMs,
   readMemoryContextBudget,
+  readRetentionConfig,
   readSearxngBaseUrl,
   resolveRuntimePaths,
   rotateDelegationCredential,
@@ -67,6 +68,10 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(config.delegation_drift_grace_seconds, 120);
   assert.equal(config.delegation_drift_hard_max_changed_files, 60);
   assert.equal(config.job_run_timeout_seconds, 600);
+  assert.equal(config.session_retention_days, 0);
+  assert.equal(config.agent_run_retention_days, 0);
+  assert.equal(config.memory_history_retention_days, 0);
+  assert.equal(paths.archiveDirectory, join(paths.home, "archive"));
   assert.equal("review_rework_rounds" in config, false, "retired review_rework_rounds is not seeded");
 });
 
@@ -348,4 +353,45 @@ test("missing delegation credential reports an actionable error", (t) => {
   const status = delegationCredentialStatus(paths);
   assert.equal(status.ok, false);
   assert.match(status.detail, /pi-kit start/);
+});
+
+test("reads and validates retention configuration with disabled defaults", (t) => {
+  const paths = temporaryHome(t);
+  assert.deepEqual(readRetentionConfig(paths), {
+    sessionRetentionDays: 0,
+    agentRunRetentionDays: 0,
+    memoryHistoryRetentionDays: 0,
+  });
+  ensureRuntimeConfig(paths);
+  assert.deepEqual(readRetentionConfig(paths), {
+    sessionRetentionDays: 0,
+    agentRunRetentionDays: 0,
+    memoryHistoryRetentionDays: 0,
+  });
+  writeFileSync(paths.configFile, JSON.stringify({
+    session_retention_days: 30,
+    agent_run_retention_days: 0.5,
+    memory_history_retention_days: 7,
+  }));
+  assert.deepEqual(readRetentionConfig(paths), {
+    sessionRetentionDays: 30,
+    agentRunRetentionDays: 0.5,
+    memoryHistoryRetentionDays: 7,
+  });
+  for (const [key, code] of [
+    ["session_retention_days", "invalid_session_retention"],
+    ["agent_run_retention_days", "invalid_agent_run_retention"],
+    ["memory_history_retention_days", "invalid_memory_history_retention"],
+  ]) {
+    for (const invalid of [-1, "30", null, true, 1e308]) {
+      writeFileSync(paths.configFile, JSON.stringify({ [key]: invalid }));
+      assert.throws(
+        () => readRetentionConfig(paths),
+        (error) => error.code === code && new RegExp(`${key} must be a finite non-negative number`).test(error.message),
+        `${key}=${JSON.stringify(invalid)}`,
+      );
+    }
+  }
+  writeFileSync(paths.configFile, "{ not json");
+  assert.throws(() => readRetentionConfig(paths), /config\.json is not valid JSON/);
 });
