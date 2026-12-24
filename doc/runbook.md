@@ -746,9 +746,17 @@ and round count. `review.action` is `approved` (APPROVE without blocking finding
 invalid verdict, out-of-scope findings, or verdict/finding disagreement); escalation returns an
 explicit `review.question` that the orchestrator asks the operator in chat and the orchestrator
 never widens scope, retries, or delivers on its own. Reviewer policy: blocking findings are bugs,
-security risks, unmet acceptance criteria, or failing checks and must be resolved; non-blocking
-findings are grouped advisory notes, are never promoted to blocking, and do not require chasing
-zero comments. When only advisory findings remain, stop after at most 2 rounds and ask the
+security risks, unmet acceptance criteria, or failing checks, or the change's own stated purpose
+left incomplete on the surfaces it touches — for example, a guard or contract the change adds does
+not reject a variant of the case it exists to reject, stale wording of the model the change
+replaces remains in a file the change already modifies, or the change's own docs or changelog
+misdescribe what changed, including omitting coverage it adds — and must be resolved; a blocking
+finding must still include a `file:line` reference, expected versus actual behavior, the violated
+criterion, and reproduction or evidence when runtime proof is needed; non-blocking findings are
+advisory notes grouped into one summary — hardening beyond the touched surfaces, expanding coverage
+to unrelated files, speculative future risk, pre-existing issues (Out-of-scope findings on unmodified
+lines per blame traceability), and style or taste — never promoted to blocking, and do not require
+chasing zero comments. When only advisory findings remain, stop after at most 2 rounds and ask the
 operator. In the quality build's published PR delivery option, the soft review-round cap of 10
 completed rounds applies (historical max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3
 margin rounded to 10); at the cap escalate to the operator with status and options (continue,

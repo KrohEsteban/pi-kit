@@ -296,8 +296,75 @@ export function assertSafeForcePushReworkRule(content, { label = "document" } = 
   assertNoUnqualifiedForcePushBans(content, label);
 }
 
+export function assertReviewerBlockingBarContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(
+    flat,
+    /blocking findings\*{0,2} are bugs, security risks, unmet acceptance criteria,? or failing checks/i,
+    `${label} must keep the base blocking categories`,
+  );
+  assert.match(
+    flat,
+    /change's own stated purpose left incomplete on the surfaces it touches/i,
+    `${label} must make in-scope incomplete fulfillment blocking`,
+  );
+  assert.match(
+    flat,
+    /guard or contract (?:the change adds|that the change adds) does not reject a variant of the case it exists to reject/i,
+    `${label} must give the guard/contract variant example`,
+  );
+  assert.match(
+    flat,
+    /stale wording of the model the change replaces remains in a file the change already modifies/i,
+    `${label} must give the stale replaced-model wording example`,
+  );
+  assert.match(
+    flat,
+    /docs or changelog misdescribe what changed/i,
+    `${label} must make docs/changelog misdescription blocking`,
+  );
+  assert.match(flat, /omitting coverage it adds/i, `${label} must include omitted added coverage as blocking`);
+  assert.match(flat, /file:line/i, `${label} must require file:line evidence`);
+  assert.match(flat, /expected versus actual behavior/i, `${label} must require expected versus actual behavior`);
+  assert.match(flat, /violated (?:acceptance )?criterion|acceptance criterion or task requirement it violates/i, `${label} must require the violated criterion`);
+  assert.match(
+    flat,
+    /reproduction or (?:verification command|evidence)/i,
+    `${label} must require reproduction or evidence when runtime proof is needed`,
+  );
+  assert.match(flat, /non-blocking/i, `${label} must distinguish non-blocking findings`);
+  assert.match(flat, /advisory/i, `${label} must describe advisory findings`);
+  assert.match(flat, /grouped/i, `${label} must group advisory findings`);
+  assert.match(flat, /hardening beyond the touched surfaces/i, `${label} must list out-of-scope hardening as advisory`);
+  assert.match(
+    flat,
+    /expanding coverage to unrelated files/i,
+    `${label} must list unrelated coverage expansion as advisory`,
+  );
+  assert.match(flat, /speculative future risk/i, `${label} must list speculative future risk as advisory`);
+  assert.match(flat, /pre-existing issues/i, `${label} must list pre-existing issues as advisory`);
+  assert.match(flat, /style or taste/i, `${label} must list style/taste as advisory`);
+  assert.match(
+    flat,
+    /never.{0,40}(?:promote|promoted) (?:advisory findings )?(?:to )?blocking/i,
+    `${label} must never promote advisory findings to blocking`,
+  );
+  assert.match(
+    flat,
+    /do not (?:require )?(?:chase|chasing) zero comments/i,
+    `${label} must not require chasing zero comments`,
+  );
+  const advisoryExamplesIndex = flat.search(/grouped[^—]{0,120}—\s*hardening beyond the touched surfaces/i);
+  const advisoryRuleIndex = flat.search(/never.{0,40}(?:promote|promoted) (?:advisory findings )?(?:to )?blocking/i);
+  assert.ok(
+    advisoryExamplesIndex !== -1 && advisoryRuleIndex !== -1 && advisoryExamplesIndex < advisoryRuleIndex,
+    `${label} must attach advisory examples to grouped non-blocking findings before the blocking-promotion rule`,
+  );
+}
+
 export function assertReviewProtocolContract(content, { label = "document" } = {}) {
   const flat = content.replace(/\s+/g, " ");
+  assertReviewerBlockingBarContract(content, { label });
   assert.match(flat, /three ordered phases, each a gate/i, `${label} must define three review phases as gates`);
   assert.match(
     flat,
@@ -505,6 +572,7 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /developer/);
   assert.match(flat, /reviewer/);
   assert.match(flat, /structured review result/);
+  assertReviewerBlockingBarContract(instructions, { label: "roles/AGENTS.md" });
   assert.match(flat, /review\.question/);
   assert.match(flat, /explicit operator confirmation/);
   assert.match(flat, /gh pr create/);
@@ -771,6 +839,7 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.doesNotMatch(flat, /src\/pi\/extension\.ts/i, `${label} must not list updated promptGuidelines as pending`);
   assert.doesNotMatch(flat, /promptGuidelines/i, `${label} must not reference pending promptGuidelines`);
   assertReviewProtocolContract(content, { label });
+  assertReviewerBlockingBarContract(content, { label });
   assertReviewMergeAuthorityContract(content, { label });
   assertNoNineReviewCap(flat, { label });
   assertNoRetiredWorkflowWording(content, { label });

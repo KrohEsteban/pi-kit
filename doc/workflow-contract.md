@@ -177,10 +177,20 @@ conditions.
 ## Reviewer policy
 
 - **Blocking findings** are bugs, security risks, unmet acceptance criteria, or
-  failing checks. Resolve blocking findings before marking a quality-build pull
-  request ready.
-- **Non-blocking findings** are advisory, grouped into one summary, and never
-  promoted to blocking. Do not chase zero comments.
+  failing checks, or the change's own stated purpose left incomplete on the
+  surfaces it touches — for example, a guard or contract the change adds does
+  not reject a variant of the case it exists to reject, stale wording of the
+  model the change replaces remains in a file the change already modifies, or
+  the change's own docs or changelog misdescribe what changed, including
+  omitting coverage it adds. A blocking finding must still include a `file:line`
+  reference, expected versus actual behavior, the violated criterion, and
+  reproduction or evidence when runtime proof is needed. Resolve blocking
+  findings before marking a quality-build pull request ready.
+- **Non-blocking findings** are advisory, grouped into one summary — hardening
+  beyond the touched surfaces, expanding coverage to unrelated files,
+  speculative future risk, pre-existing issues (Out-of-scope findings on
+  unmodified lines per blame traceability), and style or taste — never promoted
+  to blocking. Do not chase zero comments.
 - When only non-blocking advisory findings remain, stop after at most 2 rounds
   and return to the operator instead of continuing to loop.
 - In the quality build's published PR delivery option, the soft review-round

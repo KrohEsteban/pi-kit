@@ -49,17 +49,25 @@ the orchestrator.
   mid-way. The orchestrator never automatically marks the pull request ready or
   merges outside those conditions.
 - Blocking findings are bugs, security risks, unmet acceptance criteria, or
-  failing checks; they go back to the developer in the working tree through the
-  orchestrator and are re-reviewed. A blocking finding must demonstrate a
-  concrete failure mechanism or scenario, with a `file:line` reference, expected
-  versus actual behavior, and the acceptance criterion or task requirement it
-  violates; include a concrete reproduction or verification command when runtime
-  proof is needed. Reviewers are read-only and cannot execute tests, so evidence
-  may be a demonstrable code path from the diff or a reproduction for the
-  orchestrator/developer; speculation without evidence is advisory, or escalated
-  when the reviewer cannot conclude.
-- Non-blocking advisory findings are grouped, never promoted to blocking, and do
-  not require chasing zero comments. When only advisory findings remain, stop and
+  failing checks, or the change's own stated purpose left incomplete on the
+  surfaces it touches — for example, a guard or contract the change adds does
+  not reject a variant of the case it exists to reject, stale wording of the
+  model the change replaces remains in a file the change already modifies, or
+  the change's own docs or changelog misdescribe what changed, including
+  omitting coverage it adds; they go back to the developer in the working tree
+  through the orchestrator and are re-reviewed. A blocking finding must
+  demonstrate a concrete failure mechanism or scenario, with a `file:line`
+  reference, expected versus actual behavior, the violated acceptance criterion
+  or task requirement, and a concrete reproduction or verification command when
+  runtime proof is needed. Reviewers are read-only and cannot execute tests, so
+  evidence may be a demonstrable code path from the diff or a reproduction for
+  the orchestrator/developer; speculation without evidence is advisory, or
+  escalated when the reviewer cannot conclude.
+- Non-blocking advisory findings are grouped — hardening beyond the touched
+  surfaces, expanding coverage to unrelated files, speculative future risk,
+  pre-existing issues (Out-of-scope findings on unmodified lines per blame
+  traceability), and style or taste — never promoted to blocking, and do not
+  require chasing zero comments. When only advisory findings remain, stop and
   return them to the operator instead of looping.
 - Required checks and review target the same commit SHA that is later marked
   ready.
@@ -181,8 +189,8 @@ Within them:
 
 | Level | Meaning |
 | --- | --- |
-| blocking | bugs, security risks, unmet acceptance criteria or failing checks — must be resolved before merge |
-| non-blocking | grouped advisory finding: clarity, design, optional follow-up — never promoted to blocking and never a reason to loop |
+| blocking | bugs, security risks, unmet acceptance criteria or failing checks, or the change's own stated purpose left incomplete on the surfaces it touches — a guard or contract that misses a variant of the case it exists to reject, stale replaced-model wording in a modified file, or docs/changelog that misdescribe the change or omit coverage it adds — must be resolved before merge |
+| non-blocking | grouped advisory finding: hardening beyond the touched surfaces, expanding coverage to unrelated files, speculative future risk, pre-existing issues (Out-of-scope findings on unmodified lines per blame traceability), or style or taste — never promoted to blocking and never a reason to loop |
 
 A workaround or suppression is blocking when it hides a failure, bypasses a
 required check or fail-closed control, or lacks an approved expiring exception;

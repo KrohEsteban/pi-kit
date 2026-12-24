@@ -17,6 +17,7 @@ import {
   assertPostMergeCleanupContract,
   assertReviewMergeAuthorityContract,
   assertReviewProtocolContract,
+  assertReviewerBlockingBarContract,
 } from "../../helpers/agents-doc.mjs";
 
 const SKILLS_ROOT = resolve("skills");
@@ -365,6 +366,19 @@ test("AC-3: create-pr documents the quality-build published PR delivery, finding
   assert.match(content, /shared working contract/i);
   assert.match(content, /compact and evidence-oriented/i);
   assert.match(content, /pre-existing unrelated problems in one line/i);
+});
+
+test("issue #253: code-review and create-pr pin the extended blocking bar and advisory rules", () => {
+  for (const name of ["code-review", "create-pr"]) {
+    assertReviewerBlockingBarContract(readSkill(name), { label: name });
+  }
+  const codeReview = readSkill("code-review");
+  const flatCodeReview = codeReview.replace(/\s+/g, " ");
+  assert.match(flatCodeReview, /guard or contract the change adds does not reject a variant of the case it exists to reject/i);
+  assert.match(flatCodeReview, /stale wording of the model the change replaces remains in a file the change already modifies/i);
+  assert.match(flatCodeReview, /docs or changelog misdescribe what changed, including omitting coverage it adds/i);
+  assert.match(flatCodeReview, /hardening beyond the touched surfaces, expanding coverage to unrelated files, speculative future risk, pre-existing issues/i);
+  assert.doesNotMatch(flatCodeReview, /zero-comment review/i);
 });
 
 test("issue #233: code-review and create-pr pin review phases, file-type skill coverage, blame traceability, authority, and post-merge cleanup", () => {
