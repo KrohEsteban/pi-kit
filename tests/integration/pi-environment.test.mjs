@@ -47,6 +47,13 @@ function setup(t) {
   setEnv(t, "FAKE_PI_ENV_LOG", envLog);
   setEnv(t, "OPENAI_API_KEY", PROVIDER_KEY);
   setEnv(t, "PI_KIT_SEARXNG_PORT", "8899");
+  setEnv(t, "PI_KIT_DEVELOPER_MODE", "1");
+  setEnv(t, "PI_KIT_DELEGATION_CWD", "/inherited/workspace");
+  setEnv(t, "PI_KIT_REVIEWER_MODE", "1");
+  setEnv(t, "PI_KIT_DREAM_MODE", "1");
+  setEnv(t, "PI_KIT_ENGINE_PID", "424242");
+  setEnv(t, "PI_KIT_CHAT_ID", "inherited-chat");
+  setEnv(t, "PI_KIT_DELEGATION_URL", "http://127.0.0.1:1/inherited");
   for (const [key, value] of Object.entries(SECRETS)) setEnv(t, key, value);
   setEnv(t, "PI_KIT_DELEGATION_TOKEN", INHERITED_DELEGATION_TOKEN);
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -144,6 +151,9 @@ test("chat RPC strips engine secrets from its environment", { timeout: 45_000 },
   assert.match(entry.PI_KIT_DELEGATION_TOKEN, /^[a-f0-9]{64}$/);
   assert.notEqual(entry.PI_KIT_DELEGATION_TOKEN, INHERITED_DELEGATION_TOKEN);
   assert.equal(entry.PI_KIT_DELEGATION_URL, `${baseUrl}`);
+  assert.equal(entry.PI_KIT_CHAT_ID, chatId);
+  assert.ok(!("PI_KIT_ENGINE_PID" in entry));
+  assert.ok(!("PI_KIT_DELEGATION_CWD" in entry));
   assert.ok(!("PI_KIT_DREAM_MODE" in entry));
   assert.ok(!("PI_KIT_DEVELOPER_MODE" in entry));
   assert.ok(!("PI_KIT_REVIEWER_MODE" in entry));
@@ -173,6 +183,9 @@ test("developer delegation strips engine secrets and sets developer mode flags",
   assertKept(entry, context);
   assert.equal(entry.PI_KIT_DEVELOPER_MODE, "1");
   assert.equal(entry.PI_KIT_DELEGATION_CWD, project);
+  assert.ok(!("PI_KIT_ENGINE_PID" in entry));
+  assert.ok(!("PI_KIT_CHAT_ID" in entry));
+  assert.ok(!("PI_KIT_DELEGATION_URL" in entry));
   assert.ok(!("PI_KIT_DREAM_MODE" in entry));
   assert.ok(!("PI_KIT_REVIEWER_MODE" in entry));
 });
@@ -199,6 +212,9 @@ test("Dream strips engine secrets and keeps its mode flag", { timeout: 30_000 },
   assertNoSecrets(entry);
   assertKept(entry, context);
   assert.equal(entry.PI_KIT_DREAM_MODE, "1");
+  assert.ok(!("PI_KIT_ENGINE_PID" in entry));
+  assert.ok(!("PI_KIT_CHAT_ID" in entry));
+  assert.ok(!("PI_KIT_DELEGATION_URL" in entry));
   assert.ok(!("PI_KIT_DEVELOPER_MODE" in entry));
   assert.ok(!("PI_KIT_REVIEWER_MODE" in entry));
 });

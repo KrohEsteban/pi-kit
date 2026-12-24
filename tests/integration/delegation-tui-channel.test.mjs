@@ -205,19 +205,6 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
   );
   chmodSync(paths.runDirectory, 0o700);
 
-  setEnv(t, "PI_KIT_DELEGATION_URL", url);
-  await assert.rejects(
-    () => tools.get("developer").execute(
-      "call-partial-env",
-      { directory: "/projects/demo", task: "Partial env." },
-      undefined,
-      undefined,
-      tuiContext("tui-session-1"),
-    ),
-    /Delegation channel is not configured/,
-  );
-  setEnv(t, "PI_KIT_DELEGATION_URL", undefined);
-
   const validToken = expectedToken;
   expectedToken = "f".repeat(64);
   rotateDelegationCredential(paths, url);
@@ -244,5 +231,31 @@ test("terminal Pi sessions delegate with the local operator credential and sessi
       tuiContext("tui-session-1"),
     ),
     /pi-kit engine is not reachable.*pi-kit start.*pi-kit doctor/s,
+  );
+});
+
+test("partial delegation environment is rejected from configuration captured at load", { timeout: 30_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-tui-partial-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  setEnv(t, "PI_KIT_HOME", home);
+  setEnv(t, "PI_KIT_DELEGATION_URL", "http://127.0.0.1:1");
+  setEnv(t, "PI_KIT_DELEGATION_TOKEN", undefined);
+  const jiti = createJiti(import.meta.url, { moduleCache: false });
+  const extension = await jiti.import(resolve("extensions/index.ts"));
+  const tools = new Map();
+  extension.default({
+    registerCommand: () => {},
+    registerTool: (tool) => tools.set(tool.name, tool),
+    on: () => () => {},
+  });
+  await assert.rejects(
+    () => tools.get("developer").execute(
+      "call-partial-env",
+      { directory: "/projects/demo", task: "Partial env." },
+      undefined,
+      undefined,
+      tuiContext("tui-session-1"),
+    ),
+    /Delegation channel is not configured/,
   );
 });

@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-codi
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { validateAgentWrite } from "../application/agent-path-guard.js";
+import { scrubHarnessEnvironment } from "../application/host-environment.js";
 import { analyzeBashCommand } from "../application/bash-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
 import { DEFAULT_WEB_FETCH_MAX_CHARS, MAX_WEB_FETCH_MAX_CHARS, fetchPage } from "../application/web-fetch.js";
@@ -56,9 +57,47 @@ function configuredLocale(): Locale {
   }
 }
 
-function isWebChatProcess(): boolean {
-  const chatId = process.env.PI_KIT_CHAT_ID?.trim();
-  return chatId !== undefined && chatId.length > 0;
+interface PiHarnessConfig {
+  readonly guardProfile: GuardProfile;
+  readonly delegationCwd: string | undefined;
+  readonly chatId: string | undefined;
+  readonly enginePid: string | undefined;
+  readonly delegationUrl: string | undefined;
+  readonly delegationToken: string | undefined;
+}
+
+function nonEmptyEnv(value: string | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? undefined : trimmed;
+}
+
+function captureHarnessConfig(): PiHarnessConfig {
+  const env = process.env;
+  const rawDelegationCwd = env.PI_KIT_DELEGATION_CWD;
+  const config: PiHarnessConfig = {
+    guardProfile: guardProfileFromEnv(env),
+    delegationCwd: rawDelegationCwd === undefined || rawDelegationCwd === ""
+      ? undefined
+      : rawDelegationCwd,
+    chatId: nonEmptyEnv(env.PI_KIT_CHAT_ID),
+    enginePid: nonEmptyEnv(env.PI_KIT_ENGINE_PID),
+    delegationUrl: nonEmptyEnv(env.PI_KIT_DELEGATION_URL),
+    delegationToken: nonEmptyEnv(env.PI_KIT_DELEGATION_TOKEN),
+  };
+  scrubHarnessEnvironment(env);
+  return config;
+}
+
+function isWebChatProcess(config: PiHarnessConfig): boolean {
+  return config.chatId !== undefined;
+}
+
+function operationsEnvironment(config: PiHarnessConfig): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (config.enginePid !== undefined) env.PI_KIT_ENGINE_PID = config.enginePid;
+  if (config.chatId !== undefined) env.PI_KIT_CHAT_ID = config.chatId;
+  return env;
 }
 
 function usage(): string {
@@ -73,9 +112,9 @@ interface DelegationChannel {
   token: string;
 }
 
-function delegationChannel(): DelegationChannel {
-  const envUrl = process.env.PI_KIT_DELEGATION_URL?.trim();
-  const envToken = process.env.PI_KIT_DELEGATION_TOKEN?.trim();
+function delegationChannel(config: PiHarnessConfig): DelegationChannel {
+  const envUrl = config.delegationUrl;
+  const envToken = config.delegationToken;
   const hasUrl = envUrl !== undefined && envUrl !== "";
   const hasToken = envToken !== undefined && envToken !== "";
   if (hasUrl && hasToken) return { url: envUrl.replace(/\/$/, ""), token: envToken };
@@ -110,10 +149,11 @@ async function postToEngine(
   path: string,
   payload: unknown,
   signal: AbortSignal | undefined,
-  onProgress?: (message: string) => void,
+  onProgress: ((message: string) => void) | undefined,
+  config: PiHarnessConfig,
 ): Promise<unknown> {
   if (signal?.aborted === true) throw new Error("Delegation request aborted");
-  const channel = delegationChannel();
+  const channel = delegationChannel(config);
   const target = new URL(`${channel.url}${path}`);
   const bodyText = JSON.stringify(payload);
   return await new Promise<unknown>((resolvePromise, rejectPromise) => {
@@ -380,7 +420,11 @@ function formatDelegationResult(result: DelegationResultRecord): string {
   return [...header, ...supervision, "", result.output].join("\n");
 }
 
-function registerGuard(pi: ExtensionAPI, profile: GuardProfile): void {
+function registerGuard(
+  pi: ExtensionAPI,
+  profile: GuardProfile,
+  delegationCwd: string | undefined,
+): void {
   if (profile === "dream") {
     pi.on("tool_call", (event) => {
       if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
@@ -400,7 +444,7 @@ function registerGuard(pi: ExtensionAPI, profile: GuardProfile): void {
       if (event.toolName === "write" || event.toolName === "edit") {
         const input = event.input as { path?: unknown };
         if (typeof input.path !== "string") return undefined;
-        const workspace = process.env.PI_KIT_DELEGATION_CWD;
+        const workspace = delegationCwd;
         if (workspace === undefined || workspace === "") {
           return { block: true, reason: "Blocked by the pi-kit developer guard: PI_KIT_DELEGATION_CWD is not configured" };
         }
@@ -443,6 +487,7 @@ function registerGuard(pi: ExtensionAPI, profile: GuardProfile): void {
 }
 
 export default function registerPiKit(pi: ExtensionAPI): void {
+  const harness = captureHarnessConfig();
   pi.registerCommand("pi-kit", {
     description: "Operate the pi-kit engine and Docker services, including detached /pi-kit restart and /pi-kit update transactions (--tunnel optional); rotate-secrets is supported only from an external host terminal or terminal Pi session outside pi-kit-engine.service",
     handler: async (args, ctx) => {
@@ -460,7 +505,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         const { command, subcommand, tunnel, recoverLock, destination } = invocation;
         if (command === "compact") {
           // Web chat drives localized compaction notices from SSE; terminal Pi has no SSE.
-          const webChat = isWebChatProcess();
+          const webChat = isWebChatProcess(harness);
           const locale = configuredLocale();
           const notify = (key: TranslationKey, level: "info" | "error"): void => {
             if (!webChat) ctx.ui.notify(translate(locale, key), level);
@@ -484,7 +529,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
           }
           return;
         }
-        const operations = createOperations();
+        const operations = createOperations(operationsEnvironment(harness));
         let result: unknown;
         try {
           if (command === "start") result = await operations.start(tunnel);
@@ -518,7 +563,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
 
   // Exactly one guard profile is selected per child (single-profile invariant, precedence
   // developer > reviewer > dream); only that profile registers a tool_call handler.
-  registerGuard(pi, guardProfileFromEnv(process.env));
+  registerGuard(pi, harness.guardProfile, harness.delegationCwd);
 
   pi.registerTool({
     name: "memory_search",
@@ -870,10 +915,14 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       ],
     },
   };
-  for (const role of DELEGATED_ROLE_IDS) registerDelegationTool(pi, delegationTools[role]);
+  for (const role of DELEGATED_ROLE_IDS) registerDelegationTool(pi, delegationTools[role], harness);
 }
 
-function registerDelegationTool(pi: ExtensionAPI, spec: DelegationToolSpec): void {
+function registerDelegationTool(
+  pi: ExtensionAPI,
+  spec: DelegationToolSpec,
+  harness: PiHarnessConfig,
+): void {
   pi.registerTool({
     name: spec.role,
     label: spec.label,
@@ -902,6 +951,7 @@ function registerDelegationTool(pi: ExtensionAPI, spec: DelegationToolSpec): voi
             content: [{ type: "text", text: message }],
             details: { progress: message },
           }),
+          harness,
         );
         const delegation = result as DelegationResultRecord;
         return {

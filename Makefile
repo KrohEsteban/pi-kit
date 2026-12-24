@@ -21,7 +21,7 @@ help: ## Show this help.
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-24s\033[0m %s\n", $$1, $$2}'
 .PHONY: help
 
-setup: ## Create .docker/.env from the template with mode 600.
+setup: ## Create .docker/.env from the local placeholder template with mode 600; replace placeholders in production.
 	@test -f "$(ENV_TEMPLATE)" || { echo "error: missing $(ENV_TEMPLATE)"; exit 1; }
 	@if [ ! -f "$(ENV_FILE)" ]; then install -m 600 "$(ENV_TEMPLATE)" "$(ENV_FILE)"; fi
 	@chmod 600 "$(ENV_FILE)"

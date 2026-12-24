@@ -142,8 +142,16 @@ test("extension /pi-kit compact triggers Pi compaction without creating host ope
   assert.deepEqual(notices[6], { message: "Compaction failed", level: "error" });
 
   process.env.PI_KIT_CHAT_ID = "chat-1";
+  const webJiti = createJiti(import.meta.url, { moduleCache: false });
+  const webExtension = await webJiti.import(resolve("extensions/index.ts"));
+  const webCommands = new Map();
+  webExtension.default({
+    registerCommand: (name, options) => webCommands.set(name, options),
+    registerTool: () => {},
+    on: () => () => {},
+  });
   const noticesBeforeWebCompact = notices.length;
-  await commands.get("pi-kit").handler("compact", ctx);
+  await webCommands.get("pi-kit").handler("compact", ctx);
   assert.equal(compactCalls.length, 3);
   assert.equal(notices.length, noticesBeforeWebCompact, "web chat suppresses duplicate extension compaction notices");
   compactCalls[2].onComplete({ summary: "done" });

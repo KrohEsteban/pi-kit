@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   ENGINE_SECRET_KEYS,
+  HARNESS_ENV_KEYS,
   SYSTEMD_USER_BUS_ENV_KEYS,
   sanitizeHostEnvironment,
+  scrubHarnessEnvironment,
   systemdUserBusEnv,
 } from "../../../dist/application/host-environment.js";
 import * as piEnvironment from "../../../dist/application/pi-environment.js";
@@ -15,6 +17,17 @@ const EXPECTED_SECRET_KEYS = [
   "PI_KIT_WEB_TOKEN",
   "SEARXNG_SECRET",
   "CLOUDFLARED_TOKEN",
+  "PI_KIT_DELEGATION_TOKEN",
+];
+
+const EXPECTED_HARNESS_KEYS = [
+  "PI_KIT_DEVELOPER_MODE",
+  "PI_KIT_DELEGATION_CWD",
+  "PI_KIT_REVIEWER_MODE",
+  "PI_KIT_DREAM_MODE",
+  "PI_KIT_ENGINE_PID",
+  "PI_KIT_CHAT_ID",
+  "PI_KIT_DELEGATION_URL",
   "PI_KIT_DELEGATION_TOKEN",
 ];
 
@@ -35,6 +48,25 @@ function assertNoSecrets(env) {
 test("ENGINE_SECRET_KEYS is the exact five-key contract", () => {
   assert.deepEqual([...ENGINE_SECRET_KEYS], EXPECTED_SECRET_KEYS);
   assert.equal(ENGINE_SECRET_KEYS.length, 5);
+});
+
+test("HARNESS_ENV_KEYS is the exact harness-marker contract and scrubHarnessEnvironment removes markers and secrets", () => {
+  assert.deepEqual([...HARNESS_ENV_KEYS], EXPECTED_HARNESS_KEYS);
+  assert.equal(HARNESS_ENV_KEYS.length, 8);
+  const env = {
+    PATH: "/usr/bin",
+    PI_KIT_HOME: "/state/pi-kit",
+    PI_KIT_DEVELOPER_MODE: "1",
+    PI_KIT_DELEGATION_CWD: "/projects/demo",
+    PI_KIT_REVIEWER_MODE: "1",
+    PI_KIT_DREAM_MODE: "1",
+    PI_KIT_ENGINE_PID: "424242",
+    PI_KIT_CHAT_ID: "chat-1",
+    PI_KIT_DELEGATION_URL: "http://127.0.0.1:8787",
+    ...SECRET_VALUES,
+  };
+  scrubHarnessEnvironment(env);
+  assert.deepEqual(env, { PATH: "/usr/bin", PI_KIT_HOME: "/state/pi-kit" });
 });
 
 test("SYSTEMD_USER_BUS_ENV_KEYS is the exact two-key contract and returns present trimmed values only", () => {
@@ -129,6 +161,34 @@ test("sanitizeHostEnvironment strips inherited secrets and preserves functional 
   });
 });
 
+test("sanitizeHostEnvironment drops inherited harness markers while keeping explicit non-secret guard overrides", () => {
+  const base = {
+    PATH: "/usr/bin",
+    PI_KIT_HOME: "/state/pi-kit",
+    PI_KIT_DEVELOPER_MODE: "1",
+    PI_KIT_DELEGATION_CWD: "/projects/inherited",
+    PI_KIT_REVIEWER_MODE: "1",
+    PI_KIT_DREAM_MODE: "1",
+    PI_KIT_ENGINE_PID: "424242",
+    PI_KIT_CHAT_ID: "chat-1",
+    PI_KIT_DELEGATION_URL: "http://127.0.0.1:8787",
+    ...SECRET_VALUES,
+  };
+  const env = sanitizeHostEnvironment(base, {
+    PI_KIT_DEVELOPER_MODE: "1",
+    PI_KIT_DELEGATION_CWD: "/projects/demo",
+    PI_KIT_DELEGATION_TOKEN: "explicit-delegation-secret",
+  });
+  assert.deepEqual(env, {
+    PATH: "/usr/bin",
+    PI_KIT_HOME: "/state/pi-kit",
+    PI_KIT_DEVELOPER_MODE: "1",
+    PI_KIT_DELEGATION_CWD: "/projects/demo",
+  });
+  assertNoSecrets(env);
+  assert.equal(base.PI_KIT_ENGINE_PID, "424242", "base must not be mutated");
+});
+
 test("sanitizeHostEnvironment applies explicit overrides, skips undefined, strips explicit secrets, and never mutates base", () => {
   const base = {
     KEEP: "base",
@@ -160,8 +220,9 @@ test("sanitizeHostEnvironment applies explicit overrides, skips undefined, strip
   assert.equal(sanitizeHostEnvironment().PI_KIT_ENGINE_TOKEN, undefined);
 });
 
-test("piChildEnvironment re-exports the shared key list and preserves its sanitized behavior", () => {
+test("piChildEnvironment re-exports the shared key list and preserves only explicit guard/context overrides", () => {
   assert.equal(piEnvironment.ENGINE_SECRET_KEYS, ENGINE_SECRET_KEYS);
+  assert.equal(piEnvironment.HARNESS_ENV_KEYS, HARNESS_ENV_KEYS);
   const base = {
     ...SECRET_VALUES,
     PATH: "/usr/bin",
@@ -169,8 +230,13 @@ test("piChildEnvironment re-exports the shared key list and preserves its saniti
     PI_KIT_SEARXNG_PORT: "8899",
     OPENAI_API_KEY: "provider-key",
     PI_KIT_DREAM_MODE: "1",
+    PI_KIT_ENGINE_PID: "424242",
+    PI_KIT_CHAT_ID: "inherited-chat",
+    PI_KIT_DELEGATION_URL: "http://127.0.0.1:8787",
   };
   const env = piEnvironment.piChildEnvironment(base, {
+    PI_KIT_DEVELOPER_MODE: "1",
+    PI_KIT_DELEGATION_CWD: "/projects/demo",
     PI_KIT_CHAT_ID: "chat-1",
     PI_KIT_DELEGATION_TOKEN: "injected-delegation",
   });
@@ -179,7 +245,8 @@ test("piChildEnvironment re-exports the shared key list and preserves its saniti
     PI_KIT_HOME: "/state/pi-kit",
     PI_KIT_SEARXNG_PORT: "8899",
     OPENAI_API_KEY: "provider-key",
-    PI_KIT_DREAM_MODE: "1",
+    PI_KIT_DEVELOPER_MODE: "1",
+    PI_KIT_DELEGATION_CWD: "/projects/demo",
     PI_KIT_CHAT_ID: "chat-1",
   });
 });

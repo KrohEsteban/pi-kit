@@ -1888,12 +1888,22 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
   `piChildEnvironment`, which delegates to the shared `sanitizeHostEnvironment` in
   `src/application/host-environment.ts`. `ENGINE_SECRET_KEYS` is the single key list for
   `PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, `SEARXNG_SECRET`, `CLOUDFLARED_TOKEN`, and
-  `PI_KIT_DELEGATION_TOKEN`; the sanitizer merges inherited and explicit entries, removes every key
-  in that list (including explicitly injected secrets), and leaves `PI_KIT_HOME`, SearXNG settings,
-  mode flags, `PATH`, `HOME`, model provider credentials, and the remaining operator environment
-  intact. The chat child then receives only its own per-chat delegation token; the local operator
-  credential (`run/delegation.json`, mode 600) stays readable on disk for same-user terminal
-  sessions. The detached update transaction transient unit receives only the four fixed runtime
+  `PI_KIT_DELEGATION_TOKEN`; `HARNESS_ENV_KEYS` lists the harness-only markers
+  (`PI_KIT_DEVELOPER_MODE`, `PI_KIT_DELEGATION_CWD`, `PI_KIT_REVIEWER_MODE`, `PI_KIT_DREAM_MODE`,
+  `PI_KIT_ENGINE_PID`, `PI_KIT_CHAT_ID`, `PI_KIT_DELEGATION_URL`, `PI_KIT_DELEGATION_TOKEN`). The
+  sanitizer drops inherited harness markers from `base`, applies explicit non-secret overrides
+  (such as the delegated role guard profile), removes every secret key including explicitly
+  injected secrets, and leaves `PI_KIT_HOME`, SearXNG settings, `PATH`, `HOME`, model provider
+  credentials, and the remaining operator environment intact. The chat child then receives only
+  its own per-chat chat id, delegation URL, and delegation token; the local operator credential
+  (`run/delegation.json`, mode 600) stays readable on disk for same-user terminal sessions. The Pi
+  extension captures the guard profile, delegation cwd, chat id, engine marker, and delegation
+  channel once at load and scrubs `HARNESS_ENV_KEYS` and `ENGINE_SECRET_KEYS` from `process.env`,
+  so nested bash/test subprocesses see no harness markers or secrets, the guard still enforces
+  with captured values, and delegated test subprocesses do not need `env -u` workarounds. When the
+  engine runs in `pi-kit-engine.service`, delegated children are
+  launched in a transient systemd user scope when available so their test subprocesses are outside
+  the engine cgroup; live engine-record ancestry still refuses in-engine secret rotation. The detached update transaction transient unit receives only the four fixed runtime
   variables (`HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`, `PATH`) plus optional non-secret systemd
   user-bus variables (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`) forwarded explicitly with
   `systemd-run --setenv` when present, and never engine/web/delegation tokens; the `pi update` child
@@ -1903,13 +1913,17 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
   `tar`, the update readiness `compose ps` probe, and delegated base-SHA git probes) always pass
   through `sanitizeHostEnvironment` for both inherited environments and `inheritEnv: false`
   explicit-only environments, and their descendants inherit the sanitized result. The host-command
-  policy is a denylist boundary that strips only engine secret keys plus any explicit secret
-  override while preserving functional variables (`PATH`, `HOME`, `TMPDIR`/XDG, including optional
-  systemd user-bus variables, Docker
-  host/context, proxy and CA/TLS variables, locale, provider/operator settings, and test `FAKE_*`
-  flags) and explicit non-secret overrides. Because Compose shell environment takes precedence over
-  `--env-file` interpolation, stripping inherited engine secrets also prevents stale shell values
-  from shadowing the current `~/.pi-kit/.env` values.
+  policy uses the same shared sanitizer boundary: it drops inherited `HARNESS_ENV_KEYS` markers
+  from `base`, removes every `ENGINE_SECRET_KEYS` secret including explicitly injected secrets,
+  applies explicit non-secret overrides, and preserves functional variables (`PATH`, `HOME`,
+  `TMPDIR`/XDG, including optional systemd user-bus variables, Docker host/context, proxy and
+  CA/TLS variables, locale, provider/operator settings, and test `FAKE_*` flags). Because Compose
+  shell environment takes precedence over `--env-file` interpolation, stripping inherited engine
+  secrets also prevents stale shell values from shadowing the current `~/.pi-kit/.env` values.
+- The committed `.docker/.env.dist` template holds only non-secret local/test mock/placeholder
+  values; `make setup` copies it to `.docker/.env` with mode 600, and production must replace those
+  placeholders after copying before starting services. Runtime secrets live only in generated
+  `~/.pi-kit/.env` (mode 600, never committed) and rotate through `pi-kit rotate-secrets`.
 - Threat model: the Pi-child and host-command environment boundaries are defense-in-depth against
   accidental inheritance by child tools, scripts, plugins, telemetry, or crash handlers. They are
   not an OS sandbox: agents and host commands still run as the same OS user and can read

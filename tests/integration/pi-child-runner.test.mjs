@@ -212,6 +212,139 @@ test("shared runner launches all roles over RPC, sends prompts on stdin, and wri
   ]);
 });
 
+function writeScript(path, content) {
+  writeFileSync(path, content, { mode: 0o755 });
+  chmodSync(path, 0o755);
+}
+
+function isolationProbes() {
+  return {
+    platform: "linux",
+    env: process.env,
+    uid: () => 1000,
+    systemdRunPresent: () => true,
+    userBusReachable: () => true,
+    readSelfCgroup: () => "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pi-kit-engine.service\n",
+  };
+}
+
+test("isolated Pi child falls back to direct spawn when systemd-run dispatch fails", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const systemdRunLog = join(context.root, "systemd-run.log");
+  const envLog = join(context.root, "env.jsonl");
+  setEnv(t, "FAKE_SYSTEMD_RUN_LOG", systemdRunLog);
+  setEnv(t, "FAKE_PI_ENV_LOG", envLog);
+  writeScript(join(context.bin, "systemd-run"), `#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_SYSTEMD_RUN_LOG"
+printf '%s\n' "Failed to connect to bus: No such file or directory" >&2
+exit 1
+`);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner(), { isolation: isolationProbes() });
+  const outcome = await runner.run(baseRequest(
+    "fallback-run",
+    "developer",
+    join(paths.agentRunsDirectory, "fallback-run"),
+    context.project,
+  ));
+  assert.equal(outcome.status, "completed", outcome.error);
+  assert.match(outcome.output, /implemented delegated feature/);
+  assert.equal(outcome.stderr, "", "dispatcher failure stderr is discarded before direct retry");
+  const dispatches = readFileSync(systemdRunLog, "utf8").trim().split("\n");
+  assert.equal(dispatches.length, 1);
+  assert.match(dispatches[0], /--user --scope --quiet --/);
+  assert.equal(readFileSync(envLog, "utf8").trim().split("\n").length, 1, "only direct pi runs");
+});
+
+test("isolated Pi child falls back once without double prompt when the dispatch marker write fails", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const systemdRunLog = join(context.root, "systemd-run.log");
+  const markerLog = join(context.root, "dispatch-marker.log");
+  const envLog = join(context.root, "env.jsonl");
+  const promptLog = join(context.root, "prompts.jsonl");
+  const spacedTmp = join(context.root, "tmp with spaces");
+  mkdirSync(spacedTmp, { recursive: true });
+  setEnv(t, "TMPDIR", spacedTmp);
+  setEnv(t, "FAKE_SYSTEMD_RUN_LOG", systemdRunLog);
+  setEnv(t, "FAKE_SYSTEMD_MARKER_LOG", markerLog);
+  setEnv(t, "FAKE_PI_ENV_LOG", envLog);
+  setEnv(t, "FAKE_PROMPT_LOG", promptLog);
+  writeScript(join(context.bin, "systemd-run"), `#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_SYSTEMD_RUN_LOG"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--" ]; then shift; break; fi
+  shift
+done
+printf '%s\n' "$5" > "$FAKE_SYSTEMD_MARKER_LOG"
+shell_path=$1
+shell_mode=$2
+wrapper=$3
+label=$4
+marker=$5
+shift 5
+blocker="\${marker}.blocker"
+: > "$blocker"
+exec "$shell_path" "$shell_mode" "$wrapper" "$label" "$blocker/nested.marker" "$@"
+`);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner(), { isolation: isolationProbes() });
+  const outcome = await runner.run(baseRequest(
+    "marker-failure-run",
+    "developer",
+    join(paths.agentRunsDirectory, "marker-failure-run"),
+    context.project,
+  ));
+  assert.equal(outcome.status, "completed", outcome.error);
+  assert.match(outcome.output, /implemented delegated feature/);
+  assert.equal(outcome.stderr, "", "dispatcher failure stderr is discarded before direct retry");
+  const dispatches = readFileSync(systemdRunLog, "utf8").trim().split("\n");
+  assert.equal(dispatches.length, 1);
+  assert.match(dispatches[0], /--user --scope --quiet --/);
+  const markerPath = readFileSync(markerLog, "utf8").trim();
+  assert.match(markerPath, /tmp with spaces/);
+  assert.equal(existsSync(markerPath), false, "failed marker write leaves no dispatch marker");
+  assert.equal(readFileSync(envLog, "utf8").trim().split("\n").length, 1, "exactly one pi execution");
+  const promptLines = readFileSync(promptLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(promptLines, [{ role: "developer", message: "hello developer", images: 0 }]);
+});
+
+test("isolated Pi child runs through a transient systemd user scope when dispatch succeeds", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const systemdRunLog = join(context.root, "systemd-run.log");
+  const markerLog = join(context.root, "dispatch-marker.log");
+  setEnv(t, "FAKE_SYSTEMD_RUN_LOG", systemdRunLog);
+  setEnv(t, "FAKE_SYSTEMD_MARKER_LOG", markerLog);
+  writeScript(join(context.bin, "systemd-run"), `#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_SYSTEMD_RUN_LOG"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--" ]; then shift; break; fi
+  shift
+done
+printf '%s\n' "$5" > "$FAKE_SYSTEMD_MARKER_LOG"
+exec "$@"
+`);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner(), { isolation: isolationProbes() });
+  const outcome = await runner.run(baseRequest(
+    "isolated-run",
+    "developer",
+    join(paths.agentRunsDirectory, "isolated-run"),
+    context.project,
+  ));
+  assert.equal(outcome.status, "completed", outcome.error);
+  assert.match(outcome.output, /implemented delegated feature/);
+  const dispatches = readFileSync(systemdRunLog, "utf8").trim().split("\n");
+  assert.equal(dispatches.length, 1);
+  assert.match(dispatches[0], /--user --scope --quiet --/);
+  assert.match(dispatches[0], /pi-kit-dispatch/);
+  const markerPath = readFileSync(markerLog, "utf8").trim();
+  assert.match(markerPath, /pi-kit-pi-child-dispatch-/);
+  assert.equal(existsSync(markerPath), false, "dispatch marker is removed after the run");
+});
+
 test("auto-cancels extension UI dialogs so a child cannot block", { timeout: 15_000 }, async (t) => {
   const context = fakePiFixture(t);
   const responseLog = join(context.root, "ui-responses.jsonl");
