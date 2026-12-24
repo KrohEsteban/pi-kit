@@ -1438,7 +1438,12 @@ the legacy no-query shape stays `{ summary, messages, notices, context }`. The `
 `GET /v1/sessions/<id>/commands` lazily on the first
 slash input per chat, caches successful results in memory, deduplicates in-flight requests,
 retries after failures, and invalidates the chat cache on resync or delete; selecting a chat no
-longer fetches commands or spawns Pi. It shows all matching extension, prompt, and skill commands
+longer fetches commands or spawns Pi. On the landing with no selected chat the palette stays hidden
+and slash input creates no chat: `/`, deleting it, Escape, and back/forward navigation make zero
+`POST /api/sessions`, set no `?chat=`, add no sidebar row, and request no commands; submit on the
+landing still creates one chat and sends one prompt through single-flight creation (issue #203
+Option A; a global non-persisted command-discovery API, Option B, and keep-auto-create, Option C,
+were not chosen). It shows all matching extension, prompt, and skill commands
 with source badges in a bounded scrollable menu (`max-height: min(320px, 50dvh)` with contained
 overscroll and no horizontal overflow). The native textarea keeps its textbox semantics and tracks
 the listbox through `aria-controls`/`aria-haspopup="listbox"`/`aria-autocomplete="list"`,

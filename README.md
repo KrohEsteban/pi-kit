@@ -95,7 +95,11 @@ durable completion notifications. Type `/` to
 open the live command palette: all matching Pi extension, prompt, and skill commands are discovered
 lazily from the engine on first `/` input per chat, cached in memory with in-flight deduplication
 and retry after failure, and not hardcoded in the web client; selecting a chat does not fetch
-commands or spawn Pi. The palette lists every match without a fixed cap inside a bounded scrollable
+commands or spawn Pi. On the landing with no selected chat the palette stays hidden (issue #203
+Option A): typing `/`, deleting it, pressing Escape, or navigating back/forward to the landing makes zero
+`POST /api/sessions`, writes no
+`?chat=` history entry, and creates no sidebar row, because commands are chat-scoped and no global
+command-discovery API is provided. The palette lists every match without a fixed cap inside a bounded scrollable
 menu (`max-height: min(320px, 50dvh)` with contained overscroll). The native multi-line textarea
 keeps its textbox semantics and is associated with `#slash-menu` through `aria-controls`,
 `aria-haspopup="listbox"`, and `aria-autocomplete="list"`; while the menu is open it sets
@@ -105,13 +109,16 @@ chat switch/delete/resync, submit, choose, or Escape). Focus stays in the textar
 ArrowUp/ArrowDown wrap the active option with `scrollIntoView`, and Enter/Tab/click/tap fill
 `/name` followed by a space without submitting; Escape only hides it. TUI built-in commands are out
 of scope: only commands returned by Pi's `get_commands` are shown.
-Chat creation is single-flight across prompt submission on the landing, **New chat**, and `/`
-command loading: concurrent triggers share one `POST /api/sessions`, one session-list refresh, and
+Chat creation is single-flight across prompt submission on the landing and **New chat**: concurrent
+triggers share one `POST /api/sessions`, one session-list refresh, and
 one selection/focus. An explicit chat selection made during creation wins and leaves the newly
 created chat unselected without moving the draft or opening the palette. Failed creation attempts
 refresh the session list once, release the guard for retry, keep the composer draft and attachments
-(and a `/` draft) in place, and show an accessible error. `/` on the landing still creates a chat
-and opens the palette, and the composer, mobile, and IME contracts are unchanged.
+(including a slash draft) in place, and show an accessible error. Slash input on the landing creates
+no chat or session; submitting on the landing still creates exactly one chat and sends one prompt,
+while commands become available only after a chat exists (Option A; the global non-persisted
+discovery API Option B and keep-auto-create Option C are not chosen), and the composer, mobile, and
+IME contracts are unchanged.
 Prompt submission in an existing chat is optimistic: the composer renders a `.message-pending` user
 bubble with `aria-busy="true"` and a localized pending label immediately, clears the textarea and
 attachment chips synchronously, locks the chat against duplicate submits, and pads the POST with a

@@ -261,7 +261,8 @@ parity adds `chat.jump_latest`, `chat.tool_label`, `chat.tool_args`, `chat.activ
 `chat.close_activity`. The `/` palette loads
 `GET /v1/sessions/:id/commands` lazily on the first slash input for a chat instead of on
 selection; commands are cached per chat, in-flight requests deduplicate, failures are not cached
-so they retry, and resync/delete invalidate the cache. It renders every matching extension,
+so they retry, and resync/delete invalidate the cache. On the landing with no selected chat the
+palette stays hidden and slash input requests no commands and creates no chat (Option A below). It renders every matching extension,
 prompt, or skill command without a 12-item cap, sorted deterministically by rank and locale with a
 source badge; the list scrolls internally within `max-height: min(320px, 50dvh)` (320px fallback,
 `overflow-y: auto`, `overflow-x: hidden`, `overscroll-behavior: contain`). The native multi-line
@@ -290,22 +291,38 @@ hides at the end; selecting a chat updates the active row without refetching the
 rename/delete/reconnect refresh the first page with the active filter. All sidebar rendering stays
 DOM-only.
 
-Chat creation is single-flight in the web client: prompt submit on the landing, the **New chat**
-button, and slash-input command loading share one `createChatInFlight` promise returning
-`{ session, selected }`, so concurrent triggers issue one `POST /api/sessions`, one session-list
-refresh, one selection/stream open, and one prompt focus. Creation captures `selectionSequence`
-before the POST; if an explicit chat selection happens while creation is in flight, the attempt
-refreshes the list and returns `selected: false` without selecting the created chat, loading its
-commands or palette, focusing the composer, or sending a prompt to it, leaving the explicitly
-selected chat's title, URL, messages, active row, and busy state untouched. Any attempt failure
-(rejected POST, invalid/incomplete response, refresh failure, or selection failure) performs one
-best-effort `GET /api/sessions` resync for all shared callers (calling `markConnectionLost()` if
-that resync also fails) and rethrows the original error, with an identity-checked guard release so
-a later retry can create a chat. Submit failures preserve the composer draft and pending
-attachments, report `#composer-error`, and do not clear the busy state of a newer selection; `/`
-on the landing keeps creating a chat and opening the palette on success and preserves its draft for
-retry on failure. Issue #203's landing `/` behavior is unchanged and no optimistic new-chat row
-(#213) is implemented.
+Chat creation is single-flight in the web client: prompt submit on the landing and the **New chat**
+button share one `createChatInFlight` promise returning `{ session, selected }`, so concurrent
+triggers issue one `POST /api/sessions`, one session-list refresh, one selection/stream open, and
+one prompt focus. Creation captures `selectionSequence` before the POST; if an explicit chat
+selection happens while creation is in flight, the attempt refreshes the list and returns
+`selected: false` without selecting the created chat, loading its commands or palette, focusing
+the composer, or sending a prompt to it, leaving the explicitly selected chat's title, URL,
+messages, active row, and busy state untouched. Any attempt failure (rejected POST,
+invalid/incomplete response, refresh failure, or selection failure) performs one best-effort
+`GET /api/sessions` resync for all shared callers (calling `markConnectionLost()` if that resync
+also fails) and rethrows the original error, with an identity-checked guard release so a later
+retry can create a chat. Submit failures preserve the composer draft and pending attachments,
+report `#composer-error`, and do not clear the busy state of a newer selection; slash input on
+the landing creates no chat, requests no commands, keeps the palette hidden, and preserves its
+draft until submit. No optimistic new-chat row (#213) is implemented.
+
+### Landing `/` command discovery decision (issue #203)
+
+**Option A is chosen:** defer chat creation and hide the slash palette on the landing
+(`currentChatId === null`) until a chat exists. Typing `/`, deleting it, or pressing Escape on the
+landing performs no `POST /api/sessions`, sets no `?chat=` URL or history entry, requests no
+commands, and creates no empty sidebar row; the palette stays hidden and `chooseSlashCommand` is a
+no-op there. Submitting on the landing still goes through the shared `createChatInFlight`
+single-flight and prompt POST, creating exactly one chat and sending exactly one prompt. Command
+loading runs only for a selected chat, so failed loads retry on the next input,
+back/forward/reset to the landing hides and clears the palette, stale command responses or
+failures from a previous chat are ignored by chat-id/generation guards, and mobile drawer and
+new-chat focus behavior is unchanged. Per-chat draft isolation (#205) is preserved because slash
+input no longer moves the landing draft, and uncertain prompt probing (#214) is untouched.
+**Option B** (a global, non-persisted command-discovery API) is explicitly not chosen and needs a
+separate design issue if the product later requires commands on the landing. **Option C**
+(keep-auto-create) is not chosen because exploratory slash input must not persist empty chats.
 
 Existing-chat prompt submission is optimistic in `web/scripts/chat.ts`. On submit it snapshots the
 draft, attachments, and height, renders a `.message-pending` user bubble synchronously with
@@ -460,7 +477,9 @@ The composer's `/` palette calls `GET /v1/sessions/:id/commands`, which proxies 
 `get_commands` RPC response. Extension, prompt, and skill commands therefore appear without a
 hand-maintained list; the web client requests them lazily on the first `/` input per chat, caches
 them per chat, deduplicates in-flight requests, retries failures, and invalidates on resync/delete
-so selecting a chat does not fetch commands or spawn Pi. All matching commands render without a
+so selecting a chat does not fetch commands or spawn Pi. On the landing with no selected chat the
+palette remains hidden and makes no commands request, no session POST, and no URL/history change
+(issue #203 Option A). All matching commands render without a
 cap, with source badges, in a bounded internal-scroll list; keyboard navigation and touch
 selection stay DOM-only, and Enter/Tab/click/tap insert `/name` followed by a space without
 submitting. The composer textarea remains a native textbox associated with the `#slash-menu`

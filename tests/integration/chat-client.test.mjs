@@ -3544,6 +3544,97 @@ test("stale command responses are ignored after chat switch and delete", { timeo
   assert.equal(callsB, 1);
 });
 
+test("stale command failures after chat switch and landing reset are ignored", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const firstFailure = deferred();
+  const secondFailure = deferred();
+  let callsA = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ summary: sessions[1], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") {
+        callsA += 1;
+        if (callsA === 1) {
+          await firstFailure.promise;
+          return jsonResponse({ code: "internal_error", message: "boom" }, false, 500);
+        }
+        if (callsA === 2) {
+          await secondFailure.promise;
+          return jsonResponse({ code: "internal_error", message: "boom" }, false, 500);
+        }
+        return jsonResponse({ commands: [{ name: "cmd-a", description: "A", source: "extension" }] });
+      }
+      if (path === "/api/sessions/chat-b/commands") {
+        return jsonResponse({ commands: [{ name: "cmd-b", description: "B", source: "extension" }] });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  const sessionButtons = () => chat.elements["session-list"].querySelectorAll(".session-item");
+  sessionButtons().find((button) => button.textContent === "Chat A").click();
+  await flush();
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(callsA, 1);
+
+  sessionButtons().find((button) => button.textContent === "Chat B").click();
+  await flush();
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.ok(menu.textContent.includes("cmd-b"));
+  assertSlashMenuOpenAria(input, menu, 0, "chat B palette before stale failure");
+
+  firstFailure.resolve();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  assert.ok(menu.textContent.includes("cmd-b"));
+  assert.ok(!menu.textContent.includes("cmd-a"));
+  assertSlashMenuOpenAria(input, menu, 0, "chat B palette after stale failure");
+
+  sessionButtons().find((button) => button.textContent === "Chat A").click();
+  await flush();
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(callsA, 2);
+  assertSlashMenuClosedAria(input, menu, "chat A loading before reset");
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assertSlashMenuClosedAria(input, menu, "landing reset");
+
+  secondFailure.resolve();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), null);
+  assertSlashMenuClosedAria(input, menu, "landing after stale failure");
+  assert.equal(chat.fetchCalls.filter((call) => call.method === "POST" && call.path === "/api/sessions").length, 0);
+
+  sessionButtons().find((button) => button.textContent === "Chat A").click();
+  await flush();
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(callsA, 3, "failures are not cached and retry after returning");
+  assert.ok(menu.textContent.includes("cmd-a"));
+  assertSlashMenuOpenAria(input, menu, 0, "chat A retry after stale failure");
+});
+
 test("structured paginated history renders thinking, tools, compaction, and falls back to legacy messages", { timeout: 20_000 }, async (t) => {
   const sessions = [
     { id: "chat-a", title: "Chat A", busy: false },
@@ -5513,13 +5604,99 @@ test("double clicking new chat creates and selects one chat with one focus", { t
   assert.equal(chat.elements["messages"].querySelector(".message-error"), null);
 });
 
-test("slash creation on landing and immediate submit attach to the same created chat", { timeout: 20_000 }, async (t) => {
+test("slash on landing keeps the palette hidden and creates no chat until submit", { timeout: 20_000 }, async (t) => {
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  let created = false;
+  let createPosts = 0;
+  let commandsCalls = 0;
+  const promptBodies = [];
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        created = true;
+        return jsonResponse({ session });
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: created ? [session] : [] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: session, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/commands") {
+        commandsCalls += 1;
+        return jsonResponse({
+          commands: [{ name: "pi-kit", description: "Operate the runtime", source: "extension" }],
+        });
+      }
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptBodies.push(JSON.parse(init.body));
+        return jsonResponse({ accepted: true });
+      }
+      return undefined;
+    },
+  });
+
+  const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  const sessionRows = () => chat.elements["session-list"].querySelectorAll(".session-row");
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(createPosts, 0, "slash on landing makes no POST /api/sessions");
+  assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/commands")).length, 0);
+  assert.equal(chat.historyCalls.length, 0, "slash on landing writes no chat URL");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), null);
+  assert.equal(sessionRows().length, 0, "slash on landing adds no sidebar row");
+  assertSlashMenuClosedAria(input, menu, "landing slash");
+  assert.equal(input.value, "/", "the landing slash draft is preserved");
+
+  input.value = "";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(createPosts, 0, "deleting the slash leaves no persisted artifact");
+  assert.equal(sessionRows().length, 0);
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  const escape = input.dispatchEvent("keydown", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, false, "landing Escape does not consume a hidden palette");
+  await flush();
+  assert.equal(createPosts, 0, "Escape on the landing creates no chat");
+  assertSlashMenuClosedAria(input, menu, "landing Escape");
+  assert.equal(input.value, "/");
+
+  input.value = "submit after slash";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(40);
+  assert.equal(createPosts, 1, "submit on landing creates exactly one chat");
+  assert.equal(chat.fetchCalls.filter((call) => call.method === "POST" && call.path === "/api/sessions").length, 1);
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-new?limit=30").length, 1);
+  assert.equal(promptBodies.length, 1, "submit sends exactly one prompt");
+  assert.deepEqual(promptBodies[0], { text: "submit after slash", attachments: [] });
+  assert.equal(sessionRows().length, 1);
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-new");
+  assertSlashMenuClosedAria(input, menu, "post-submit landing palette");
+  assert.equal(input.value, "");
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(commandsCalls, 1, "commands load only after a chat exists");
+  assert.equal(menu.hidden, false);
+  assert.ok(menu.textContent.includes("/pi-kit"));
+});
+
+test("slash on landing, New chat, and submit share one single-flight creation", { timeout: 20_000 }, async (t) => {
   const gate = deferred();
   const session = { id: "chat-new", title: "New chat", busy: false };
   let created = false;
   let createPosts = 0;
   let commandsCalls = 0;
-  let promptPath = null;
   let promptBody;
   const chat = await mountChat(t, {
     sessions: [],
@@ -5545,7 +5722,6 @@ test("slash creation on landing and immediate submit attach to the same created 
         });
       }
       if (path === "/api/sessions/chat-new/prompt") {
-        promptPath = path;
         promptBody = JSON.parse(init.body);
         return jsonResponse({ accepted: true });
       }
@@ -5557,12 +5733,15 @@ test("slash creation on landing and immediate submit attach to the same created 
   input.value = "/";
   input.dispatchEvent("input");
   await flush();
-  assert.equal(createPosts, 1, "slash input starts chat creation on the landing");
+  assert.equal(createPosts, 0, "slash input on landing starts no creation");
+  chat.elements["new-chat"].click();
+  await flush();
+  assert.equal(createPosts, 1, "New chat starts the single creation");
   input.value = "race prompt";
   input.dispatchEvent("input");
   chat.elements["prompt-form"].requestSubmit();
   await flush();
-  assert.equal(createPosts, 1, "submit joins the in-flight creation");
+  assert.equal(createPosts, 1, "submit joins the in-flight New chat creation");
   gate.resolve();
   await flush(40);
 
@@ -5575,15 +5754,15 @@ test("slash creation on landing and immediate submit attach to the same created 
     chat.fetchCalls.filter((call) => call.method === "POST" && call.path.endsWith("/prompt")).length,
     1,
   );
-  assert.equal(promptPath, "/api/sessions/chat-new/prompt");
   assert.deepEqual(promptBody, { text: "race prompt", attachments: [] });
   assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
-  assert.equal(commandsCalls, 1, "commands for the created chat load once");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-new");
+  assert.equal(commandsCalls, 0, "creation alone does not load commands");
 
   input.value = "/";
   input.dispatchEvent("input");
   await flush();
-  assert.equal(commandsCalls, 1, "cached commands are reused by the palette");
+  assert.equal(commandsCalls, 1, "commands load once after the chat exists");
   assert.equal(chat.elements["slash-menu"].hidden, false);
   assert.ok(chat.elements["slash-menu"].textContent.includes("pi-kit"));
 });
@@ -5667,11 +5846,12 @@ test("failed creation resyncs once, preserves draft and attachments, and retries
   assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
 });
 
-test("invalid creation response on slash input preserves the slash draft and retries", { timeout: 20_000 }, async (t) => {
+test("invalid creation response on landing submit preserves the draft and retries", { timeout: 20_000 }, async (t) => {
   const session = { id: "chat-new", title: "New chat", busy: false };
   let created = false;
   let createPosts = 0;
   let commandsCalls = 0;
+  let promptBody;
   const chat = await mountChat(t, {
     sessions: [],
     locale: "en",
@@ -5695,16 +5875,27 @@ test("invalid creation response on slash input preserves the slash draft and ret
           commands: [{ name: "pi-kit", description: "Operate the runtime", source: "extension" }],
         });
       }
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptBody = JSON.parse(init.body);
+        return jsonResponse({ accepted: true });
+      }
       return undefined;
     },
   });
 
   const input = chat.elements["prompt-input"];
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(createPosts, 0, "slash input alone does not create a chat");
+  assert.equal(chat.elements["slash-menu"].hidden, true);
+
   const listGetsBefore = chat.fetchCalls.filter((call) => (
     call.method === "GET" && call.path === "/api/sessions"
   )).length;
-  input.value = "/";
+  input.value = "invalid draft";
   input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
   await flush(30);
   assert.equal(createPosts, 1);
   assert.equal(
@@ -5714,24 +5905,30 @@ test("invalid creation response on slash input preserves the slash draft and ret
   );
   assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/commands")).length, 0);
   assert.equal(commandsCalls, 0);
-  assert.equal(input.value, "/");
+  assert.equal(input.value, "invalid draft");
   assert.equal(chat.elements["slash-menu"].hidden, true);
-  const error = chat.elements["messages"].querySelector(".message-error");
-  assert.ok(error !== null, "creation failure surfaces an accessible error");
+  const error = chat.elements["composer-error"];
+  assert.equal(error.hidden, false, "creation failure surfaces an accessible error");
   assert.equal(error.getAttribute("role"), "alert");
   assert.equal(error.textContent, "Something went wrong. Try again.");
   assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length, 0);
 
-  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
   await flush(40);
-  assert.equal(createPosts, 2, "the slash retry creates a new chat");
+  assert.equal(createPosts, 2, "the retry creates a new chat");
   assert.equal(
     chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-new?limit=30").length,
     1,
   );
-  assert.equal(commandsCalls, 1);
+  assert.deepEqual(promptBody, { text: "invalid draft", attachments: [] });
   assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
-  assert.equal(input.value, "/");
+  assert.equal(input.value, "");
+  assert.equal(error.hidden, true);
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(commandsCalls, 1);
   assert.equal(chat.elements["slash-menu"].hidden, false);
   assert.ok(chat.elements["slash-menu"].textContent.includes("pi-kit"));
 });
@@ -5795,14 +5992,10 @@ test("callers sharing a failed creation trigger only one resync and then retry",
   assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
 });
 
-test("explicit selection during slash creation keeps the selected chat and slash draft", { timeout: 20_000 }, async (t) => {
-  const gate = deferred();
+test("slash on landing with existing chats creates no session and keeps drafts isolated across navigation", { timeout: 20_000 }, async (t) => {
   const chatA = { id: "chat-a", title: "Chat A", busy: true };
-  const created = { id: "chat-new", title: "New chat", busy: false };
-  let isCreated = false;
   let createPosts = 0;
-  let newSnapshots = 0;
-  let newCommands = 0;
+  let commandsCalls = 0;
   const chat = await mountChat(t, {
     sessions: [chatA],
     locale: "en",
@@ -5810,13 +6003,9 @@ test("explicit selection during slash creation keeps the selected chat and slash
       const method = init.method ?? "GET";
       if (path === "/api/sessions" && method === "POST") {
         createPosts += 1;
-        await gate.promise;
-        isCreated = true;
-        return jsonResponse({ session: created });
+        return jsonResponse({ session: { id: "chat-new", title: "New chat", busy: false } });
       }
-      if (path === "/api/sessions") {
-        return jsonResponse({ sessions: isCreated ? [created, chatA] : [chatA] });
-      }
+      if (path === "/api/sessions") return jsonResponse({ sessions: [chatA] });
       if (path === "/api/sessions/chat-a?limit=30") {
         return jsonResponse({
           summary: chatA,
@@ -5824,59 +6013,61 @@ test("explicit selection during slash creation keeps the selected chat and slash
         });
       }
       if (path === "/api/sessions/chat-a/commands") {
+        commandsCalls += 1;
         return jsonResponse({ commands: [{ name: "cmd-a", description: "A", source: "extension" }] });
-      }
-      if (path === "/api/sessions/chat-new?limit=30") {
-        newSnapshots += 1;
-        return jsonResponse({ summary: created, messages: [] });
-      }
-      if (path === "/api/sessions/chat-new/commands") {
-        newCommands += 1;
-        return jsonResponse({ commands: [{ name: "cmd-new", description: "New", source: "extension" }] });
       }
       return undefined;
     },
   });
 
   const input = chat.elements["prompt-input"];
+  const menu = chat.elements["slash-menu"];
+  const sessionRows = () => chat.elements["session-list"].querySelectorAll(".session-row");
   input.value = "/";
   input.dispatchEvent("input");
   await flush();
-  assert.equal(createPosts, 1);
+  assert.equal(createPosts, 0, "slash on landing creates no session even with existing chats");
+  assert.equal(commandsCalls, 0);
+  assert.equal(sessionRows().length, 1, "no extra sidebar row is created");
+  assertSlashMenuClosedAria(input, menu, "landing slash with existing chats");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), null);
+
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush(20);
   assert.equal(chat.elements["chat-title"].textContent, "Chat A");
   assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-a");
-  assert.equal(chat.elements["chat-status"].dataset.busy, "true");
-  assert.equal(chat.elements["cancel-run"].hidden, false);
-
-  gate.resolve();
-  await flush(40);
-  assert.equal(createPosts, 1);
-  assert.equal(newSnapshots, 0, "the created chat snapshot is never loaded");
-  assert.equal(newCommands, 0, "the created chat commands are never loaded");
-  assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length, 0);
-  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
-  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-a");
-  assert.ok(chat.elements["messages"].textContent.includes("A history"));
-  assert.equal(chat.elements["chat-status"].dataset.busy, "true");
-  assert.equal(chat.elements["cancel-run"].hidden, false);
-  assert.equal(chat.elements["prompt-input"].value, "", "the slash draft does not leak into another chat");
+  assert.equal(input.value, "", "the landing slash draft does not leak into another chat");
   assert.equal(chat.elements["slash-menu"].hidden, true);
-  assert.equal(input.focusCount, 0, "the created chat does not steal focus");
-  const rows = chat.elements["session-list"].querySelectorAll(".session-row");
-  assert.equal(rows.length, 2, "the session list refreshes with the created chat");
-  const rowA = rows.find((row) => row.dataset.sessionId === "chat-a");
-  const rowNew = rows.find((row) => row.dataset.sessionId === "chat-new");
-  assert.ok(rowA !== undefined && rowNew !== undefined);
-  assert.equal(rowA.dataset.active, "true");
-  assert.equal(rowNew.dataset.active, "false");
+  assert.equal(commandsCalls, 0);
 
   chat.locationStub.href = "http://localhost/";
   chat.dispatchWindowEvent("popstate");
   await flush();
   assert.equal(chat.elements["chat-title"].textContent, "New chat");
-  assert.equal(input.value, "/", "the landing slash draft restores on return");
+  assert.equal(input.value, "/", "the landing slash draft restores on back navigation");
+  assertSlashMenuClosedAria(input, menu, "restored landing slash draft");
+  assert.equal(createPosts, 0);
+
+  input.value = "/skill";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(createPosts, 0, "editing the landing slash draft still creates no session");
+  assert.equal(commandsCalls, 0);
+  assertSlashMenuClosedAria(input, menu, "edited landing slash draft");
+
+  chat.locationStub.href = "http://localhost/?chat=chat-a";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.equal(input.value, "", "the landing draft stays isolated on forward navigation");
+
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(input.value, "/skill", "the landing draft restores after forward/back navigation");
+  assert.equal(createPosts, 0);
+  assert.equal(sessionRows().length, 1);
 });
 
 test("explicit selection during submit creation sends no prompt and preserves the draft", { timeout: 20_000 }, async (t) => {
@@ -8974,16 +9165,19 @@ test("same-chat resync preserves the draft, attachments, focus, and pending over
   await flush();
 });
 
-test("landing attachment ingestion in flight and queued during slash creation follows the moved draft into the created chat", { timeout: 20_000 }, async (t) => {
+test("landing submit waits for in-flight and queued attachment ingestion before creating a chat", { timeout: 20_000 }, async (t) => {
   const gate = deferred();
   const session = { id: "chat-new", title: "New chat", busy: false };
   let created = false;
+  let createPosts = 0;
+  let promptBody;
   const chat = await mountChat(t, {
     sessions: [],
     locale: "en",
     fetch: async (path, init = {}) => {
       const method = init.method ?? "GET";
       if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
         created = true;
         return jsonResponse({ session });
       }
@@ -8994,6 +9188,10 @@ test("landing attachment ingestion in flight and queued during slash creation fo
         return jsonResponse({ summary: session, messages: [] });
       }
       if (path === "/api/sessions/chat-new/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptBody = JSON.parse(init.body);
+        return jsonResponse({ accepted: true });
+      }
       return undefined;
     },
   });
@@ -9017,16 +9215,34 @@ test("landing attachment ingestion in flight and queued during slash creation fo
   input.value = "/";
   input.dispatchEvent("input");
   await flush(30);
-  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(createPosts, 0, "slash input during attachment ingestion creates no chat");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), null);
+  assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 0);
+  assert.equal(chat.elements["slash-menu"].hidden, true);
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "true");
+
+  input.value = "with attachments";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(createPosts, 0, "submit drains attachment ingestion before creating the chat");
+  assert.equal(promptBody, undefined);
   assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "true");
 
   gate.resolve();
-  await flush(40);
-  assert.deepEqual(
-    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
-    ["landing.txt", "queued.txt"],
-  );
+  await flush(80);
+  assert.equal(createPosts, 1, "submit creates one chat after the drain");
+  assert.equal(chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-new?limit=30").length, 1);
+  assert.ok(promptBody !== undefined, "the prompt is sent once");
+  assert.equal(promptBody.text, "with attachments");
+  assert.deepEqual(promptBody.attachments.map((attachment) => attachment.name), ["landing.txt", "queued.txt"]);
+  assert.equal(promptBody.attachments[0].data, Buffer.from("landing content").toString("base64"));
+  assert.equal(promptBody.attachments[1].data, Buffer.from("queued content").toString("base64"));
+  assert.equal(chat.elements.attachments.children.length, 0);
   assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
+  assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-new");
+  assert.equal(input.value, "");
 
   chat.locationStub.href = "http://localhost/";
   chat.dispatchWindowEvent("popstate");
@@ -9034,6 +9250,7 @@ test("landing attachment ingestion in flight and queued during slash creation fo
   assert.equal(chat.elements["chat-title"].textContent, "New chat");
   assert.equal(chat.elements.attachments.children.length, 0, "landing has no leaked attachment chip");
   assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
+  assert.equal(input.value, "");
 });
 
 test("deleting or resetting the current chat keeps another chat's pending prompt and lock intact", { timeout: 20_000 }, async (t) => {

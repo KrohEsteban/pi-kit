@@ -1983,7 +1983,6 @@ function updateSlashMenu(): void {
   }
   if (currentChatId === null) {
     hideSlashMenu();
-    void ensureCommandsSession();
     return;
   }
   const chatId = currentChatId;
@@ -2051,6 +2050,10 @@ function updateSlashSelection(index: number, options: { scroll: boolean }): void
 }
 
 function chooseSlashCommand(command: PiCommand): void {
+  if (currentChatId === null) {
+    hideSlashMenu();
+    return;
+  }
   promptInput.value = `/${command.name} `;
   promptInput.style.height = "auto";
   promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
@@ -2100,29 +2103,6 @@ async function ensureCommandsLoaded(chatId: string): Promise<void> {
     commands = [];
     hideSlashMenu();
   }
-}
-
-function moveLandingDraftIntoActiveChat(): void {
-  if (currentChatId === null) return;
-  const landing = composerDrafts.get(LANDING_COMPOSER_KEY);
-  if (landing === undefined) return;
-  const targetKey = composerKey(currentChatId);
-  if (targetKey === LANDING_COMPOSER_KEY) return;
-  composerDrafts.delete(LANDING_COMPOSER_KEY);
-  landing.key = targetKey;
-  composerDrafts.set(targetKey, landing);
-  restoreActiveDraft(targetKey);
-}
-
-function ensureCommandsSession(): Promise<void> {
-  if (currentChatId !== null) return Promise.resolve();
-  return createChat()
-    .then(async (result) => {
-      if (!result.selected || currentChatId !== result.session.id) return;
-      moveLandingDraftIntoActiveChat();
-      await ensureCommandsLoaded(result.session.id);
-    })
-    .catch(showError);
 }
 
 function toBase64(buffer: ArrayBuffer): string {
