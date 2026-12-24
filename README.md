@@ -668,8 +668,17 @@ typed `delegation_stalled`/`delegation_drift`/`dream_stalled`/`dream_timeout` er
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist are removed.
 
 Each delegated child invocation uses the timeout from its validated role definition in
-`roles/roles.json` (20 minutes for developer/reviewer, 15 minutes for Dream); an orchestrator-owned
-review cycle can run several invocations sequentially. `config.json` supervision defaults are
+`roles/roles.json` (30 minutes for developer/reviewer, 15 minutes for Dream); an orchestrator-owned
+review cycle can run several invocations sequentially. On `delegation_timeout` (developer/reviewer),
+inspect the run artifacts (`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`), error/exit
+details, and worktree state (`git status` and `git diff`); split the task when much remains, or
+re-call the subagent in the same conversation/worktree with the previous run's artifact paths and
+a concise done/remaining summary in `feedback` when little remains. On `dream_timeout` (Dream),
+inspect the Dream run artifacts (`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`, `report.md`),
+error/exit details, Dream notifications, and the Dream lock lease; Dream has no `feedback`
+parameter and no git worktree, so re-run Dream or let the next scheduled run continue instead of
+passing `feedback` or inspecting a git worktree. Never treat a timeout as success or silently
+discard partial work. `config.json` supervision defaults are
 `delegation_stall_timeout_seconds` 300 (`0` disables), `delegation_stall_abort_multiplier` 2,
 `delegation_max_changed_files` 30 (`0` disables), `delegation_drift_grace_seconds` 120
 (fractional), and `delegation_drift_hard_max_changed_files` 60 (`0` disables; when both enabled

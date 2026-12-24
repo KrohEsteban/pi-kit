@@ -719,6 +719,48 @@ export function assertDelegatedMemoryHandoffContract(content, { label = "documen
   assert.match(flat, /read them (?:yourself|themselves)/i, `${label} must say delegates read repository facts themselves`);
 }
 
+export function assertDelegationTimeoutRecoveryContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /timeout recovery applies to any subagent call/i, `${label} must scope timeout recovery to any subagent call`);
+  assert.match(flat, /`developer`, `reviewer`, `dream`/i, `${label} must list developer, reviewer, and dream for timeout recovery`);
+  assert.match(flat, /`delegation_timeout`/, `${label} must name the delegation_timeout error`);
+  assert.match(flat, /`dream_timeout`/, `${label} must name the dream_timeout error`);
+  assert.match(
+    flat,
+    /`delegation_timeout`[^.]{0,120}(?:developer|reviewer)|(?:developer|reviewer)[^.]{0,120}`delegation_timeout`/i,
+    `${label} must associate delegation_timeout with developer/reviewer`,
+  );
+  assert.match(
+    flat,
+    /`dream_timeout`[^.]{0,120}dream|dream[^.]{0,120}`dream_timeout`/i,
+    `${label} must associate dream_timeout with Dream`,
+  );
+  assert.match(flat, /agent-runs\/<runId>\/meta\.json/, `${label} must point at run meta.json artifacts`);
+  assert.match(flat, /output\.md/, `${label} must point at run output.md artifacts`);
+  assert.match(flat, /report\.md/, `${label} must point at Dream report.md artifacts`);
+  assert.match(flat, /error\/exit details/i, `${label} must require inspecting error/exit details`);
+  assert.match(flat, /worktree state/i, `${label} must require inspecting worktree state`);
+  assert.match(flat, /`git status`/, `${label} must require inspecting git status`);
+  assert.match(flat, /`git diff`/, `${label} must require inspecting git diff`);
+  assert.match(flat, /much (?:work )?remains/i, `${label} must distinguish how much work remains`);
+  assert.match(flat, /split (?:it|the task) (?:instead of re-running|into smaller tasks)/i, `${label} must require splitting when much work remains`);
+  assert.match(flat, /little remains/i, `${label} must handle the case where little remains`);
+  assert.match(flat, /same conversation\/worktree/i, `${label} must re-call in the same conversation/worktree`);
+  assert.match(flat, /artifact paths/i, `${label} must pass previous artifact paths`);
+  assert.match(flat, /concise summary of what was done and what remains/i, `${label} must pass a concise done/remaining summary`);
+  assert.match(flat, /`feedback`/, `${label} must pass previous-run context in feedback`);
+  assert.match(flat, /never treat(?:s)? (?:a|the) timeout as success/i, `${label} must forbid treating timeout as success`);
+  assert.match(flat, /silently discard(?:s)? partial work/i, `${label} must forbid silently discarding partial work`);
+  assert.match(flat, /Dream run artifacts/i, `${label} must point at Dream run artifacts`);
+  assert.match(flat, /Dream notifications/i, `${label} must point at Dream notifications`);
+  assert.match(flat, /Dream lock (?:lease|state)/i, `${label} must point at the Dream lock lease`);
+  assert.match(flat, /re-runs? Dream or lets? the next scheduled run continue/i, `${label} must rerun Dream or let the next scheduled run continue`);
+  assert.match(flat, /Dream has no `feedback` parameter/i, `${label} must state Dream has no feedback parameter`);
+  assert.match(flat, /no git worktree/i, `${label} must state Dream has no git worktree`);
+  assert.match(flat, /single-pass reviewer/i, `${label} must keep the single-pass reviewer`);
+  assert.match(flat, /orchestrator-owned review loop/i, `${label} must keep the orchestrator-owned review loop`);
+}
+
 export function assertWorkflowContractDoc(content, { label = "doc/workflow-contract.md" } = {}) {
   const flat = content.replace(/\s+/g, " ");
   assert.match(flat, /agreed target contract/i, `${label} must state the agreed target contract status`);

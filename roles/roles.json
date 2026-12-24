@@ -13,7 +13,7 @@
         "session": "none",
         "appendSystemPromptFiles": []
       },
-      "timeoutMs": 1200000,
+      "timeoutMs": 1800000,
       "workspace": "git",
       "driftSupervision": true,
       "artifacts": {
@@ -33,7 +33,7 @@
         "session": "none",
         "appendSystemPromptFiles": []
       },
-      "timeoutMs": 1200000,
+      "timeoutMs": 1800000,
       "workspace": "git",
       "driftSupervision": false,
       "artifacts": {
