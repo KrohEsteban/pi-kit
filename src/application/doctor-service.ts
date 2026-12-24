@@ -79,23 +79,39 @@ function memoryContextCheck(paths: RuntimePaths): DoctorCheck {
   }
 }
 
-function retentionCheck(paths: RuntimePaths): DoctorCheck {
+interface RetentionCheckGuards {
+  now?: () => Date;
+  isBusy?: (chatId: string) => boolean;
+  isAgentRunActive?: (runId: string) => boolean;
+  isDelegatedSessionActive?: (role: string, sessionId: string) => boolean;
+}
+
+function retentionCheck(paths: RuntimePaths, guards: RetentionCheckGuards = {}): DoctorCheck {
   try {
-    const service = new RetentionService(paths);
+    const service = new RetentionService(paths, guards);
     const stats = service.stats();
     const plan = service.run({ dryRun: true });
     const overdue = plan.totals.items > 0;
+    const missingGuards = [
+      ...(guards.isBusy === undefined ? ["busy-chat guard"] : []),
+      ...(guards.isAgentRunActive === undefined ? ["active-run guard"] : []),
+      ...(guards.isDelegatedSessionActive === undefined ? ["active-delegated-session guard"] : []),
+    ];
+    const activeChats = plan.sessions.skippedActive - plan.sessions.skippedActiveDelegated;
     const detail = [
       `sessions ${stats.sessions.files} files/${stats.sessions.bytes}B`,
       `agent-runs ${stats.agentRuns.directories} dirs/${stats.agentRuns.bytes}B`,
       `uploads ${stats.uploads.directories} dirs/${stats.uploads.bytes}B`,
       `memory-history ${stats.memoryHistory.records} records/${stats.memoryHistory.bytes}B`,
-      `dry-run sessions ${plan.sessions.files} files/${plan.sessions.bytes}B (${plan.sessions.chats} chats, ${plan.sessions.orphanFiles} orphans, ${plan.sessions.skippedActive} active skipped, ${plan.sessions.skippedBusy} busy skipped)`,
+      `dry-run sessions ${plan.sessions.files} files/${plan.sessions.bytes}B (${plan.sessions.chats} chats, ${plan.sessions.orphanFiles} orphans, ${activeChats} active chats skipped, ${plan.sessions.skippedActiveDelegated} active delegated sessions skipped, ${plan.sessions.skippedBusy} busy skipped)`,
       `agent-runs ${plan.agentRuns.runs} runs/${plan.agentRuns.bytes}B`,
       `uploads ${plan.uploads.directories} dirs/${plan.uploads.bytes}B`,
       `memory-history ${plan.memoryHistory.records} records/${plan.memoryHistory.bytes}B`,
       ...(plan.agentRuns.skippedActiveDream || plan.memoryHistory.skippedActiveDream
         ? [`live-state pruning skipped while Dream lease is active/unverifiable/corrupt: ${plan.dreamLease?.reason ?? "unknown reason"}`]
+        : []),
+      ...(missingGuards.length > 0
+        ? [`conservative dry-run without ${missingGuards.join(", ")} may count active artifacts as overdue`]
         : []),
     ].join("; ");
     return {
@@ -118,6 +134,9 @@ export interface DoctorServiceOptions {
   commandTimeoutMs?: number;
   cacheTtlMs?: number;
   now?: () => Date;
+  isBusy?: (chatId: string) => boolean;
+  isAgentRunActive?: (runId: string) => boolean;
+  isDelegatedSessionActive?: (role: string, sessionId: string) => boolean;
 }
 
 interface CachedReport {
@@ -131,6 +150,7 @@ export class DoctorService {
   readonly #commandTimeoutMs: number;
   readonly #cacheTtlMs: number;
   readonly #now: () => Date;
+  readonly #retentionGuards: RetentionCheckGuards;
   #cache: CachedReport | null = null;
 
   public constructor(
@@ -142,6 +162,13 @@ export class DoctorService {
     this.#commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_DOCTOR_COMMAND_TIMEOUT_MS;
     this.#cacheTtlMs = options.cacheTtlMs ?? DEFAULT_DOCTOR_CACHE_TTL_MS;
     this.#now = options.now ?? (() => new Date());
+    this.#retentionGuards = {
+      ...(options.isBusy === undefined ? {} : { isBusy: options.isBusy }),
+      ...(options.isAgentRunActive === undefined ? {} : { isAgentRunActive: options.isAgentRunActive }),
+      ...(options.isDelegatedSessionActive === undefined
+        ? {}
+        : { isDelegatedSessionActive: options.isDelegatedSessionActive }),
+    };
   }
 
   public async check(): Promise<DoctorCheck[]> {
@@ -223,7 +250,7 @@ export class DoctorService {
       detail: packagedSkills.detail,
     });
     checks.push(memoryContextCheck(this.paths));
-    checks.push(retentionCheck(this.paths));
+    checks.push(retentionCheck(this.paths, this.#retentionGuards));
     checks.push(this.updateOperationCheck());
     return checks;
   }

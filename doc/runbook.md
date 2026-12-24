@@ -701,7 +701,8 @@ docker compose -f .docker/compose.yaml run --rm e2e \
 The operator talks only to the orchestrator in the web chat or a terminal `pi` session. The
 orchestrator builds directly on the fast path or delegates a quality build synchronously in the
 same chat turn. The [workflow contract](workflow-contract.md) records the agreed two-flow target
-contract (issue #179, updated by issues #231 and #233): a **fast build (orchestrator)** with
+contract (issue #179, updated by issues #231, #233, #237, #250, and #254): a **fast build
+(orchestrator)** with
 priority speed for MVPs, spikes, proofs of a simple thing, one-off scripts, small low-risk changes, or an
 explicit operator request, and a **quality build (developer + reviewer)** with priority quality and
 not breaking the rest for real project code, changes to an existing app, production features or
@@ -743,7 +744,8 @@ criterion or task requirement, and a reproduction command when runtime proof is 
 the reviewer is read-only, evidence may be a demonstrable code path from the diff or a reproduction
 command for the orchestrator/developer, while speculation without evidence is advisory or escalated
 when the reviewer cannot conclude.
-The reviewer call performs one clean-context read-only review and returns a structured review
+The reviewer call performs one read-only review pass (resuming its own per-task reviewer session
+within the same task) and returns a structured review
 result; it does not call `developer` and never auto-reworks. The orchestrator owns the review loop
 and round count. `review.action` is `approved` (APPROVE without blocking findings),
 `request_changes` (REQUEST CHANGES with blocking findings), or `escalate` (`COMMENT`, missing or
@@ -820,6 +822,21 @@ deployment is one engine process per `PI_KIT_HOME`; multiple engine instances sh
 outside supported deployment and could lose entries. The extension `developer` and `reviewer` tools
 accept optional `baseSha` and forward it only when supplied.
 
+Delegated developer and reviewer runs keep one Pi session per task and role with a clean context
+per task, resumed within the same task. The deterministic session id hashes the role, chat id,
+resolved directory, and normalized task fingerprint; child args use `--session-dir
+PI_KIT_HOME/sessions/delegated/<role> --session-id <id>` instead of `--no-session` (session
+directories mode 0700, JSONL files mode 0600). Continuations of the same task (rework with
+feedback, re-review rounds, or resuming after a timeout) resume that role's session when they keep
+the same `task` text and put deltas or findings in `feedback`; a different `task` text (a new task
+or split sub-task) starts a fresh session. Developer and reviewer sessions are separate even for
+the same task, so the reviewer sees only its own prior rounds and never developer history or
+implementer narrative, and sessions never cross chats or directories. Dream keeps `--no-session`.
+Guard profiles, tools, role prompts, and `--no-context-files` behavior are unchanged on first run
+and resume. Delegated session files live under `sessions/delegated/<role>/` and are cleaned by the
+session retention window and archive/remove policy, including an active-session guard, and are
+included in retention stats and the doctor retention check.
+
 Delegation uses the target project directory passed to the tool; `projects.json` and the old task
 subsystem are removed. Delegated runs use the shared RPC child runner (`pi --mode rpc`, prompts on
 stdin, completion on `agent_settled`, auto-cancelled extension UI dialogs) and are logged under
@@ -867,8 +884,14 @@ the Markdown files under `roles/`:
 | `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 30 min | `output.md`; write/edit blocked, bash limited to read-only git, no drift |
 | `dream` | `roles/dream.md` | `read,write,edit,grep,find,ls,memory_search` | `PI_KIT_DREAM_MODE=1` | 15 min | `output.md`, `report.md`; writes limited to `memory/MEMORY.md` and `memory/wiki/`, appends `memory/context.md`, no git workspace/drift |
 
-All definitions use clean context (`--no-session --no-context-files`). Change a role in one place:
-edit `roles/roles.json` (prompt filename, tool allowlist, context, timeout,
+All definitions use `--no-context-files`; each role's context policy (role context: `context.mode`,
+`context.session`, and `context.appendSystemPromptFiles`) is configured in `roles/roles.json`,
+with developer and reviewer using `context.session: "per-task"` for a clean context per
+task resumed within the same task and Dream using `"none"` (`--no-session`). The validator rejects
+unknown session policies; `role-spec` derives the child launch from the definition (`per-task`
+requires session directory/id and passes `--session-dir`/`--session-id`, while `none` rejects
+session arguments with a typed `invalid_role_session` error). Change a role in one place:
+edit `roles/roles.json` (prompt filename, tool allowlist, context policy, timeout,
 workspace/drift flag, or artifact policy), and edit the Markdown prompt file only if the prompt
 itself changes. The `id`, `role`, and `guardProfile` values are fixed per role ID by the
 validator (for example `developer` must use the `developer` profile, `reviewer` the `reviewer`
@@ -947,8 +970,10 @@ The repository must be a git repository with an `origin` remote and `gh` authent
 orchestrator restores the original branch if PR creation fails. A fast-build PR requested by the
 operator uses only these delivery steps and has no review loop. For a quality-build PR, the
 reviewer is called read-only on the draft PR diff with the issue or request and acceptance
-criteria, without implementer narrative; each call performs one clean-context read-only review and
-returns a structured result without calling developer or auto-reworking. The review is gated in
+criteria, without implementer narrative; each call performs one read-only review pass and
+returns a structured result without calling developer or auto-reworking. The reviewer's own
+session resumes within the same task while a new task starts fresh, and reviewer and developer
+sessions never share. The review is gated in
 three phases (architecture and design alignment; contracts, interfaces, and correctness;
 implementation details), stops at the first phase with a blocking finding, loads each changed
 file type's governing packaged skill before judging it, and uses `git blame` to place
@@ -1081,7 +1106,10 @@ orphan files for a later run. Row-only inactive chats (no session files or uploa
 as `chats/<chat-id>` items for notifications and doctor overdue reporting. After deleting a chat
 row the janitor calls `backend.removeChat(chatId)` to drop the resident Pi process and caches.
 Orphaned session JSONL files and upload directories with no chat row are archived and removed by
-age; `agent-runs/<runId>/` directories older than `agent_run_retention_days` are archived and
+age; delegated per-task session JSONL files under `sessions/delegated/<role>/` follow the same
+session retention window and archive/remove policy, skipping sessions whose id is active in the
+delegation runtime and counting toward session stats and the doctor retention check;
+`agent-runs/<runId>/` directories older than `agent_run_retention_days` are archived and
 removed, skipping active run directories tracked by the delegation runtime and Dream. Memory
 history removes only records older than `memory_history_retention_days` (unparseable lines are
 kept), and `memory/.dream_cursor` is rebased so already-processed kept records stay processed.

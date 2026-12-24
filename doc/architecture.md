@@ -922,7 +922,8 @@ loop. The shared evidence rule and the root-cause rule for bugs still apply.
 
 The **quality build** delegates coding work synchronously within the same chat turn:
 
-1. `developer` runs a single clean-context invocation with `roles/developer.md`,
+1. `developer` runs in the project directory with a clean context per task, resumed within the same
+   task across continuations, using `roles/developer.md`,
    `read,write,edit,grep,find,ls,bash,web_search,web_fetch`, `PI_KIT_DEVELOPER_MODE=1`, and
    `PI_KIT_DELEGATION_CWD=<directory>`. It inspects repository instructions, existing patterns,
    tests, constraints, and task scope before editing; there is no separate plan mode or plan
@@ -946,8 +947,11 @@ The **quality build** delegates coding work synchronously within the same chat t
    with `gh pr create --draft` (commit or push only when asked). The original branch is restored if
    PR creation fails. A PR requested from a fast build has no review loop. `developer` and
    `reviewer` never commit, push, post PR comments, or open PRs.
-3. `reviewer` runs a clean read-only invocation (`read,grep,find,ls,bash,web_search,web_fetch`) with
-   `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its `bash` guard allows only read-only git
+3. `reviewer` runs a read-only invocation with a clean context per task, resumed within the same
+   task across review rounds (`read,grep,find,ls,bash,web_search,web_fetch`) with
+   `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its session is separate from the developer
+   session even for the same task, so it sees only its own prior rounds and never developer
+   history or implementer narrative; its `bash` guard allows only read-only git
    commands. It receives the issue or request, its acceptance criteria, and the full change since
    the task base commit supplied by explicit `baseSha` or the durable per-task store (committed
    changes with `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and
@@ -965,8 +969,9 @@ The **quality build** delegates coding work synchronously within the same chat t
    details), stops at the first phase with a blocking finding, loads each changed file type's
    governing packaged skill before judging it, and uses `git blame` to place pre-existing
    unmodified-line findings in Out-of-scope findings with the blamed commit.
-4. The reviewer delegation call performs one clean-context read-only review and returns a structured
-   `review` object; it does not call `developer` and never auto-reworks. The orchestrator owns the
+4. The reviewer delegation call performs one read-only review pass (resuming its own per-task
+   session within the same task) and returns a structured `review` object; it does not call
+   `developer` and never auto-reworks. The orchestrator owns the
    review loop, review completion, round count, and delivery as the delivery authority; the
    reviewer remains the independent read-only review gate and never merges. `review.action` is
    `approved` (APPROVE without blocking findings),
@@ -1014,9 +1019,9 @@ role definitions. Provider Markdown prompts (`roles/developer.md`, `roles/review
 
 | Role ID | Prompt | Tools | Guard profile / extra env | Context | Timeout | Artifacts / workspace |
 | --- | --- | --- | --- | --- | --- | --- |
-| `developer` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean, no append | 30 min | `output.md`, git workspace, drift supervision |
-| `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean, no append | 30 min | `output.md`, git workspace, no drift |
-| `dream` | `dream.md` | `read,write,edit,grep,find,ls,memory_search` | `dream` / `PI_KIT_DREAM_MODE=1` | clean, append `memory/context.md` | 15 min | `output.md`, `report.md`, no workspace/drift |
+| `developer` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean per task, resumed within task, no append | 30 min | `output.md`, git workspace, drift supervision |
+| `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean per task, resumed within task, no append | 30 min | `output.md`, git workspace, no drift |
+| `dream` | `dream.md` | `read,write,edit,grep,find,ls,memory_search` | `dream` / `PI_KIT_DREAM_MODE=1` | clean, `--no-session`, append `memory/context.md` | 15 min | `output.md`, `report.md`, no workspace/drift |
 
 `PiDelegationRuntime` and `DreamService` load and validate the manifest eagerly in their
 constructors, so a malformed or inconsistent manifest fails loudly at startup with typed `AppError`
@@ -1053,8 +1058,21 @@ than global `fetch`, so Pi's global undici dispatcher and its `httpIdleTimeoutMs
 the request and cancels the run. The engine validates the request, resolves the per-task base
 commit through the durable store, and launches every delegated invocation and Dream run through one shared
 streaming child runner (`src/application/pi-child.ts` contracts and `src/infrastructure/pi-child-runner.ts`
-RPC executor) with `pi --mode rpc --no-session --no-context-files --no-extensions --extension
-extensions/index.ts --tools <allowlist> --append-system-prompt <role or memory context>`. The prompt
+RPC executor) with developer/reviewer runs launched as `pi --mode rpc --session-dir
+<PI_KIT_HOME>/sessions/delegated/<role> --session-id <sessionId> --no-context-files
+--no-extensions --extension extensions/index.ts --tools <allowlist> --append-system-prompt <role
+prompt>` and Dream launched with `--no-session --no-context-files --no-extensions --extension
+extensions/index.ts --tools <allowlist> --append-system-prompt <role or memory context>`. The
+session id is the lowercase SHA-256 of role, chat id, resolved directory, and normalized task
+fingerprint (`delegationSessionId`); a new id has no history, so each task starts with a clean
+context, while the same task's continuations (rework feedback, re-review, timeout resume) resume
+the role's session with its history retained. Keep the same `task` text and put deltas in
+`feedback` to resume; a different `task` (new task or split sub-task) starts a fresh session.
+Developer and reviewer use separate role directories and ids even for the same task, so the
+reviewer never sees developer history or implementer narrative, and sessions never cross chats
+or directories. The runner creates the session directory with mode 0700 and tightens session
+JSONL files to mode 0600 while keeping guard profiles, tools, prompts, and `--no-context-files`
+unchanged on first run and resume. The prompt
 travels as a `prompt` RPC command on stdin, completion waits for `agent_settled` (not the first
 `agent_end`), extension UI dialogs (`select`, `confirm`, `input`, `editor`) are auto-cancelled so a
 headless child cannot block, stdout is framed strictly on LF/CR with `StringDecoder`, and the child
@@ -1198,6 +1216,10 @@ fail-safe (an unhealthy check publishes and rewrites it). The warning is visible
 Delegated `developer` and `reviewer` runs receive no memory or identity context by design; the
 orchestrator passes relevant memory facts in the task or feedback, and project facts live in the
 repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`), which delegates read them themselves.
+Each role also keeps one per-task Pi session with a clean context per task, resumed within the
+same task: continuations keep the same `task` text and put deltas in `feedback`, a new task or
+split sub-task starts fresh, developer and reviewer sessions never share, and sessions never
+cross chats or directories; Dream keeps `--no-session`.
 An optional bounded developer-only memory slice (`delegation_memory_chars`, default 0, never for
 the reviewer) is a possible future option, not implemented.
 
@@ -1593,7 +1615,10 @@ notifications and the doctor overdue check include them; archive suffix collisio
 overwrite an existing archive and exhaust with typed `archive_collision_exhausted`; dry-run chat
 store read failures surface as typed `chat_store_read_failed` instead of treating all sessions as
 orphans. Orphan session JSONL files and upload directories with no chat row are archived/removed
-by age; `agent-runs/<runId>/` directories older than `agent_run_retention_days` are
+by age; delegated per-task session JSONL files under `sessions/delegated/<role>/` follow the
+session retention window and the same archive/remove policy, skipping sessions whose id is active
+in the delegation runtime, and are included in retention stats and the doctor retention check;
+`agent-runs/<runId>/` directories older than `agent_run_retention_days` are
 archived/removed while active run directories tracked by the delegation runtime and Dream are
 skipped. Memory history removes only records with parseable timestamps older than the window,
 keeps newer and unparseable lines in `memory/history.jsonl`, and rebases `memory/.dream_cursor`

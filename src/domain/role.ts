@@ -44,9 +44,12 @@ export type GuardProfile = (typeof GUARD_PROFILES)[number];
 export const ROLE_WORKSPACES = ["git", "none"] as const;
 export type RoleWorkspace = (typeof ROLE_WORKSPACES)[number];
 
+export const ROLE_SESSION_POLICIES = ["none", "per-task"] as const;
+export type RoleSessionPolicy = (typeof ROLE_SESSION_POLICIES)[number];
+
 export interface RoleContextPolicy {
   readonly mode: "clean";
-  readonly session: "none";
+  readonly session: RoleSessionPolicy;
   readonly appendSystemPromptFiles: readonly string[];
 }
 

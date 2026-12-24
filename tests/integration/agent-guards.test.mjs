@@ -306,11 +306,15 @@ test("extension selects role guards from definition guard profiles", { timeout: 
   const roleEnv = (id) => {
     const definition = ROLES.get(id);
     assert.ok(definition, `missing role ${id}`);
+    const session = definition.context.session === "per-task"
+      ? { sessionDir: join(home, "sessions", "delegated", id), sessionId: "f".repeat(64) }
+      : {};
     const request = buildRoleRunRequest(definition, {
       runId: `guard-${id}`,
       prompt: "guard test",
       artifactDirectory: join(root, "runs", id),
       cwd: workspace,
+      ...session,
       meta: {},
       packageRoot: process.cwd(),
       runtimeHome: home,
@@ -537,7 +541,7 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
 
   const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
   assert.match(extension, /delegation_base_required/);
-  assert.match(extension, /separate clean-context read-only process/i);
+  assert.match(extension, /separate read-only process with its own per-task session/i);
 });
 
 test("roles/AGENTS.md and skills/create-pr/SKILL.md define the safe amend and lease rework rule", () => {

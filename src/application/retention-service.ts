@@ -39,6 +39,7 @@ export interface RetentionServiceOptions {
   now?: () => Date;
   isBusy?: (chatId: string) => boolean;
   isAgentRunActive?: (runId: string) => boolean;
+  isDelegatedSessionActive?: (role: string, sessionId: string) => boolean;
   onChatDeleted?: (chatId: string) => void;
   liveness?: ProcessLiveness;
 }
@@ -66,6 +67,7 @@ export interface RetentionResult {
     orphanFiles: number;
     skippedBusy: number;
     skippedActive: number;
+    skippedActiveDelegated: number;
   };
   agentRuns: RetentionClassSummary & { runs: number; skippedActiveDream: boolean };
   uploads: {
@@ -105,6 +107,11 @@ interface SessionFile {
   name: string;
   path: string;
   mtimeMs: number;
+}
+
+interface DelegatedSessionFile extends SessionFile {
+  role: string;
+  sessionId: string;
 }
 
 interface RetentionLockRecord {
@@ -274,6 +281,65 @@ function sessionFiles(paths: RuntimePaths): SessionFile[] {
   return files;
 }
 
+const SAFE_DELEGATED_ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
+const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const PI_SESSION_FILENAME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z_(.+)$/;
+
+// Pi writes session files as <timestamp>_<sessionId>.jsonl; accept the bare <sessionId>.jsonl
+// form too for legacy fixtures and manually created files.
+function delegatedSessionIdFromFilename(name: string): string | null {
+  if (!name.endsWith(".jsonl")) return null;
+  const stem = name.slice(0, -".jsonl".length);
+  const piMatch = PI_SESSION_FILENAME.exec(stem);
+  const candidate = piMatch === null ? stem : (piMatch[1] ?? "");
+  return SAFE_SESSION_ID.test(candidate) ? candidate : null;
+}
+
+function delegatedSessionFiles(paths: RuntimePaths): DelegatedSessionFile[] {
+  const root = resolve(paths.sessionsDirectory, "delegated");
+  if (!existsSync(root)) return [];
+  let roleEntries: Dirent[];
+  try {
+    roleEntries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files: DelegatedSessionFile[] = [];
+  for (const roleEntry of roleEntries) {
+    if (!roleEntry.isDirectory() || roleEntry.isSymbolicLink()) continue;
+    if (!SAFE_DELEGATED_ROLE.test(roleEntry.name)) continue;
+    const roleDirectory = resolve(root, roleEntry.name);
+    if (!roleDirectory.startsWith(`${root}${sep}`)) continue;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(roleDirectory, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith(".jsonl")) continue;
+      const sessionId = delegatedSessionIdFromFilename(entry.name);
+      if (sessionId === null) continue;
+      const path = resolve(roleDirectory, entry.name);
+      if (!path.startsWith(`${roleDirectory}${sep}`)) continue;
+      try {
+        const stats = lstatSync(path);
+        if (!stats.isFile() || stats.isSymbolicLink()) continue;
+        files.push({
+          name: entry.name,
+          role: roleEntry.name,
+          sessionId,
+          path,
+          mtimeMs: Number(stats.mtimeMs),
+        });
+      } catch {
+        continue;
+      }
+    }
+  }
+  return files;
+}
+
 function uploadDirectories(paths: RuntimePaths): Array<{ name: string; path: string }> {
   const root = join(paths.home, "uploads");
   if (!existsSync(root)) return [];
@@ -321,6 +387,7 @@ export class RetentionService {
   readonly #now: () => Date;
   readonly #defaultIsBusy: ((chatId: string) => boolean) | undefined;
   readonly #isAgentRunActive: ((runId: string) => boolean) | undefined;
+  readonly #isDelegatedSessionActive: ((role: string, sessionId: string) => boolean) | undefined;
   readonly #onChatDeleted: ((chatId: string) => void) | undefined;
   readonly #liveness: ProcessLiveness;
 
@@ -333,13 +400,18 @@ export class RetentionService {
     this.#now = options.now ?? (() => new Date());
     this.#defaultIsBusy = options.isBusy;
     this.#isAgentRunActive = options.isAgentRunActive;
+    this.#isDelegatedSessionActive = options.isDelegatedSessionActive;
     this.#onChatDeleted = options.onChatDeleted;
     this.#liveness = options.liveness ?? new SystemProcessLiveness();
   }
 
   public stats(): RetentionStats {
     const sessions = sessionFiles(this.paths);
-    const sessionBytes = sessions.reduce((total, file) => total + statSync(file.path).size, 0);
+    const delegated = delegatedSessionFiles(this.paths);
+    const sessionBytes = [...sessions, ...delegated].reduce(
+      (total, file) => total + statSync(file.path).size,
+      0,
+    );
 
     const agentRunsRoot = this.paths.agentRunsDirectory;
     let agentRunDirectories = 0;
@@ -398,7 +470,7 @@ export class RetentionService {
     }
 
     return {
-      sessions: { files: sessions.length, bytes: sessionBytes },
+      sessions: { files: sessions.length + delegated.length, bytes: sessionBytes },
       agentRuns: {
         directories: agentRunDirectories,
         files: agentRunFiles,
@@ -433,6 +505,7 @@ export class RetentionService {
         orphanFiles: 0,
         skippedBusy: 0,
         skippedActive: 0,
+        skippedActiveDelegated: 0,
       },
       agentRuns: { ...emptyClass(agentRunDays), runs: 0, skippedActiveDream: false },
       uploads: { files: 0, bytes: 0, directories: 0, items: [] },
@@ -537,6 +610,26 @@ export class RetentionService {
 
           for (const file of orphanSessions) {
             if (file.mtimeMs >= cutoffMs) continue;
+            result.sessions.orphanFiles += 1;
+            result.sessions.files += 1;
+            result.sessions.bytes += statSync(file.path).size;
+            result.sessions.items.push(relativePosix(this.paths.home, file.path));
+            if (!dryRun) {
+              this.#archiveFile(file.path);
+              removeTree(file.path);
+            }
+          }
+
+          for (const file of delegatedSessionFiles(this.paths)) {
+            if (file.mtimeMs >= cutoffMs) continue;
+            if (
+              this.#isDelegatedSessionActive?.(file.role, file.sessionId) === true
+              || this.#isAgentRunActive?.(file.sessionId) === true
+            ) {
+              result.sessions.skippedActive += 1;
+              result.sessions.skippedActiveDelegated += 1;
+              continue;
+            }
             result.sessions.orphanFiles += 1;
             result.sessions.files += 1;
             result.sessions.bytes += statSync(file.path).size;
@@ -861,7 +954,7 @@ export class RetentionService {
       `Uploads: ${result.uploads.files} files in ${result.uploads.directories} directories, ${result.uploads.bytes} bytes`,
       `Agent runs: ${result.agentRuns.runs} runs (${result.agentRuns.files} files), ${result.agentRuns.bytes} bytes`,
       `Memory history: ${result.memoryHistory.records} records archived, ${result.memoryHistory.keptRecords} kept, ${result.memoryHistory.bytes} bytes`,
-      `Skipped active chats: ${result.sessions.skippedActive}, busy chats: ${result.sessions.skippedBusy}`,
+      `Skipped active chats: ${result.sessions.skippedActive - result.sessions.skippedActiveDelegated}, active delegated sessions: ${result.sessions.skippedActiveDelegated}, busy chats: ${result.sessions.skippedBusy}`,
       ...(result.agentRuns.skippedActiveDream || result.memoryHistory.skippedActiveDream
         ? [`Skipped live-state pruning while Dream lease is active/unverifiable/corrupt: ${result.dreamLease?.reason ?? "unknown reason"}`]
         : []),

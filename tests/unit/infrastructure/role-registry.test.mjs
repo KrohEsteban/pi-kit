@@ -14,6 +14,7 @@ import {
   guardProfileFromEnv,
   isDelegatedRoleId,
   ROLE_IDS,
+  ROLE_SESSION_POLICIES,
   ROLE_TOOL_NAMES,
 } from "../../../dist/domain/role.js";
 import { buildPiChildArgs } from "../../../dist/infrastructure/pi-child-runner.js";
@@ -93,7 +94,7 @@ test("manifest loads exactly three validated role definitions", () => {
     "web_fetch",
   ]);
   assert.equal(developer.guardProfile, "developer");
-  assert.deepEqual(developer.context, { mode: "clean", session: "none", appendSystemPromptFiles: [] });
+  assert.deepEqual(developer.context, { mode: "clean", session: "per-task", appendSystemPromptFiles: [] });
   assert.equal(developer.timeoutMs, 1_800_000);
   assert.equal(developer.workspace, "git");
   assert.equal(developer.driftSupervision, true);
@@ -103,11 +104,14 @@ test("manifest loads exactly three validated role definitions", () => {
   assert.equal(reviewer.role, "reviewer");
   assert.equal(reviewer.guardProfile, "reviewer");
   assert.deepEqual(reviewer.tools, ["read", "grep", "find", "ls", "bash", "web_search", "web_fetch"]);
+  assert.equal(reviewer.context.session, "per-task");
 
   const dream = roles.get("dream");
   assert.equal(dream.role, "dream");
   assert.equal(dream.guardProfile, "dream");
+  assert.equal(dream.context.session, "none");
   assert.deepEqual(dream.context.appendSystemPromptFiles, ["memory/context.md"]);
+  assert.deepEqual([...ROLE_SESSION_POLICIES], ["none", "per-task"]);
   assert.equal(dream.timeoutMs, 900_000);
   assert.equal(dream.workspace, "none");
   assert.equal(dream.driftSupervision, false);
@@ -157,6 +161,8 @@ test("builder emits exact spawn args, env, and policies for all three role defin
       files: ["output.md"],
       driftSupervision: true,
       workspace: { git: true, baseSha: "abc1234" },
+      sessionDir: "/state/pi-kit/sessions/delegated/developer",
+      sessionId: "a".repeat(64),
     },
     reviewer: {
       role: "reviewer",
@@ -170,6 +176,8 @@ test("builder emits exact spawn args, env, and policies for all three role defin
       files: ["output.md"],
       driftSupervision: false,
       workspace: { git: true, baseSha: "abc1234" },
+      sessionDir: "/state/pi-kit/sessions/delegated/reviewer",
+      sessionId: "b".repeat(64),
     },
     dream: {
       role: "dream",
@@ -183,6 +191,8 @@ test("builder emits exact spawn args, env, and policies for all three role defin
       files: ["output.md", "report.md"],
       driftSupervision: false,
       workspace: undefined,
+      sessionDir: null,
+      sessionId: null,
     },
   };
   const modeKeys = [
@@ -193,7 +203,10 @@ test("builder emits exact spawn args, env, and policies for all three role defin
   ];
 
   for (const [id, expected] of Object.entries(cases)) {
-    const request = buildRequest(id, { baseEnv });
+    const session = expected.sessionDir === null
+      ? {}
+      : { sessionDir: expected.sessionDir, sessionId: expected.sessionId };
+    const request = buildRequest(id, { baseEnv, ...session });
     assert.equal(request.role, expected.role);
     assert.equal(request.label, expected.label);
     assert.equal(request.tools, expected.tools);
@@ -203,6 +216,8 @@ test("builder emits exact spawn args, env, and policies for all three role defin
     assert.deepEqual(request.outputArtifactFiles, expected.files);
     assert.equal(request.driftSupervision, expected.driftSupervision);
     assert.deepEqual(request.workspace, expected.workspace);
+    assert.equal(request.sessionDir, expected.sessionDir ?? undefined);
+    assert.equal(request.sessionId, expected.sessionId ?? undefined);
     assert.deepEqual(request.systemPromptPaths, [expected.prompt, ...expected.extraPrompts]);
     assert.equal(request.extensionPath, resolve(packageRoot, "extensions/index.ts"));
     assert.equal(request.supervision?.maxChangedFiles, expected.driftSupervision ? SUPERVISION.maxChangedFiles : 0);
@@ -214,7 +229,9 @@ test("builder emits exact spawn args, env, and policies for all three role defin
     const launch = buildPiChildArgs(request);
     assert.deepEqual(launch.args, [
       "--mode", "rpc",
-      "--no-session",
+      ...(expected.sessionDir === null
+        ? ["--no-session"]
+        : ["--session-dir", expected.sessionDir, "--session-id", expected.sessionId]),
       "--no-context-files",
       "--no-extensions",
       "--extension", resolve(packageRoot, "extensions/index.ts"),
@@ -229,12 +246,76 @@ test("builder emits exact spawn args, env, and policies for all three role defin
   }
 });
 
+test("role session policy derives child launch and rejects policy mismatches", () => {
+  assert.throws(
+    () => buildRequest("developer"),
+    (error) => error.code === "invalid_role_session" && /requires sessionDir and sessionId/.test(error.message),
+  );
+  assert.throws(
+    () => buildRequest("developer", { sessionDir: "/state/pi-kit/sessions/delegated/developer" }),
+    (error) => error.code === "invalid_role_session",
+  );
+  assert.throws(
+    () => buildRequest("developer", { sessionId: "a".repeat(64) }),
+    (error) => error.code === "invalid_role_session",
+  );
+  for (const overrides of [
+    { sessionDir: "/state/pi-kit/sessions/delegated/dream" },
+    { sessionId: "a".repeat(64) },
+    {
+      sessionDir: "/state/pi-kit/sessions/delegated/dream",
+      sessionId: "a".repeat(64),
+    },
+  ]) {
+    assert.throws(
+      () => buildRequest("dream", overrides),
+      (error) => error.code === "invalid_role_session" && /session policy is none/.test(error.message),
+      JSON.stringify(overrides),
+    );
+  }
+  const dream = buildRequest("dream");
+  assert.equal(dream.sessionDir, undefined);
+  assert.equal(dream.sessionId, undefined);
+  assert.ok(buildPiChildArgs(dream).args.includes("--no-session"));
+
+  const developer = buildRequest("developer", {
+    sessionDir: "/state/pi-kit/sessions/delegated/developer",
+    sessionId: "a".repeat(64),
+  });
+  assert.equal(developer.sessionDir, "/state/pi-kit/sessions/delegated/developer");
+  assert.equal(developer.sessionId, "a".repeat(64));
+});
+
+test("builder rejects incomplete or unsafe delegated session specs", () => {
+  const request = buildRequest("developer", {
+    sessionDir: "/state/pi-kit/sessions/delegated/developer",
+    sessionId: "a".repeat(64),
+  });
+  for (const overrides of [
+    { sessionId: undefined },
+    { sessionDir: undefined },
+    { sessionDir: "relative/sessions" },
+    { sessionDir: "/state/pi-kit/sessions/../escape" },
+    { sessionId: "../escape" },
+    { sessionId: "a/b" },
+    { sessionId: ".hidden" },
+  ]) {
+    assert.throws(
+      () => buildPiChildArgs({ ...request, ...overrides }),
+      (error) => error.code === "invalid_child_session",
+      JSON.stringify(overrides),
+    );
+  }
+});
+
 test("builder honors timeout overrides, optional callbacks, and safe workspace rules", () => {
   const onProgress = () => {};
   const postRun = () => {};
   const signal = new AbortController().signal;
   const now = () => new Date("2026-12-14T12:00:00.000Z");
   const request = buildRequest("developer", {
+    sessionDir: "/state/pi-kit/sessions/delegated/developer",
+    sessionId: "a".repeat(64),
     timeoutMs: 42,
     progressIntervalMs: 25,
     onProgress,
@@ -428,6 +509,7 @@ test("validator rejects invalid context policies", () => {
     (manifest) => { delete roleOf(manifest, "dream").context; },
     (manifest) => { roleOf(manifest, "dream").context.mode = "shared"; },
     (manifest) => { roleOf(manifest, "dream").context.session = "fork"; },
+    (manifest) => { roleOf(manifest, "dream").context.session = null; },
     (manifest) => { roleOf(manifest, "dream").context.appendSystemPromptFiles = "memory/context.md"; },
     (manifest) => { roleOf(manifest, "dream").context.appendSystemPromptFiles = ["../context.md"]; },
     (manifest) => { roleOf(manifest, "dream").context.appendSystemPromptFiles = ["/tmp/context.md"]; },

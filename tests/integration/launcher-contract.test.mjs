@@ -161,11 +161,18 @@ test("launcher argv and environment contracts are complete for every Pi launcher
   for (const [id, expected] of Object.entries(expectedRoles)) {
     const definition = ROLES.get(id);
     assert.ok(definition, `missing role ${id}`);
+    const session = id === "dream"
+      ? null
+      : {
+        sessionDir: `/state/pi-kit/sessions/delegated/${id}`,
+        sessionId: (id === "developer" ? "a" : "b").repeat(64),
+      };
     const request = buildRoleRunRequest(definition, {
       runId: `run-${id}`,
       prompt: `delegated work for ${id}`,
       artifactDirectory: `/state/pi-kit/agent-runs/${id}`,
       cwd: "/projects/demo",
+      ...(session === null ? {} : session),
       meta: { id: `run-${id}` },
       packageRoot: "/pkg",
       runtimeHome: "/state/pi-kit",
@@ -180,6 +187,8 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     assert.equal(request.requireOutput, expected.requireOutput);
     assert.deepEqual(request.outputArtifactFiles, expected.artifacts);
     assert.equal(request.driftSupervision, expected.driftSupervision);
+    assert.equal(request.sessionDir, session?.sessionDir);
+    assert.equal(request.sessionId, session?.sessionId);
 
     const launch = buildPiChildArgs(request);
     const promptPaths = expected.extraPrompt === null
@@ -187,7 +196,9 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       : [expected.prompt, expected.extraPrompt];
     assert.deepEqual(launch.args, [
       "--mode", "rpc",
-      "--no-session",
+      ...(session === null
+        ? ["--no-session"]
+        : ["--session-dir", session.sessionDir, "--session-id", session.sessionId]),
       "--no-context-files",
       "--no-extensions",
       "--extension", extensionPath,

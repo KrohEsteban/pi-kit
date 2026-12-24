@@ -21,7 +21,9 @@ import {
 } from "../application/review.js";
 import type { RuntimePaths } from "../domain/config.js";
 import {
+  delegatedSessionDirectory,
   delegationBaseContextKey,
+  delegationSessionId,
   delegationTaskFingerprint,
   validateDelegationBaseRecord,
   type DelegationBaseRecord,
@@ -120,6 +122,7 @@ interface ActiveDelegation {
   artifactRunId: string | null;
   chatId: string;
   directory: string;
+  sessionId: string | null;
   controller: AbortController | null;
   cancelled: boolean;
   closed: Promise<void>;
@@ -216,6 +219,13 @@ export class PiDelegationRuntime {
     return false;
   }
 
+  public isSessionActive(sessionId: string): boolean {
+    for (const entry of this.#activeByDirectory.values()) {
+      if (entry.sessionId === sessionId) return true;
+    }
+    return false;
+  }
+
   public async run(
     chatId: string,
     request: DelegationRequest,
@@ -238,6 +248,7 @@ export class PiDelegationRuntime {
       artifactRunId: null,
       chatId,
       directory,
+      sessionId: null,
       controller: null,
       cancelled: false,
       closed,
@@ -291,6 +302,18 @@ export class PiDelegationRuntime {
     const artifactDirectory = join(this.paths.agentRunsDirectory, runId);
     const prompt = this.#prompt(request, baseSha);
     const definition = this.#definitionFor(request);
+    const session = definition.context.session === "per-task"
+      ? {
+        sessionId: delegationSessionId({
+          role: request.role,
+          chatId,
+          directory: request.directory,
+          task: request.task,
+        }),
+        sessionDir: delegatedSessionDirectory(this.paths.sessionsDirectory, request.role),
+      }
+      : null;
+    entry.sessionId = session?.sessionId ?? null;
     const label = definition.label;
     const meta: RunMeta = {
       id: runId,
@@ -313,6 +336,7 @@ export class PiDelegationRuntime {
       prompt,
       artifactDirectory,
       cwd: request.directory,
+      ...(session === null ? {} : session),
       meta: meta as unknown as Record<string, unknown>,
       packageRoot: this.packageRoot,
       runtimeHome: this.paths.home,

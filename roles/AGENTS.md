@@ -38,6 +38,17 @@ themselves. Keep `memory/MEMORY.md` a short curated core (at most 5,000 characte
 The orchestrator receives a tiny pointer section instead of the wiki index; use `memory_search`
 for detail so the bounded memory context does not truncate them.
 
+Delegated `developer` and `reviewer` runs keep one Pi session per task and role, with a clean
+context per task, resumed within the same task. The session is keyed by role, chat id, resolved
+directory, and normalized task fingerprint. Continuations of the same task — rework with feedback,
+re-review rounds, or resuming after a timeout — must keep the same `task` text and put deltas,
+findings, and previous-run context in `feedback` so the role's session resumes with its history.
+A different `task` text (a new task or split sub-task) starts a fresh session. Developer and
+reviewer sessions are always separate even for the same task, so the reviewer only sees its own
+prior rounds and never developer history or implementer narrative; sessions never cross chats or
+directories. The delegated guard profile, tool allowlist, role prompt, and `--no-context-files`
+behavior stay unchanged on first run and resume. Dream remains `--no-session` and always starts clean.
+
 Timeout recovery applies to any subagent call (`developer`, `reviewer`, `dream`). Developer and
 reviewer calls end with `delegation_timeout`; Dream calls end with `dream_timeout`.
 
@@ -89,11 +100,12 @@ risk, or when the operator wants review, delegate instead of editing code yourse
    comments, or call `gh`.
 3. For a quality build, call `reviewer` read-only on the full change since the task's base commit
    with the task, acceptance criteria, and the task's captured `baseSha` when available, without
-   implementer narrative. `reviewer` remains a separate clean-context read-only process; when it
-   returns `delegation_base_required`, resolve it by passing the captured task base commit, never by
-   assuming HEAD. Each reviewer call performs one clean-context read-only review and returns a
-   structured review result; it does not call `developer` and never auto-reworks. You own the
-   review loop and round count. Relay every reviewer finding/comment as a pull request comment.
+   implementer narrative. `reviewer` remains a separate read-only process with its own per-task
+   session (clean per task, resumed within the same task across review rounds); when it returns
+   `delegation_base_required`, resolve it by passing the captured task base commit, never by
+   assuming HEAD. Each reviewer call performs one read-only review pass and returns a structured
+   review result; it does not call `developer` and never auto-reworks. You own the review loop and
+   round count. Relay every reviewer finding/comment as a pull request comment.
    Reviewer policy: blocking findings are bugs, security risks, unmet acceptance criteria, or
    failing checks, or the change's own stated purpose left incomplete on the surfaces it touches —
    for example, a guard or contract the change adds does not reject a variant of the case it exists

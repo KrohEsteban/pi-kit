@@ -5,14 +5,16 @@ import {
   chmodSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import {
@@ -39,13 +41,14 @@ import {
 import { isEngineCgroupPath, parseCgroupPaths } from "../application/engine-scope.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
 import type { ProcessRunner } from "../application/ports.js";
-import { errorMessage } from "../domain/errors.js";
+import { AppError, errorMessage } from "../domain/errors.js";
 import { SystemProcessRunner } from "./process-runner.js";
 import { appendCaptured, TERMINATE_GRACE_MS } from "./subprocess.js";
 
 export interface PiChildLaunchSpec {
   args: string[];
   env: Record<string, string>;
+  umaskShell?: boolean;
 }
 
 export interface PiChildIsolationProbes {
@@ -85,11 +88,21 @@ function executableOnPath(command: string, env: NodeJS.ProcessEnv): boolean {
  * record is present. The selection probes are injectable for tests; the runner also falls back to
  * a direct spawn when the dispatcher invocation fails before the wrapper starts.
  */
+function directPiChildProcess(spec: PiChildLaunchSpec): PiChildProcessSpec {
+  if (spec.umaskShell === true && process.platform !== "win32") {
+    return {
+      command: "/bin/sh",
+      args: ["-c", 'umask 077; exec "$@"', "pi-kit-session-umask", "pi", ...spec.args],
+    };
+  }
+  return { command: "pi", args: spec.args };
+}
+
 export function isolatedPiChildProcess(
   spec: PiChildLaunchSpec,
   probes: PiChildIsolationProbes = {},
 ): PiChildProcessSpec {
-  const direct = { command: "pi", args: spec.args };
+  const direct = directPiChildProcess(spec);
   const platform = probes.platform ?? process.platform;
   if (platform !== "linux") return direct;
   const env = probes.env ?? process.env;
@@ -122,19 +135,66 @@ export function isolatedPiChildProcess(
     args: [
       "--user", "--scope", "--quiet", "--",
       "/bin/sh", "-c", 'printf 1 > "$1" || exit 1; shift; exec "$@"',
-      "pi-kit-dispatch", dispatchMarkerPath, "pi", ...spec.args,
+      "pi-kit-dispatch", dispatchMarkerPath, direct.command, ...direct.args,
     ],
     dispatchMarkerPath,
   };
 }
 
+const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+interface PiChildSessionSpec {
+  directory: string;
+  id: string;
+}
+
+function resolveSessionSpec(
+  request: Pick<PiChildRunRequest, "sessionDir" | "sessionId">,
+): PiChildSessionSpec | null {
+  const rawDirectory = request.sessionDir;
+  const rawId = request.sessionId;
+  if (rawDirectory === undefined && rawId === undefined) return null;
+  if (
+    typeof rawDirectory !== "string"
+    || rawDirectory.length === 0
+    || rawDirectory.includes("\0")
+    || !isAbsolute(rawDirectory)
+    || rawDirectory.split(/[\\/]/).includes("..")
+  ) {
+    throw new AppError(
+      "invalid_child_session",
+      "Delegated session directory must be an absolute path without traversal segments",
+      500,
+    );
+  }
+  if (
+    typeof rawId !== "string"
+    || !SAFE_SESSION_ID.test(rawId)
+    || rawId === "."
+    || rawId === ".."
+  ) {
+    throw new AppError(
+      "invalid_child_session",
+      "Delegated session id must be a safe filename-safe identifier",
+      500,
+    );
+  }
+  return { directory: resolve(rawDirectory), id: rawId };
+}
+
 export function buildPiChildArgs(
-  request: Pick<PiChildRunRequest, "extensionPath" | "tools" | "systemPromptPaths" | "extraEnv" | "baseEnv">,
+  request: Pick<
+    PiChildRunRequest,
+    "extensionPath" | "tools" | "systemPromptPaths" | "extraEnv" | "baseEnv" | "sessionDir" | "sessionId"
+  >,
   baseEnv: NodeJS.ProcessEnv = request.baseEnv ?? process.env,
 ): PiChildLaunchSpec {
+  const session = resolveSessionSpec(request);
   const args = [
     "--mode", "rpc",
-    "--no-session",
+    ...(session === null
+      ? ["--no-session"]
+      : ["--session-dir", session.directory, "--session-id", session.id]),
     "--no-context-files",
     "--no-extensions",
     "--extension", request.extensionPath,
@@ -162,6 +222,41 @@ function writeRunFile(directory: string, name: string, content: string): void {
   chmodSync(temporary, 0o600);
   renameSync(temporary, target);
   chmodSync(target, 0o600);
+}
+
+function ensureSessionDirectory(directory: string): void {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stats = lstatSync(directory);
+  if (!stats.isDirectory() || stats.isSymbolicLink()) {
+    throw new AppError(
+      "invalid_child_session",
+      "Delegated session directory must be a regular directory",
+      500,
+    );
+  }
+  chmodSync(directory, 0o700);
+}
+
+function tightenSessionFilePermissions(session: PiChildSessionSpec): void {
+  const prefix = `${session.id}.jsonl`;
+  const suffix = `_${session.id}.jsonl`;
+  let entries;
+  try {
+    entries = readdirSync(session.directory, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || (entry.name !== prefix && !entry.name.endsWith(suffix))) continue;
+    const target = join(session.directory, entry.name);
+    try {
+      const stats = lstatSync(target);
+      if (!stats.isFile() || stats.isSymbolicLink()) continue;
+      chmodSync(target, 0o600);
+    } catch {
+      // Session files may be created or rotated concurrently by the child.
+    }
+  }
 }
 
 function extractAssistantText(message: unknown): string {
@@ -220,6 +315,13 @@ export class RpcPiChildRunner implements PiChildRunner {
     meta.error = null;
     meta.failureReason = null;
     meta.supervision = [];
+    const session = resolveSessionSpec(request);
+    if (session !== null) {
+      ensureSessionDirectory(session.directory);
+      tightenSessionFilePermissions(session);
+    }
+    const spec = buildPiChildArgs(request);
+    const launchSpec: PiChildLaunchSpec = session === null ? spec : { ...spec, umaskShell: true };
     writeRunFile(request.artifactDirectory, "prompt.md", `${request.prompt}\n`);
     writeRunFile(request.artifactDirectory, "meta.json", `${JSON.stringify(meta, null, 2)}\n`);
 
@@ -248,7 +350,6 @@ export class RpcPiChildRunner implements PiChildRunner {
 
     return await new Promise<PiChildOutcome>((resolveOutcome) => {
       const decoder = new StringDecoder("utf8");
-      const spec = buildPiChildArgs(request);
       const promptId = `${request.runId}-prompt`;
       let child: ChildProcessByStdio<Writable, Readable, Readable> | null = null;
       let stdoutBuffer = "";
@@ -699,6 +800,7 @@ export class RpcPiChildRunner implements PiChildRunner {
           emitStartProgress();
         }
         await refreshGitFilesBounded();
+        if (session !== null) tightenSessionFilePermissions(session);
         emitProgress("end", status);
         const supervisionSummary: PiChildSupervisionEvent[] = [...supervisionEvents];
         resolveOutcome({
@@ -829,7 +931,7 @@ export class RpcPiChildRunner implements PiChildRunner {
           removeDispatchMarker();
           stderr = "";
           stdoutBuffer = "";
-          startLaunch({ command: "pi", args: spec.args }, false);
+          startLaunch(directPiChildProcess(launchSpec), false);
           if (promptAttempted) writeCommand(promptCommand);
           return true;
         };
@@ -889,7 +991,7 @@ export class RpcPiChildRunner implements PiChildRunner {
         });
       };
 
-      startLaunch(isolatedPiChildProcess(spec, this.options.isolation), true);
+      startLaunch(isolatedPiChildProcess(launchSpec, this.options.isolation), true);
 
       if (request.signal?.aborted === true) {
         terminateFor("cancelled", "Delegated run cancelled");
