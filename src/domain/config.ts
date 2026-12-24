@@ -50,6 +50,7 @@ export interface RuntimePaths {
   serviceFile: string;
   launcherFile: string;
   runDirectory: string;
+  memoryHealthStateFile: string;
   delegationCredentialFile: string;
   delegationBaseFile: string;
 }

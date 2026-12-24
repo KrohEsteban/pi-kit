@@ -41,14 +41,12 @@ function memoryContextCheck(paths: RuntimePaths): DoctorCheck {
       maxContextChars: readMemoryContextBudget(paths),
       sectionBudgets: readMemoryContextSectionBudgets(paths),
     });
-    const context = service.contextStatus();
-    const indexes = service.indexStatuses();
-    const issues = context.sections.filter((section) => section.truncated || section.omitted);
-    const overCap = indexes.filter((index) => !index.withinCap);
+    const health = service.healthSummary();
+    const { context, indexes, unhealthySections: issues, overCapIndexes: overCap } = health;
     const capSummary = indexes.map((index) => (
       `${index.path} ${index.rawChars}/${index.maxChars} chars`
     )).join(", ");
-    if (issues.length === 0 && overCap.length === 0) {
+    if (health.healthy) {
       return {
         name: "memory-context",
         required: false,

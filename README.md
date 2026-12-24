@@ -694,6 +694,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
 | `delegation/bases.json` | Durable per-task base commit records under `PI_KIT_HOME/delegation/bases.json`: schema version 1 `{version, entries}`, bounded to 256 entries and 262144 bytes, mode 600 in a mode 700 directory; stores hashed `contextKey`/`taskFingerprint` values and no raw task, directory, or chat id |
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
+| `run/memory-health.json` | Memory-health monitor's last observed state (`healthy` or `unhealthy:<signature>`) plus a random epoch and monotonic transition counter; rewritten atomically with mode 600, and treated as unknown fail-safe (publishing unhealthy state and rewriting) when missing, corrupt, or unreadable |
 | `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `memory_context_section_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`, and opt-in `session_retention_days`/`agent_run_retention_days`/`memory_history_retention_days` defaulting to `0` = never touch) |
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v8) with chat metadata, durable notifications (including `dedupe_key` unique-when-present idempotency and newest-first keyset index), scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations` with `kind` restart/update and previous/current revisions, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`) |
@@ -777,7 +778,27 @@ and truncated/omitted flags plus the composed `memory/context.md` total against 
 memory panel renders the composed chars/budget, each section's included/raw chars, budget, and
 truncated/omitted status, and the index caps; `pi-kit doctor` warns with an optional
 `memory-context` check when any section is truncated or omitted or either index exceeds its cap.
-`memory/MEMORY.md` is a short curated core (target at most 5,000 characters) and
+The engine evaluates the same unhealthy rule (no `.dream_cursor` dependency) at startup, on the
+daily retention maintenance pass, and on debounced memory-context refreshes (at most one check
+every 5 seconds, with bursts coalesced into one trailing check) and publishes a bounded `warning`
+notification (`Memory context unhealthy`) with source `memory` and `ref: /operations` naming the unhealthy items (section keys
+with truncated/omitted status and included/raw/budget chars, and over-cap index paths with raw/max
+chars). The monitor persists its last observed state (`healthy` or `unhealthy:<signature>`) to
+`PI_KIT_HOME/run/memory-health.json` with mode 600 via an atomic same-directory rename; the small
+JSON state also carries a random epoch and monotonic transition counter. Repeated checks and engine
+restarts while the persisted state is unchanged publish nothing and send no duplicate notification;
+after observed recovery, a changed signature, or a returning signature across restarts, each new
+unhealthy transition publishes again under the signature-hash key
+`memory:health:<24-hex signature hash>:r<epoch>-<transition>`, so old rows with the same signature
+do not suppress it and the SQLite unique dedupe key only guards concurrent duplicate transition
+attempts. A missing, corrupt, or unreadable state file is treated as unknown fail-safe (an unhealthy
+check publishes and rewrites it); state read/write, publish, and evaluation failures are logged
+(`memory_health_state_read_failed`, `memory_health_state_write_failed`,
+`notification_publish_failed`, `memory_health_check_failed`) and never block engine startup or
+memory refresh. If a state write fails after a publish, the running monitor still advances its
+in-memory state so it does not repeat the warning until restart; a later restart may publish that
+transition once from the stale persisted state. The warning is visible in the `/notifications`
+inbox and links to the `/operations` memory panel. `memory/MEMORY.md` is a short curated core (target at most 5,000 characters) and
 `memory/wiki/index.md` is a one-line-per-page index (target at most 2,500 characters) with detail in
 wiki topic pages; move or trim overflow and mark superseded content instead of deleting it. Dream
 keeps both indexes within the caps. `memory_search` is a case-insensitive tokenized ranked search
@@ -817,6 +838,17 @@ notifications:
 - Executed and interrupted scheduled jobs record one notification per run with source `job`, level
   `info` for success or `error` for failure, and `ref: /?chat=<chatId>`; key
   `job:<runId>:outcome`.
+- Memory health checks record one warning per unhealthy state with source `memory`, a bounded body
+  naming truncated/omitted sections (included/raw/budget chars) and over-cap `memory/MEMORY.md` or
+  `memory/wiki/index.md` indexes (raw/max chars), and `ref: /operations`. The monitor persists its
+  last observed state (`healthy` or `unhealthy:<signature>`) atomically in
+  `PI_KIT_HOME/run/memory-health.json` (mode 600); unchanged persisted states publish nothing, and
+  every changed unhealthy transition uses the unique key
+  `memory:health:<24-hex signature hash>:r<epoch>-<transition>` so old rows with the same signature
+  never suppress recurrence after recovery, a changed signature, or a restart. Missing, corrupt, or
+  unreadable state is treated as unknown fail-safe and rewritten; publish, evaluation, and state
+  failures log `notification_publish_failed` / `memory_health_check_failed` /
+  `memory_health_state_read_failed` / `memory_health_state_write_failed`.
 
 Inline durable chat notices (issue #133) remain chat-scoped timeline entries: host update
 outcomes are delivered as `chat_notices`/SSE `notice` events in the target chat and mirrored to
