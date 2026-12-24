@@ -340,25 +340,41 @@ pi-kit memory status
 ```
 
 The command reports file names, sizes, history line count, wiki pages, staging files, the
-`.dream_cursor` position (`dreamCursor`), and the composed memory context total against
+`.dream_cursor` position (`dreamCursor`), the composed memory context total against
 `memory_context_max_chars` with per-section raw bytes/chars, budget, included chars, and
-truncated/omitted flags, without printing profile contents or secrets. Seeded files live under
-`PI_KIT_HOME` and are never overwritten. Adjust the total context budget in `config.json` with
-`memory_context_max_chars` (default 8000, minimum 248 so the wrapper, five section headers, and
-per-section markers always fit) and per-section content budgets with
-`memory_context_section_chars` (defaults: identity 800, user 600, rules 2500, memory 2200, wiki
-1900; each a positive integer of at least 1). Each section carries its own `[truncated]` or `[omitted]` marker instead of dropping later
-sections, the wiki index composition caps entries, and `pi-kit doctor` warns with an optional
-`memory-context` check when any section is truncated or omitted so you can prune the source.
-Keep `memory/MEMORY.md` and `memory/wiki/index.md` as short indexes (detail lives in wiki pages and
-is reached with `memory_search`); Dream moves detail into wiki pages and keeps both indexes
-bounded. Delegated `developer` and `reviewer` runs receive no memory or identity context by
+truncated/omitted flags, and raw `memory/MEMORY.md` and `memory/wiki/index.md` sizes against their
+character caps (`indexes`), without printing profile contents or secrets. Seeded files live under
+`PI_KIT_HOME` and are never overwritten. Memory follows a tier model: instructions (`AGENTS.md`), a
+resident curated core (`SOUL.md`, `USER.md`, `AGENTS.md`, and a bounded slice of
+`memory/MEMORY.md`), and an on-demand wiki (`memory/wiki/`). `memory/context.md` includes a tiny
+pinned pointer section (`Wiki: read memory/wiki/index.md or use memory_search for durable details.`)
+instead of the wiki index content. Adjust the total context budget in `config.json` with
+`memory_context_max_chars` (default 8000, minimum 305 so the wrapper, five section headers, the
+pinned pointer, and per-section markers always fit); existing `config.json` values in the 248–304
+range must be raised to at least 305 or removed to use the default because the pinned pointer
+section raised the floor, and values below 305 fail config validation with
+`memory_context_max_chars must be a positive integer of at least 305`. Adjust per-section content
+budgets with `memory_context_section_chars` (defaults: identity 800, user 600, rules 2500, memory 3800, wiki
+160; each a positive integer of at least 1). The legacy `wiki` key stays accepted and validated but
+is ignored because the retired wiki index is no longer resident; the pointer section stays within
+its small fixed budget. Each section carries its own `[truncated]` or `[omitted]` marker instead of
+dropping later sections, and `pi-kit doctor` warns with an optional `memory-context` check when any
+section is truncated or omitted or either index exceeds its cap, so you can prune the memory files
+even when the total budget still fits. Keep `memory/MEMORY.md` a short curated core (target at most
+5,000 characters) and `memory/wiki/index.md` a one-line-per-page index (target at most 2,500
+characters; detail lives in wiki pages and is reached with `memory_search`); move or trim overflow
+into wiki pages and mark superseded content instead of deleting it. Dream keeps both indexes within
+the caps. `memory_search` ranks case-insensitive tokenized matches over profile files and
+`memory/wiki/*.md`: all query tokens rank before any-token fallback, heading/title/path matches
+score higher, ties break deterministically by path and line, and snippets stay bounded.
+Delegated `developer` and `reviewer` runs receive no memory or identity context by
 design: the orchestrator passes relevant memory facts in the task or feedback, and project facts
 live in the repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`), which delegates read them
 themselves. The same status, plus pending Dream count, is available in the web `/operations` page, which renders the composed context chars/budget and each section's included/raw chars, budget, and truncated/omitted status.
 `memory/context.md` refreshes at engine start, after a successful Dream run, and before chat
-prompts when a source file changed, so editing `SOUL.md`, `USER.md`, `AGENTS.md`,
-`memory/MEMORY.md`, or `memory/wiki/index.md` does not require restarting the engine.
+prompts when a source file changed, so editing `SOUL.md`, `USER.md`, `AGENTS.md`, or
+`memory/MEMORY.md` does not require restarting the engine. The wiki is on-demand: editing
+`memory/wiki/index.md` or wiki pages does not change or refresh `memory/context.md`.
 
 Run Dream consolidation on demand:
 
@@ -1067,8 +1083,9 @@ orchestrator instructions (`orchestrator-instructions`), the local delegation cr
 [Package-lock check and recovery](#package-lock-check-and-recovery)), the optional non-blocking
 `packaged-skills` diagnostic for host skills shadowing packaged skills in Pi's default user auto
 roots (winner and package paths; read-only), the optional `memory-context` check that reports
-truncated or omitted memory context sections with their raw/budget/included chars so the operator
-can prune `memory/MEMORY.md` or `memory/wiki/index.md`, the optional read-only `retention` check
+truncated or omitted memory context sections with their raw/budget/included chars and raw
+`MEMORY.md`/wiki index sizes against their caps so the operator can prune `memory/MEMORY.md` or
+`memory/wiki/index.md`, the optional read-only `retention` check
 reporting sessions/agent-runs/uploads/memory-history sizes/counts plus a dry-run of the configured
 policy without mutating files or the database, and the latest host update transaction
 (`update-operation`, optional; detail summarizes `status`, `id`, `kind`, `finished`, `error`,

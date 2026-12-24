@@ -37,23 +37,34 @@ const COMMANDS: Record<string, CommandCheck> = {
 
 function memoryContextCheck(paths: RuntimePaths): DoctorCheck {
   try {
-    const context = new MemoryService(new MemoryStore(), paths, {
+    const service = new MemoryService(new MemoryStore(), paths, {
       maxContextChars: readMemoryContextBudget(paths),
       sectionBudgets: readMemoryContextSectionBudgets(paths),
-    }).contextStatus();
+    });
+    const context = service.contextStatus();
+    const indexes = service.indexStatuses();
     const issues = context.sections.filter((section) => section.truncated || section.omitted);
-    if (issues.length === 0) {
+    const overCap = indexes.filter((index) => !index.withinCap);
+    const capSummary = indexes.map((index) => (
+      `${index.path} ${index.rawChars}/${index.maxChars} chars`
+    )).join(", ");
+    if (issues.length === 0 && overCap.length === 0) {
       return {
         name: "memory-context",
         required: false,
         ok: true,
-        detail: `context ${context.chars}/${context.budget} chars; all sections within budgets`,
+        detail: `context ${context.chars}/${context.budget} chars; all sections within budgets; ${capSummary}`,
       };
     }
-    const summary = issues.map((section) => (
-      `${section.key}:${section.omitted ? "omitted" : "truncated"} `
-      + `${section.includedChars}/${section.rawChars} chars (budget ${section.budget})`
-    )).join(", ");
+    const summary = [
+      ...issues.map((section) => (
+        `${section.key}:${section.omitted ? "omitted" : "truncated"} `
+        + `${section.includedChars}/${section.rawChars} chars (budget ${section.budget})`
+      )),
+      ...overCap.map((index) => (
+        `${index.path}:${index.rawChars}/${index.maxChars} chars over cap`
+      )),
+    ].join(", ");
     return {
       name: "memory-context",
       required: false,

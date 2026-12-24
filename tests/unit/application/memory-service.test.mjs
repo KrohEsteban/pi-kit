@@ -6,10 +6,12 @@ import test from "node:test";
 import {
   composeMemoryContext,
   composeMemoryContextDetailed,
-  DEFAULT_WIKI_INDEX_MAX_ENTRIES,
+  MEMORY_FILE_MAX_CHARS,
   MemoryService,
   MIN_MEMORY_CONTEXT_CHARS,
   MIN_MEMORY_CONTEXT_SECTION_CHARS,
+  WIKI_INDEX_MAX_CHARS,
+  WIKI_POINTER_TEXT,
 } from "../../../dist/application/memory-service.js";
 import { MemoryStore } from "../../../dist/infrastructure/memory-store.js";
 import {
@@ -98,34 +100,55 @@ test("per-section budgets truncate each section with its own marker instead of d
 });
 
 test("a section that cannot fit is represented explicitly as omitted", (t) => {
-  const { paths, service } = fixture(t, { budget: 300 });
+  const { paths, service } = fixture(t, { budget: 330 });
   writeFileSync(join(paths.home, "SOUL.md"), "i".repeat(100));
   writeFileSync(join(paths.home, "USER.md"), "u".repeat(100));
   writeFileSync(join(paths.home, "AGENTS.md"), "r".repeat(100));
   writeFileSync(join(paths.home, "memory", "MEMORY.md"), "m".repeat(100));
   writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "w".repeat(100));
   const context = service.buildContext();
-  assert.ok(context.length <= 300);
+  assert.ok(context.length <= 330);
   assert.match(context, /\[truncated\]/);
   assert.match(context, /\[omitted\]/);
   const status = service.contextStatus();
   assert.ok(status.sections.some((section) => section.omitted && section.includedChars === 0 && section.truncated));
-  assert.ok(status.sections.every((section) => section.rawChars === 100 && section.rawBytes === 100 && section.budget > 0));
+  assert.ok(status.sections.filter((section) => section.key !== "wiki").every(
+    (section) => section.rawChars === 100 && section.rawBytes === 100 && section.budget > 0,
+  ));
+  const wiki = status.sections.find((section) => section.key === "wiki");
+  assert.equal(wiki.rawChars, WIKI_POINTER_TEXT.length);
+  assert.equal(wiki.includedChars, WIKI_POINTER_TEXT.length);
 });
 
-test("wiki index composition caps entries before character truncation", () => {
-  const entries = Array.from({ length: DEFAULT_WIKI_INDEX_MAX_ENTRIES + 5 }, (_, index) => `- [page-${index}](wiki/page-${index}.md)`);
-  const detailed = composeMemoryContextDetailed(
-    [{ key: "wiki", title: "Wiki index (memory/wiki/index.md)", content: entries.join("\n") }],
-    8_000,
-    { wiki: 4_000 },
-  );
-  assert.equal(detailed.sections[0].truncated, true);
-  assert.equal(detailed.sections[0].omitted, false);
-  assert.ok(detailed.sections[0].includedChars < entries.join("\n").length);
-  assert.match(detailed.content, /page-0/);
-  assert.doesNotMatch(detailed.content, new RegExp(`page-${DEFAULT_WIKI_INDEX_MAX_ENTRIES}\\]`));
-  assert.match(detailed.content, new RegExp(`\\[truncated\\]`));
+test("wiki index is replaced by a pinned pointer section and reported against its cap", (t) => {
+  const { paths, service } = fixture(t, { budget: 4_000 });
+  writeFileSync(join(paths.home, "SOUL.md"), "identity\n");
+  writeFileSync(join(paths.home, "USER.md"), "operator\n");
+  writeFileSync(join(paths.home, "AGENTS.md"), "rules\n");
+  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "memory core\n");
+  const wikiIndex = "wiki-index-secret ".repeat(300);
+  writeFileSync(join(paths.home, "memory", "wiki", "index.md"), wikiIndex);
+  const context = service.buildContext();
+  assert.ok(context.length <= 4_000);
+  assert.ok(context.includes(WIKI_POINTER_TEXT));
+  assert.doesNotMatch(context, /wiki-index-secret/);
+  const status = service.status();
+  const wiki = status.context.sections.find((section) => section.key === "wiki");
+  assert.equal(wiki.path, "memory/wiki/index.md");
+  assert.equal(wiki.budget, 160);
+  assert.equal(wiki.truncated, false);
+  assert.equal(wiki.omitted, false);
+  assert.equal(wiki.rawChars, WIKI_POINTER_TEXT.length);
+  assert.equal(wiki.includedChars, WIKI_POINTER_TEXT.length);
+  const wikiStatus = status.indexes.find((index) => index.key === "wiki");
+  assert.equal(wikiStatus.path, "memory/wiki/index.md");
+  assert.equal(wikiStatus.rawChars, wikiIndex.length);
+  assert.equal(wikiStatus.maxChars, WIKI_INDEX_MAX_CHARS);
+  assert.equal(wikiStatus.withinCap, false);
+  const memoryStatus = status.indexes.find((index) => index.key === "memory");
+  assert.equal(memoryStatus.path, "memory/MEMORY.md");
+  assert.equal(memoryStatus.maxChars, MEMORY_FILE_MAX_CHARS);
+  assert.equal(memoryStatus.withinCap, true);
 });
 
 test("status reports per-section sizes, budgets, flags, and composed total without contents", (t) => {
@@ -139,7 +162,7 @@ test("status reports per-section sizes, budgets, flags, and composed total witho
   assert.equal(status.context.sections.length, 5);
   const memory = status.context.sections.find((section) => section.key === "memory");
   assert.equal(memory.path, "memory/MEMORY.md");
-  assert.equal(memory.budget, 2200);
+  assert.equal(memory.budget, 3800);
   assert.ok(memory.rawChars > memory.budget);
   assert.equal(memory.rawBytes, Buffer.byteLength(readFileSync(join(paths.home, "memory", "MEMORY.md"), "utf8"), "utf8"));
   assert.equal(memory.includedChars <= memory.budget, true);
@@ -147,8 +170,12 @@ test("status reports per-section sizes, budgets, flags, and composed total witho
   assert.equal(memory.omitted, false);
   assert.equal(status.context.truncated, true);
   const wiki = status.context.sections.find((section) => section.key === "wiki");
-  assert.equal(wiki.budget, 1900);
-  assert.ok(wiki.includedChars > 0, "wiki section must still be represented when MEMORY.md is oversized");
+  assert.equal(wiki.budget, 160);
+  assert.equal(wiki.includedChars, WIKI_POINTER_TEXT.length);
+  assert.equal(wiki.truncated, false, "pointer section must stay represented when MEMORY.md is oversized");
+  const memoryIndex = status.indexes.find((index) => index.key === "memory");
+  assert.equal(memoryIndex.withinCap, true);
+  assert.equal(status.indexes.find((index) => index.key === "wiki").withinCap, true);
   assert.doesNotMatch(JSON.stringify(status), /secret-memory-body/);
   service.refreshContext();
   assert.equal(service.status().context.exists, true);
@@ -160,17 +187,17 @@ test("reads and validates per-section memory budgets", (t) => {
     identity: 800,
     user: 600,
     rules: 2500,
-    memory: 2200,
-    wiki: 1900,
+    memory: 3800,
+    wiki: 160,
   });
   writeFileSync(paths.configFile, JSON.stringify({ memory_context_section_chars: { identity: 100, wiki: 300 } }));
   assert.deepEqual(readMemoryContextSectionBudgets(paths), {
     identity: 100,
     user: 600,
     rules: 2500,
-    memory: 2200,
-    wiki: 300,
-  });
+    memory: 3800,
+    wiki: 160,
+  }, "legacy wiki budget is validated but ignored for the pinned pointer");
   writeFileSync(
     paths.configFile,
     JSON.stringify({ memory_context_section_chars: { memory: MIN_MEMORY_CONTEXT_SECTION_CHARS } }),
@@ -210,20 +237,27 @@ test("minimum valid total budget keeps a marker for every non-empty section", (t
   writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "w".repeat(100));
   const context = service.buildContext();
   assert.ok(context.length <= MIN_MEMORY_CONTEXT_CHARS);
-  assert.equal((context.match(/\[omitted\]/g) ?? []).length, 5);
+  assert.equal((context.match(/\[omitted\]/g) ?? []).length, 4);
+  assert.ok(context.includes(WIKI_POINTER_TEXT), "pinned pointer is always included at minimum budget");
   assert.match(context, /<memory_context>/);
   for (const title of [
     "Identity (SOUL.md)",
     "User profile (USER.md)",
     "Operating rules (AGENTS.md)",
     "Long-term memory (memory/MEMORY.md)",
-    "Wiki index (memory/wiki/index.md)",
+    "Wiki (memory/wiki/index.md)",
   ]) {
     assert.match(context, new RegExp(title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"));
   }
   const status = service.contextStatus();
   assert.ok(status.chars <= MIN_MEMORY_CONTEXT_CHARS);
-  assert.ok(status.sections.every((section) => section.omitted && section.truncated && section.includedChars === 0));
+  assert.ok(status.sections.filter((section) => section.key !== "wiki").every(
+    (section) => section.omitted && section.truncated && section.includedChars === 0,
+  ));
+  const wiki = status.sections.find((section) => section.key === "wiki");
+  assert.equal(wiki.omitted, false);
+  assert.equal(wiki.truncated, false);
+  assert.equal(wiki.includedChars, WIKI_POINTER_TEXT.length);
 });
 
 test("intermediate total budgets below full marker overhead still retain a marker", () => {
@@ -300,8 +334,63 @@ test("searches profiles and wiki case-insensitively with limits", (t) => {
   assert.equal(matches[0].path, "memory/wiki/projects.md");
   assert.equal(matches[0].line, 3);
   assert.match(matches[0].snippet, /Raspberry Pi/);
+  assert.deepEqual(Object.keys(matches[0]).sort(), ["line", "path", "snippet"]);
   assert.equal(service.search("pi", 1).length, 1);
   assert.throws(() => service.search("   "), /cannot be empty/);
+});
+
+test("ranks tokenized search by tier, heading/title/path boosts, deterministic ties, and bounded snippets", (t) => {
+  const { paths, service } = fixture(t);
+  writeFileSync(join(paths.home, "memory", "wiki", "notes.md"), "# Notes\n\nalpha beta together\n");
+  writeFileSync(join(paths.home, "memory", "wiki", "alpha.md"), "# Alpha\n\nalpha only\n");
+  const allTokens = service.search("alpha beta");
+  assert.equal(allTokens[0].path, "memory/wiki/notes.md");
+  assert.equal(allTokens[0].line, 3);
+  assert.ok(allTokens.some((match) => match.path === "memory/wiki/alpha.md" && match.line === 3));
+  assert.equal(service.search("alpha beta", 1).length, 1);
+
+  writeFileSync(join(paths.home, "memory", "wiki", "deploy-guide.md"), "# Guide\n\nrun deploy safely\n");
+  writeFileSync(join(paths.home, "memory", "wiki", "other.md"), "# Other\n\nrun deploy safely\n");
+  const pathBoost = service.search("deploy");
+  assert.equal(pathBoost[0].path, "memory/wiki/deploy-guide.md");
+  assert.equal(pathBoost[0].line, 3);
+
+  writeFileSync(join(paths.home, "memory", "wiki", "heading.md"), "# Heading\n\nbody only\n");
+  writeFileSync(join(paths.home, "memory", "wiki", "body.md"), "# Body\n\nheading in body\n");
+  const headingBoost = service.search("heading");
+  assert.equal(headingBoost[0].path, "memory/wiki/heading.md");
+  assert.equal(headingBoost[0].line, 1);
+
+  writeFileSync(join(paths.home, "memory", "wiki", "tie-b.md"), "# Tie B\n\ntie-token\n");
+  writeFileSync(join(paths.home, "memory", "wiki", "tie-a.md"), "# Tie A\n\ntie-token\n");
+  const ties = service.search("tie-token");
+  assert.deepEqual(ties.slice(0, 2).map((match) => match.path), [
+    "memory/wiki/tie-a.md",
+    "memory/wiki/tie-b.md",
+  ]);
+
+  writeFileSync(join(paths.home, "memory", "wiki", "long.md"), `# Long\n\nneedle ${"x".repeat(300)}\n`);
+  const long = service.search("needle")[0];
+  assert.equal(long.path, "memory/wiki/long.md");
+  assert.equal(long.snippet.length, 200);
+  assert.ok(service.search("needle").every((match) => match.snippet.length <= 200));
+});
+
+test("search path boost ignores shared directory tokens and extensions", (t) => {
+  const { paths, service } = fixture(t);
+  writeFileSync(join(paths.home, "SOUL.md"), "# Identity\n\nwiki memory shared\n");
+  writeFileSync(join(paths.home, "USER.md"), "# User\n\nnothing\n");
+  writeFileSync(join(paths.home, "AGENTS.md"), "# Rules\n\nnothing\n");
+  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "# Core\n\nnothing\n");
+  writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "# Index\n\nnothing\n");
+  writeFileSync(join(paths.home, "memory", "wiki", "notes.md"), "# Notes\n\nwiki memory shared\n");
+  for (const query of ["wiki", "memory"]) {
+    const matches = service.search(query);
+    assert.deepEqual(matches.slice(0, 2).map((match) => match.path), [
+      "SOUL.md",
+      "memory/wiki/notes.md",
+    ], `${query} must not path-boost all wiki lines`);
+  }
 });
 
 test("proposes only inside staging and protects identity files", (t) => {

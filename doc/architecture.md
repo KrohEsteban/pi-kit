@@ -891,8 +891,8 @@ normal context-file discovery. Context files are additive, so a terminal session
 loads that project's `AGENTS.md`/`CLAUDE.md`; the web chat runs from the user's home directory and is
 not inside arbitrary repositories. The web chat appends only the dynamic `memory/context.md`
 (`--append-system-prompt`): SOUL/USER identity, the runtime home's operating-rules `AGENTS.md`,
-MEMORY, and the wiki index appear once there, and the runtime home's `AGENTS.md` is not also loaded
-as a context file because the chat cwd is the user home. Delegated developer/reviewer runs and Dream
+MEMORY, and a tiny wiki pointer appear once there, and the runtime home's `AGENTS.md` is not also
+loaded as a context file because the chat cwd is the user home. Delegated developer/reviewer runs and Dream
 pass `--no-context-files`, so they never receive the orchestrator file.
 
 ## Orchestrator delegation
@@ -1126,27 +1126,36 @@ plain progress text without client changes; they never enter `memory/history.jso
 
 ## Memory foundation
 
-`PI_KIT_HOME` seeds `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md` (short index, aim at
-most 80 lines), `memory/wiki/index.md` (short bounded index, aim at most 50 entries), and
-`memory/history.jsonl` only when absent. The engine composes a bounded `<memory_context>` section
-from those five files (total budget: `memory_context_max_chars`, default 8000, minimum 248 so the
-wrapper, five headers, and per-section markers always fit; per-section content budgets:
-`memory_context_section_chars`, defaults identity 800, user 600, rules 2500, memory 2200,
-wiki 1900, each a positive integer of at least 1), writes it to `memory/context.md`, and passes it to chat RPC and Dream processes with
-`--append-system-prompt` (the only system-prompt append for the chat process). Each section is
-capped by its own budget and marked with `[truncated]`, or `[omitted]` when it receives zero
-budget, so later sections are never dropped silently; the wiki index composition also caps entries
-before character truncation, and the final file stays within `memory_context_max_chars`.
-`memory/MEMORY.md` and `memory/wiki/index.md` remain short indexes while detail lives in wiki pages
-and is reached through `memory_search`; Dream keeps both indexes bounded.
+`PI_KIT_HOME` seeds `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md` (short curated core,
+target at most 5,000 characters), `memory/wiki/index.md` (one-line-per-page index, target at most
+2,500 characters), and `memory/history.jsonl` only when absent. Memory follows a tier model:
+instructions (`AGENTS.md`), a resident curated core (`SOUL.md`, `USER.md`, `AGENTS.md`, and a
+bounded slice of `memory/MEMORY.md`), and an on-demand wiki (`memory/wiki/`). The engine composes a
+bounded `<memory_context>` section from the four resident files plus a tiny pinned pointer section
+(`Wiki: read memory/wiki/index.md or use memory_search for durable details.`) instead of the wiki
+index (total budget: `memory_context_max_chars`, default 8000, minimum 305 so the wrapper, five
+headers, pinned pointer, and per-section markers always fit; per-section content budgets:
+`memory_context_section_chars`, defaults identity 800, user 600, rules 2500, memory 3800, wiki
+160, each a positive integer of at least 1), writes it to `memory/context.md`, and passes it to
+chat RPC and Dream processes with `--append-system-prompt` (the only system-prompt append for the
+chat process). The legacy `wiki` key is accepted and validated for backward compatibility but
+ignored because the retired wiki index is no longer resident; the pointer section always stays
+within its small fixed budget. Each section is capped by its own budget and marked with
+`[truncated]`, or `[omitted]` when it receives zero budget, so later sections are never dropped
+silently, and the final file stays within `memory_context_max_chars`. `memory/MEMORY.md` stays a
+short curated core and `memory/wiki/index.md` a one-line-per-page index with detail in wiki topic
+pages reached through `memory_search`; Dream moves or trims overflow into wiki pages and marks
+superseded content instead of deleting it.
 The context is refreshed at engine startup, after a successful Dream run before the cursor
 advances, and before each chat prompt when a source file changed; in that case the idle chat Pi
 process is restarted so the model receives the new context without an engine restart. `MemoryStatus`
 exposes each section's raw bytes/chars, budget, included chars, and truncated/omitted flags plus
-the composed `memory/context.md` total against the cap (also rendered in the web `/operations`
-memory panel with per-section included/raw chars, budgets, and truncated/omitted status), and `doctor` reports the optional
-`memory-context` check as `ok: false` (without changing required-only overall `ok`) when a section
-is truncated or omitted so the operator can prune `memory/MEMORY.md` or `memory/wiki/index.md`.
+the composed `memory/context.md` total against the cap and raw `memory/MEMORY.md`/`memory/wiki/index.md`
+sizes against their character caps (also rendered in the web `/operations` memory panel with
+per-section included/raw chars, budgets, truncated/omitted status, and index caps), and `doctor`
+reports the optional `memory-context` check as `ok: false` (without changing required-only overall
+`ok`) when a section is truncated or omitted or either index exceeds its cap so the operator can
+prune `memory/MEMORY.md` or `memory/wiki/index.md` even when the total budget still fits.
 Delegated `developer` and `reviewer` runs receive no memory or identity context by design; the
 orchestrator passes relevant memory facts in the task or feedback, and project facts live in the
 repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`), which delegates read them themselves.
@@ -1155,7 +1164,9 @@ the reviewer) is a possible future option, not implemented.
 
 The orchestrator gets two custom tools from the package extension:
 
-- `memory_search` searches profiles, long-term memory, and wiki pages.
+- `memory_search` is a case-insensitive tokenized ranked search over profile files and
+  `memory/wiki/*.md`: all-token tier first, any-token fallback, heading/title/path boosts,
+  deterministic path/line tie-break, bounded snippets, and the same limit semantics.
 - `memory_propose` writes only under `memory/staging/` and rejects traversal and identity files
   (`SOUL.md`, `USER.md`, `AGENTS.md`).
 

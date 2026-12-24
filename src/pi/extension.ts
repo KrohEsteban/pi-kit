@@ -523,7 +523,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "memory_search",
     label: "Memory Search",
-    description: "Search durable memory files (profiles, long-term memory, wiki) by case-insensitive substring.",
+    description: "Search durable memory files (profiles, long-term memory, wiki) with case-insensitive tokenized ranked matching.",
     promptSnippet: "Search durable memory files for a query",
     promptGuidelines: [
       "Use memory_search before answering questions about the operator, projects, or past decisions.",

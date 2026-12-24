@@ -497,7 +497,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit status` | Show the Compose services |
 | `/pi-kit compact` | Compact the current Pi session context in web chat or a terminal Pi session (extension-only; not available as a `pi-kit` CLI command) |
 | `/pi-kit doctor` | Check prerequisites, Docker daemon, and runtime state; CLI exits non-zero when a required check fails |
-| `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, the Dream cursor, and per-section memory context sizes, budgets, and truncation flags |
+| `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, the Dream cursor, per-section memory context sizes/budgets/truncation flags, and raw `MEMORY.md`/wiki index sizes against their caps |
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
 | `/pi-kit dream [--recover-lock]` | Consolidate pending history into `MEMORY.md` and the wiki with a single-flight Dream Pi run; `--recover-lock` explicitly clears a stale or unverifiable cross-process lock without running Dream |
 | `/pi-kit rotate-secrets` | Atomically rotate the engine, web, and SearXNG secrets in `~/.pi-kit/.env`, revoke all web sessions, and restart the engine and web/SearXNG containers; supported only from an external host terminal or terminal Pi session outside the `pi-kit-engine.service` cgroup and refused in web chat, chat bash, and in-engine processes before any mutation |
@@ -698,8 +698,8 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v8) with chat metadata, durable notifications (including `dedupe_key` unique-when-present idempotency and newest-first keyset index), scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations` with `kind` restart/update and previous/current revisions, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
-| `memory/MEMORY.md` | Seeded short long-term memory index (detail lives in `memory/wiki/` pages) |
-| `memory/wiki/` | Wiki pages and short bounded `index.md` |
+| `memory/MEMORY.md` | Seeded short curated long-term memory core (target at most 5,000 characters; detail lives in `memory/wiki/` pages) |
+| `memory/wiki/` | On-demand wiki topic pages and a one-line-per-page `index.md` (target at most 2,500 characters) |
 | `memory/history.jsonl` | Append-only journal of user/assistant turns |
 | `memory/staging/` | Proposed memory notes from `memory_propose` |
 | `memory/context.md` | Generated bounded context injected into chat and Dream processes (`--append-system-prompt`) |
@@ -759,19 +759,31 @@ while preserving the current path, query (including `?chat=<id>` and login error
 `safeReturnTo`; same-origin relative return paths are validated and the submit button remains the
 no-JavaScript fallback.
 
-Memory context is capped by `memory_context_max_chars` in `config.json` (default 8000, minimum
-248 so the wrapper, five section headers, and per-section markers always fit) with per-section
-content budgets in `memory_context_section_chars` (defaults: identity 800, user 600, rules 2500,
-memory 2200, wiki 1900; each a positive integer of at least 1). Each section is truncated with its
-own `[truncated]` or
-`[omitted]` marker instead of starving later sections, the wiki index section keeps only a bounded
-number of entries, and `pi-kit memory status` (and `GET /v1/memory/status`) reports each section's
-raw bytes and chars, budget, included chars, and truncated/omitted flags plus the composed
-`memory/context.md` total against the cap; the web `/operations` memory panel renders the composed
-chars/budget and each section's included/raw chars, budget, and truncated/omitted status; `pi-kit doctor` warns with an optional `memory-context`
-check when any section is truncated or omitted. `memory/MEMORY.md` and `memory/wiki/index.md` are
-short indexes: keep them small and use `memory_search` for detail (Dream moves durable detail into
-wiki pages). Delegated `developer` and `reviewer` runs receive no memory or identity context by
+Memory uses a tier model: instructions (`AGENTS.md`), a resident curated core (`SOUL.md`,
+`USER.md`, `AGENTS.md`, and a bounded slice of `memory/MEMORY.md`), and an on-demand wiki
+(`memory/wiki/`). `memory/context.md` replaces the injected wiki index with a tiny pointer section
+(`Wiki: read memory/wiki/index.md or use memory_search for durable details.`), so the wiki stays
+on demand through `read`, `grep`, and `memory_search`. Memory context is capped by
+`memory_context_max_chars` in `config.json` (default 8000, minimum 305 so the wrapper, five section
+headers, the pinned pointer, and per-section markers always fit) with per-section content budgets in
+`memory_context_section_chars` (defaults: identity 800, user 600, rules 2500, memory 3800, wiki
+160; each a positive integer of at least 1). The legacy `wiki` key stays accepted and validated for
+backward compatibility but is ignored because the retired wiki index is no longer resident; the
+pointer section always stays within its small fixed budget. Each section is truncated with its own
+`[truncated]` or `[omitted]` marker instead of starving later sections, and `pi-kit memory status`
+(and `GET /v1/memory/status`) reports each section's raw bytes and chars, budget, included chars,
+and truncated/omitted flags plus the composed `memory/context.md` total against the cap and raw
+`memory/MEMORY.md`/`memory/wiki/index.md` index sizes against their caps; the web `/operations`
+memory panel renders the composed chars/budget, each section's included/raw chars, budget, and
+truncated/omitted status, and the index caps; `pi-kit doctor` warns with an optional
+`memory-context` check when any section is truncated or omitted or either index exceeds its cap.
+`memory/MEMORY.md` is a short curated core (target at most 5,000 characters) and
+`memory/wiki/index.md` is a one-line-per-page index (target at most 2,500 characters) with detail in
+wiki topic pages; move or trim overflow and mark superseded content instead of deleting it. Dream
+keeps both indexes within the caps. `memory_search` is a case-insensitive tokenized ranked search
+over profile files and `memory/wiki/*.md`: all-token matches rank before any-token fallback matches,
+heading/title/path matches score higher, ties break deterministically by path and line, and snippets
+stay bounded. Delegated `developer` and `reviewer` runs receive no memory or identity context by
 design; the orchestrator passes relevant memory facts in the task or feedback, and project facts
 live in the repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`), which delegates read them
 themselves. The orchestrator can read memory with `memory_search` and stage notes under

@@ -82,8 +82,10 @@ Delegated `developer` and `reviewer` runs receive no memory or identity context
 (`memory/context.md`) by design. The orchestrator passes the relevant memory facts in the task or
 feedback; project facts live in the repository (`AGENTS.md`,
 `.pi/skills/verify-<project>/SKILL.md`) and delegates read them themselves. Keep
-`memory/MEMORY.md` and `memory/wiki/index.md` as short indexes (the orchestrator uses
-`memory_search` for detail). An optional bounded developer-only memory slice
+`memory/MEMORY.md` a short curated core (target at most 5,000 characters) and
+`memory/wiki/index.md` a one-line-per-page index (target at most 2,500 characters; detail lives in
+wiki pages). The orchestrator receives a small pointer section instead of the wiki index and uses
+`memory_search` for detail. An optional bounded developer-only memory slice
 (`delegation_memory_chars`, default 0, never for the reviewer) remains a possible future option,
 not implemented here.
 

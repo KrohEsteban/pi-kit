@@ -76,21 +76,51 @@ test("doctor reports prerequisites without creating runtime state", async (t) =>
 test("doctor reports memory-context truncation as an optional warning without changing overall ok", async (t) => {
   const { paths, doctor } = fixture(t);
   ensureRuntimeConfig(paths);
-  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "m".repeat(3_000));
+  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "m".repeat(4_000));
   const truncated = (await doctor.check()).find((check) => check.name === "memory-context");
   assert.equal(truncated.required, false);
   assert.equal(truncated.ok, false);
   assert.match(truncated.detail, /context \d+\/8000 chars/);
-  assert.match(truncated.detail, /memory:truncated 2200\/3000 chars \(budget 2200\)/);
+  assert.match(truncated.detail, /memory:truncated 3800\/4000 chars \(budget 3800\)/);
   assert.match(truncated.detail, /prune memory sources/);
   const report = await doctor.report({ force: true });
   assert.equal(report.ok, true, "optional memory-context failure does not change required-only ok");
 
-  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "# Long-term memory\n\nshort index\n");
+  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "# Long-term memory\n\nshort core\n");
+  writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "w".repeat(2_501));
+  const oversized = (await doctor.check()).find((check) => check.name === "memory-context");
+  assert.equal(oversized.required, false);
+  assert.equal(oversized.ok, false);
+  assert.match(oversized.detail, /prune memory sources/);
+  assert.match(oversized.detail, /memory\/wiki\/index\.md:2501\/2500 chars over cap/);
+
+  writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "# Wiki index\n\n- one page\n");
   const clean = (await doctor.check()).find((check) => check.name === "memory-context");
   assert.equal(clean.required, false);
   assert.equal(clean.ok, true);
   assert.match(clean.detail, /all sections within budgets/);
+  assert.match(clean.detail, /memory\/MEMORY\.md \d+\/5000 chars/);
+  assert.match(clean.detail, /memory\/wiki\/index\.md \d+\/2500 chars/);
+});
+
+test("doctor memory-context ignores a corrupt Dream cursor and reports real context and index state", async (t) => {
+  const { paths, doctor } = fixture(t);
+  ensureRuntimeConfig(paths);
+  writeFileSync(join(paths.memoryDirectory, ".dream_cursor"), "not-a-number\n");
+  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "m".repeat(4_000));
+  const truncated = (await doctor.check()).find((check) => check.name === "memory-context");
+  assert.equal(truncated.required, false);
+  assert.equal(truncated.ok, false);
+  assert.match(truncated.detail, /memory:truncated 3800\/4000 chars \(budget 3800\)/);
+  assert.doesNotMatch(truncated.detail, /could not compose memory context/);
+
+  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "# Long-term memory\n\nshort core\n");
+  const clean = (await doctor.check()).find((check) => check.name === "memory-context");
+  assert.equal(clean.required, false);
+  assert.equal(clean.ok, true);
+  assert.match(clean.detail, /all sections within budgets/);
+  assert.match(clean.detail, /memory\/MEMORY\.md \d+\/5000 chars/);
+  assert.match(clean.detail, /memory\/wiki\/index\.md \d+\/2500 chars/);
 });
 
 test("doctor reports packaged-skill shadowing as optional without changing overall ok", async (t) => {

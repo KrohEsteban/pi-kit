@@ -160,6 +160,19 @@ function renderMemoryStatus(status: MemoryStatusResponse): void {
     : formatMessage("operations.memory.profile_missing", { path: file.path }));
   addMetric("operations.memory.profile_files", fillList(profiles));
   addMetric("operations.memory.wiki_files", fillList(status.wikiFiles));
+  if (Array.isArray(status.indexes)) {
+    addMetric("operations.memory.index_caps", fillList(status.indexes.map((index) => formatMessage(
+      "operations.memory.index_cap_entry",
+      {
+        path: index.path,
+        chars: formatNumber(index.rawChars),
+        cap: formatNumber(index.maxChars),
+        status: t(index.withinCap
+          ? "operations.memory.index_cap_status_ok"
+          : "operations.memory.index_cap_status_over"),
+      },
+    ))));
+  }
   addMetric("operations.memory.history_lines", formatNumber(status.historyLines));
   addMetric("operations.memory.staging_files", fillList(status.stagingFiles));
   addMetric("operations.memory.dream_cursor", formatNumber(status.dreamCursor));
