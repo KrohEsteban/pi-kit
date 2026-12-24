@@ -338,6 +338,7 @@ const ELEMENT_TAGS = {
   "chat-title": "h2",
   "chat-status": "p",
   "chat-status-text": "span",
+  "context-usage": "p",
   "prompt-form": "form",
   "prompt-input": "textarea",
   "new-chat": "button",
@@ -381,6 +382,9 @@ async function mountChat(t, options = {}) {
   elements["composer-error"].hidden = true;
   elements["composer-error"].setAttribute("role", "alert");
   elements["composer-error"].classList.add("form-error");
+  elements["context-usage"].hidden = true;
+  elements["context-usage"].dataset.state = "unknown";
+  elements["context-usage"].setAttribute("role", "status");
   elements["connection-error"].hidden = true;
   elements["connection-error"].setAttribute("role", "alert");
   elements["connection-error"].classList.add("form-error");
@@ -7424,4 +7428,101 @@ test("cancel guard stays locked across idle status and same-chat resync until th
   cancelGate.resolve();
   await flush();
   assert.equal(cancelButton.disabled, false, "the guard is released only when the cancel request finishes");
+});
+
+test("context usage indicator renders snapshot and live SSE values with warning and unknown states", { timeout: 20_000 }, async (t) => {
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [],
+    context: { tokens: 68000, contextWindow: 200000, percent: 34 },
+  };
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      return undefined;
+    },
+  });
+  const [events] = chat.eventSources;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const indicator = chat.elements["context-usage"];
+  assert.equal(indicator.hidden, false);
+  assert.equal(indicator.dataset.state, "normal");
+  assert.equal(indicator.textContent, "Context 34% · 68k/200k");
+  assert.equal(indicator.getAttribute("aria-label"), "Context usage: Context 34% · 68k/200k");
+  assert.equal(indicator.title, "Context usage: Context 34% · 68k/200k");
+
+  events.emit({ type: "context", chatId: "chat-a", tokens: 170000, contextWindow: 200000, percent: 85 });
+  assert.equal(indicator.dataset.state, "warning");
+  assert.equal(indicator.textContent, "Context 85% · 170k/200k");
+  assert.equal(indicator.getAttribute("aria-label"), "Near compaction threshold: Context 85% · 170k/200k");
+  assert.equal(indicator.title, "Near compaction threshold: Context 85% · 170k/200k");
+
+  events.emit({ type: "context", chatId: "chat-other", tokens: 1000, contextWindow: 200000, percent: 1 });
+  assert.equal(indicator.textContent, "Context 85% · 170k/200k", "other chat events are ignored");
+
+  events.emit({ type: "compaction", chatId: "chat-a", phase: "start", reason: "threshold" });
+  assert.equal(chat.elements["chat-status-text"].textContent, "Compacting context…");
+  assert.equal(chat.elements["chat-status"].dataset.compacting, "true");
+  events.emit({ type: "compaction", chatId: "chat-a", phase: "end", reason: "threshold", aborted: false });
+  assert.equal(chat.elements["chat-status-text"].textContent, "Ready");
+  assert.equal(chat.elements["chat-status"].dataset.compacting, "false");
+  assert.ok(chat.elements.messages.textContent.includes("Compaction finished"));
+
+  events.emit({
+    type: "context",
+    chatId: "chat-a",
+    tokens: null,
+    contextWindow: 200000,
+    percent: null,
+  });
+  assert.equal(indicator.dataset.state, "unknown");
+  assert.equal(indicator.textContent, "Context unknown");
+  assert.equal(indicator.getAttribute("aria-label"), "Context usage: Context unknown");
+  assert.equal(indicator.title, "Context usage: Context unknown");
+});
+
+test("compaction failure SSE renders a localized notice instead of raw Pi error text", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    locale: "es",
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          messages: [],
+          context: null,
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  const [events] = chat.eventSources;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+
+  events.emit({ type: "compaction", chatId: "chat-a", phase: "start", reason: "manual" });
+  assert.equal(chat.elements["chat-status-text"].textContent, "Compactando contexto…");
+  assert.equal(
+    chat.elements.messages.querySelectorAll(".notice").length,
+    0,
+    "compaction start uses the header status without a duplicate timeline notice",
+  );
+
+  events.emit({
+    type: "compaction",
+    chatId: "chat-a",
+    phase: "end",
+    reason: "manual",
+    errorMessage: "Compaction failed: provider down",
+  });
+  assert.equal(chat.elements["chat-status"].dataset.compacting, "false");
+  const notices = chat.elements.messages.querySelectorAll(".notice");
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].getAttribute("role"), "alert");
+  assert.equal(notices[0].querySelector(".notice-body")?.textContent, "Falló la compactación");
+  assert.ok(!chat.elements.messages.textContent.includes("Compaction failed"));
+  assert.ok(!chat.elements.messages.textContent.includes("provider down"));
 });

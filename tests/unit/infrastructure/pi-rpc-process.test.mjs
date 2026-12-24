@@ -24,7 +24,7 @@ function createFakeChild() {
         child.stdout.emit("data", Buffer.from(`${JSON.stringify({
           type: "response",
           id: command.id,
-          command: "get_state",
+          command: command.type,
           success: true,
           data: {},
         })}\n`));
@@ -104,7 +104,7 @@ async function createRpc(t, messages = []) {
           child.stdout.emit("data", Buffer.from(`${JSON.stringify({
             type: "response",
             id: command.id,
-            command: "get_state",
+            command: command.type,
             success: true,
             data: {},
           })}\n`));
@@ -277,7 +277,7 @@ function sendResponse(child, command, data = {}) {
   })}\n`));
 }
 
-async function createControllableRpc(t, onCommand) {
+async function createControllableRpc(t, onCommand, log) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-rpc-controllable-test-"));
   let child;
   let spawnCount = 0;
@@ -311,6 +311,8 @@ async function createControllableRpc(t, onCommand) {
       emittedTokens.push(token ?? null);
     },
     () => { exitCount += 1; },
+    undefined,
+    log,
   );
   return {
     rpc,
@@ -324,7 +326,7 @@ async function createControllableRpc(t, onCommand) {
 
 test("start is single-flight and resolves only after get_state readiness", async (t) => {
   let getStateCommand;
-  const fixture = await createControllableRpc(t, (command) => {
+  const fixture = await createControllableRpc(t, (command, child) => {
     if (command.type === "get_state") getStateCommand = command;
   });
   const first = fixture.rpc.start();
@@ -336,6 +338,7 @@ test("start is single-flight and resolves only after get_state readiness", async
   void first.then(() => { resolved = true; });
   await new Promise((resolvePromise) => setImmediate(resolvePromise));
   assert.equal(resolved, false, "start must wait for get_state readiness");
+  assert.ok(getStateCommand, "get_state was written");
   sendResponse(fixture.child, getStateCommand);
   await Promise.all([first, second]);
   assert.equal(resolved, true);
@@ -408,4 +411,263 @@ test("cancel sends abort without waiting for an abort response and prompt events
   assert.equal(statusEvents.length, 2);
   assert.deepEqual(fixture.emittedTokens.filter((_, index) => fixture.events[index].type === "status"), [token, token]);
   await fixture.rpc.stop();
+});
+
+test("start sends only get_state and sessionStats parses context usage including null percent", async (t) => {
+  let stats = { contextUsage: { tokens: 68000, contextWindow: 200000, percent: 34 } };
+  const fixture = await createControllableRpc(t, (command, child) => {
+    if (command.type === "get_state") sendResponse(child, command);
+    if (command.type === "get_session_stats") sendResponse(child, command, stats);
+  });
+  await fixture.rpc.start();
+  assert.deepEqual(fixture.child.stdin.writes.map((command) => command.type), ["get_state"]);
+  assert.deepEqual(await fixture.rpc.sessionStats(), {
+    tokens: 68000,
+    contextWindow: 200000,
+    percent: 34,
+  });
+  stats = { contextUsage: { tokens: null, contextWindow: 200000, percent: null } };
+  assert.deepEqual(await fixture.rpc.sessionStats(), {
+    tokens: null,
+    contextWindow: 200000,
+    percent: null,
+  });
+  stats = {};
+  assert.equal(await fixture.rpc.sessionStats(), null);
+  await fixture.rpc.stop();
+});
+
+test("compaction events are forwarded and refresh context usage after compaction", async (t) => {
+  let statsRequests = 0;
+  const fixture = await createControllableRpc(t, (command, child) => {
+    if (command.type === "get_state") sendResponse(child, command);
+    if (command.type === "get_session_stats") {
+      statsRequests += 1;
+      sendResponse(child, command, {
+        contextUsage: { tokens: null, contextWindow: 200000, percent: null },
+      });
+    }
+  });
+  await fixture.rpc.start();
+  fixture.child.stdout.emit("data", Buffer.from([
+    { type: "compaction_start", reason: "threshold" },
+    {
+      type: "compaction_end",
+      reason: "threshold",
+      result: { summary: "s", tokensBefore: 150000, estimatedTokensAfter: 32000 },
+      aborted: false,
+      willRetry: false,
+    },
+  ].map((record) => JSON.stringify(record)).join("\n") + "\n"));
+  for (let index = 0; index < 8; index += 1) await new Promise((resolvePromise) => setImmediate(resolvePromise));
+  const compactions = fixture.events.filter((event) => event.type === "compaction");
+  assert.deepEqual(compactions.map((event) => [event.phase, event.reason, event.aborted]), [
+    ["start", "threshold", undefined],
+    ["end", "threshold", false],
+  ]);
+  assert.equal(statsRequests, 1);
+  const contexts = fixture.events.filter((event) => event.type === "context");
+  assert.deepEqual(contexts, [{
+    type: "context",
+    chatId: "chat-1",
+    tokens: null,
+    contextWindow: 200000,
+    percent: null,
+  }]);
+  await fixture.rpc.stop();
+});
+
+test("context refresh failure logs a bounded warning without emitting context", async (t) => {
+  const logs = [];
+  const fixture = await createControllableRpc(t, (command, child) => {
+    if (command.type === "get_state") sendResponse(child, command);
+    if (command.type === "get_session_stats") {
+      child.stdout.emit("data", Buffer.from(`${JSON.stringify({
+        type: "response",
+        id: command.id,
+        command: command.type,
+        success: false,
+        error: `stats failed ${"e".repeat(1000)}`,
+      })}\n`));
+    }
+  }, (entry) => logs.push(entry));
+  await fixture.rpc.start();
+  fixture.child.stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "agent_settled" })}\n`));
+  for (let index = 0; index < 8; index += 1) await new Promise((resolvePromise) => setImmediate(resolvePromise));
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].level, "warning");
+  assert.equal(logs[0].event, "chat_context_usage_refresh_failed");
+  assert.equal(logs[0].chat_id, "chat-1");
+  assert.match(logs[0].message, /stats failed/);
+  assert.ok(logs[0].message.length <= 300, "error detail is bounded");
+  assert.equal(fixture.events.some((event) => event.type === "context"), false);
+  await fixture.rpc.stop();
+});
+
+test("context refresh emits null usage when session stats has no context usage", async (t) => {
+  const fixture = await createControllableRpc(t, (command, child) => {
+    if (command.type === "get_state") sendResponse(child, command);
+    if (command.type === "get_session_stats") sendResponse(child, command, {});
+  });
+  await fixture.rpc.start();
+  fixture.child.stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "agent_settled" })}\n`));
+  for (let index = 0; index < 8; index += 1) await new Promise((resolvePromise) => setImmediate(resolvePromise));
+  assert.deepEqual(fixture.events.filter((event) => event.type === "context"), [{
+    type: "context",
+    chatId: "chat-1",
+    tokens: null,
+    contextWindow: 0,
+    percent: null,
+  }]);
+  await fixture.rpc.stop();
+});
+
+test("context refresh failure during normal stop does not log a warning", async (t) => {
+  const logs = [];
+  let statsCommand;
+  const fixture = await createControllableRpc(t, (command, child) => {
+    if (command.type === "get_state") sendResponse(child, command);
+    if (command.type === "get_session_stats") statsCommand = command;
+  }, (entry) => logs.push(entry));
+  await fixture.rpc.start();
+  fixture.child.stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "agent_settled" })}\n`));
+  for (let index = 0; index < 8 && statsCommand === undefined; index += 1) {
+    await new Promise((resolvePromise) => setImmediate(resolvePromise));
+  }
+  assert.ok(statsCommand, "context refresh issued get_session_stats");
+  await fixture.rpc.stop();
+  for (let index = 0; index < 8; index += 1) await new Promise((resolvePromise) => setImmediate(resolvePromise));
+  assert.equal(logs.length, 0, "normal shutdown suppresses context refresh warnings");
+  assert.equal(fixture.events.some((event) => event.type === "context"), false);
+});
+
+test("backend clears cached context when a context refresh reports missing usage", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-backend-context-clear-test-"));
+  let child;
+  let statsMode = "usage";
+  childProcess.spawn = () => {
+    child = createControllableChild((command, current) => {
+      if (command.type === "get_state") sendResponse(current, command);
+      if (command.type === "get_messages") sendResponse(current, command, { messages: [] });
+      if (command.type !== "get_session_stats") return;
+      if (statsMode === "usage") {
+        sendResponse(current, command, { contextUsage: { tokens: 68000, contextWindow: 200000, percent: 34 } });
+        return;
+      }
+      if (statsMode === "empty") {
+        sendResponse(current, command, {});
+        return;
+      }
+      current.stdout.emit("data", Buffer.from(`${JSON.stringify({
+        type: "response",
+        id: command.id,
+        command: command.type,
+        success: false,
+        error: "stats failed",
+      })}\n`));
+    });
+    return child;
+  };
+  syncBuiltinESMExports();
+  const { PiRpcBackend } = await import("../../../dist/infrastructure/pi-rpc-backend.js");
+  const backend = new PiRpcBackend(
+    {
+      home: root,
+      userHome: root,
+      configFile: join(root, "config.json"),
+      memoryDirectory: root,
+      sessionsDirectory: root,
+    },
+    resolve("."),
+    () => {},
+    { log: () => {} },
+  );
+  const events = [];
+  backend.subscribe((event) => events.push(event));
+  t.after(async () => {
+    childProcess.spawn = originalSpawn;
+    syncBuiltinESMExports();
+    await backend.dispose().catch(() => undefined);
+    rmSync(root, { recursive: true, force: true });
+  });
+  assert.deepEqual(await backend.getMessages("chat-1"), []);
+  assert.deepEqual(await backend.contextUsage("chat-1"), {
+    tokens: 68000,
+    contextWindow: 200000,
+    percent: 34,
+  });
+  statsMode = "empty";
+  child.stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "agent_settled" })}\n`));
+  for (let index = 0; index < 8; index += 1) await new Promise((resolvePromise) => setImmediate(resolvePromise));
+  assert.deepEqual(events.filter((event) => event.type === "context"), [{
+    type: "context",
+    chatId: "chat-1",
+    tokens: null,
+    contextWindow: 0,
+    percent: null,
+  }]);
+  statsMode = "fail";
+  assert.equal(
+    await backend.contextUsage("chat-1"),
+    null,
+    "cached context is cleared so stale usage is not reused when stats fail",
+  );
+});
+
+test("backend contextUsage logs a bounded warning and keeps cached context when sessionStats fails", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-backend-context-test-"));
+  let child;
+  let statsAvailable = true;
+  childProcess.spawn = () => {
+    child = createControllableChild((command, current) => {
+      if (command.type === "get_state") sendResponse(current, command);
+      if (command.type === "get_messages") sendResponse(current, command, { messages: [] });
+      if (command.type !== "get_session_stats") return;
+      if (statsAvailable) {
+        sendResponse(current, command, { contextUsage: { tokens: 68000, contextWindow: 200000, percent: 34 } });
+        return;
+      }
+      current.stdout.emit("data", Buffer.from(`${JSON.stringify({
+        type: "response",
+        id: command.id,
+        command: command.type,
+        success: false,
+        error: `stats failed ${"e".repeat(1000)}`,
+      })}\n`));
+    });
+    return child;
+  };
+  syncBuiltinESMExports();
+  const logs = [];
+  const { PiRpcBackend } = await import("../../../dist/infrastructure/pi-rpc-backend.js");
+  const backend = new PiRpcBackend(
+    {
+      home: root,
+      userHome: root,
+      configFile: join(root, "config.json"),
+      memoryDirectory: root,
+      sessionsDirectory: root,
+    },
+    resolve("."),
+    () => {},
+    { log: (entry) => logs.push(entry) },
+  );
+  t.after(async () => {
+    childProcess.spawn = originalSpawn;
+    syncBuiltinESMExports();
+    await backend.dispose().catch(() => undefined);
+    rmSync(root, { recursive: true, force: true });
+  });
+  assert.deepEqual(await backend.getMessages("chat-1"), []);
+  const first = await backend.contextUsage("chat-1");
+  assert.deepEqual(first, { tokens: 68000, contextWindow: 200000, percent: 34 });
+  statsAvailable = false;
+  const second = await backend.contextUsage("chat-1");
+  assert.deepEqual(second, first, "cached context remains the fallback");
+  const warnings = logs.filter((entry) => entry.level === "warning");
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].event, "chat_context_usage_failed");
+  assert.equal(warnings[0].chat_id, "chat-1");
+  assert.match(warnings[0].message, /stats failed/);
+  assert.ok(warnings[0].message.length <= 300, "error detail is bounded");
 });

@@ -34,10 +34,17 @@ export interface ChatSummary {
   busy: boolean;
 }
 
+export interface ChatContextUsage {
+  tokens: number | null;
+  contextWindow: number;
+  percent: number | null;
+}
+
 export interface ChatSnapshot {
   summary: ChatSummary;
   messages: ChatMessage[];
   notices: ChatNotice[];
+  context: ChatContextUsage | null;
 }
 
 export interface ChatNotice {
@@ -95,6 +102,15 @@ export type ChatEvent =
     durationMs?: number;
   }
   | { type: "notice"; chatId: string; message: string; level: "info" | "warning" | "error"; noticeId?: string }
+  | { type: "context"; chatId: string; tokens: number | null; contextWindow: number; percent: number | null }
+  | {
+    type: "compaction";
+    chatId: string;
+    phase: "start" | "end";
+    reason: string;
+    aborted?: boolean;
+    errorMessage?: string;
+  }
   | { type: "message"; chatId: string; message: ChatMessage }
   | { type: "ui_request"; chatId: string; request: ExtensionUiRequest }
   | { type: "ui_resolved"; chatId: string; requestId: string; reason: ExtensionUiResolvedReason }

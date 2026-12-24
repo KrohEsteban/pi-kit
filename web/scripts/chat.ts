@@ -89,11 +89,18 @@ interface ChatHistoryPage {
   noticesMerged?: boolean;
 }
 
+interface ChatContextUsage {
+  tokens: number | null;
+  contextWindow: number;
+  percent: number | null;
+}
+
 interface ChatSnapshot {
   summary: ChatSummary;
   messages?: ChatMessage[];
   history?: ChatHistoryPage;
   notices?: ChatNotice[];
+  context?: ChatContextUsage | null;
 }
 
 interface ChatNotice {
@@ -183,6 +190,15 @@ type ChatEvent =
   }
   | { type: "message"; chatId: string; message: ChatMessage }
   | { type: "notice"; chatId: string; message: string; level: NoticeLevel; noticeId?: string }
+  | { type: "context"; chatId: string; tokens: number | null; contextWindow: number; percent: number | null }
+  | {
+    type: "compaction";
+    chatId: string;
+    phase: "start" | "end";
+    reason: string;
+    aborted?: boolean;
+    errorMessage?: string;
+  }
   | { type: "error"; chatId: string; message: string };
 
 type ExtensionUiStreamEvent =
@@ -205,6 +221,7 @@ const messages = requiredElement<HTMLElement>("#messages");
 const chatTitle = requiredElement<HTMLElement>("#chat-title");
 const chatStatus = requiredElement<HTMLElement>("#chat-status");
 const chatStatusText = requiredElement<HTMLElement>("#chat-status-text");
+const contextUsage = requiredElement<HTMLElement>("#context-usage");
 const promptForm = requiredElement<HTMLFormElement>("#prompt-form");
 const promptInput = requiredElement<HTMLTextAreaElement>("#prompt-input");
 const newChatButton = requiredElement<HTMLButtonElement>("#new-chat");
@@ -234,6 +251,7 @@ const FOLLOW_BOTTOM_THRESHOLD_PX = 8;
 const LOAD_OLDER_THRESHOLD_PX = 96;
 const MAX_TOOL_ARGS_CHARS = 600;
 const MAX_TOOL_OUTPUT_CHARS = 2000;
+const CONTEXT_WARNING_PERCENT = 80;
 const PROMPT_REQUEST_TIMEOUT_MS = 30_000;
 const CANCEL_REQUEST_TIMEOUT_MS = 10_000;
 // Mirrors the live user-message cap in src/infrastructure/pi-message-mapper.ts.
@@ -270,6 +288,7 @@ let slashOptionElements: HTMLButtonElement[] = [];
 let slashIndex = 0;
 let createChatInFlight: Promise<CreateChatResult> | null = null;
 let chatBusy = false;
+let compactionActive = false;
 let attachmentGeneration = 0;
 let attachmentQueue: Promise<void> = Promise.resolve();
 let attachmentBatchCount = 0;
@@ -715,10 +734,65 @@ async function loadNotificationBadge(): Promise<void> {
   }
 }
 
+function updateChatStatus(): void {
+  chatStatusText.textContent = compactionActive
+    ? t("chat.compacting")
+    : chatBusy
+      ? t("chat.busy")
+      : t("chat.ready");
+  chatStatus.dataset.busy = String(chatBusy);
+  chatStatus.dataset.compacting = String(compactionActive);
+}
+
+function formatContextTokens(value: number): string {
+  const tokens = Math.max(0, Math.round(value));
+  if (tokens >= 1_000_000) {
+    const millions = tokens / 1_000_000;
+    return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`;
+  }
+  if (tokens >= 1_000) {
+    const thousands = tokens / 1_000;
+    return `${Number.isInteger(thousands) ? thousands : thousands.toFixed(1)}k`;
+  }
+  return String(tokens);
+}
+
+function renderContextUsage(usage: ChatContextUsage | null): void {
+  const label = t("chat.context_label");
+  if (
+    usage === null
+    || usage === undefined
+    || usage.percent === null
+    || usage.tokens === null
+    || !Number.isFinite(usage.percent)
+    || !Number.isFinite(usage.contextWindow)
+    || usage.contextWindow <= 0
+  ) {
+    contextUsage.dataset.state = "unknown";
+    const usageText = t("chat.context_unknown");
+    contextUsage.textContent = usageText;
+    const description = `${label}: ${usageText}`;
+    contextUsage.title = description;
+    contextUsage.setAttribute("aria-label", description);
+    return;
+  }
+  const percent = Math.max(0, Math.round(usage.percent));
+  const warning = percent >= CONTEXT_WARNING_PERCENT;
+  contextUsage.dataset.state = warning ? "warning" : "normal";
+  const usageText = formatMessage("chat.context_usage", {
+    percent,
+    tokens: formatContextTokens(usage.tokens),
+    window: formatContextTokens(usage.contextWindow),
+  });
+  contextUsage.textContent = usageText;
+  const description = `${warning ? t("chat.context_warning") : label}: ${usageText}`;
+  contextUsage.title = description;
+  contextUsage.setAttribute("aria-label", description);
+}
+
 function setBusy(busy: boolean): void {
   chatBusy = busy;
-  chatStatusText.textContent = busy ? t("chat.busy") : t("chat.ready");
-  chatStatus.dataset.busy = String(busy);
+  updateChatStatus();
   sendButton.hidden = busy;
   cancelButton.hidden = !busy;
   fileInput.disabled = busy;
@@ -2966,6 +3040,9 @@ function resetSelectedChat(options: { history?: "replace" | "none" } = {}): void
   updateHistoryLoadOlderState();
   hideSlashMenu();
   chatTitle.textContent = t("chat.new");
+  compactionActive = false;
+  contextUsage.hidden = true;
+  renderContextUsage(null);
   cancelButton.disabled = false;
   setBusy(false);
   renderEmptyState();
@@ -3042,6 +3119,9 @@ async function selectChat(
   commands = commandsCache.get(chatId) ?? [];
   hideSlashMenu();
   chatTitle.textContent = snapshot.summary.title;
+  compactionActive = false;
+  contextUsage.hidden = false;
+  renderContextUsage(snapshot.context ?? null);
   messages.replaceChildren();
   const historyPage = snapshot.history;
   let noticesMerged = false;
@@ -3451,6 +3531,27 @@ function openEventStream(): EventSource {
       handleLiveMessage(event.chatId, event.message);
     } else if (event.type === "notice") {
       showNotice(event.message, event.level, event.noticeId);
+    } else if (event.type === "context") {
+      renderContextUsage({
+        tokens: event.tokens,
+        contextWindow: event.contextWindow,
+        percent: event.percent,
+      });
+    } else if (event.type === "compaction") {
+      if (event.phase === "start") {
+        compactionActive = true;
+        updateChatStatus();
+      } else {
+        compactionActive = false;
+        updateChatStatus();
+        if (event.errorMessage !== undefined && event.errorMessage.length > 0) {
+          showNotice(t("chat.compaction_failed"), "error");
+        } else if (event.aborted === true) {
+          showNotice(t("chat.compaction_aborted"), "info");
+        } else {
+          showNotice(t("chat.compaction_done"), "info");
+        }
+      }
     } else if (event.type === "error") {
       setBusy(false);
       settlePendingPromptsForChat(event.chatId);

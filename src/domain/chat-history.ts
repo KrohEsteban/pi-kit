@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatNotice, ChatSummary } from "./chat.js";
+import type { ChatContextUsage, ChatMessage, ChatNotice, ChatSummary } from "./chat.js";
 import { AppError } from "./errors.js";
 
 export const DEFAULT_CHAT_HISTORY_LIMIT = 30;
@@ -72,6 +72,7 @@ export interface ChatHistorySnapshot {
   summary: ChatSummary;
   history: ChatHistoryPage;
   notices: ChatNotice[];
+  context: ChatContextUsage | null;
 }
 
 export interface ChatHistoryQuery {

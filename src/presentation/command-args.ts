@@ -18,6 +18,10 @@ interface CommandSpec {
   readonly maxPositionals: number;
 }
 
+export interface ParseCommandArgsOptions {
+  allowExtensionOnly?: boolean;
+}
+
 const COMMAND_SPECS = new Map<string, CommandSpec>([
   ["start", { flags: ["--tunnel"], maxPositionals: 0 }],
   ["stop", { flags: [], maxPositionals: 0 }],
@@ -28,11 +32,13 @@ const COMMAND_SPECS = new Map<string, CommandSpec>([
   ["memory", { flags: [], requiredSubcommand: "status", maxPositionals: 1 }],
   ["dream", { flags: ["--recover-lock"], maxPositionals: 0 }],
   ["backup", { flags: [], maxPositionals: 1 }],
+  ["compact", { flags: [], maxPositionals: 0 }],
   ["rotate-secrets", { flags: [], maxPositionals: 0 }],
   ["service", { flags: [], requiredSubcommand: "install", maxPositionals: 1 }],
 ]);
 
 const CLI_ONLY_COMMANDS = new Set(["job", "serve"]);
+const EXTENSION_ONLY_COMMANDS = new Set(["compact"]);
 
 function usageError(command: string, detail: string): AppError {
   return new AppError("invalid_command_usage", `${command}: ${detail}`, 400);
@@ -89,9 +95,15 @@ function parseSpec(command: string, spec: CommandSpec, rest: string[]): CommandI
   };
 }
 
-export function parseCommandArgs(argv: string[]): CommandInvocation {
+export function parseCommandArgs(
+  argv: string[],
+  options: ParseCommandArgsOptions = {},
+): CommandInvocation {
   const [rawCommand, ...rest] = argv;
   const command = rawCommand !== undefined && rawCommand !== "" ? rawCommand : "status";
+  if (EXTENSION_ONLY_COMMANDS.has(command) && options.allowExtensionOnly !== true) {
+    throw usageError(command, `extension-only command; use /pi-kit ${command} in Pi sessions`);
+  }
   const spec = COMMAND_SPECS.get(command);
   if (spec === undefined) {
     const message = CLI_ONLY_COMMANDS.has(command)

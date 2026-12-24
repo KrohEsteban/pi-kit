@@ -130,9 +130,20 @@ test("engine settings fail loudly when the web token is empty or missing", (t) =
 test("reads and validates chat lifecycle configuration", (t) => {
   const paths = temporaryHome(t);
   ensureRuntimeConfig(paths);
-  assert.deepEqual(readChatLifecycleConfig(paths), { idleTimeoutMs: 900_000, maxResidentChats: 8 });
+  assert.deepEqual(readChatLifecycleConfig(paths), {
+    idleTimeoutMs: 900_000,
+    maxResidentChats: 8,
+  });
   writeFileSync(paths.configFile, JSON.stringify({ chat_idle_timeout_seconds: 0.5, max_resident_chats: 3 }));
-  assert.deepEqual(readChatLifecycleConfig(paths), { idleTimeoutMs: 500, maxResidentChats: 3 });
+  assert.deepEqual(readChatLifecycleConfig(paths), {
+    idleTimeoutMs: 500,
+    maxResidentChats: 3,
+  });
+  writeFileSync(paths.configFile, JSON.stringify({ auto_compaction: false }));
+  assert.deepEqual(readChatLifecycleConfig(paths), {
+    idleTimeoutMs: 900_000,
+    maxResidentChats: 8,
+  }, "retired auto_compaction key is ignored");
   writeFileSync(paths.configFile, JSON.stringify({ chat_idle_timeout_seconds: 0 }));
   assert.throws(() => readChatLifecycleConfig(paths), /chat_idle_timeout_seconds must be a positive number/);
   writeFileSync(paths.configFile, JSON.stringify({ max_resident_chats: 0 }));

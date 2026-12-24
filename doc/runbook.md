@@ -1150,6 +1150,47 @@ stops and removes it; a process already shared by another concurrent lease is re
 child is ever orphaned. Existing running-prompt abort, idle-cancel, delete/stop, shutdown, and
 process-exit behavior are preserved.
 
+## Context usage and compaction
+
+Chat Pi RPC processes surface context usage from Pi's `get_session_stats` RPC
+(`contextUsage: { tokens, contextWindow, percent }`) in the web header (`Contexto 34% ·
+68k/200k`, ES/EN localized, warning at 80% or above). `percent` and `tokens` are `null`
+immediately after compaction until the next assistant response and render as an explicit unknown
+state. `GET /v1/sessions/:id` includes `context` in both legacy and structured history snapshots
+(recomputed from the resident chat process when present, cached in memory otherwise; never stored
+in SQLite and never spawning Pi on chat open). The global SSE stream emits `{ type: "context",
+chatId, tokens, contextWindow, percent }` after each settled turn, compaction, and on-open
+refresh. `compaction_start`/`compaction_end` become `{ type: "compaction", chatId, phase:
+"start" | "end", reason, aborted?, errorMessage? }`: the client shows a localized compacting
+status and a completion, abort, or failure notice while the persisted `compaction` history block
+continues to render on reload.
+
+Use `/pi-kit compact` in a chat for manual compaction; the extension calls Pi's session compaction
+directly and relies on the same compaction events and history entry. Compaction behavior and
+thresholds are operator-owned Pi settings in `~/.pi/agent/settings.json` (or
+`$PI_CODING_AGENT_DIR/settings.json`), not in pi-kit's `config.json`; pi-kit never writes or
+merges that file. Do not expect a project `.pi/settings.json` to apply to the web chat because
+its cwd is the user's home. Settings:
+
+- `compaction.enabled` (boolean, default `true`)
+- `compaction.reserveTokens` (non-negative safe integer, default `16384`): free-token reserve
+  below which automatic compaction triggers
+- `compaction.keepRecentTokens` (non-negative safe integer, default `20000`): recent tokens kept
+  verbatim
+- `compaction.modelOverrides` (object keyed by exact `provider/modelId`, each with optional
+  `reserveTokens`/`keepRecentTokens`)
+
+Recommended starting values per context window:
+
+| Context window | `reserveTokens` | `keepRecentTokens` |
+| --- | --- | --- |
+| 32k | 8192 | 8000 |
+| 64k | 12288 | 12000 |
+| 128k | 16384 | 20000 |
+| 200k | 16384 | 20000 |
+| 400k | 32768 | 40000 |
+| 1M | 65536 | 60000 |
+
 ## Prompt validation and attachment staging
 
 Chat prompt user text is trimmed and limited to 32,000 UTF-16 code units
@@ -1253,7 +1294,7 @@ under filtering and paging.
 `GET /v1/sessions/<id>?limit=<1..100>&cursor=<opaque>` returns the paginated structured history
 `{ summary, history: { entries, nextCursor, noticesMerged: true }, notices }` in chronological
 order (newest page first), while `GET /v1/sessions/<id>` without those query parameters keeps the
-legacy `{ summary, messages, notices }` shape. The default history page size is 30 and the maximum
+legacy `{ summary, messages, notices, context }` shape. The default history page size is 30 and the maximum
 is 100; `cursor` is an opaque base64url JSON `{v:1,chatId,before}` bound to the chat and the first
 entry of the current merged page. Structured history entries carry optional `createdAt`
 timestamps mapped from Pi JSONL records (blocks inherit the previous valid timestamp), and durable
@@ -1296,7 +1337,7 @@ that restores focus to the summary. Legacy `messages` snapshots still render, so
 can be deployed independently in either order during rollout: new web + new engine uses merged
 `noticesMerged: true` history, new web + old engine falls back to top-level notices once, and
 old web + new engine ignores unknown notice entries and renders retained top-level notices, while
-the legacy no-query shape stays `{ summary, messages, notices }`. The `/` palette calls
+the legacy no-query shape stays `{ summary, messages, notices, context }`. The `/` palette calls
 `GET /v1/sessions/<id>/commands` lazily on the first
 slash input per chat, caches successful results in memory, deduplicates in-flight requests,
 retries after failures, and invalidates the chat cache on resync or delete; selecting a chat no

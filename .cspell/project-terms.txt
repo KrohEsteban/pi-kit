@@ -392,3 +392,10 @@ presupuesto
 dentro
 truncada
 omitida
+Compactando
+compactando
+finalizada
+desconocido
+Cerca
+cerca
+umbral
