@@ -401,3 +401,6 @@ cerca
 umbral
 mtimes
 unparseable
+Límites
+índices
+límite

@@ -58,8 +58,8 @@ test("creates only runtime state and owner-only secrets", (t) => {
     identity: 800,
     user: 600,
     rules: 2500,
-    memory: 2200,
-    wiki: 1900,
+    memory: 3800,
+    wiki: 160,
   });
   assert.equal(config.delegation_progress_interval_seconds, 180);
   assert.equal(config.delegation_stall_timeout_seconds, 300);

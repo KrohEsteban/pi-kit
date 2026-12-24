@@ -199,6 +199,13 @@ test("operations engine routes require auth and expose memory status, cached doc
   assert.equal(status.context.budget, 8000);
   assert.ok(status.context.chars <= status.context.budget);
   assert.equal(status.context.sections.length, 5);
+  assert.equal(status.indexes.length, 2);
+  assert.ok(status.indexes.every((index) => (
+    typeof index.path === "string"
+    && typeof index.rawChars === "number"
+    && typeof index.maxChars === "number"
+    && typeof index.withinCap === "boolean"
+  )));
   assert.ok(status.context.sections.every((section) => (
     typeof section.key === "string"
     && typeof section.rawBytes === "number"

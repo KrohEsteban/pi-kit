@@ -33,8 +33,10 @@ decision; report final evidence and stop reason and never relax the goal or chec
 Delegated `developer` and `reviewer` runs receive no memory or identity context (`memory/context.md`)
 by design. Pass the relevant memory facts in the task or feedback yourself; project facts live in
 the repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`) and delegates read them
-themselves. Keep `memory/MEMORY.md` and `memory/wiki/index.md` short indexes (use `memory_search`
-for detail) so the bounded memory context does not truncate them.
+themselves. Keep `memory/MEMORY.md` a short curated core (at most 5,000 characters) and
+`memory/wiki/index.md` a one-line-per-page index (at most 2,500 characters; detail in wiki pages).
+The orchestrator receives a tiny pointer section instead of the wiki index; use `memory_search`
+for detail so the bounded memory context does not truncate them.
 
 Use one of two flows with the same spine. Pick the flow with the decision rule:
 ephemeral/MVP/probe -> fast; durable code or an existing app -> quality; the operator can force

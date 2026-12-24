@@ -12,6 +12,7 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import { MEMORY_CONTEXT_SECTION_SPECS } from "../domain/memory.js";
 import type {
   MemoryFileStatus,
   MemoryHistoryRecord,
@@ -22,13 +23,18 @@ import type {
 
 const MAX_SNIPPET_CHARS = 200;
 
-export const PROFILE_FILES = [
-  "SOUL.md",
-  "USER.md",
-  "AGENTS.md",
-  "memory/MEMORY.md",
-  "memory/wiki/index.md",
-] as const;
+function tokenize(text: string): string[] {
+  const tokens = text.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
+  return [...new Set(tokens)];
+}
+
+function fileTitleTokens(lines: string[]): Set<string> {
+  const first = lines.find((line) => line.trim().length > 0) ?? "";
+  const title = first.replace(/^\s{0,3}#{1,6}\s+/, "");
+  return new Set(tokenize(title));
+}
+
+export const PROFILE_FILES = MEMORY_CONTEXT_SECTION_SPECS.map((spec) => spec.path);
 
 const SEED_FILES: Record<string, string> = {
   "SOUL.md": [
@@ -52,13 +58,13 @@ const SEED_FILES: Record<string, string> = {
   "memory/MEMORY.md": [
     "# Long-term memory",
     "",
-    "Keep this index short (aim for at most 80 lines). Link durable details in `memory/wiki/`; use `memory_search` for detail.",
+    "Keep this file a short curated core (target at most 5,000 characters). Link durable details in `memory/wiki/`; use `memory_search` for detail.",
     "",
   ].join("\n"),
   "memory/wiki/index.md": [
     "# Wiki index",
     "",
-    "Keep this index bounded (aim for at most 50 entries).",
+    "Keep this index one line per page (target at most 2,500 characters); put detail in topic pages.",
     "",
     "- No pages yet.",
     "",
@@ -86,6 +92,22 @@ function listFiles(directory: string, root: string, predicate: (name: string) =>
     else if (entry.isFile() && predicate(entry.name)) files.push(relativePosix(root, fullPath));
   }
   return files;
+}
+
+function pathSearchTokens(relativePath: string): Set<string> {
+  const segments = relativePath.split("/");
+  const prefixLength = relativePath.startsWith("memory/wiki/")
+    ? 2
+    : relativePath.startsWith("memory/")
+      ? 1
+      : 0;
+  const meaningful = segments.slice(prefixLength);
+  const tokens = new Set<string>();
+  for (const [index, segment] of meaningful.entries()) {
+    const value = index === meaningful.length - 1 ? segment.replace(/\.[^.]+$/, "") : segment;
+    for (const token of tokenize(value)) tokens.add(token);
+  }
+  return tokens;
 }
 
 export class MemoryStore {
@@ -131,26 +153,49 @@ export class MemoryStore {
   }
 
   public search(paths: RuntimePaths, query: string, limit: number): MemorySearchMatch[] {
-    const needle = query.toLowerCase();
+    const tokens = tokenize(query);
+    const queryLower = query.toLowerCase();
     const wiki = listFiles(join(paths.memoryDirectory, "wiki"), paths.home, (name) => name.endsWith(".md"));
-    const searchable = [...PROFILE_FILES, ...wiki];
-    const matches: MemorySearchMatch[] = [];
+    const searchable = [...new Set([...PROFILE_FILES, ...wiki])];
+    const ranked: Array<MemorySearchMatch & { tier: number; score: number }> = [];
     for (const relativePath of searchable) {
       const content = this.readText(paths, relativePath);
       if (content.length === 0) continue;
       const lines = content.split("\n");
+      const pathTokens = pathSearchTokens(relativePath);
+      const titleTokens = fileTitleTokens(lines);
       for (let index = 0; index < lines.length; index++) {
         const line = lines[index] ?? "";
-        if (!line.toLowerCase().includes(needle)) continue;
-        matches.push({
+        const lineLower = line.toLowerCase();
+        const lineTokens = new Set(tokenize(line));
+        const matched = tokens.length === 0
+          ? (lineLower.includes(queryLower) ? [queryLower] : [])
+          : tokens.filter((token) => lineTokens.has(token));
+        if (matched.length === 0) continue;
+        const allTokens = tokens.length === 0 || matched.length === tokens.length;
+        const heading = /^\s{0,3}#{1,6}\s/.test(line);
+        let score = matched.length * 10;
+        for (const token of matched) {
+          if (heading) score += 30;
+          if (titleTokens.has(token)) score += 15;
+          if (pathTokens.has(token)) score += 20;
+        }
+        ranked.push({
           path: relativePath,
           line: index + 1,
           snippet: line.trim().slice(0, MAX_SNIPPET_CHARS),
+          tier: allTokens ? 2 : 1,
+          score,
         });
-        if (matches.length >= limit) return matches;
       }
     }
-    return matches;
+    ranked.sort((left, right) => (
+      right.tier - left.tier
+      || right.score - left.score
+      || (left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
+      || left.line - right.line
+    ));
+    return ranked.slice(0, limit).map(({ path, line, snippet }) => ({ path, line, snippet }));
   }
 
   public propose(paths: RuntimePaths, relativeFile: string, content: string): MemoryProposalResult {

@@ -4,34 +4,34 @@ import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
 import {
   DEFAULT_MEMORY_CONTEXT_SECTION_CHARS,
+  MEMORY_CONTEXT_SECTION_SPECS,
+  MEMORY_FILE_MAX_CHARS,
+  MEMORY_INDEX_SPECS,
   MIN_MEMORY_CONTEXT_SECTION_CHARS,
   resolveMemoryContextSectionBudgets,
+  WIKI_INDEX_MAX_CHARS,
+  WIKI_POINTER_TEXT,
   type MemoryContextSectionBudgets,
   type MemoryContextSectionKey,
   type MemoryContextSectionStatus,
   type MemoryContextStatus,
+  type MemoryIndexStatus,
   type MemoryProposalResult,
   type MemorySearchMatch,
   type MemoryStatus,
 } from "../domain/memory.js";
 import type { MemoryStore } from "../infrastructure/memory-store.js";
 
-export { DEFAULT_MEMORY_CONTEXT_SECTION_CHARS, MIN_MEMORY_CONTEXT_SECTION_CHARS };
+export {
+  DEFAULT_MEMORY_CONTEXT_SECTION_CHARS,
+  MEMORY_CONTEXT_SECTION_SPECS,
+  MEMORY_FILE_MAX_CHARS,
+  MIN_MEMORY_CONTEXT_SECTION_CHARS,
+  WIKI_INDEX_MAX_CHARS,
+  WIKI_POINTER_TEXT,
+};
 
 export const DEFAULT_MEMORY_CONTEXT_CHARS = 8000;
-export const DEFAULT_WIKI_INDEX_MAX_ENTRIES = 50;
-
-export const MEMORY_CONTEXT_SECTION_SPECS: ReadonlyArray<{
-  key: MemoryContextSectionKey;
-  title: string;
-  path: string;
-}> = [
-  { key: "identity", title: "Identity (SOUL.md)", path: "SOUL.md" },
-  { key: "user", title: "User profile (USER.md)", path: "USER.md" },
-  { key: "rules", title: "Operating rules (AGENTS.md)", path: "AGENTS.md" },
-  { key: "memory", title: "Long-term memory (memory/MEMORY.md)", path: "memory/MEMORY.md" },
-  { key: "wiki", title: "Wiki index (memory/wiki/index.md)", path: "memory/wiki/index.md" },
-];
 
 const DEFAULT_SEARCH_LIMIT = 10;
 const MAX_SEARCH_LIMIT = 50;
@@ -44,9 +44,15 @@ const OUTRO = "</memory_context>";
 const TRUNCATED_MARKER = "\n[truncated]";
 const OMITTED_MARKER = "\n[omitted]";
 
+const PINNED_SECTION_CHARS = MEMORY_CONTEXT_SECTION_SPECS.reduce(
+  (total, spec) => total + (spec.pinned === true ? WIKI_POINTER_TEXT.length : 0),
+  0,
+);
+
 export const MIN_MEMORY_CONTEXT_CHARS = INTRO.length + OUTRO.length
   + MEMORY_CONTEXT_SECTION_SPECS.reduce((total, spec) => total + `\n\n## ${spec.title}\n`.length, 0)
-  + MEMORY_CONTEXT_SECTION_SPECS.length * OMITTED_MARKER.length;
+  + PINNED_SECTION_CHARS
+  + MEMORY_CONTEXT_SECTION_SPECS.filter((spec) => spec.pinned !== true).length * OMITTED_MARKER.length;
 
 export interface MemorySection {
   title: string;
@@ -54,7 +60,7 @@ export interface MemorySection {
   key?: MemoryContextSectionKey | undefined;
   path?: string | undefined;
   budget?: number | undefined;
-  maxEntries?: number | undefined;
+  pinned?: boolean | undefined;
 }
 
 export interface MemorySectionComposition {
@@ -78,30 +84,6 @@ export interface ComposedMemoryContext {
   sections: MemorySectionComposition[];
 }
 
-function capWikiIndexEntries(
-  content: string,
-  maxEntries: number,
-): { content: string; omitted: number } {
-  if (!Number.isInteger(maxEntries) || maxEntries < 1) {
-    return { content, omitted: 0 };
-  }
-  let entries = 0;
-  let omitted = 0;
-  const kept: string[] = [];
-  for (const line of content.split("\n")) {
-    if (/^\s*(?:[-*+]|\d+\.)\s+/.test(line)) {
-      entries += 1;
-      if (entries > maxEntries) {
-        omitted += 1;
-        continue;
-      }
-    }
-    kept.push(line);
-  }
-  if (omitted === 0) return { content, omitted: 0 };
-  return { content: kept.join("\n").trimEnd(), omitted };
-}
-
 function resolveSectionBudget(
   section: MemorySection,
   sectionBudgets: Partial<MemoryContextSectionBudgets>,
@@ -123,22 +105,13 @@ export function composeMemoryContextDetailed(
   const records = sections.map((section) => {
     const rawChars = section.content.length;
     const rawBytes = Buffer.byteLength(section.content, "utf8");
-    const trimmed = section.content.trim();
-    const maxEntries = section.maxEntries
-      ?? (section.key === "wiki" ? DEFAULT_WIKI_INDEX_MAX_ENTRIES : undefined);
-    let content = trimmed;
-    let entriesOmitted = 0;
-    if (maxEntries !== undefined && trimmed.length > 0) {
-      const capped = capWikiIndexEntries(trimmed, maxEntries);
-      content = capped.content;
-      entriesOmitted = capped.omitted;
-    }
+    const content = section.content.trim();
     const item = {
       section,
       rawChars,
       rawBytes,
       content,
-      entriesOmitted,
+      pinned: section.pinned === true,
       budget: resolveSectionBudget(section, sectionBudgets, limit),
       header: `\n\n## ${section.title}\n`,
     };
@@ -176,10 +149,15 @@ export function composeMemoryContextDetailed(
     };
   }
 
+  const pinnedContentChars = records.reduce(
+    (total, { item }) => total + (item.pinned && item.content.length > 0 ? item.content.length : 0),
+    0,
+  );
   const baseOverhead = closedLength
-    + records.reduce((total, { item }) => total + item.header.length, 0);
+    + records.reduce((total, { item }) => total + item.header.length, 0)
+    + pinnedContentChars;
   const markerReserve = records.reduce(
-    (total, { item }) => total + (item.content.length > 0 ? TRUNCATED_MARKER.length : 0),
+    (total, { item }) => total + (!item.pinned && item.content.length > 0 ? TRUNCATED_MARKER.length : 0),
     0,
   );
   const fullOverhead = baseOverhead + markerReserve;
@@ -190,8 +168,13 @@ export function composeMemoryContextDetailed(
     for (const { item, status } of records) {
       body += item.header;
       if (item.content.length === 0) continue;
+      if (item.pinned) {
+        body += item.content;
+        status.includedChars = item.content.length;
+        continue;
+      }
       const allocation = Math.max(0, Math.min(item.budget, remainingContent));
-      if (item.entriesOmitted === 0 && item.content.length <= allocation) {
+      if (item.content.length <= allocation) {
         body += item.content;
         status.includedChars = item.content.length;
         remainingContent -= item.content.length;
@@ -199,11 +182,6 @@ export function composeMemoryContextDetailed(
         body += OMITTED_MARKER;
         status.truncated = true;
         status.omitted = true;
-      } else if (item.entriesOmitted > 0 && item.content.length <= allocation) {
-        body += `${item.content}${TRUNCATED_MARKER}`;
-        status.includedChars = item.content.length;
-        status.truncated = true;
-        remainingContent -= item.content.length;
       } else {
         const cut = Math.max(0, Math.min(item.content.length, allocation));
         body += `${item.content.slice(0, cut)}${TRUNCATED_MARKER}`;
@@ -215,14 +193,19 @@ export function composeMemoryContextDetailed(
     }
   } else if (limit >= baseOverhead) {
     const available = limit - baseOverhead;
-    const nonEmpty = records.filter(({ item }) => item.content.length > 0).length;
+    const nonEmpty = records.filter(({ item }) => !item.pinned && item.content.length > 0).length;
     if (available >= nonEmpty * OMITTED_MARKER.length) {
       let remainingContent = available - nonEmpty * OMITTED_MARKER.length;
       for (const { item, status } of records) {
         body += item.header;
         if (item.content.length === 0) continue;
+        if (item.pinned) {
+          body += item.content;
+          status.includedChars = item.content.length;
+          continue;
+        }
         const allocation = Math.max(0, Math.min(item.budget, remainingContent));
-        if (item.entriesOmitted === 0 && item.content.length <= allocation) {
+        if (item.content.length <= allocation) {
           body += item.content;
           status.includedChars = item.content.length;
           remainingContent -= item.content.length;
@@ -237,10 +220,12 @@ export function composeMemoryContextDetailed(
       for (const { item, status } of records) {
         body += item.header;
         if (item.content.length === 0) continue;
-        if (
-          item.entriesOmitted === 0
-          && item.content.length <= Math.min(item.budget, remaining)
-        ) {
+        if (item.pinned) {
+          body += item.content;
+          status.includedChars = item.content.length;
+          continue;
+        }
+        if (item.content.length <= Math.min(item.budget, remaining)) {
           body += item.content;
           status.includedChars = item.content.length;
           remaining -= item.content.length;
@@ -256,7 +241,7 @@ export function composeMemoryContextDetailed(
       }
     }
   } else {
-    let remaining = limit - closedLength;
+    let remaining = Math.max(0, limit - closedLength - pinnedContentChars);
     for (const { item, status } of records) {
       if (remaining < item.header.length) {
         if (item.content.length > 0) {
@@ -268,8 +253,13 @@ export function composeMemoryContextDetailed(
       body += item.header;
       remaining -= item.header.length;
       if (item.content.length === 0) continue;
+      if (item.pinned) {
+        body += item.content;
+        status.includedChars = item.content.length;
+        continue;
+      }
       const allocation = Math.max(0, Math.min(item.budget, remaining));
-      if (item.entriesOmitted === 0 && item.content.length <= allocation) {
+      if (item.content.length <= allocation) {
         body += item.content;
         status.includedChars = item.content.length;
         remaining -= item.content.length;
@@ -367,7 +357,23 @@ export class MemoryService {
     return {
       ...this.store.status(this.paths),
       context: this.contextStatus(),
+      indexes: this.indexStatuses(),
     };
+  }
+
+  public indexStatuses(): MemoryIndexStatus[] {
+    return MEMORY_INDEX_SPECS.map((spec) => {
+      const content = this.store.readText(this.paths, spec.path);
+      const rawBytes = Buffer.byteLength(content, "utf8");
+      return {
+        key: spec.key,
+        path: spec.path,
+        rawChars: content.length,
+        rawBytes,
+        maxChars: spec.maxChars,
+        withinCap: content.length <= spec.maxChars,
+      };
+    });
   }
 
   public contextStatus(): MemoryContextStatus {
@@ -403,8 +409,8 @@ export class MemoryService {
       key: spec.key,
       title: spec.title,
       path: spec.path,
-      content: this.store.readText(this.paths, spec.path),
-      maxEntries: spec.key === "wiki" ? DEFAULT_WIKI_INDEX_MAX_ENTRIES : undefined,
+      content: spec.key === "wiki" ? WIKI_POINTER_TEXT : this.store.readText(this.paths, spec.path),
+      pinned: spec.pinned,
     }));
   }
 

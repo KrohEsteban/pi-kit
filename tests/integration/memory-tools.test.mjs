@@ -62,6 +62,12 @@ test("extension registers memory tools and memory status", { timeout: 20_000 }, 
   assert.equal(status.home, home);
   assert.deepEqual(status.stagingFiles, ["memory/staging/notes/tool.md"]);
   assert.equal(status.context.sections.length, 5);
+  assert.equal(status.indexes.length, 2);
+  assert.deepEqual(status.indexes.map((index) => index.path).sort(), [
+    "memory/MEMORY.md",
+    "memory/wiki/index.md",
+  ]);
+  assert.ok(status.indexes.every((index) => typeof index.withinCap === "boolean" && typeof index.maxChars === "number"));
   assert.equal(status.context.budget, 8000);
   assert.ok(status.context.chars <= status.context.budget);
   assert.doesNotMatch(notified, /from extension/);

@@ -9,6 +9,6 @@ Read the history slice path given in the prompt when present (one JSON record pe
 
 Ignore status chatter, one-off task detail, and anything already recorded.
 
-Keep `memory/MEMORY.md` a short index (aim for at most 80 lines) and `memory/wiki/index.md` a short bounded index (aim for at most 50 entries); move durable detail into topic pages under `memory/wiki/` and update those indexes, because the orchestrator uses `memory_search` for detail and the engine injects only bounded section slices of both indexes. Never let either index grow unbounded. Never delete existing memory: mark superseded content as `superseded by <page>`.
+Keep `memory/MEMORY.md` a short curated core (target at most 5,000 characters) and `memory/wiki/index.md` a one-line-per-page index (target at most 2,500 characters); move durable detail into topic pages under `memory/wiki/` and update those indexes, because the engine injects only a bounded slice of `memory/MEMORY.md` plus a tiny pointer to `memory/wiki/index.md`, and the orchestrator uses `memory_search` for detail. Never let either index grow unbounded: if an index would exceed its cap, move or trim content into wiki pages and mark superseded content as `superseded by <page>` instead of deleting it.
 
 Never modify `SOUL.md`, `USER.md`, `AGENTS.md`, `.env`, `config.json`, `sessions/`, `memory/staging/`, or `agent-runs/`. Never run git. Finish with a short plain-text report of what you added, updated, and discarded; the engine stores your final output as `report.md`.

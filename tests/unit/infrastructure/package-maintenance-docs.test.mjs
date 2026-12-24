@@ -469,7 +469,7 @@ test("architecture distinguishes package code updates from restart transactions 
   assert.match(architecture, /autonomous-run/);
 });
 
-test("docs, Dream prompt, status, and changelog pin index-first memory and delegated-run handoff (issue #237)", () => {
+test("docs, Dream prompt, status, and changelog pin tiered memory, caps, pointer, and ranked search (issues #237 and #246)", () => {
   const dream = readFileSync(resolve("roles/dream.md"), "utf8");
   for (const [label, content] of [
     ["README.md", readme],
@@ -480,12 +480,14 @@ test("docs, Dream prompt, status, and changelog pin index-first memory and deleg
     const flat = content.replace(/\s+/g, " ");
     assert.match(flat, /memory\/MEMORY\.md/, `${label} must name memory/MEMORY.md`);
     assert.match(flat, /memory\/wiki\/index\.md/, `${label} must name memory/wiki/index.md`);
-    assert.match(flat, /short (?:bounded )?(?:index|indexes)/i, `${label} must document short indexes`);
+    assert.match(flat, /short curated core/i, `${label} must document the curated memory core`);
+    assert.match(flat, /one-line-per-page/i, `${label} must document the one-line-per-page wiki index`);
+    assert.match(flat, /at most 5,000 characters/i, `${label} must document the MEMORY.md character cap`);
+    assert.match(flat, /at most 2,500 characters/i, `${label} must document the wiki index character cap`);
     assert.match(flat, /memory_search/, `${label} must point detail lookups to memory_search`);
   }
-  assert.match(dream, /at most 80 lines/);
-  assert.match(dream, /at most 50 entries/);
   assert.match(dream, /Never let either index grow unbounded/);
+  assert.match(dream, /superseded by <page>/);
   for (const [label, content] of [
     ["README.md", readme],
     ["doc/architecture.md", architecture],
@@ -494,19 +496,30 @@ test("docs, Dream prompt, status, and changelog pin index-first memory and deleg
     const flat = content.replace(/\s+/g, " ");
     assert.match(content, /memory_context_section_chars/, `${label} must document per-section budgets`);
     assert.match(content, /memory-context/, `${label} must document the doctor memory-context check`);
-    assert.match(flat, /minimum 248/, `${label} must document the minimum total memory context budget`);
+    assert.match(flat, /minimum 305/, `${label} must document the minimum total memory context budget`);
     assert.match(flat, /at least 1/, `${label} must document the minimum section budget`);
+    assert.match(flat, /on-demand wiki/i, `${label} must document the on-demand wiki tier`);
+    assert.match(flat, /pointer section/i, `${label} must document the wiki pointer section`);
+    assert.match(flat, /legacy `wiki` key/i, `${label} must document the retired wiki budget key`);
+    assert.match(flat, /tokenized/i, `${label} must document tokenized memory search`);
+    assert.match(flat, /ranked|ranks/i, `${label} must document ranked memory search`);
     assertDelegatedMemoryHandoffContract(content, { label });
   }
+  const workflowFlat = workflowContract.replace(/\s+/g, " ");
   assert.match(workflowContract, /issue #237/);
+  assert.match(workflowFlat, /pointer section/i);
+  assert.match(workflowFlat, /at most 5,000 characters/i);
+  assert.match(workflowFlat, /at most 2,500 characters/i);
   assert.match(architecture, /delegation_memory_chars/);
   const operationsScript = readFileSync(resolve("web/scripts/operations.ts"), "utf8");
   assert.match(operationsScript, /status\.context\.chars/);
   assert.match(operationsScript, /status\.context\.budget/);
   assert.match(operationsScript, /status\.context\.sections/);
+  assert.match(operationsScript, /status\.indexes/);
   assert.match(operationsScript, /section\.truncated/);
   assert.match(operationsScript, /section\.omitted/);
   assert.match(operationsScript, /operations\.memory\.context_section_entry/);
+  assert.match(operationsScript, /operations\.memory\.index_cap_entry/);
   const catalogSource = readFileSync(resolve("src/i18n/catalogs.ts"), "utf8");
   for (const key of [
     "operations.memory.context",
@@ -516,6 +529,10 @@ test("docs, Dream prompt, status, and changelog pin index-first memory and deleg
     "operations.memory.context_status_ok",
     "operations.memory.context_status_truncated",
     "operations.memory.context_status_omitted",
+    "operations.memory.index_caps",
+    "operations.memory.index_cap_entry",
+    "operations.memory.index_cap_status_ok",
+    "operations.memory.index_cap_status_over",
   ]) {
     assert.equal(
       catalogSource.split(`"${key}":`).length - 1,
@@ -529,6 +546,11 @@ test("docs, Dream prompt, status, and changelog pin index-first memory and deleg
   assert.match(unreleased, /memory-context/);
   assert.match(unreleased, /delegation_memory_chars/);
   assert.match(unreleased, /no schema, dependency, lockfile, or role-manifest changes/);
+  assert.match(unreleased, /\(issue #246\)/);
+  assert.match(unreleased, /pointer section/i);
+  assert.match(unreleased, /5,000 characters/);
+  assert.match(unreleased, /2,500 characters/);
+  assert.match(unreleased, /tokenized ranking/);
 });
 
 test("README, runbook, architecture, and maintenance skill agree on detached update and optional tunnel", () => {

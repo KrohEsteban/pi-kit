@@ -132,7 +132,6 @@ test("chat context refreshes on profile edits and after profile changes restart 
     { file: join(context.home, "USER.md"), content: "# User\n\nuser-edit-marker\n" },
     { file: join(context.home, "AGENTS.md"), content: "# Operating rules\n\nagents-edit-marker\n" },
     { file: join(context.home, "memory", "MEMORY.md"), content: "# Long-term memory\n\nmemory-edit-marker\n" },
-    { file: join(context.home, "memory", "wiki", "index.md"), content: "# Wiki index\n\nwiki-edit-marker\n" },
   ];
   let expectedAssistants = 2;
   for (const [index, edit] of edits.entries()) {
@@ -149,12 +148,21 @@ test("chat context refreshes on profile edits and after profile changes restart 
     assert.equal(statSync(contextFile).mode & 0o777, 0o600);
     assert.equal(latest.messages.filter((message) => message.role === "assistant").length, expectedAssistants);
   }
+  writeFileSync(join(context.home, "memory", "wiki", "index.md"), "# Wiki index\n\nwiki-edit-marker\n");
+  expectedAssistants += 1;
+  await promptAndWait("edit-wiki", expectedAssistants);
+  assert.equal(argsLines().length, edits.length + 1, "on-demand wiki index edits reuse the live chat process");
+  const wikiContext = readFileSync(contextFile, "utf8");
+  assert.doesNotMatch(wikiContext, /wiki-edit-marker/);
+  assert.match(wikiContext, /memory\/wiki\/index\.md/);
+  assert.match(wikiContext, /<memory_context>/);
 
   const final = await snapshot();
   const userTexts = final.messages.filter((message) => message.role === "user").map((message) => message.text);
   assert.ok(userTexts.includes("first"));
   assert.ok(userTexts.includes("second"));
-  assert.ok(userTexts.includes("edit-3"));
+  assert.ok(userTexts.includes("edit-2"));
+  assert.ok(userTexts.includes("edit-wiki"));
   assert.equal(final.summary.title, "first");
 
   await eventReader.cancel();
