@@ -249,7 +249,7 @@ test("reviewer and Dream stall map to typed errors while Dream timeout maps to d
   assert.equal(readFileSync(join(paths.agentRunsDirectory, runs[0], "output.md"), "utf8"), "partial stalled work\n");
 
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, 8000);
+  const memory = new MemoryService(store, paths, { maxContextChars: 8000 });
   memory.appendHistory("chat-dream-stall", "user", "remember this");
   memory.propose("pending.md", "pending idea\n");
   const dream = new DreamService(memory, store, paths, childRunner, process.cwd(), {

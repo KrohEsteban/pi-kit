@@ -17,7 +17,7 @@ import type {
   MemoryHistoryRecord,
   MemoryProposalResult,
   MemorySearchMatch,
-  MemoryStatus,
+  MemoryStatusBase,
 } from "../domain/memory.js";
 
 const MAX_SNIPPET_CHARS = 200;
@@ -52,11 +52,13 @@ const SEED_FILES: Record<string, string> = {
   "memory/MEMORY.md": [
     "# Long-term memory",
     "",
-    "Keep this index short. Link durable details in `memory/wiki/`.",
+    "Keep this index short (aim for at most 80 lines). Link durable details in `memory/wiki/`; use `memory_search` for detail.",
     "",
   ].join("\n"),
   "memory/wiki/index.md": [
     "# Wiki index",
+    "",
+    "Keep this index bounded (aim for at most 50 entries).",
     "",
     "- No pages yet.",
     "",
@@ -104,7 +106,7 @@ export class MemoryStore {
     return readFileSync(target, "utf8");
   }
 
-  public status(paths: RuntimePaths): MemoryStatus {
+  public status(paths: RuntimePaths): MemoryStatusBase {
     const profileFiles: MemoryFileStatus[] = PROFILE_FILES.map((relativePath) => {
       const target = join(paths.home, relativePath);
       const present = existsSync(target);

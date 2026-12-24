@@ -61,6 +61,9 @@ test("extension registers memory tools and memory status", { timeout: 20_000 }, 
   const status = JSON.parse(notified);
   assert.equal(status.home, home);
   assert.deepEqual(status.stagingFiles, ["memory/staging/notes/tool.md"]);
+  assert.equal(status.context.sections.length, 5);
+  assert.equal(status.context.budget, 8000);
+  assert.ok(status.context.chars <= status.context.budget);
   assert.doesNotMatch(notified, /from extension/);
 });
 

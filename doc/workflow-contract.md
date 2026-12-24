@@ -1,8 +1,11 @@
 # Workflow contract
 
 Status: agreed target contract for issue #179, updated by issue #231 to a
-two-flow workflow and by issue #233 with tiered review phases, file-type skill
-coverage, blame traceability, and review/merge authority. This is a
+two-flow workflow, by issue #233 with tiered review phases, file-type skill
+coverage, blame traceability, and review/merge authority, and by issue #237 with
+memory/context handoff (delegated developer/reviewer runs receive no memory or
+identity context; the optional bounded developer-only `delegation_memory_chars`
+slice remains a future follow-up). This is a
 documentation and instruction decision record; the runtime now uses
 orchestrator-owned review loops with single-pass read-only reviewer invocations.
 
@@ -72,6 +75,17 @@ orchestrator-owned review loops with single-pass read-only reviewer invocations.
   and returns findings to the orchestrator. A blocking finding must demonstrate
   a concrete failure mechanism or scenario with expected versus actual behavior
   and the violated acceptance criterion; speculation is advisory or escalated.
+
+## Memory and context handoff
+
+Delegated `developer` and `reviewer` runs receive no memory or identity context
+(`memory/context.md`) by design. The orchestrator passes the relevant memory facts in the task or
+feedback; project facts live in the repository (`AGENTS.md`,
+`.pi/skills/verify-<project>/SKILL.md`) and delegates read them themselves. Keep
+`memory/MEMORY.md` and `memory/wiki/index.md` as short indexes (the orchestrator uses
+`memory_search` for detail). An optional bounded developer-only memory slice
+(`delegation_memory_chars`, default 0, never for the reviewer) remains a possible future option,
+not implemented here.
 
 ## Review protocol
 
@@ -209,4 +223,6 @@ Follow-ups not yet implemented:
   the soft review-round cap;
 - per-project workflow policy configuration;
 - optional task notes;
+- optional bounded developer-only memory slice (`delegation_memory_chars`, default 0, never for
+  the reviewer);
 - local service management with `systemd --user` and linger.

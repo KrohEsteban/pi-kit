@@ -192,7 +192,7 @@ test("delegation runtime and Dream validate supervision eagerly before side effe
       (error) => error.code === code,
     );
     const store = new MemoryStore();
-    const memory = new MemoryService(store, paths, 8000);
+    const memory = new MemoryService(store, paths, { maxContextChars: 8000 });
     assert.throws(
       () => new DreamService(memory, store, paths, childRunner, process.cwd(), {
         supervision: input,

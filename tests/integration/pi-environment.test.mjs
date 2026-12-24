@@ -182,7 +182,7 @@ test("Dream strips engine secrets and keeps its mode flag", { timeout: 30_000 },
   const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
   ensureRuntimeConfig(paths);
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, 8000);
+  const memory = new MemoryService(store, paths, { maxContextChars: 8000 });
   memory.appendHistory("chat-1", "user", "remember this");
   const dream = new DreamService(
     memory,

@@ -19,8 +19,16 @@ import {
   type RuntimePaths,
 } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import {
+  DEFAULT_MEMORY_CONTEXT_SECTION_CHARS,
+  resolveMemoryContextSectionBudgets,
+  type MemoryContextSectionBudgets,
+} from "../domain/memory.js";
 import { DEFAULT_LOCALE, isLocale, type Locale } from "../i18n/catalogs.js";
-import { DEFAULT_MEMORY_CONTEXT_CHARS } from "../application/memory-service.js";
+import {
+  DEFAULT_MEMORY_CONTEXT_CHARS,
+  MIN_MEMORY_CONTEXT_CHARS,
+} from "../application/memory-service.js";
 import { resolveSupervisionConfig } from "../application/pi-child.js";
 import { parseEnvValues, writeEnvFileAtomic } from "./env-file.js";
 import { MemoryStore } from "./memory-store.js";
@@ -208,6 +216,7 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
         version: 1,
         locale: DEFAULT_LOCALE,
         memory_context_max_chars: DEFAULT_MEMORY_CONTEXT_CHARS,
+        memory_context_section_chars: DEFAULT_MEMORY_CONTEXT_SECTION_CHARS,
         chat_idle_timeout_seconds: DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
         max_resident_chats: DEFAULT_MAX_RESIDENT_CHATS,
         delegation_progress_interval_seconds: DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS,
@@ -286,10 +295,30 @@ export function readMemoryContextBudget(paths: RuntimePaths): number {
   }
   const value = (parsed as Record<string, unknown>).memory_context_max_chars;
   if (value === undefined) return DEFAULT_MEMORY_CONTEXT_CHARS;
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
-    throw new AppError("invalid_memory_context_budget", "memory_context_max_chars must be a positive integer", 500);
+  if (typeof value !== "number" || !Number.isInteger(value) || value < MIN_MEMORY_CONTEXT_CHARS) {
+    throw new AppError(
+      "invalid_memory_context_budget",
+      `memory_context_max_chars must be a positive integer of at least ${MIN_MEMORY_CONTEXT_CHARS}`,
+      500,
+    );
   }
   return value;
+}
+
+export function readMemoryContextSectionBudgets(paths: RuntimePaths): MemoryContextSectionBudgets {
+  if (!existsSync(paths.configFile)) return resolveMemoryContextSectionBudgets(undefined);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
+  } catch {
+    throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new AppError("invalid_config", "config.json must contain an object", 500);
+  }
+  return resolveMemoryContextSectionBudgets(
+    (parsed as Record<string, unknown>).memory_context_section_chars,
+  );
 }
 
 export function readChatLifecycleConfig(paths: RuntimePaths): ChatLifecycleConfig {

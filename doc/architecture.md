@@ -729,7 +729,8 @@ existing app, production features or bugs, multi-file work, regression risk, or 
 wants review. The decision rule: ephemeral/MVP/probe -> fast; durable code or an existing app ->
 quality; the operator can force either; when in doubt in an existing app, choose quality. Runtime
 behavior below remains the current implementation, and engine enforcement/config of reviewer
-policy and cap, per-project workflow policy configuration, optional task notes, and local service
+policy and cap, per-project workflow policy configuration, optional task notes, the optional bounded
+developer-only memory slice (`delegation_memory_chars` from issue #237), and local service
 management are follow-ups that are not yet implemented.
 
 The **fast build** is the orchestrator editing directly, verifying cheaply (running the work or
@@ -943,15 +944,32 @@ plain progress text without client changes; they never enter `memory/history.jso
 
 ## Memory foundation
 
-`PI_KIT_HOME` seeds `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md`, `memory/wiki/index.md`,
-and `memory/history.jsonl` only when absent. The engine composes a bounded `<memory_context>`
-section from those files (budget: `memory_context_max_chars`, default 8000), writes it to
-`memory/context.md`, and passes it to chat RPC and Dream processes with `--append-system-prompt`
-(the only system-prompt append for the chat process).
+`PI_KIT_HOME` seeds `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md` (short index, aim at
+most 80 lines), `memory/wiki/index.md` (short bounded index, aim at most 50 entries), and
+`memory/history.jsonl` only when absent. The engine composes a bounded `<memory_context>` section
+from those five files (total budget: `memory_context_max_chars`, default 8000, minimum 248 so the
+wrapper, five headers, and per-section markers always fit; per-section content budgets:
+`memory_context_section_chars`, defaults identity 800, user 600, rules 2500, memory 2200,
+wiki 1900, each a positive integer of at least 1), writes it to `memory/context.md`, and passes it to chat RPC and Dream processes with
+`--append-system-prompt` (the only system-prompt append for the chat process). Each section is
+capped by its own budget and marked with `[truncated]`, or `[omitted]` when it receives zero
+budget, so later sections are never dropped silently; the wiki index composition also caps entries
+before character truncation, and the final file stays within `memory_context_max_chars`.
+`memory/MEMORY.md` and `memory/wiki/index.md` remain short indexes while detail lives in wiki pages
+and is reached through `memory_search`; Dream keeps both indexes bounded.
 The context is refreshed at engine startup, after a successful Dream run before the cursor
 advances, and before each chat prompt when a source file changed; in that case the idle chat Pi
-process is restarted so the model receives the new context without an engine restart. Delegated
-developer/reviewer runs do not receive memory context.
+process is restarted so the model receives the new context without an engine restart. `MemoryStatus`
+exposes each section's raw bytes/chars, budget, included chars, and truncated/omitted flags plus
+the composed `memory/context.md` total against the cap (also rendered in the web `/operations`
+memory panel with per-section included/raw chars, budgets, and truncated/omitted status), and `doctor` reports the optional
+`memory-context` check as `ok: false` (without changing required-only overall `ok`) when a section
+is truncated or omitted so the operator can prune `memory/MEMORY.md` or `memory/wiki/index.md`.
+Delegated `developer` and `reviewer` runs receive no memory or identity context by design; the
+orchestrator passes relevant memory facts in the task or feedback, and project facts live in the
+repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`), which delegates read them themselves.
+An optional bounded developer-only memory slice (`delegation_memory_chars`, default 0, never for
+the reviewer) is a possible future option, not implemented.
 
 The orchestrator gets two custom tools from the package extension:
 
@@ -1315,7 +1333,9 @@ The engine composes the existing `MemoryService`, `DreamService`, `DoctorService
 `BackupService` behind authenticated routes (engine bearer token; no business logic in Astro):
 
 - `GET /v1/memory/status` returns `MemoryService.status()` fields including `dreamCursor` from
-  `memory/.dream_cursor`, plus `pendingCount` from `DreamService.pendingCount()`.
+  `memory/.dream_cursor`, plus `pendingCount` from `DreamService.pendingCount()`. `context` reports
+  the composed `memory/context.md` chars/bytes against `memory_context_max_chars` and each
+  section's key/title/path, raw bytes/chars, budget, included chars, and truncated/omitted flags.
 - `POST /v1/memory/dream` returns `202 { accepted: true, operation }`; concurrent starts fail with
   `409 dream_running`, and the shared Dream lease can reject before snapshot creation with
   `409 dream_running` or `503 dream_lock_unavailable` (`Retry-After: 1`) with no operation side
@@ -1365,8 +1385,11 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   under `skills/*/SKILL.md` and scans Pi's default user auto roots (`<agentDirectory>/skills` then
   `~/.agents/skills`) for same-name host skills, reporting the winning and package paths without
   mutating files or precedence; extra host-only skills are ignored, and project-local skills or
-  custom settings roots remain covered by Pi's startup collision warning. Optional failure does
-  not change required-only overall `ok` or CLI exit status.
+  custom settings roots remain covered by Pi's startup collision warning. The optional
+  `memory-context` check composes the bounded memory context read-only and reports `ok: false`
+  with the truncated/omitted section summary when a section overflows its budget, so the operator
+  can prune the source. Optional failure does not change required-only overall `ok` or CLI exit
+  status.
 - `BackupService` (`pi-kit backup [path]`) resolves the default destination under the runtime
   `paths.userHome` (`join(paths.userHome, "pi-kit-backups", "pi-kit-<timestamp>.tar.gz")`) rather
   than an ambient OS account-home lookup, while explicit destinations keep trim/validate/resolve

@@ -89,7 +89,7 @@ to the emitting chat over an authenticated per-chat stream, time out and are can
 seconds (incoming Pi timeouts are capped at 60 seconds), and are cancelled immediately with a
 localized warning if the browser disconnects; extension notifications remain inline `notice`
 events. An authenticated
-`/operations` page exposes memory status plus the Dream trigger, doctor checks, and backup
+`/operations` page exposes memory status including context totals and per-section truncation/omission diagnostics plus the Dream trigger, doctor checks, and backup
 creation; Dream and backup run asynchronously with progress over the existing SSE stream and
 durable completion notifications. Type `/` to
 open the live command palette: all matching Pi extension, prompt, and skill commands are discovered
@@ -431,7 +431,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit update [--tunnel]` | From web chat or an engine-managed scope, schedule the detached code update transaction: stop engine, `pi update git:github.com/KrohEsteban/pi-kit`, reconcile lockfile, `execve` the new CLI, refresh links, start Compose (`--tunnel` optional), start engine, and verify; refused in an external terminal with `update_requires_host_pi_cli` (see [Upgrades](doc/runbook.md#upgrades)) |
 | `/pi-kit status` | Show the Compose services |
 | `/pi-kit doctor` | Check prerequisites, Docker daemon, and runtime state; CLI exits non-zero when a required check fails |
-| `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, and the Dream cursor |
+| `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, the Dream cursor, and per-section memory context sizes, budgets, and truncation flags |
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
 | `/pi-kit dream [--recover-lock]` | Consolidate pending history into `MEMORY.md` and the wiki with a single-flight Dream Pi run; `--recover-lock` explicitly clears a stale or unverifiable cross-process lock without running Dream |
 | `/pi-kit rotate-secrets` | Atomically rotate the engine, web, and SearXNG secrets in `~/.pi-kit/.env`, revoke all web sessions, and restart the engine and web/SearXNG containers; supported only from an external host terminal or terminal Pi session outside the `pi-kit-engine.service` cgroup and refused in web chat, chat bash, and in-engine processes before any mutation |
@@ -627,12 +627,12 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
 | `delegation/bases.json` | Durable per-task base commit records under `PI_KIT_HOME/delegation/bases.json`: schema version 1 `{version, entries}`, bounded to 256 entries and 262144 bytes, mode 600 in a mode 700 directory; stores hashed `contextKey`/`taskFingerprint` values and no raw task, directory, or chat id |
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
-| `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
+| `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `memory_context_section_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v8) with chat metadata, durable notifications (including `dedupe_key` unique-when-present idempotency and newest-first keyset index), scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations` with `kind` restart/update and previous/current revisions, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
-| `memory/MEMORY.md` | Seeded long-term memory index |
-| `memory/wiki/` | Wiki pages and `index.md` |
+| `memory/MEMORY.md` | Seeded short long-term memory index (detail lives in `memory/wiki/` pages) |
+| `memory/wiki/` | Wiki pages and short bounded `index.md` |
 | `memory/history.jsonl` | Append-only journal of user/assistant turns |
 | `memory/staging/` | Proposed memory notes from `memory_propose` |
 | `memory/context.md` | Generated bounded context injected into chat and Dream processes (`--append-system-prompt`) |
@@ -691,9 +691,23 @@ while preserving the current path, query (including `?chat=<id>` and login error
 `safeReturnTo`; same-origin relative return paths are validated and the submit button remains the
 no-JavaScript fallback.
 
-Memory context is capped by `memory_context_max_chars` in `config.json` (default 8000). The
-orchestrator can read memory with `memory_search` and stage notes under `memory/staging/` with
-`memory_propose`; it cannot overwrite identity files.
+Memory context is capped by `memory_context_max_chars` in `config.json` (default 8000, minimum
+248 so the wrapper, five section headers, and per-section markers always fit) with per-section
+content budgets in `memory_context_section_chars` (defaults: identity 800, user 600, rules 2500,
+memory 2200, wiki 1900; each a positive integer of at least 1). Each section is truncated with its
+own `[truncated]` or
+`[omitted]` marker instead of starving later sections, the wiki index section keeps only a bounded
+number of entries, and `pi-kit memory status` (and `GET /v1/memory/status`) reports each section's
+raw bytes and chars, budget, included chars, and truncated/omitted flags plus the composed
+`memory/context.md` total against the cap; the web `/operations` memory panel renders the composed
+chars/budget and each section's included/raw chars, budget, and truncated/omitted status; `pi-kit doctor` warns with an optional `memory-context`
+check when any section is truncated or omitted. `memory/MEMORY.md` and `memory/wiki/index.md` are
+short indexes: keep them small and use `memory_search` for detail (Dream moves durable detail into
+wiki pages). Delegated `developer` and `reviewer` runs receive no memory or identity context by
+design; the orchestrator passes relevant memory facts in the task or feedback, and project facts
+live in the repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`), which delegates read them
+themselves. The orchestrator can read memory with `memory_search` and stage notes under
+`memory/staging/` with `memory_propose`; it cannot overwrite identity files.
 
 Durable notifications live in the same SQLite database (`tasks/pi-kit.sqlite`, WAL with
 `busy_timeout` and additive schema versions). v7 adds `dedupe_key` with a unique partial index and a

@@ -164,6 +164,24 @@ function renderMemoryStatus(status: MemoryStatusResponse): void {
   addMetric("operations.memory.staging_files", fillList(status.stagingFiles));
   addMetric("operations.memory.dream_cursor", formatNumber(status.dreamCursor));
   addMetric("operations.memory.pending_count", formatNumber(status.pendingCount));
+  addMetric("operations.memory.context", formatMessage("operations.memory.context_summary", {
+    chars: formatNumber(status.context.chars),
+    budget: formatNumber(status.context.budget),
+  }));
+  addMetric("operations.memory.context_sections", fillList(status.context.sections.map((section) => {
+    const statusKey: TranslationKey = section.omitted
+      ? "operations.memory.context_status_omitted"
+      : section.truncated
+        ? "operations.memory.context_status_truncated"
+        : "operations.memory.context_status_ok";
+    return formatMessage("operations.memory.context_section_entry", {
+      title: section.title,
+      included: formatNumber(section.includedChars),
+      raw: formatNumber(section.rawChars),
+      budget: formatNumber(section.budget),
+      status: t(statusKey),
+    });
+  })));
 }
 
 async function loadMemoryStatus(): Promise<void> {
