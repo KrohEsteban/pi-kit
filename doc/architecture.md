@@ -570,6 +570,126 @@ persisted compaction history blocks on reload. Pi's `compaction.enabled` and
 `~/.pi/agent/settings.json`, owned by Pi and never written or merged by pi-kit; the web chat cwd
 is home so project `.pi/settings.json` does not apply.
 
+## Prompt acceptance and optimistic reconciliation decision (issue #204)
+
+**Status:** accepted 2026-12-23 on main `744e05c` (after #197, #212, #213/#221, and #214).
+**Decision:** keep synchronous prompt acceptance and the optimistic web UI. An asynchronous
+queue/early-202 acceptance path is not adopted now; prewarm/process-reuse improvements are
+evaluated separately only if measurements require them. No runtime, API, schema, dependency, or
+UI behavior changes accompany this decision record.
+
+`POST /v1/sessions/:id/prompt` remains synchronous: the BFF authenticates and forwards the body and
+the engine validates the request, stages attachments, leases or spawns the chat's Pi RPC process,
+waits for `get_state` readiness, writes the `prompt` RPC, receives its disposition, touches the
+derived title/`updated_at`, and returns `202 { accepted: true, disposition }`. The browser already
+renders the optimistic pending bubble synchronously (#213/#221), so perceived send latency is
+independent of this HTTP wait.
+
+### Measured baseline (issue #204)
+
+Measured on 2026-12-23 in this worktree on the reference host (Node 24.21.0, `pi` 1.10.0) with
+`npm ci --no-audit --no-fund && npm run build:engine` and a temporary `/tmp` measurement script
+(removed after measurement; no repository/runtime changes). The script used the built production
+`ChatService`/`PiRpcBackend`/`PiRpcProcess`/`PromptAttachmentStore` classes against a deterministic
+fake `pi` RPC child (same protocol shape as `tests/integration/fake-pi.mjs`) and also ran the built
+engine `node dist/cli.js serve` over HTTP with fresh temporary `PI_KIT_HOME`/`HOME` and the fake
+`pi` on `PATH`; a separate probe spawned the real `pi 1.10.0 --mode rpc` with production chat RPC
+args and isolated agent/home directories and timed the `get_state` response. Samples: 15 cold
+(fresh chat/process), 20 warm (resident process), 10 cold HTTP, 20 warm HTTP, 10 warm HTTP with
+attachments, 5 real `pi` spawns. Cold means the request had to spawn a new Pi process; warm means a
+resident process handled the prompt. The attachment scenario staged three attachments (64 KiB
+PNG plus two 4 KiB text files, `parsePromptAttachments` included in totals). Times are milliseconds,
+median/p95.
+
+| Phase | Cold median/p95 | Warm median/p95 |
+| --- | --- | --- |
+| Request validation, chat lookup, and prompt compose (excludes attachment staging) | 0.30 / 2.11 | 0.31 / 0.34 |
+| Context sync (`MemoryService.refreshContext`, `context.md` digest, lease allocation) | 1.27 / 8.92 | 0.91 / 1.11 |
+| Pi process spawn and `get_state` readiness | 89.46 / 114.83 | 0.02 / 0.05 (fast path, no spawn) |
+| Prompt RPC preflight and acceptance (excluding spawn) | 1.66 / 2.65 | 0.73 / 1.36 |
+| Title/`updated_at` touch after backend acceptance | 0.30 / 0.37 | 0.24 / 0.27 |
+| Attachment parse + disk stage (3 files) | 0.83 / 1.49 (stage only) | 0.94 / 1.55 (stage); parse 0.62 / 0.80 |
+| `ChatService.promptWithAttachments` total (no attachments) | 93.47 / 126.59 | 2.23 / 2.88 |
+| `ChatService.promptWithAttachments` total (with attachments) | 93.39 / 98.90 | 5.23 / 6.80 |
+| HTTP engine `POST /v1/sessions/:id/prompt` -> 202 (no attachments) | 110.34 / 162.46 | 6.65 / 8.08 |
+| HTTP engine `POST /v1/sessions/:id/prompt` -> 202 (with attachments) | not sampled over HTTP | 12.93 / 15.15 |
+
+The real `pi 1.10.0 --mode rpc` isolated spawn + `get_state` probe measured 89.82 / 91.94 ms
+(n=5), matching the fake child's ~89 ms spawn, so the process spawn is the dominant cold phase.
+The issue's ~2 s cold-start observation was not reproduced on this isolated reference host; it is
+treated as an assumed worst-case deployment figure (slower hardware, global Pi extensions/settings,
+provider setup, or cold page cache), not as a measured value here.
+
+**Target threshold:** with optimistic UI the perceived send target is a design target of the
+same-frame pending bubble (p95 <= 50 ms DOM work, independent of HTTP; not measured in this
+baseline). HTTP acceptance targets are p95 <= 250 ms warm and p95 <= 1 s cold on the reference
+host. Measured warm HTTP p95 is 8.08 ms and cold HTTP p95 is 162.46 ms, both within target; even
+the assumed ~2 s worst case affects acceptance only, not the optimistic user-visible send.
+
+### Alternatives compared
+
+**Option 1 — keep synchronous acceptance + optimistic UI + optional prewarm/process reuse
+(recommended).** Accepted prompts return `202 { accepted: true, disposition }` only after backend
+acceptance, so validation, `chat_busy` (409), `chat_capacity` (503), attachment cleanup, title
+touch, and disposition are synchronous and deterministic. Perceived send latency is near-zero via
+the optimistic pending overlay (#213/#221), and #214 already bounds uncertain-dispatch recovery
+with snapshot probes. Process lifecycle knobs remain independent and can be measured separately:
+`chat_idle_timeout_seconds` (default 900 s idle reap), `max_resident_chats` (default 8, LRU idle
+reap, all-busy `chat_capacity` 503), context-digest change respawn (refreshes idle chat context
+without engine restart), and capacity rejection behavior. Costs/risks: cold HTTP acceptance still
+pays the real spawn ~90 ms here (potentially ~2 s on slower deployments), a busy chat rejects a
+concurrent submit instead of queueing it, and a client disconnect after dispatch remains an
+ambiguous turn reconciled by snapshots rather than a durable queue receipt.
+
+**Option 2 — async queue / early-202 acceptance with SSE acceptance/rejection/settlement events
+(not adopted now).** The engine would acknowledge the prompt before validation/spawn/acceptance
+and later emit accepted/rejected/queued/started/settled events per chat. It would improve raw HTTP
+time-to-first-byte only (measured cold p95 already 162 ms; perceived send is already optimistic)
+while adding a queue state machine, durable or replay-capable ordering, per-item cancellation/deletion,
+new validation/error timing, idempotency, SSE replay/ack, capacity interaction with jobs'
+`runTurn` path, and a new web client contract with rollback after acceptance. Risks include
+duplicate dispatch on retry, reordering or lost queue items across engine restarts, old clients
+assuming a 202 means the turn started, and more states to reconcile with the existing optimistic
+overlay and bounded probes. None of the measured phases justify that cost now.
+
+### Contract table if queued/early-202 acceptance were considered
+
+| Topic | Current synchronous behavior | Requirement before async/early-202 could be adopted |
+| --- | --- | --- |
+| Busy/queueing semantics | `ChatService` rejects an active chat with `409 chat_busy` before staging or RPC; the web client also locks duplicate submits; there is no server queue. | Choose per-chat queue vs rejection, define queue depth/ordering/overflow, when `409 chat_busy` still applies, and whether a follow-up is queued or rejected. |
+| Ordering and client disconnect | A chat has one active prompt attempt; the Pi session sees accepted prompts in order; a browser disconnect does not cancel the engine turn (SSE reconnect resyncs snapshots). | Define per-chat FIFO ordering, what happens to queued/running prompts when the submitting client disconnects, and whether disconnect cancels, keeps, or orphans the item. |
+| Engine restart durability | Chats live in SQLite; an in-flight turn is not durable and an engine restart stops children and leaves the outcome ambiguous; no queued prompt survives restart. | Decide whether queued prompts are durable in SQLite (schema migration, recovery ordering) or explicitly volatile with loss semantics, and reconcile interrupted items on startup. |
+| Cancel/delete queued prompts | No queued prompts exist; cancel aborts the active attempt (pre-dispatch cancellation rejects with `prompt_cancelled` 409, post-dispatch best-effort abort and tainted-process retirement); delete rejects a busy chat with `409 chat_busy`. | Define cancel for queued vs running items, idempotent repeated cancel, delete of a chat with queued items, and whether cancel removes only queued items or aborts the active turn too. |
+| Capacity and jobs (`runTurn` shares prompt path) | `max_resident_chats` (default 8) reaps LRU idle processes; all-busy prompts return `503 chat_capacity`; `ChatService.runTurn` uses `#dispatchPrompt` synchronously for scheduled jobs and waits for settlement/timeout. | Define how queued prompts interact with resident cap/capacity rejection and ensure `runTurn` jobs keep their synchronous turn/timeout/abort semantics or share the queue explicitly. |
+| Disposition `started\|queued\|handled` and handled settlement | Backend `disposition` is normalized to `started` default and returned in `202 { accepted: true, disposition }`; `queued` passes through and keeps busy; `started` keeps busy until `agent_settled`; `handled` clears busy immediately without awaiting `agent_settled`; `runTurn` returns the handled summary immediately. | Add explicit queue acceptance vs turn disposition, define when `queued`/`handled` settle, and make handled-command settlement unambiguous in the new event stream. |
+| Validation errors sync vs async | Bearer auth, body cap, text length (`413 prompt_too_long`), empty prompt (`400 empty_prompt`), attachment validation (`400 invalid_attachment`/`invalid_attachments`, `413` size/count limits), missing chat (`404`), busy (`409`), and capacity (`503`) are synchronous before acceptance; definite pre-send rejections discard staged files. | State which errors stay synchronous and which become SSE rejection events; define status/body for early-202 and client handling of validation failures after acknowledgment. |
+| Retry and idempotency | POST has no idempotency key; the client lock and server busy check prevent immediate duplicates; uncertain failures use bounded snapshot probes (#214) and the POST is never auto-retried; no durable request dedupe. | Add an idempotency/dedupe key and server retention rule so retries or reconnects do not enqueue or dispatch a prompt twice. |
+| Client-generated prompt id and prior art | No `clientPromptId` travels in POST/SSE/history; reconciliation uses pending records, content/attachment identity, and rendered-node identity. Prior art: Open WebUI client `uuid` message ids echoed by backend, Mattermost `pending_post_id`, Matrix `txnId` local echo, Slack `client_msg_id` idempotency. | Carry a client-generated `clientPromptId` through POST, queue/SSE acceptance/rejection/settlement events, and persisted history/snapshots (or define mapping to Pi message ids); update web reconciliation to use it instead of text matching and keep prior-art ordering/duplicate rules. |
+| Cold-start failures and timeouts | Spawn/`get_state` failures surface as typed RPC/process errors (e.g. `pi_process_exited`, `pi_not_running`), and startup cancellation discards a cold process. Request timeouts roll back deterministically, while network failures and HTTP 5xx/408/429 responses are uncertain and trigger the bounded snapshot probe (#214). | Define early-202 acknowledgment versus later spawn/get_state failure/timeout events, queue retry/backoff policy, terminal failure settlement, and how the client surfaces a failure after it already accepted the send. |
+| Reconnect replay | `/v1/events` is a live SSE stream without per-event replay; reconnect resyncs the canonical snapshot and the optimistic overlay settles/rolls back from snapshot state. | Define replay/ack semantics for queue acceptance/rejection/settlement events or make queued items visible in snapshots, and prevent duplicate settlement after reconnect. |
+| Client rollback | Deterministic 400/404/413 rolls back the bubble, restores the draft/attachments when the composer revision is untouched; `409 chat_busy` rolls back and resyncs; uncertain outcomes keep an unresolved bubble; `handled` removes it; `busy:false` settles confirmed prompts. | Define rollback after an early 202 when rejection arrives over SSE (draft/composer may already be cleared), how long the client retains rollback state, and how rejected queued/settled items appear or disappear in history. |
+| Backwards compatibility | Existing web clients handle the current 202 `{ accepted: true, disposition }` response and ignore unknown fields; old web works with new engine and new web has fallbacks for old engines; the BFF proxies status/body unchanged. | Keep existing synchronous POST behavior or version/feature-detect the async contract; an early-202 response would make old web clients treat validation/busy/capacity failures as accepted, and they do not understand new SSE rejection/settlement events. |
+
+### Recommendation
+
+Retain Option 1: synchronous prompt acceptance + optimistic UI (#213/#221) is the baseline. The
+measured cold HTTP p95 (162.46 ms) and warm p95 (8.08 ms) are well within the targets, optimistic
+UI already hides the synchronous wait from the user, and #214 already reconciles uncertain
+failures. Reject async queue/early-202 currently: its added queue/ordering/durability/idempotency/
+SSE/compatibility surface is not justified by measured latency.
+
+Evaluate process reuse/prewarm improvements (idle timeout, `max_resident_chats`,
+context-digest respawn, capacity rejection) as separate measurements/issues only if real deployment
+cold p95 exceeds the target or capacity rejections are observed; they need no prompt-contract
+change. No implementation issue is opened now. If future measurements or a product requirement for
+multi-prompt queueing justify async acceptance, open a separate implementation issue covering
+`src/domain/chat.ts` (`PromptDisposition`/`clientPromptId`/event contracts),
+`src/application/chat-service.ts` (queue/order/cancel/delete/validation), `src/infrastructure/pi-rpc-backend.ts`
+(attempt/queue/capacity/context lifecycle), `src/infrastructure/chat-repository.ts` (durable queue/idempotency
+migration), `src/presentation/engine.ts` (early-202 + SSE events), `web/scripts/chat.ts`
+(clientPromptId/replay/rollback), corresponding unit/integration/E2E tests, and docs-contract
+assertions.
+
 ## Health and readiness
 
 The web BFF separates its own liveness from dependency readiness. `GET /healthz` is shallow: it
