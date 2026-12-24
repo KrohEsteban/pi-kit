@@ -119,21 +119,34 @@ attachment chips synchronously, locks the chat against duplicate submits, and pa
 dedupe by message id against the backend's live representation (the 20,000-character `[truncated]`
 cap, localized image-only fallback, and sanitized `Attached file:` attachment names); a `handled` response
 removes the bubble without adding a transcript entry, and `status busy:false` releases pending state
-and the per-chat lock without releasing an in-flight cancel guard. Deterministic 400/404/413 and
-non-JSON rejections roll back the bubble, restore the draft and attachments only when the composer
-is still intact, focus `#prompt-input`, and show a localized `#composer-error` with `role="alert"`
-without automatic retry, while network and timeout failures use their localized messages. Cancel is
-single-flight with a 10-second timeout and a disabled button and aborts the in-flight prompt
-request: confirmed prompts keep busy until authoritative SSE idle, a pre-dispatch cancel rolls the
-pending bubble back immediately, and an unconfirmed request with unknown dispatch acceptance
-settles after the cancel response so a held or offline POST cannot wedge busy state, locks, or
-`aria-busy`. A `busy:false` snapshot on selection or reconnect resync settles confirmed pending
-prompts and releases that chat's lock, while unconfirmed pending/requesting prompts are aborted and
-their intact draft and attachments restored so no stale POST is dispatched and no concurrent submit
-is allowed. Same-chat snapshots and resyncs merge the canonical history with the pending overlay
-(adopting a rendered prompt node or re-attaching exactly one bubble) rather than duplicating it, and
-only a real chat switch or composer edit invalidates the intact draft snapshot. Busy-chat
-`409 chat_busy` UX remains outside this change (tracked by issue #214).
+and the per-chat lock without releasing an in-flight cancel guard. Deterministic 400/404/413,
+non-JSON, and request-timeout rejections roll back the bubble, restore the draft and attachments only
+when the composer is still intact, focus `#prompt-input`, and show a localized `#composer-error`
+with `role="alert"` without automatic retry. Network failures and other uncertain dispatch outcomes
+(including 5xx/408/429 responses) restore the intact draft and localized error, keep the optimistic
+bubble as unresolved, and run a bounded snapshot probe with a short retry schedule, in-flight
+deduplication plus one queued follow-up trigger, and timer cancellation on terminal cleanup; the
+prompt POST is never retried automatically. A successful probe adopts the canonical snapshot node
+(preferring snapshot message ids, excluding pre-send rendered ids, and allowing one-shot text
+adoption only for the newest unconsumed pending record), clears the restored draft/error, applies the
+snapshot busy state, and releases the lock. Probe exhaustion releases the submit lock, moves the
+unconfirmed bubble to the unresolved bucket while clearing optimistic busy, preserves the draft and
+error, allows a later submit, and lets late SSE or snapshots reconcile or remove the old bubble
+without duplicates; strict snapshot/live identity ties adoption to pending generation and
+invalidates it on new submits, settlements, chat changes, and assistant/tool/status activity so an
+old identical message cannot consume a later live user message. A `409 chat_busy` rejection rolls
+back the pending bubble, restores the intact draft/error, releases the lock, and triggers a chat
+resync whose failure never leaves the lock held. Cancel is single-flight with a 10-second timeout
+and a disabled button and aborts the in-flight prompt request: confirmed prompts keep busy until
+authoritative SSE idle, a pre-dispatch cancel rolls the pending bubble back immediately, and an
+unconfirmed request with unknown dispatch acceptance settles after the cancel response so a held or
+offline POST cannot wedge busy state, locks, or `aria-busy`. A `busy:false` snapshot on selection or
+reconnect resync settles confirmed pending prompts and releases that chat's lock, while unconfirmed
+pending/requesting prompts are aborted and their intact draft and attachments restored so no stale
+POST is dispatched and no concurrent submit is allowed. Same-chat snapshots and resyncs merge the
+canonical history with the pending overlay (adopting a rendered prompt node or re-attaching exactly
+one bubble) rather than duplicating it, and only a real chat switch or composer edit invalidates the
+intact draft snapshot.
 Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
 `defaultModel`) before chatting. You talk only to the orchestrator in this chat; it builds directly

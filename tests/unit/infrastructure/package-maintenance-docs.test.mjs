@@ -932,3 +932,26 @@ test("docs and changelog document opt-in archive retention, janitor, CLI prune, 
   assert.match(unreleased, /invalid_prune_usage/);
   assert.match(unreleased, /No new dependencies, schema, or lockfile changes/);
 });
+
+test("docs and changelog document bounded uncertain prompt probes, strict identity, and 409 chat_busy handling (issue #214)", () => {
+  for (const [label, source] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+  ]) {
+    assert.match(source, /bounded snapshot probe/i, label);
+    assert.match(source, /409 chat_busy/, label);
+    assert.match(source, /resync/, label);
+    assert.doesNotMatch(
+      source,
+      /remains outside this change|tracked separately in issue #214|interaction remains\s+scoped to issue #214/i,
+      `${label} must not keep the retired issue #214 TODO wording`,
+    );
+  }
+  const unreleased = section(changelog, "## [Unreleased]");
+  assert.match(unreleased, /\(issue #214\)/);
+  assert.match(unreleased, /PROMPT_PROBE_RETRY_DELAYS_MS/);
+  assert.match(unreleased, /unresolved/);
+  assert.match(unreleased, /409 chat_busy/);
+  assert.match(unreleased, /no new dependencies, schema, or lockfile changes/i);
+});

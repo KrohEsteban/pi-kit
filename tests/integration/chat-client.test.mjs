@@ -602,6 +602,8 @@ async function mountChat(t, options = {}) {
     });
   }
   t.after(() => {
+    locationStub.href = "http://localhost/";
+    for (const listener of windowListeners.get("popstate") ?? []) listener({});
     globalThis.document = previous.document;
     globalThis.EventSource = previous.EventSource;
     globalThis.fetch = previous.fetch;
@@ -6138,6 +6140,7 @@ test("handled prompt disposition removes the optimistic bubble, releases the loc
 
 test("deterministic prompt rejections rollback, restore intact drafts and attachments, and localize errors", { timeout: 20_000 }, async (t) => {
   let currentCase = null;
+  let snapshotCalls = 0;
   const cases = [
     {
       text: "invalid",
@@ -6189,6 +6192,7 @@ test("deterministic prompt rejections rollback, restore intact drafts and attach
     sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
     fetch: async (path, init) => {
       if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
         return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
       }
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
@@ -6208,10 +6212,12 @@ test("deterministic prompt rejections rollback, restore intact drafts and attach
     input.value = item.text;
     input.dispatchEvent("input");
     const promptCallsBefore = chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a/prompt").length;
+    const snapshotCallsBefore = snapshotCalls;
     const focusBefore = input.focusCount;
     chat.elements["prompt-form"].requestSubmit();
     assert.ok(chat.elements.messages.querySelector(".message-pending") !== null, `${item.text} renders pending`);
     await flush();
+    assert.equal(snapshotCalls, snapshotCallsBefore, `${item.text} does not start a probe`);
     assert.equal(
       chat.fetchCalls.filter((call) => call.path === "/api/sessions/chat-a/prompt").length - promptCallsBefore,
       1,
@@ -6902,10 +6908,12 @@ test("cancel failures release the guard and api reports localized generic networ
 
 test("prompt request timeout aborts, rolls back, and shows the localized prompt timeout error", { timeout: 20_000 }, async (t) => {
   let promptSignal = null;
+  let snapshotCalls = 0;
   const chat = await mountChat(t, {
     sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
     fetch: async (path, init) => {
       if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
         return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
       }
       if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
@@ -6932,6 +6940,7 @@ test("prompt request timeout aborts, rolls back, and shows the localized prompt 
   assert.equal(input.value, "too slow");
   assert.equal(chat.elements["composer-error"].textContent, "Sending the message took too long. Try again.");
   assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.equal(snapshotCalls, 1, "a prompt timeout rolls back without starting a snapshot probe");
 });
 
 test("SSE tool events ignore invalid output and duration values while malformed JSON is skipped", { timeout: 20_000 }, async (t) => {
@@ -7525,4 +7534,1007 @@ test("compaction failure SSE renders a localized notice instead of raw Pi error 
   assert.equal(notices[0].querySelector(".notice-body")?.textContent, "Falló la compactación");
   assert.ok(!chat.elements.messages.textContent.includes("Compaction failed"));
   assert.ok(!chat.elements.messages.textContent.includes("provider down"));
+});
+
+
+test("uncertain prompt probe retries to exhaustion, releases the lock, preserves draft/error, and leaves the bubble for late SSE", { timeout: 20_000 }, async (t) => {
+  let snapshotCalls = 0;
+  let promptCalls = 0;
+  let promptShouldFail = true;
+  let failProbeSnapshots = false;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls > 1 && failProbeSnapshots) throw new TypeError("Failed to fetch");
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        if (promptShouldFail) throw new TypeError("Failed to fetch");
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 8;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  failProbeSnapshots = true;
+  const input = chat.elements["prompt-input"];
+  input.value = "uncertain one";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 1);
+  assert.ok(chat.elements.messages.querySelector(".message-pending") !== null, "probe still owns the pending overlay");
+  assert.ok(input.value === "uncertain one", "draft is restored immediately for uncertain failures");
+  assert.equal(
+    chat.elements["composer-error"].textContent,
+    "Could not send the message because the connection failed. Try again.",
+  );
+  const callsDuringProbe = snapshotCalls;
+  assert.equal(callsDuringProbe, 2, "initial probe attempt runs without waiting for a timer");
+
+  await delay(80);
+  assert.equal(promptCalls, 1, "the failed prompt POST is never automatically retried");
+  assert.equal(snapshotCalls, callsDuringProbe + 3, "bounded retry schedule makes one attempt per configured retry");
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  const unresolved = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(unresolved.length, 1, "the unconfirmed bubble stays visible in the unresolved bucket");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+  assert.equal(chat.elements["cancel-run"].hidden, true);
+  assert.equal(input.value, "uncertain one");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+
+  await delay(60);
+  assert.equal(snapshotCalls, callsDuringProbe + 3, "no probe timers remain after exhaustion");
+
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "late-old", role: "user", text: "uncertain one" } });
+  await flush();
+  const reconciled = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(reconciled.length, 1, "late SSE reconciles the unresolved bubble once without duplicate");
+  assert.equal(reconciled[0].dataset.messageId, "late-old");
+  assert.equal(reconciled[0].classList.contains("message-pending"), false);
+
+  promptShouldFail = false;
+  input.value = "next prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 2, "exhaustion released the per-chat submit lock");
+  assert.ok(chat.elements.messages.querySelector(".message-pending") !== null);
+});
+
+test("probe exhaustion clears a queued follow-up trigger without starting another fetch", { timeout: 20_000 }, async (t) => {
+  let snapshotCalls = 0;
+  const finalProbeStarted = deferred();
+  const finalProbeGate = deferred();
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+        }
+        if (snapshotCalls === 5) {
+          finalProbeStarted.resolve();
+          await finalProbeGate.promise;
+        }
+        throw new TypeError("Failed to fetch");
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") throw new TypeError("Failed to fetch");
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 5;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "queued at exhaustion";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  await finalProbeStarted.promise;
+  assert.equal(snapshotCalls, 5, "the final bounded probe attempt is in flight");
+
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.emit({ type: "status", chatId: "chat-a", busy: true });
+  events.emit({ type: "status", chatId: "chat-a", busy: true });
+  await flush();
+  assert.equal(snapshotCalls, 5, "concurrent triggers queue one follow-up without a second in-flight fetch");
+
+  finalProbeGate.resolve();
+  await flush();
+  assert.equal(snapshotCalls, 5, "exhaustion discards the queued trigger without another probe fetch");
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+
+  await delay(30);
+  assert.equal(snapshotCalls, 5, "no retry timer remains after exhaustion");
+});
+
+test("uncertain prompt probe stops on success, clears restored draft/error, and applies snapshot busy state", { timeout: 20_000 }, async (t) => {
+  let snapshotCalls = 0;
+  let promptCalls = 0;
+  let failFirstProbe = true;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+        }
+        if (failFirstProbe) {
+          failFirstProbe = false;
+          throw new TypeError("Failed to fetch");
+        }
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: true },
+          history: {
+            entries: [
+              { type: "message", id: "entry-probe:0", role: "user", text: "recovered prompt" },
+              { type: "message", id: "entry-probe:1", role: "assistant", text: "assistant after recovery" },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        throw new TypeError("Failed to fetch");
+      }
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 8;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "recovered prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 1);
+  assert.equal(input.value, "recovered prompt");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+
+  await delay(40);
+  assert.equal(snapshotCalls, 3, "one failed probe attempt then one successful snapshot probe");
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  const bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 1, "snapshot probe adopts the optimistic bubble without duplication");
+  assert.equal(bubbles[0].dataset.messageId, "entry-probe:0");
+  assert.equal(bubbles[0].classList.contains("message-pending"), false);
+  assert.equal(input.value, "", "uncertain restored draft is cleared after confirmation");
+  assert.equal(chat.elements["composer-error"].hidden, true, "uncertain error is cleared after confirmation");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "true", "busy state comes from the probe snapshot");
+  assert.ok(chat.elements.messages.textContent.includes("assistant after recovery"));
+
+  await delay(25);
+  assert.equal(snapshotCalls, 3, "no probe timer or queued trigger remains after success");
+
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.emit({ type: "status", chatId: "chat-a", busy: false });
+  await flush();
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 1);
+});
+
+test("reconnect resync cancels an active uncertain probe timer without starting a new probe", { timeout: 20_000 }, async (t) => {
+  let snapshotCalls = 0;
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        throw new TypeError("Failed to fetch");
+      }
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 100;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "resync cancels probe";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 1);
+  assert.equal(snapshotCalls, 2, "the initial probe attempt runs after the uncertain POST failure");
+  assert.ok(chat.elements.messages.querySelector(".message-pending") !== null);
+
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(snapshotCalls, 3, "reconnect resync reloads the snapshot once");
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  assert.equal(input.value, "resync cancels probe", "busy:false resync keeps the restored draft");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+
+  await delay(160);
+  assert.equal(snapshotCalls, 3, "resync cancels the pending probe timer and starts no probe");
+  assert.equal(promptCalls, 1, "the failed prompt POST is never retried");
+});
+
+test("in-flight snapshot probe dedupes concurrent triggers and honors one queued follow-up", { timeout: 20_000 }, async (t) => {
+  let snapshotCalls = 0;
+  let releaseFirstProbe;
+  const firstProbeGate = new Promise((resolvePromise) => { releaseFirstProbe = resolvePromise; });
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+        }
+        if (snapshotCalls === 2) {
+          await firstProbeGate;
+          throw new TypeError("Failed to fetch");
+        }
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          messages: [{ id: "queued-live", role: "user", text: "queued trigger prompt" }],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") throw new TypeError("Failed to fetch");
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 5_000;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "queued trigger prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(snapshotCalls, 2, "first snapshot probe is in flight");
+
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.emit({ type: "status", chatId: "chat-a", busy: true });
+  events.emit({ type: "status", chatId: "chat-a", busy: true });
+  await flush();
+  assert.equal(snapshotCalls, 2, "concurrent triggers do not start a second in-flight probe");
+
+  releaseFirstProbe();
+  await flush();
+  assert.equal(snapshotCalls, 3, "the queued follow-up trigger runs once after the in-flight probe");
+  const bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 1);
+  assert.equal(bubbles[0].dataset.messageId, "queued-live");
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  assert.equal(input.value, "");
+  assert.equal(chat.elements["composer-error"].hidden, true);
+});
+
+test("late snapshot after probe exhaustion reconciles or removes the unresolved bubble without duplicates", { timeout: 20_000 }, async (t) => {
+  let snapshotMode = "initial";
+  let snapshotCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotMode === "initial") {
+          return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+        }
+        if (snapshotMode === "probe-fail") throw new TypeError("Failed to fetch");
+        if (snapshotMode === "includes") {
+          return jsonResponse({
+            summary: { id: "chat-a", title: "Chat A", busy: false },
+            history: {
+              entries: [{ type: "message", id: "entry-late:0", role: "user", text: "late snapshot prompt" }],
+              nextCursor: null,
+            },
+            notices: [],
+          });
+        }
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") throw new TypeError("Failed to fetch");
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 5;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  snapshotMode = "probe-fail";
+  const input = chat.elements["prompt-input"];
+  input.value = "late snapshot prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  await delay(40);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 1);
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+
+  snapshotMode = "includes";
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  let bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 1, "late snapshot adopts the canonical node instead of keeping a detached duplicate");
+  assert.equal(bubbles[0].dataset.messageId, "entry-late:0");
+  assert.equal(bubbles[0].classList.contains("message-pending"), false);
+
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "live-late", role: "user", text: "late snapshot prompt" } });
+  await flush();
+  bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 1, "live SSE updates the adopted snapshot node in place");
+  assert.equal(bubbles[0].dataset.messageId, "live-late");
+
+  snapshotMode = "omits";
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0, "an authoritative snapshot omitting the unconfirmed prompt removes the unresolved bubble");
+});
+
+test("strict identical-message snapshot and live matching excludes pre-send IDs and consumes the newest pending only once", { timeout: 20_000 }, async (t) => {
+  let phase = "initial";
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        if (phase === "initial") {
+          return jsonResponse({
+            summary: { id: "chat-a", title: "Chat A", busy: false },
+            messages: [{ id: "message-1", role: "user", text: "same text" }],
+          });
+        }
+        if (phase === "probe") {
+          return jsonResponse({
+            summary: { id: "chat-a", title: "Chat A", busy: false },
+            messages: [
+              { id: "message-1", role: "user", text: "same text" },
+              { id: "message-2", role: "user", text: "same text" },
+            ],
+          });
+        }
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        if (promptCalls === 1) throw new TypeError("Failed to fetch");
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 50;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "same text";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  phase = "probe";
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.emit({ type: "status", chatId: "chat-a", busy: true });
+  await flush();
+  await delay(30);
+  let bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 2, "baseline identical message is preserved and only the new prompt bubble is adopted");
+  assert.equal(bubbles[0].dataset.messageId, "message-1");
+  assert.equal(bubbles[1].dataset.messageId, "message-2");
+
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "live-new", role: "user", text: "same text" } });
+  await flush();
+  bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 2, "live identical message updates the new bubble without duplicating");
+  assert.equal(bubbles[0].dataset.messageId, "message-1");
+  assert.equal(bubbles[1].dataset.messageId, "live-new");
+
+  phase = "empty";
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "live-second", role: "user", text: "same text" } });
+  await flush();
+  bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 3, "old consumed records never steal a later identical live user message");
+
+  input.value = "same text";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 2);
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "later-newest", role: "user", text: "same text" } });
+  await flush();
+  bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 4);
+  assert.equal(bubbles[2].dataset.messageId, "live-second");
+  assert.equal(bubbles[3].dataset.messageId, "later-newest");
+});
+
+test("409 chat_busy releases the pending lock even when the busy resync snapshot fails", { timeout: 20_000 }, async (t) => {
+  let snapshotCalls = 0;
+  let promptCalls = 0;
+  let failResync = true;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls > 1 && failResync) throw new TypeError("Failed to fetch");
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        if (promptCalls === 1) {
+          return jsonResponse({ code: "chat_busy", message: "This chat already has an active run" }, false, 409);
+        }
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "busy prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(snapshotCalls, 2, "chat_busy triggers a snapshot resync");
+  assert.equal(promptCalls, 1);
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0);
+  assert.equal(input.value, "busy prompt", "chat_busy rejection restores the intact draft");
+  assert.equal(chat.elements["composer-error"].textContent, "This chat already has an active run");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+
+  failResync = false;
+  input.value = "after busy";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 2, "resync failure never leaves the pending lock locked");
+  assert.ok(chat.elements.messages.querySelector(".message-pending") !== null);
+});
+
+test("ordered snapshot, live, and resync reconciliation keeps one bubble and the live identity", { timeout: 20_000 }, async (t) => {
+  let snapshotMode = "initial";
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        if (snapshotMode === "initial") {
+          return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+        }
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [{ type: "message", id: "entry-order:0", role: "user", text: "ordered prompt" }],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        if (promptCalls === 1) throw new TypeError("Failed to fetch");
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 50;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "ordered prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  snapshotMode = "ordered";
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.emit({ type: "status", chatId: "chat-a", busy: true });
+  await flush();
+  let bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 1);
+  assert.equal(bubbles[0].dataset.messageId, "entry-order:0");
+
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "live-order", role: "user", text: "ordered prompt" } });
+  await flush();
+  bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 1);
+  assert.equal(bubbles[0].dataset.messageId, "live-order");
+
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 1, "resync keeps the live-updated node without duplicating");
+  assert.equal(bubbles[0].dataset.messageId, "live-order");
+
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "live-order", role: "user", text: "ordered prompt" } });
+  await flush();
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 1);
+});
+
+test("probe success adopts canonical snapshot identity onto a live assistant message without duplicating", { timeout: 20_000 }, async (t) => {
+  const probeGate = deferred();
+  let snapshotCalls = 0;
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+        }
+        if (snapshotCalls === 2) throw new TypeError("Failed to fetch");
+        await probeGate.promise;
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [
+              { type: "message", id: "entry-a:0", role: "user", text: "recovered prompt" },
+              { type: "message", id: "entry-a:1", role: "assistant", text: "done" },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        throw new TypeError("Failed to fetch");
+      }
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 5;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "recovered prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 1);
+  await delay(30);
+  await flush();
+  assert.equal(snapshotCalls, 3, "the retry probe is in flight waiting for its snapshot");
+
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "live-1", role: "assistant", text: "done" } });
+  await flush();
+  let assistants = chat.elements.messages.querySelectorAll(".message-assistant");
+  assert.equal(assistants.length, 1);
+  assert.equal(assistants[0].dataset.messageId, "live-1");
+
+  probeGate.resolve();
+  await flush();
+  assistants = chat.elements.messages.querySelectorAll(".message-assistant");
+  assert.equal(assistants.length, 1, "canonical snapshot entry reuses the live-rendered assistant node");
+  assert.equal(assistants[0].dataset.messageId, "entry-a:1");
+  assert.equal(assistants[0].dataset.entryId, "entry-a:1");
+  const users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 1);
+  assert.equal(users[0].dataset.messageId, "entry-a:0");
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  assert.equal(input.value, "");
+});
+
+test("probe success adopts live user and tool messages in order without duplicating snapshot entries", { timeout: 20_000 }, async (t) => {
+  const probeGate = deferred();
+  let snapshotCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+        }
+        if (snapshotCalls === 2) throw new TypeError("Failed to fetch");
+        await probeGate.promise;
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [
+              { type: "message", id: "entry-u:0", role: "user", text: "ordered probe" },
+              { type: "message", id: "entry-u:1", role: "user", text: "live follow-up" },
+              { type: "tool", id: "entry-t:2", toolCallId: "call-1", name: "bash", args: "{\"cmd\":\"ls\"}", output: "ok", status: "done" },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") throw new TypeError("Failed to fetch");
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 5;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "ordered probe";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  await delay(30);
+  await flush();
+  assert.equal(snapshotCalls, 3);
+
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "live-user", role: "user", text: "live follow-up" } });
+  events.emit({
+    type: "tool",
+    chatId: "chat-a",
+    toolCallId: "call-1",
+    name: "bash",
+    status: "done",
+    args: "{}",
+    output: "ok",
+    durationMs: 12,
+  });
+  await flush();
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 2);
+  assert.equal(chat.elements.messages.querySelectorAll(".tool-card").length, 1);
+
+  probeGate.resolve();
+  await flush();
+  const users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 2, "live user message is merged in place");
+  assert.deepEqual(users.map((node) => node.dataset.messageId), ["entry-u:0", "entry-u:1"]);
+  assert.equal(users[1].dataset.entryId, "entry-u:1");
+  const tools = chat.elements.messages.querySelectorAll(".tool-card");
+  assert.equal(tools.length, 1, "live tool card is reused for the canonical snapshot entry");
+  assert.equal(tools[0].dataset.entryId, "entry-t:2");
+  assert.ok(tools[0].textContent.includes("ok"));
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+});
+
+test("probe success leaves identical pre-send history nodes undisturbed when a live message matches a later entry", { timeout: 20_000 }, async (t) => {
+  const probeGate = deferred();
+  let snapshotCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return jsonResponse({
+            summary: { id: "chat-a", title: "Chat A", busy: false },
+            history: {
+              entries: [
+                { type: "message", id: "old-u:0", role: "user", text: "same prompt" },
+                { type: "message", id: "old-a:1", role: "assistant", text: "done" },
+              ],
+              nextCursor: null,
+            },
+            notices: [],
+          });
+        }
+        if (snapshotCalls === 2) throw new TypeError("Failed to fetch");
+        await probeGate.promise;
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [
+              { type: "message", id: "old-u:0", role: "user", text: "same prompt" },
+              { type: "message", id: "old-a:1", role: "assistant", text: "done" },
+              { type: "message", id: "entry-u:2", role: "user", text: "same prompt" },
+              { type: "message", id: "entry-a:3", role: "assistant", text: "done" },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") throw new TypeError("Failed to fetch");
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 5;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "same prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  await delay(30);
+  await flush();
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "live-1", role: "assistant", text: "done" } });
+  await flush();
+
+  probeGate.resolve();
+  await flush();
+  const users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.deepEqual(users.map((node) => node.dataset.messageId), ["old-u:0", "entry-u:2"]);
+  const assistants = chat.elements.messages.querySelectorAll(".message-assistant");
+  assert.deepEqual(assistants.map((node) => node.dataset.messageId), ["old-a:1", "entry-a:3"]);
+  assert.equal(assistants[0].dataset.entryId, "old-a:1");
+  assert.equal(assistants[1].dataset.entryId, "entry-a:3");
+});
+
+for (const status of [500, 408, 429]) {
+  test(`uncertain prompt HTTP ${status} keeps the pending prompt and starts a snapshot probe`, { timeout: 20_000 }, async (t) => {
+    let snapshotCalls = 0;
+    let promptCalls = 0;
+    const chat = await mountChat(t, {
+      sessions: [
+        { id: "chat-a", title: "Chat A", busy: false },
+        { id: "chat-b", title: "Chat B", busy: false },
+      ],
+      fetch: async (path) => {
+        if (path === "/api/sessions/chat-a?limit=30") {
+          snapshotCalls += 1;
+          return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+        }
+        if (path === "/api/sessions/chat-b?limit=30") {
+          return jsonResponse({ summary: { id: "chat-b", title: "Chat B", busy: false }, messages: [] });
+        }
+        if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+        if (path === "/api/sessions/chat-a/prompt") {
+          promptCalls += 1;
+          return jsonResponse({ code: "uncertain", message: "try later" }, false, status);
+        }
+        return undefined;
+      },
+    });
+    chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 500;
+    chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+    await flush();
+    const input = chat.elements["prompt-input"];
+    input.value = "status prompt";
+    input.dispatchEvent("input");
+    chat.elements["prompt-form"].requestSubmit();
+    await flush();
+    assert.equal(promptCalls, 1);
+    assert.ok(chat.elements.messages.querySelector(".message-pending") !== null);
+    assert.equal(input.value, "status prompt");
+    assert.equal(chat.elements["composer-error"].hidden, false);
+    assert.equal(chat.elements["composer-error"].textContent, "try later");
+    assert.equal(snapshotCalls, 2);
+
+    actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+    await flush();
+  });
+}
+
+test("invalid or non-positive probe overrides fall back to the default retry schedule", { timeout: 20_000 }, async (t) => {
+  let snapshotCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") throw new TypeError("Failed to fetch");
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_DELAYS_MS__ = [0, -10, Number.NaN];
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 0;
+  const input = chat.elements["prompt-input"];
+  input.value = "invalid override";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(snapshotCalls, 2, "initial probe attempt runs immediately");
+  t.mock.timers.tick(249);
+  await flush();
+  assert.equal(snapshotCalls, 2, "invalid overrides do not shorten the default 250ms delay");
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(snapshotCalls, 3);
+  t.mock.timers.tick(499);
+  await flush();
+  assert.equal(snapshotCalls, 3);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(snapshotCalls, 4);
+  t.mock.timers.tick(999);
+  await flush();
+  assert.equal(snapshotCalls, 4);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(snapshotCalls, 5, "default 500/1000ms retry schedule completes");
+});
+
+test("probe timers are cancelled on chat selection switch and reset", { timeout: 20_000 }, async (t) => {
+  let snapshotCallsA = 0;
+  let snapshotCallsB = 0;
+  const chat = await mountChat(t, {
+    sessions: [
+      { id: "chat-a", title: "Chat A", busy: false },
+      { id: "chat-b", title: "Chat B", busy: false },
+      { id: "chat-gone", title: "Chat Gone", busy: false },
+    ],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCallsA += 1;
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        snapshotCallsB += 1;
+        return jsonResponse({ summary: { id: "chat-b", title: "Chat B", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-gone?limit=30") {
+        return jsonResponse({ code: "chat_not_found", message: "gone" }, false, 404);
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path.endsWith("/prompt")) throw new TypeError("Failed to fetch");
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 30;
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "reset timer";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(snapshotCallsA, 2);
+  actionButton(sessionRowByTitle(chat, "Chat Gone"), "session-item").click();
+  await flush();
+  await delay(70);
+  assert.equal(snapshotCallsA, 2, "reset cancels the pending probe timer");
+
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  assert.equal(snapshotCallsB, 1);
+  input.value = "switch timer";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(snapshotCallsB, 2);
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  await delay(70);
+  assert.equal(snapshotCallsB, 2, "chat selection cancels the previous chat probe timer");
+});
+
+test("successful chat delete cancels the pending probe timer and resets the view", { timeout: 20_000 }, async (t) => {
+  let snapshotCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") throw new TypeError("Failed to fetch");
+      if (path === "/api/sessions/chat-a" && init.method === "DELETE") {
+        return jsonResponse({ deleted: true, id: "chat-a" });
+      }
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 30;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "delete timer";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(snapshotCalls, 2);
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-delete").click();
+  await flush();
+  await delay(70);
+  assert.equal(snapshotCalls, 2, "confirmed delete cancels the probe timer");
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+});
+
+test("failed chat delete keeps the uncertain probe alive so it reconciles and releases the lock", { timeout: 20_000 }, async (t) => {
+  let snapshotCalls = 0;
+  let deleteCalls = 0;
+  let allowProbeSuccess = false;
+  let probeEntryId = "entry-a:409";
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) {
+          return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+        }
+        if (!allowProbeSuccess) throw new TypeError("Failed to fetch");
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [{ type: "message", id: probeEntryId, role: "user", text: probeEntryId === "entry-a:409" ? "delete 409" : "delete 500" }],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") throw new TypeError("Failed to fetch");
+      if (path === "/api/sessions/chat-a" && init.method === "DELETE") {
+        deleteCalls += 1;
+        if (deleteCalls === 1) return jsonResponse({ code: "chat_busy", message: "busy" }, false, 409);
+        return jsonResponse({ code: "internal_error", message: "delete failed" }, false, 500);
+      }
+      return undefined;
+    },
+  });
+  chat.windowStub.__PI_KIT_PROMPT_PROBE_MS__ = 15;
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const input = chat.elements["prompt-input"];
+  input.value = "delete 409";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.ok(chat.elements.messages.querySelector(".message-pending") !== null);
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-delete").click();
+  await flush();
+  assert.equal(deleteCalls, 1);
+  allowProbeSuccess = true;
+  await delay(60);
+  await flush();
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  let users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 1, "failed 409 delete leaves the probe alive to reconcile the bubble");
+  assert.equal(users[0].dataset.messageId, "entry-a:409");
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+  assert.equal(chat.elements["cancel-run"].hidden, true);
+
+  allowProbeSuccess = false;
+  probeEntryId = "entry-a:500";
+  input.value = "delete 500";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(deleteCalls, 1);
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-delete").click();
+  await flush();
+  assert.equal(deleteCalls, 2);
+  allowProbeSuccess = true;
+  await delay(60);
+  await flush();
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  users = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(users.length, 2, "failed 500 delete also keeps the probe alive and releases the lock");
+  assert.equal(users[1].dataset.messageId, "entry-a:500");
+  assert.equal(chat.elements["send-prompt"].hidden, false);
+  assert.equal(chat.elements["cancel-run"].hidden, true);
 });
