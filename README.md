@@ -732,6 +732,15 @@ Managed orchestrator instructions live outside `PI_KIT_HOME` at `~/.pi/agent/AGE
 `PI_CODING_AGENT_DIR`); the runtime `AGENTS.md` remains the operator-editable operating rules that
 feed the memory context.
 
+Environment templates follow one contract: committed `.docker/.env.dist` holds non-secret local
+mock/placeholder values (`*-change-me`, empty optional settings), and `make setup` copies it to the
+git-ignored `.docker/.env` with mode 600 for local development and tests. Production deployments
+must replace the placeholder/mock values in `.docker/.env` after copying (at minimum
+`PI_KIT_ENGINE_TOKEN`, `SEARXNG_SECRET`, and `CLOUDFLARED_TOKEN` when the tunnel profile is used)
+before starting services. Real runtime secrets live only in `~/.pi-kit/.env`, which the engine
+seeds with generated random values and `pi-kit rotate-secrets` rotates; no real secret is ever
+committed.
+
 Secret values are never committed. Run `pi-kit rotate-secrets` (or `/pi-kit rotate-secrets` from
 a terminal Pi session outside the `pi-kit-engine.service` cgroup) only from an external host
 terminal or terminal Pi session outside the engine cgroup. Callers inside `pi-kit-engine.service`
@@ -748,8 +757,9 @@ remain revoked; retry with `pi-kit restart`. Every Pi child process (chat, deleg
 subprocess shares one environment sanitizer (`src/application/host-environment.ts`) built on the
 five-key `ENGINE_SECRET_KEYS` list (`PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, `SEARXNG_SECRET`,
 `CLOUDFLARED_TOKEN`, `PI_KIT_DELEGATION_TOKEN`). Pi children keep `PI_KIT_HOME`, SearXNG settings,
-mode flags, `PATH`, `HOME`, and model provider credentials but never inherit those engine secrets;
-the chat child receives only its own per-chat delegation token, while the local operator
+`PATH`, `HOME`, and model provider credentials but never inherit those engine secrets, and
+inherited harness/mode markers are stripped so each child receives only its explicit role guard
+profile; the chat child receives only its own per-chat delegation token, while the local operator
 delegation credential stays on disk at `run/delegation.json` (mode 600). Host commands spawned by
 the engine through `SystemProcessRunner` (doctor checks, package-lock git probes, Docker Compose,
 systemd/systemd-run, backup tar, update-readiness compose ps, and delegated base-SHA git probes)
@@ -761,6 +771,16 @@ child and activated CLI keep the narrower allowlist of the four fixed runtime va
 `HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`) plus optional non-secret systemd user-bus variables
 (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`) when present and valid; dispatch forwards those bus
 variables explicitly as `systemd-run --setenv` arguments and never synthesizes them when absent.
+Inherited harness-only markers (`PI_KIT_DEVELOPER_MODE`, `PI_KIT_DELEGATION_CWD`,
+`PI_KIT_REVIEWER_MODE`, `PI_KIT_DREAM_MODE`, `PI_KIT_ENGINE_PID`, `PI_KIT_CHAT_ID`,
+`PI_KIT_DELEGATION_URL`, and `PI_KIT_DELEGATION_TOKEN`) are stripped before child processes
+start; the delegated role guard profile is applied explicitly to the delegated Pi child. The Pi extension captures its guard
+profile, delegation cwd, chat id, engine marker, and delegation URL/token once at load and scrubs
+all `HARNESS_ENV_KEYS` and `ENGINE_SECRET_KEYS` from `process.env`, so nested bash/test
+subprocesses never inherit guard/scope markers or secrets and delegated test runs do not need
+`env -u ...` workarounds. When the engine runs under `pi-kit-engine.service`, delegated Pi children
+are launched in a transient systemd user scope when available so their bash/test subprocesses run
+outside the engine cgroup; live engine-record ancestry still refuses in-engine secret rotation.
 This is an accidental-inheritance boundary, not an OS sandbox: agents and
 host commands run as the same OS user, so `~/.pi-kit/.env` and `run/delegation.json` remain
 readable from disk. `service/pi-kit-engine.service` is a template; the service

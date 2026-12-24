@@ -81,7 +81,11 @@ docker compose -f .docker/compose.yaml run --rm cli make test-integration
 ```
 
 The development environment uses an isolated `PI_KIT_HOME`; never point development checks at a
-live state directory.
+live state directory. `make setup` copies the committed `.docker/.env.dist` template with
+non-secret local mock/placeholder values (`*-change-me`) to the git-ignored `.docker/.env` with
+mode 600 for local development and tests. Production must replace those mock/placeholder values in
+`.docker/.env` after copying before starting services; real runtime secrets are generated
+separately in `~/.pi-kit/.env` and never committed.
 
 The `cli` and `e2e` entrypoints drop root to the owner of the bind-mounted workspace checkout
 before running commands, keep `HOME` at `/tmp/pi-kit-home` and `NPM_CONFIG_CACHE` at
@@ -836,6 +840,18 @@ notifications, and the Dream lock lease; Dream has no `feedback` parameter and n
 re-run Dream or let the next scheduled run continue instead of passing `feedback` or inspecting a
 git worktree, and never treat a Dream timeout as success or silently discard partial work. The
 orchestrator can run several reviewer/developer invocations sequentially in its review loop.
+Delegated Pi children receive only their explicit guard profile and role environment; inherited
+harness markers (`PI_KIT_DEVELOPER_MODE`, `PI_KIT_DELEGATION_CWD`, `PI_KIT_REVIEWER_MODE`,
+`PI_KIT_DREAM_MODE`, `PI_KIT_ENGINE_PID`, `PI_KIT_CHAT_ID`, `PI_KIT_DELEGATION_URL`, and
+`PI_KIT_DELEGATION_TOKEN`) and `ENGINE_SECRET_KEYS` are stripped before the child starts. The extension captures the guard
+profile, delegation cwd, chat id, engine marker, and delegation URL/token once at load and scrubs
+`HARNESS_ENV_KEYS` and `ENGINE_SECRET_KEYS` from `process.env`, so the child's bash/test
+subprocesses see no harness guard/scope markers, delegation channel, or runtime secrets and
+delegated test runs do not depend on `env -u ...` workarounds. When the engine runs under
+`pi-kit-engine.service`, delegated children are launched in a transient systemd user scope when
+available so their test subprocesses run outside the engine cgroup while live engine-record
+ancestry still refuses in-engine secret rotation.
+
 Progress is streamed as ephemeral chat tool updates at start/end milestones and every
 `delegation_progress_interval_seconds` in `config.json` (default 180; fractional seconds accepted),
 never to `memory/history.jsonl`.
@@ -1975,6 +1991,9 @@ image publishes no numeric release tag.
 
 ## Secrets and rotation
 
+Committed `.docker/.env.dist` holds non-secret local/test mock and placeholder values for Compose,
+and `make setup` copies it to the git-ignored `.docker/.env` with mode 600; production must
+replace those mock/placeholder values in `.docker/.env` after copying before starting services.
 Secrets live only in `~/.pi-kit/.env`, which is created with mode 600 and never committed. Rotate
 the engine token, web login token, and SearXNG secret together from an external host terminal or
 a terminal Pi session outside the `pi-kit-engine.service` cgroup (same host-terminal rule as

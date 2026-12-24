@@ -1,7 +1,18 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import {
@@ -25,6 +36,7 @@ import {
   type PiChildRunner,
   type PiChildSupervisionEvent,
 } from "../application/pi-child.js";
+import { isEngineCgroupPath, parseCgroupPaths } from "../application/engine-scope.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
 import type { ProcessRunner } from "../application/ports.js";
 import { errorMessage } from "../domain/errors.js";
@@ -34,6 +46,86 @@ import { appendCaptured, TERMINATE_GRACE_MS } from "./subprocess.js";
 export interface PiChildLaunchSpec {
   args: string[];
   env: Record<string, string>;
+}
+
+export interface PiChildIsolationProbes {
+  platform?: NodeJS.Platform;
+  env?: NodeJS.ProcessEnv;
+  uid?: () => number | undefined;
+  systemdRunPresent?: () => boolean;
+  userBusReachable?: () => boolean;
+  readSelfCgroup?: () => string | null;
+}
+
+interface PiChildProcessSpec {
+  command: string;
+  args: string[];
+  dispatchMarkerPath?: string;
+}
+
+function executableOnPath(command: string, env: NodeJS.ProcessEnv): boolean {
+  const pathValue = env.PATH ?? "";
+  for (const directory of pathValue.split(delimiter)) {
+    if (directory.length === 0) continue;
+    try {
+      accessSync(join(directory, command), constants.X_OK);
+      return true;
+    } catch {
+      // Try the next PATH entry.
+    }
+  }
+  return false;
+}
+
+/**
+ * When the engine runs as `pi-kit-engine.service`, delegated Pi children inherit its cgroup unless
+ * launched inside a transient user scope. Isolating them keeps delegated bash/test subprocesses
+ * out of the engine-scope cgroup so tests behave like an external terminal; the child still has
+ * the live engine as an ancestor, so in-engine secret rotation remains refused when the engine
+ * record is present. The selection probes are injectable for tests; the runner also falls back to
+ * a direct spawn when the dispatcher invocation fails before the wrapper starts.
+ */
+export function isolatedPiChildProcess(
+  spec: PiChildLaunchSpec,
+  probes: PiChildIsolationProbes = {},
+): PiChildProcessSpec {
+  const direct = { command: "pi", args: spec.args };
+  const platform = probes.platform ?? process.platform;
+  if (platform !== "linux") return direct;
+  const env = probes.env ?? process.env;
+  const uid = probes.uid !== undefined
+    ? probes.uid()
+    : (typeof process.getuid === "function" ? process.getuid() : undefined);
+  const runtimeDirectory = env.XDG_RUNTIME_DIR?.trim() || (uid === undefined ? "" : `/run/user/${uid}`);
+  const systemdRunPresent = probes.systemdRunPresent ?? (() => (
+    existsSync("/run/systemd/system") && executableOnPath("systemd-run", env)
+  ));
+  if (!systemdRunPresent()) return direct;
+  const userBusReachable = probes.userBusReachable ?? (() => (
+    runtimeDirectory !== "" && existsSync(join(runtimeDirectory, "bus"))
+  ));
+  if (!userBusReachable()) return direct;
+  const readSelfCgroup = probes.readSelfCgroup ?? (() => readFileSync("/proc/self/cgroup", "utf8"));
+  let cgroup: string | null;
+  try {
+    cgroup = readSelfCgroup();
+  } catch {
+    return direct;
+  }
+  if (typeof cgroup !== "string" || !isEngineCgroupPath(parseCgroupPaths(cgroup))) return direct;
+  const dispatchMarkerPath = join(
+    tmpdir(),
+    `pi-kit-pi-child-dispatch-${process.pid}-${randomBytes(8).toString("hex")}.marker`,
+  );
+  return {
+    command: "systemd-run",
+    args: [
+      "--user", "--scope", "--quiet", "--",
+      "/bin/sh", "-c", 'printf 1 > "$1" || exit 1; shift; exec "$@"',
+      "pi-kit-dispatch", dispatchMarkerPath, "pi", ...spec.args,
+    ],
+    dispatchMarkerPath,
+  };
 }
 
 export function buildPiChildArgs(
@@ -108,6 +200,7 @@ export class RpcPiChildRunner implements PiChildRunner {
       now?: () => Date;
       terminateGraceMs?: number;
       supervisionTickMs?: number;
+      isolation?: PiChildIsolationProbes;
     } = {},
   ) {}
 
@@ -191,6 +284,9 @@ export class RpcPiChildRunner implements PiChildRunner {
       let supervisionTimer: NodeJS.Timeout | undefined;
       let startEmitted = false;
       let startProbe: Promise<void> | undefined;
+      let dispatchMarkerPath: string | undefined;
+      let promptAttempted = false;
+      const promptCommand = { type: "prompt", message: request.prompt, id: promptId };
 
       const addTouched = (path: string): void => {
         const value = path.trim();
@@ -493,6 +589,17 @@ export class RpcPiChildRunner implements PiChildRunner {
         driftGraceStartedAtMs = null;
       };
 
+      const removeDispatchMarker = (): void => {
+        if (dispatchMarkerPath === undefined) return;
+        const markerPath = dispatchMarkerPath;
+        dispatchMarkerPath = undefined;
+        try {
+          rmSync(markerPath, { force: true });
+        } catch {
+          // Best-effort cleanup of a transient dispatch marker.
+        }
+      };
+
       const cleanup = (): void => {
         if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
         if (killTimer !== undefined) clearTimeout(killTimer);
@@ -501,6 +608,7 @@ export class RpcPiChildRunner implements PiChildRunner {
         if (progressTimer !== undefined) clearInterval(progressTimer);
         if (supervisionTimer !== undefined) clearInterval(supervisionTimer);
         request.signal?.removeEventListener("abort", onAbort);
+        removeDispatchMarker();
       };
 
       const finalizeOutcome = async (): Promise<void> => {
@@ -712,55 +820,76 @@ export class RpcPiChildRunner implements PiChildRunner {
         void finalizeOutcome();
       };
 
-      try {
-        child = spawn("pi", spec.args, {
-          cwd: request.cwd,
-          env: spec.env,
-          shell: false,
-          stdio: ["pipe", "pipe", "pipe"],
-          detached: process.platform !== "win32",
-        });
-      } catch (error) {
-        startFailure(errorMessage(error), "spawn");
-        return;
-      }
-
-      const spawnedChild = child;
-      if (typeof spawnedChild.pid === "number" && spawnedChild.pid > 0) {
+      const startLaunch = (launch: PiChildProcessSpec, canRetryDirect: boolean): void => {
+        if (launch.dispatchMarkerPath !== undefined) dispatchMarkerPath = launch.dispatchMarkerPath;
+        const failDispatch = (): boolean => {
+          if (!canRetryDirect || launch.dispatchMarkerPath === undefined) return false;
+          if (done || terminationCause !== null) return false;
+          if (existsSync(launch.dispatchMarkerPath)) return false;
+          removeDispatchMarker();
+          stderr = "";
+          stdoutBuffer = "";
+          startLaunch({ command: "pi", args: spec.args }, false);
+          if (promptAttempted) writeCommand(promptCommand);
+          return true;
+        };
+        let spawnedChild: ChildProcessByStdio<Writable, Readable, Readable>;
         try {
-          request.onSpawn?.(spawnedChild.pid);
-        } catch (spawnCallbackError) {
-          console.error(JSON.stringify({
-            level: "error",
-            code: "child_on_spawn_failed",
-            message: errorMessage(spawnCallbackError),
-          }));
+          spawnedChild = spawn(launch.command, launch.args, {
+            cwd: request.cwd,
+            env: spec.env,
+            shell: false,
+            stdio: ["pipe", "pipe", "pipe"],
+            detached: process.platform !== "win32",
+          });
+        } catch (error) {
+          if (failDispatch()) return;
+          startFailure(errorMessage(error), "spawn");
+          return;
         }
-      }
-      spawnedChild.stdout.on("data", (chunk: Buffer) => {
-        stdoutBuffer += decoder.write(chunk);
-        const lines = stdoutBuffer.split("\n");
-        stdoutBuffer = lines.pop() ?? "";
-        for (const line of lines) processLine(line);
-      });
-      spawnedChild.stderr.on("data", (chunk: Buffer) => {
-        stderr = appendCaptured(stderr, chunk.toString("utf8"));
-      });
-      spawnedChild.stdin.on("error", () => {});
-      spawnedChild.once("error", (error) => {
-        if (done) return;
-        spawnError = errorMessage(error);
-        void finalizeOutcome();
-      });
-      spawnedChild.once("close", (code) => {
-        if (done) return;
-        exitCode = code;
-        const remaining = decoder.end();
-        if (remaining.length > 0) stdoutBuffer += remaining;
-        if (stdoutBuffer.trim().length > 0) processLine(stdoutBuffer);
-        stdoutBuffer = "";
-        void finalizeOutcome();
-      });
+        child = spawnedChild;
+        if (typeof spawnedChild.pid === "number" && spawnedChild.pid > 0) {
+          try {
+            request.onSpawn?.(spawnedChild.pid);
+          } catch (spawnCallbackError) {
+            console.error(JSON.stringify({
+              level: "error",
+              code: "child_on_spawn_failed",
+              message: errorMessage(spawnCallbackError),
+            }));
+          }
+        }
+        spawnedChild.stdout.on("data", (chunk: Buffer) => {
+          if (spawnedChild !== child || done) return;
+          stdoutBuffer += decoder.write(chunk);
+          const lines = stdoutBuffer.split("\n");
+          stdoutBuffer = lines.pop() ?? "";
+          for (const line of lines) processLine(line);
+        });
+        spawnedChild.stderr.on("data", (chunk: Buffer) => {
+          if (spawnedChild !== child || done) return;
+          stderr = appendCaptured(stderr, chunk.toString("utf8"));
+        });
+        spawnedChild.stdin.on("error", () => {});
+        spawnedChild.once("error", (error) => {
+          if (spawnedChild !== child || done) return;
+          if (failDispatch()) return;
+          spawnError = errorMessage(error);
+          void finalizeOutcome();
+        });
+        spawnedChild.once("close", (code) => {
+          if (spawnedChild !== child || done) return;
+          if (failDispatch()) return;
+          exitCode = code;
+          const remaining = decoder.end();
+          if (remaining.length > 0) stdoutBuffer += remaining;
+          if (stdoutBuffer.trim().length > 0) processLine(stdoutBuffer);
+          stdoutBuffer = "";
+          void finalizeOutcome();
+        });
+      };
+
+      startLaunch(isolatedPiChildProcess(spec, this.options.isolation), true);
 
       if (request.signal?.aborted === true) {
         terminateFor("cancelled", "Delegated run cancelled");
@@ -788,7 +917,8 @@ export class RpcPiChildRunner implements PiChildRunner {
       }, supervisionTickMs);
       supervisionTimer.unref?.();
 
-      writeCommand({ type: "prompt", message: request.prompt, id: promptId });
+      promptAttempted = true;
+      writeCommand(promptCommand);
       startProbe = refreshGitFilesBounded();
       void startProbe.then(() => {
         if (!done) emitStartProgress();

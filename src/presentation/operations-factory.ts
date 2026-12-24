@@ -96,9 +96,9 @@ export function createEngineRunning(
   };
 }
 
-export function createOperations(): Operations {
+export function createOperations(env: NodeJS.ProcessEnv = process.env): Operations {
   const packageRoot = findPackageRoot();
-  const paths = resolveRuntimePaths();
+  const paths = resolveRuntimePaths(env);
   const runner = new SystemProcessRunner();
   const compose = new ComposeManager(packageRoot, paths, runner);
   const systemd = new SystemdManager(packageRoot, paths, runner, compose);
@@ -121,7 +121,7 @@ export function createOperations(): Operations {
   const backup = new BackupService(paths, runner, undefined, undefined, notifications);
   const retention = new RetentionService(paths, { notifications });
   const originDeps = {
-    env: process.env,
+    env,
     currentPid: process.pid,
     liveness,
     readEngineRecord: () => readEngineRecord(paths),

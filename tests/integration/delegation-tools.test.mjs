@@ -180,9 +180,25 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
     },
   );
 
-  delete process.env.PI_KIT_DELEGATION_TOKEN;
+  assert.ok(!("PI_KIT_DELEGATION_TOKEN" in process.env), "extension must scrub the captured delegation token");
+  assert.ok(!("PI_KIT_DELEGATION_URL" in process.env), "extension must scrub the captured delegation URL");
+  const afterScrub = await tools.get("developer").execute(
+    "call-5",
+    { directory: "/projects/demo", task: "after scrub" },
+  );
+  assert.match(afterScrub.content[0].text, /developer completed/);
+
+  process.env.PI_KIT_DELEGATION_URL = url;
+  const freshJiti = createJiti(import.meta.url, { moduleCache: false });
+  const freshExtension = await freshJiti.import(resolve("extensions/index.ts"));
+  const freshTools = new Map();
+  freshExtension.default({
+    registerCommand: () => {},
+    registerTool: (tool) => freshTools.set(tool.name, tool),
+    on: () => () => {},
+  });
   await assert.rejects(
-    () => tools.get("developer").execute("call-5", { directory: "/projects/demo", task: "x" }),
+    () => freshTools.get("developer").execute("call-6", { directory: "/projects/demo", task: "x" }),
     /not configured/,
   );
 });
