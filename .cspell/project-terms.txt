@@ -382,3 +382,6 @@ cantidad
 tamaño
 existe
 envío
+setpriv
+reuid
+regid

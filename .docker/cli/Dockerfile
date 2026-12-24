@@ -22,6 +22,7 @@ RUN apk add --no-cache \
       python3 \
       py3-pip \
       shellcheck \
+      su-exec \
     && npm install --global --no-fund --no-audit \
       markdownlint-cli2@0.24.2 \
       cspell@10.5.2 \

@@ -120,13 +120,13 @@ implements NotificationProducer<ExternalUpdateRestartEvent> {
       `Invocation: ${boundDiagnostic(event.invocationId, 120)}`,
     ];
     if (succeeded) {
-      lines.push(event.engineRestarted ? "Engine: restarted" : "Engine: inactive, restart skipped");
+      lines.push(event.engineRestarted ? "Engine: restarted" : "Engine: inactive, restart skipped. Run pi-kit service install if the unit is missing, then start it with systemctl --user start pi-kit-engine.service or pi-kit start.");
       lines.push(event.tunnel ? "Compose: started with tunnel" : "Compose: started");
     } else {
       lines.push(`Error: ${boundDiagnostic(event.error ?? "Host update failed", MAX_UPDATE_ERROR_CHARS)}`);
     }
     return publisher.publish({
-      level: metadata.level,
+      level: succeeded && !event.engineRestarted ? "warning" : metadata.level,
       source: this.source,
       title: boundedTitle(metadata.title),
       body: boundNoticeBody(lines).slice(0, MAX_NOTIFICATION_BODY_CHARS),

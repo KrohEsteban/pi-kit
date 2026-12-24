@@ -83,7 +83,13 @@ export class Operations {
         tunnel,
         error: null,
       });
-      return { ...compose, engine };
+      return {
+        ...compose,
+        engine,
+        warning: engine.restarted
+          ? null
+          : "pi-kit-engine.service is not active; the engine restart was skipped. Run pi-kit service install if the unit is missing, then start pi-kit-engine.service (systemctl --user start pi-kit-engine.service) or run pi-kit start.",
+      };
     } catch (error) {
       this.#publishExternal({
         invocationId,
