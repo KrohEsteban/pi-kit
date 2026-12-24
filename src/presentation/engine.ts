@@ -9,6 +9,7 @@ import { DoctorService } from "../application/doctor-service.js";
 import { DreamService } from "../application/dream-service.js";
 import { HostUpdateService } from "../application/host-update-service.js";
 import { JobScheduler } from "../application/job-scheduler.js";
+import { MemoryHealthMonitor } from "../application/memory-health-notification-producer.js";
 import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
 import { OperationService } from "../application/operation-service.js";
@@ -193,6 +194,9 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   const packageRoot = findPackageRoot();
   const repository = new ChatRepository(paths.databaseFile);
   const notifications = new NotificationService(new NotificationRepository(paths.databaseFile));
+  const memoryHealth = new MemoryHealthMonitor(memory, notifications, {
+    stateFile: paths.memoryHealthStateFile,
+  });
   const jobsRepository = new JobRepository(paths.databaseFile);
   const webSessions = new WebSessionRepository(paths.databaseFile);
   const webAuth = new WebAuthService({ store: webSessions, expectedToken: settings.webToken });
@@ -219,7 +223,10 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   });
   const delegationUrl = `http://${engineUrlHost(settings.bind)}:${settings.port}`;
   const operatorToken = createDelegationCredential();
-  const backend = new PiRpcBackend(paths, packageRoot, () => { memory.refreshContext(); }, {
+  const backend = new PiRpcBackend(paths, packageRoot, () => {
+    memory.refreshContext();
+    memoryHealth.checkAfterRefresh();
+  }, {
     idleTimeoutMs: chatLifecycle.idleTimeoutMs,
     maxResidentChats: chatLifecycle.maxResidentChats,
     delegation: {
@@ -265,6 +272,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         message: errorMessage(error),
       }));
     }
+    memoryHealth.check();
     const removals = retentionRemovals.splice(0);
     if (removals.length > 0) await Promise.allSettled(removals);
   };
@@ -309,6 +317,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       delegations.dispose(),
     ]);
     await Promise.allSettled([
+      Promise.resolve().then(() => { memoryHealth.dispose(); }),
       Promise.resolve().then(() => { dreamService.close(); }),
       Promise.resolve().then(() => { notifications.close(); }),
       Promise.resolve().then(() => { jobsRepository.close(); }),

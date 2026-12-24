@@ -553,6 +553,42 @@ test("docs, Dream prompt, status, and changelog pin tiered memory, caps, pointer
   assert.match(unreleased, /tokenized ranking/);
 });
 
+test("README, architecture, and runbook document memory-health notifications and dedupe rules (issue #248)", () => {
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /Memory context unhealthy/, `${label} must name the memory-health notification title`);
+    assert.match(flat, /source `memory`/, `${label} must document the memory notification source`);
+    assert.match(flat, /warning/, `${label} must document the memory notification level`);
+    assert.match(flat, /run\/memory-health\.json/, `${label} must document the persisted monitor state file`);
+    assert.match(flat, /mode 600/, `${label} must document the state file permissions`);
+    assert.match(flat, /unknown fail-safe/i, `${label} must document corrupt/missing/unreadable state fail-safe behavior`);
+    assert.match(flat, /memory:health:<24-hex signature hash>:r<epoch>-<transition>/, `${label} must document the unique transition dedupe key`);
+    assert.match(flat, /ref: \/operations/, `${label} must document the memory notification reference`);
+    assert.match(flat, /\/notifications/, `${label} must document inbox visibility`);
+    assert.match(flat, /5 seconds|5-second/, `${label} must document the refresh throttle`);
+    assert.doesNotMatch(flat, /identical consecutive signatures are skipped in memory/, `${label} must not claim in-memory-only dedupe across restarts`);
+    assert.doesNotMatch(flat, /restarts resolve the canonical key/, `${label} must not claim restarts resolve a canonical key`);
+  }
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /notification_publish_failed/, `${label} must document fail-soft publish logging`);
+    assert.match(flat, /memory_health_state_write_failed/, `${label} must document fail-soft state write logging`);
+  }
+  const unreleased = section(changelog, "## [Unreleased]");
+  assert.match(unreleased, /\(issue #248\)/);
+  assert.match(unreleased, /Memory context unhealthy/);
+  assert.match(unreleased, /run\/memory-health\.json/);
+  assert.match(unreleased, /memory:health:<24-hex signature hash>:r<epoch>-<transition>/);
+});
+
 test("README, runbook, architecture, and maintenance skill agree on detached update and optional tunnel", () => {
   const documents = [
     ["README.md", readme],

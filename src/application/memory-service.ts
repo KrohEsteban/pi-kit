@@ -54,6 +54,14 @@ export const MIN_MEMORY_CONTEXT_CHARS = INTRO.length + OUTRO.length
   + PINNED_SECTION_CHARS
   + MEMORY_CONTEXT_SECTION_SPECS.filter((spec) => spec.pinned !== true).length * OMITTED_MARKER.length;
 
+export interface MemoryHealthSummary {
+  context: MemoryContextStatus;
+  indexes: MemoryIndexStatus[];
+  unhealthySections: MemoryContextSectionStatus[];
+  overCapIndexes: MemoryIndexStatus[];
+  healthy: boolean;
+}
+
 export interface MemorySection {
   title: string;
   content: string;
@@ -358,6 +366,20 @@ export class MemoryService {
       ...this.store.status(this.paths),
       context: this.contextStatus(),
       indexes: this.indexStatuses(),
+    };
+  }
+
+  public healthSummary(): MemoryHealthSummary {
+    const context = this.contextStatus();
+    const indexes = this.indexStatuses();
+    const unhealthySections = context.sections.filter((section) => section.truncated || section.omitted);
+    const overCapIndexes = indexes.filter((index) => !index.withinCap);
+    return {
+      context,
+      indexes,
+      unhealthySections,
+      overCapIndexes,
+      healthy: unhealthySections.length === 0 && overCapIndexes.length === 0,
     };
   }
 

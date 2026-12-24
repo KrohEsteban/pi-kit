@@ -1156,6 +1156,26 @@ per-section included/raw chars, budgets, truncated/omitted status, and index cap
 reports the optional `memory-context` check as `ok: false` (without changing required-only overall
 `ok`) when a section is truncated or omitted or either index exceeds its cap so the operator can
 prune `memory/MEMORY.md` or `memory/wiki/index.md` even when the total budget still fits.
+`MemoryService.healthSummary()` owns that shared unhealthy rule (read-only, no `.dream_cursor`
+dependency), and `MemoryHealthMonitor` evaluates it at engine startup, on the daily retention
+maintenance interval, and from the memory refresh path with a 5-second throttle that coalesces
+bursts into one trailing check. It persists its last observed state (`healthy` or
+`unhealthy:<signature>`) atomically with mode 600 in `PI_KIT_HOME/run/memory-health.json` together
+with a random epoch and monotonic transition counter, reading it on monitor construction. An
+unhealthy summary publishes a bounded `warning` notification (`Memory context unhealthy`, source
+`memory`, `ref: /operations`) naming truncated/omitted section keys with included/raw/budget chars
+and over-cap index paths with raw/max chars; publish, evaluation, and state read/write failures log
+`notification_publish_failed`/`memory_health_check_failed`/`memory_health_state_read_failed`/
+`memory_health_state_write_failed` without blocking startup or refresh, and a failed state write
+after publish still advances in-memory state so the running monitor does not repeat the warning
+(a later restart may publish once from stale persisted state). Repeated checks and restarts with an
+unchanged persisted state publish nothing; every changed unhealthy transition, including recovery
+followed by recurrence, a changed signature, or a returning signature across restarts, publishes
+under the unique key `memory:health:<24-hex signature hash>:r<epoch>-<transition>` so old rows with
+the same signature do not suppress it and the SQLite unique dedupe key only guards concurrent
+duplicate transition attempts. A missing, corrupt, or unreadable state file is treated as unknown
+fail-safe (an unhealthy check publishes and rewrites it). The warning is visible in the
+`/notifications` inbox and links to the memory panel on `/operations`.
 Delegated `developer` and `reviewer` runs receive no memory or identity context by design; the
 orchestrator passes relevant memory facts in the task or feedback, and project facts live in the
 repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`), which delegates read them themselves.
@@ -1513,6 +1533,17 @@ event delivery idempotent without creating extra notification rows:
   runs with `/?chat=<chatId>` references, info/error levels, summary or error and catch-up policy
   lines, key `job:<runId>:outcome`, and the same non-altering publish-failure logging (see
   Scheduled jobs).
+- `MemoryHealthNotificationProducer` records source `memory` warning notifications for unhealthy
+  memory context with title `Memory context unhealthy`, a bounded body naming truncated/omitted
+  section keys (included/raw/budget chars) and over-cap index paths (raw/max chars), `ref:
+  /operations`, and the monitor's unique transition dedupe keys described above. The monitor
+  persists its last observed state in `PI_KIT_HOME/run/memory-health.json` (mode 600, atomic
+  rewrite); consecutive checks with unchanged persisted state publish nothing, while recovery
+  followed by recurrence, a changed signature, or a returning signature after restart publishes
+  again under `memory:health:<24-hex signature hash>:r<epoch>-<transition>`. Missing, corrupt, or
+  unreadable state is treated as unknown fail-safe and rewritten; failures log
+  `notification_publish_failed`/`memory_health_check_failed`/`memory_health_state_read_failed`/
+  `memory_health_state_write_failed` and never break startup or refresh.
 
 Explicit non-goals for this notification contract: no supervisor progress or warning notifications,
 no external delivery channels, no notification groups/threads/edit/delete, no per-user accounts, no

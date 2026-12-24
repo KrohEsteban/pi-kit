@@ -77,6 +77,7 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
     serviceFile: join(userHome, ".config", "systemd", "user", "pi-kit-engine.service"),
     launcherFile: join(userHome, ".local", "bin", "pi-kit"),
     runDirectory: join(home, "run"),
+    memoryHealthStateFile: join(home, "run", "memory-health.json"),
     delegationCredentialFile: join(home, "run", "delegation.json"),
     delegationBaseFile: join(home, "delegation", "bases.json"),
   };

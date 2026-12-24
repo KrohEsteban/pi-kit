@@ -360,7 +360,26 @@ is ignored because the retired wiki index is no longer resident; the pointer sec
 its small fixed budget. Each section carries its own `[truncated]` or `[omitted]` marker instead of
 dropping later sections, and `pi-kit doctor` warns with an optional `memory-context` check when any
 section is truncated or omitted or either index exceeds its cap, so you can prune the memory files
-even when the total budget still fits. Keep `memory/MEMORY.md` a short curated core (target at most
+even when the total budget still fits. The engine checks the same unhealthy rule at startup, on the
+daily retention maintenance pass, and on debounced memory-context refreshes (at most one check
+every 5 seconds, with bursts coalesced into one trailing check) and publishes a bounded `warning`
+notification with source `memory` and `ref: /operations` naming the unhealthy sections
+(included/raw/budget chars) and over-cap indexes (raw/max chars). The monitor persists its last
+observed state (`healthy` or `unhealthy:<signature>`) atomically with mode 600 in
+`PI_KIT_HOME/run/memory-health.json` together with a random epoch and monotonic transition counter;
+repeated checks and engine restarts while the persisted state is unchanged publish nothing and send
+no duplicate notification. Every changed unhealthy transition, including recovery followed by
+recurrence, a changed signature, or a returning signature across restarts, publishes under the
+unique key `memory:health:<24-hex signature hash>:r<epoch>-<transition>` so old rows with the same
+signature do not suppress it and the SQLite unique dedupe key only guards concurrent duplicate
+transition attempts. Missing, corrupt, or unreadable state is treated as unknown fail-safe (an
+unhealthy check publishes and rewrites it). Publish, evaluation, and state read/write failures log
+`notification_publish_failed`/`memory_health_check_failed`/`memory_health_state_read_failed`/
+`memory_health_state_write_failed` and never block startup or refresh; if a state write fails after
+publish, in-memory state still advances so the running engine does not repeat the warning, while a
+later restart may publish once from stale persisted state. The warning appears in `/notifications`
+and links to the memory panel on `/operations`.
+Keep `memory/MEMORY.md` a short curated core (target at most
 5,000 characters) and `memory/wiki/index.md` a one-line-per-page index (target at most 2,500
 characters; detail lives in wiki pages and is reached with `memory_search`); move or trim overflow
 into wiki pages and mark superseded content instead of deleting it. Dream keeps both indexes within
@@ -597,6 +616,7 @@ rows never appear in Pi session transcripts.
 | Engine-managed host update transaction (`/pi-kit restart`, `/pi-kit update`, in-engine CLI restart/update, reconciliation/cancel) | `update` | `Host update succeeded`/`failed`/`interrupted`/`cancelled` with status, operation id, `Kind: restart\|update`, and step diagnostics; `ref: /?chat=<chatId>` while the chat exists, else `/operations` | `update:<operationId>:outcome` |
 | External-terminal `pi-kit restart` | `update` | Succeeded/failed with invocation and engine/compose or error detail; `ref: /operations` | `update:external:<invocationId>:outcome` |
 | Scheduled job run | `job` | One row per executed or recovered run (`Job succeeded: <name>` info or `Job failed: <name>` error, summary/error and catch-up policy); `ref: /?chat=<chatId>` | `job:<runId>:outcome` |
+| Memory health check (startup, daily retention pass, debounced memory-context refresh) | `memory` | One `Memory context unhealthy` warning naming truncated/omitted sections (included/raw/budget chars) and over-cap indexes (raw/max chars); `ref: /operations` | Last observed state persisted in `PI_KIT_HOME/run/memory-health.json` (mode 600); each changed unhealthy transition uses unique `memory:health:<24-hex signature hash>:r<epoch>-<transition>`, while the SQLite unique key only guards concurrent duplicate transition attempts |
 | Skipped/overlap job occurrences, Dream progress/stall warnings, and rejected single-flight triggers | — | No notification row | — |
 
 Publish failures log `notification_publish_failed` and preserve the original operation, job, or
