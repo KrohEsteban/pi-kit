@@ -749,6 +749,12 @@ test("optimistic chat prompts, cancel guards, safe API/SSE parsing, tool validat
   assert.match(script, /promptLocks/);
   assert.match(script, /pendingPrompts/);
   assert.match(script, /promptTracks/);
+  assert.match(script, /composerDrafts/);
+  assert.match(script, /LANDING_COMPOSER_KEY/);
+  assert.match(script, /function draftComposerIntactForPending/);
+  assert.match(script, /function clearPendingPromptsForChat/);
+  assert.match(script, /deletedChatIds/);
+  assert.match(script, /chat\.delete_busy/);
   assert.match(script, /snapshotMessageId/);
   assert.match(script, /cancelInFlight/);
   assert.match(script, /function submitExistingChatPrompt\(\): void/);

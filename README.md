@@ -145,8 +145,17 @@ reconnect resync settles confirmed pending prompts and releases that chat's lock
 pending/requesting prompts are aborted and their intact draft and attachments restored so no stale
 POST is dispatched and no concurrent submit is allowed. Same-chat snapshots and resyncs merge the
 canonical history with the pending overlay (adopting a rendered prompt node or re-attaching exactly
-one bubble) rather than duplicating it, and only a real chat switch or composer edit invalidates the
-intact draft snapshot.
+one bubble) rather than duplicating it. Composer state is isolated per chat (keyed by chat id plus
+the new-chat landing): text, caret, height, attachments, ingestion queue/busy state, error, and
+composer revision are saved on switch or reset, restored on return, and cleared on delete, so drafts
+and attachments never leak across chats and a chat switch does not invalidate another chat's
+intact draft snapshot. Late failure rollback restores the exact draft and attachments once in the
+originating chat only when that chat's composer revision is untouched; reset and delete release all
+non-current/reset pending prompt records and locks, deleting a chat with pending state clears its
+draft, pending bubble, and lock with no ghost in the landing or another chat, and the localized
+`chat.delete_busy` guard covers every delete entry point. Other-chat pending records settle their
+lock and state without mutating the selected chat DOM or composer, non-current SSE never routes into
+the selected chat, and same-chat transcript merges preserve the pending overlay without duplicates.
 Set a working
 Pi default model (for example `opencode-go/deepseek-v4.1-flash` via `defaultProvider` /
 `defaultModel`) before chatting. You talk only to the orchestrator in this chat; it builds directly
