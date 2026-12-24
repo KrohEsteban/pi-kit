@@ -83,13 +83,30 @@ docker compose -f .docker/compose.yaml run --rm cli make test-integration
 The development environment uses an isolated `PI_KIT_HOME`; never point development checks at a
 live state directory.
 
+The `cli` and `e2e` entrypoints drop root to the owner of the bind-mounted workspace checkout
+before running commands, keep `HOME` at `/tmp/pi-kit-home` and `NPM_CONFIG_CACHE` at
+`/tmp/pi-kit-npm-cache` (never inside `/workspace`), and set git's `safe.directory` for the
+checkout. Containerized checks therefore write host-owned files instead of root-owned files that
+would later break host `git clean` and updates.
+
+The toolchain containers keep `HOME` and the npm cache under `/tmp`, so the cache is ephemeral per
+container run: each run downloads packages again instead of persisting a cache in the checkout. That
+is a deliberate trade-off that keeps `/workspace` clean and host-owned; do not move `HOME` or
+`NPM_CONFIG_CACHE` back under `/workspace`.
+
+Checkouts that already contain root-owned artifacts from earlier container runs can be repaired
+from the host with a root container, for example
+`docker run --rm -v <checkout>:/w alpine chown -R <uid>:<gid> /w` with the host user's numeric uid
+and gid. New runs are clean and do not create root-owned files.
+
 ### Browser E2E
 
 The browser suite runs in the Playwright toolchain container because its version-matched glibc
 Chromium build requires the official image (`mcr.microsoft.com/playwright:v1.66.1-noble`); it is a
-test-only toolchain like `cli` and is not part of the shipped web image. The
-`e2e` service entrypoint installs `make` on demand when invoked as `make ...`, so the same
-Makefile targets work locally and in CI:
+test-only toolchain like `cli` and is not part of the shipped web image. The shared toolchain
+entrypoint installs `make` on demand when invoked as `make ...`, then drops root to the checkout
+owner before running the command, so the same Makefile targets work locally and in CI without
+leaving root-owned files in the checkout:
 
 ```bash
 make setup
@@ -1547,7 +1564,10 @@ Manual recovery and rollback use the stored revisions. Read `previous_revision` 
 [Rollback](#rollback): check out the desired commit, reinstall runtime dependencies when they
 changed, and run `pi-kit restart --tunnel` (or `pi-kit restart` when the tunnel is not used) from
 an external host terminal. If the engine is stopped after a failed update, repair the reported
-cause (or roll back) and start/restart it explicitly. Lockfile failures follow
+cause (or roll back) and start/restart it explicitly: `pi-kit restart` only restarts an active
+unit and reports a warning when the unit is inactive or missing; start it with
+`systemctl --user start pi-kit-engine.service` or `pi-kit start` (or `pi-kit service install`
+when the unit is missing). Lockfile failures follow
 [Package-lock check and recovery](#package-lock-check-and-recovery); mixed changes must be
 reviewed and preserved, never discarded with a blanket reset.
 
@@ -1569,12 +1589,17 @@ Maintenance checklist for a detached update:
 the code already on disk; it never fetches package code, never runs `pi update`, and has no
 automatic rollback. It is the required second step of the external host-terminal flow after
 `pi update`. `--tunnel` is optional and only adds the tunnel Compose profile when requested.
+If the engine unit is inactive or missing, the external restart skips the engine restart and
+returns an actionable `warning` in the JSON output plus a warning notification instead of
+auto-starting the unit; it never silently recovers a stopped engine.
 
 From an external terminal it runs synchronously: it refreshes runtime config, the
 `~/.pi-kit/current` symlink, the launcher, and shared instructions; restarts the active
 `pi-kit-engine.service` unit when its unit is installed and active; then starts the Compose
 services from the current package with `up -d --build`, including the tunnel profile when
-requested. If the optional `package-lock` check in `pi-kit doctor` reports a modified lockfile
+requested. When the unit is inactive or missing, the returned `warning` and warning notification
+tell the operator to run `pi-kit service install`, `systemctl --user start pi-kit-engine.service`,
+or `pi-kit start`. If the optional `package-lock` check in `pi-kit doctor` reports a modified lockfile
 after a Pi update, follow [Package-lock check and recovery](#package-lock-check-and-recovery).
 
 From inside a chat (`/pi-kit restart`, or a CLI `pi-kit restart` run inside an engine-managed chat

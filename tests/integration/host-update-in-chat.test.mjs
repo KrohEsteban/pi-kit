@@ -901,6 +901,7 @@ test("external terminal restart keeps the synchronous call order and creates no 
   assert.equal(payload.started, true);
   assert.equal(payload.tunnel, true);
   assert.deepEqual(payload.engine, { restarted: true });
+  assert.equal(payload.warning, null);
   const host = lines(context.hostLog);
   const isActive = host.indexOf("systemctl --user is-active pi-kit-engine.service");
   const restart = host.indexOf("systemctl --user restart pi-kit-engine.service");

@@ -106,6 +106,7 @@ test("restart restarts an active engine unit and recreates Compose services", { 
   const payload = JSON.parse(result.stdout);
   assert.equal(payload.tunnel, true);
   assert.deepEqual(payload.engine, { restarted: true });
+  assert.equal(payload.warning, null);
 
   const lines = logLines(context);
   assert.equal(lines.length, 3, lines.join("\n"));
@@ -131,7 +132,11 @@ test("restart skips the engine unit when it is not active", { timeout: 30_000 },
 
   const result = runCli(context, ["restart"], { FAKE_ENGINE_ACTIVE: "0" });
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.deepEqual(JSON.parse(result.stdout).engine, { restarted: false });
+  const payload = JSON.parse(result.stdout);
+  assert.deepEqual(payload.engine, { restarted: false });
+  assert.match(payload.warning, /not active/);
+  assert.match(payload.warning, /systemctl --user start pi-kit-engine\.service/);
+  assert.match(payload.warning, /pi-kit start/);
   const lines = logLines(context);
   assert.equal(lines.length, 2, lines.join("\n"));
   assert.equal(lines[0], "systemctl --user is-active pi-kit-engine.service");
@@ -139,10 +144,13 @@ test("restart skips the engine unit when it is not active", { timeout: 30_000 },
   assert.ok(!lines.some((line) => line.includes("systemctl --user restart")));
   const [notification] = notifications(context);
   assert.equal(notification.source, "update");
-  assert.equal(notification.level, "info");
+  assert.equal(notification.level, "warning");
   assert.equal(notification.title, "Host update succeeded");
   assert.equal(notification.ref, "/operations");
   assert.match(notification.body, /Engine: inactive, restart skipped/);
+  assert.match(notification.body, /pi-kit service install/);
+  assert.match(notification.body, /systemctl --user start pi-kit-engine\.service/);
+  assert.match(notification.body, /pi-kit start/);
 });
 
 test("restart reports a failing systemd restart loudly", { timeout: 30_000 }, (t) => {

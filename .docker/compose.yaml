@@ -6,11 +6,13 @@ services:
       context: ..
       dockerfile: .docker/cli/Dockerfile
     profiles: ["tools"]
+    entrypoint: ["/bin/sh", "/workspace/.docker/tools-entrypoint.sh"]
     working_dir: /workspace
     volumes:
       - ..:/workspace
     environment:
-      NPM_CONFIG_CACHE: /workspace/.npm-cache
+      HOME: /tmp/pi-kit-home
+      NPM_CONFIG_CACHE: /tmp/pi-kit-npm-cache
     networks:
       - pi_kit_net
 
@@ -19,12 +21,13 @@ services:
     profiles: ["tools"]
     init: true
     ipc: host
-    entrypoint: ["/bin/sh", "/workspace/.docker/e2e/entrypoint.sh"]
+    entrypoint: ["/bin/sh", "/workspace/.docker/tools-entrypoint.sh"]
     working_dir: /workspace
     volumes:
       - ..:/workspace
     environment:
-      NPM_CONFIG_CACHE: /workspace/.npm-cache
+      HOME: /tmp/pi-kit-home
+      NPM_CONFIG_CACHE: /tmp/pi-kit-npm-cache
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
       CI: ${CI:-}
     networks:

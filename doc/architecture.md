@@ -1288,8 +1288,12 @@ event delivery idempotent without creating extra notification rows:
   `info`/`error`/`warning`, status/operation/`Kind:`/step diagnostics, `ref: /?chat=<chatId>` when
   the chat exists (otherwise `/operations`), and key `update:<operationId>:outcome`.
   `ExternalUpdateNotificationProducer`
-  records external-terminal restart outcomes with source `update`, `ref: /operations`, and key
-  `update:external:<invocationId>:outcome`. In addition to the inbox mirror, existing chats still
+  records external-terminal restart outcomes with source `update`, titles `Host update succeeded`/`Host
+  update failed`, level `info`/`warning`/`error` (`warning` when the restart succeeds with the engine
+  unit inactive or missing, matching the actionable `warning` string returned in the command JSON
+  output), engine status plus `pi-kit service install`/`systemctl --user start
+  pi-kit-engine.service`/`pi-kit start` guidance when the engine restart is skipped, `ref: /operations`,
+  and key `update:external:<invocationId>:outcome`. In addition to the inbox mirror, existing chats still
   receive durable chat-scoped notices (`chat_notices` plus `notice` SSE events with `noticeId`,
   deduped by `UNIQUE(operation_id, chat_id)`); the two projections stay separate and neither is
   injected into Pi session transcripts. Publish failures log `notification_publish_failed` without

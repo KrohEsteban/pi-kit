@@ -153,7 +153,7 @@ test("external restart notifications summarize restart versus inactive skip with
       tunnel: true,
       error: null,
     }, publisher);
-    assert.equal(record.level, "info");
+    assert.equal(record.level, engineRestarted ? "info" : "warning");
     assert.equal(record.title, "Host update succeeded");
     assert.equal(record.ref, "/operations");
     assert.equal(publisher.published[0].dedupeKey, "update:external:invocation-1:outcome");
@@ -164,6 +164,9 @@ test("external restart notifications summarize restart versus inactive skip with
       assert.match(record.body, /Engine: restarted/);
     } else {
       assert.match(record.body, /Engine: inactive, restart skipped/);
+      assert.match(record.body, /pi-kit service install/);
+      assert.match(record.body, /systemctl --user start pi-kit-engine\.service/);
+      assert.match(record.body, /pi-kit start/);
     }
   }
 });
