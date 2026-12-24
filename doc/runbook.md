@@ -823,8 +823,18 @@ stdin, completion on `agent_settled`, auto-cancelled extension UI dialogs) and a
 mode-700 directory. Developer/reviewer never commit, push, or open PRs, and only one delegated run
 per directory can be active. The engine cancels the active delegated child process group on
 cancel/client disconnect/engine shutdown and enforces the role timeout from `roles/roles.json`
-(20 minutes for developer/reviewer, 15 minutes for Dream) with SIGTERM then SIGKILL escalation;
-cancellation and timeout preserve partial output with `cancelled`/`timed_out` metadata. The
+(30 minutes for developer/reviewer, 15 minutes for Dream) with SIGTERM then SIGKILL escalation;
+cancellation and timeout preserve partial output with `cancelled`/`timed_out` metadata. On
+`delegation_timeout` (developer/reviewer), inspect the run artifacts
+(`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`), error/exit details, and worktree state
+(`git status` and `git diff`); never treat the timeout as success or silently discard partial
+work. Split the task when much remains, or re-call the subagent in the same conversation/worktree
+with the previous run's artifact paths and a concise done/remaining summary in `feedback` when
+little remains. On `dream_timeout` (Dream), inspect the Dream run artifacts
+(`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`, `report.md`), error/exit details, Dream
+notifications, and the Dream lock lease; Dream has no `feedback` parameter and no git worktree, so
+re-run Dream or let the next scheduled run continue instead of passing `feedback` or inspecting a
+git worktree, and never treat a Dream timeout as success or silently discard partial work. The
 orchestrator can run several reviewer/developer invocations sequentially in its review loop.
 Progress is streamed as ephemeral chat tool updates at start/end milestones and every
 `delegation_progress_interval_seconds` in `config.json` (default 180; fractional seconds accepted),
@@ -837,8 +847,8 @@ the Markdown files under `roles/`:
 
 | Role ID | Prompt | Tools | Guard profile / env | Timeout | Artifacts and limits |
 | --- | --- | --- | --- | --- | --- |
-| `developer` | `roles/developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | 20 min | `output.md`; writes confined to project, delivery and `gh` blocked, git drift supervision |
-| `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 20 min | `output.md`; write/edit blocked, bash limited to read-only git, no drift |
+| `developer` | `roles/developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | 30 min | `output.md`; writes confined to project, delivery and `gh` blocked, git drift supervision |
+| `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 30 min | `output.md`; write/edit blocked, bash limited to read-only git, no drift |
 | `dream` | `roles/dream.md` | `read,write,edit,grep,find,ls,memory_search` | `PI_KIT_DREAM_MODE=1` | 15 min | `output.md`, `report.md`; writes limited to `memory/MEMORY.md` and `memory/wiki/`, appends `memory/context.md`, no git workspace/drift |
 
 All definitions use clean context (`--no-session --no-context-files`). Change a role in one place:

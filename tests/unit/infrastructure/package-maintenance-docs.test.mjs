@@ -619,6 +619,50 @@ test("README, runbook, architecture, and maintenance skill agree on detached upd
   assert.match(maintenanceSkill, /direct `pi update` stays external-terminal only/);
 });
 
+test("docs pin 30-minute developer/reviewer timeouts, unchanged 15-minute Dream, and timeout recovery (issue #252)", () => {
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /30 minutes for developer(?:\/| and )reviewer/i, `${label} must document the 30-minute developer/reviewer timeout`);
+    assert.match(flat, /15 minutes for Dream/i, `${label} must keep the 15-minute Dream timeout`);
+    assert.doesNotMatch(flat, /20 minutes for developer/i, `${label} must not keep the old 20-minute developer/reviewer timeout`);
+    assert.match(flat, /`delegation_timeout`/, `${label} must document the delegation_timeout error`);
+    assert.match(flat, /`dream_timeout`/, `${label} must document the dream_timeout error`);
+    assert.match(
+      flat,
+      /`delegation_timeout`[^.]{0,120}(?:developer|reviewer)|(?:developer|reviewer)[^.]{0,120}`delegation_timeout`/i,
+      `${label} must associate delegation_timeout with developer/reviewer`,
+    );
+    assert.match(
+      flat,
+      /`dream_timeout`[^.]{0,120}dream|dream[^.]{0,120}`dream_timeout`/i,
+      `${label} must associate dream_timeout with Dream`,
+    );
+    assert.match(flat, /agent-runs\/<runId>\/meta\.json/, `${label} must point recovery at run artifacts`);
+    assert.match(flat, /report\.md/, `${label} must point Dream recovery at report.md`);
+    assert.match(flat, /`git status` and `git diff`/, `${label} must point recovery at worktree state`);
+    assert.match(flat, /Dream notifications/i, `${label} must point Dream recovery at notifications`);
+    assert.match(flat, /Dream lock (?:lease|state)/i, `${label} must point Dream recovery at the Dream lock lease`);
+    assert.match(flat, /re-runs? Dream or lets? the next scheduled run continue/i, `${label} must require rerunning Dream or letting the next scheduled run continue`);
+    assert.match(flat, /Dream has no `feedback` parameter/i, `${label} must state Dream has no feedback parameter`);
+    assert.match(flat, /no git worktree/i, `${label} must state Dream has no git worktree`);
+    assert.match(flat, /never treat(?:s)? (?:a|the) timeout as success/i, `${label} must forbid treating timeout as success`);
+    assert.match(flat, /silently discard(?:s)? partial work/i, `${label} must forbid discarding partial work`);
+  }
+  for (const [label, content] of [
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+  ]) {
+    assert.match(content, /^\| `developer` \|.*\| 30 min \|/m, `${label} developer row must show 30 min`);
+    assert.match(content, /^\| `reviewer` \|.*\| 30 min \|/m, `${label} reviewer row must show 30 min`);
+    assert.match(content, /^\| `dream` \|.*\| 15 min \|/m, `${label} dream row must stay 15 min`);
+    assert.doesNotMatch(content, /^\| `(?:developer|reviewer)` \|.*\| 20 min \|/m, `${label} must not keep 20 min role rows`);
+  }
+});
+
 test("issue #253: workflow contract, roles, and docs pin the extended reviewer blocking bar", () => {
   const surfaces = [
     ["doc/workflow-contract.md", workflowContract],

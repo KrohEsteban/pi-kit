@@ -94,7 +94,7 @@ test("manifest loads exactly three validated role definitions", () => {
   ]);
   assert.equal(developer.guardProfile, "developer");
   assert.deepEqual(developer.context, { mode: "clean", session: "none", appendSystemPromptFiles: [] });
-  assert.equal(developer.timeoutMs, 1_200_000);
+  assert.equal(developer.timeoutMs, 1_800_000);
   assert.equal(developer.workspace, "git");
   assert.equal(developer.driftSupervision, true);
   assert.deepEqual(developer.artifacts, { requireOutput: true, files: ["output.md"] });
@@ -152,7 +152,7 @@ test("builder emits exact spawn args, env, and policies for all three role defin
       extraPrompts: [],
       tools: "read,write,edit,grep,find,ls,bash,web_search,web_fetch",
       env: { PI_KIT_DEVELOPER_MODE: "1", PI_KIT_DELEGATION_CWD: "/projects/demo" },
-      timeoutMs: 1_200_000,
+      timeoutMs: 1_800_000,
       requireOutput: true,
       files: ["output.md"],
       driftSupervision: true,
@@ -165,7 +165,7 @@ test("builder emits exact spawn args, env, and policies for all three role defin
       extraPrompts: [],
       tools: "read,grep,find,ls,bash,web_search,web_fetch",
       env: { PI_KIT_REVIEWER_MODE: "1" },
-      timeoutMs: 1_200_000,
+      timeoutMs: 1_800_000,
       requireOutput: true,
       files: ["output.md"],
       driftSupervision: false,
@@ -400,7 +400,7 @@ test("validator rejects unknown and mismatched guard profiles", () => {
 });
 
 test("validator rejects invalid timeouts", () => {
-  for (const value of [0, -1, 1.5, "1200000", 2_147_483_648, Number.NaN, null]) {
+  for (const value of [0, -1, 1.5, "1800000", 2_147_483_648, Number.NaN, null]) {
     const manifest = cloneManifest();
     roleOf(manifest, "dream").timeoutMs = value;
     expectRoleError(() => validate(manifest), "invalid_role_timeout", /timeoutMs/);

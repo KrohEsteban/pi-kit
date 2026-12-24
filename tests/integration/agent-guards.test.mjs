@@ -28,6 +28,7 @@ import {
   assertSharedAgentsInstructions,
   assertSharedWorkingContract,
   assertDelegatedMemoryHandoffContract,
+  assertDelegationTimeoutRecoveryContract,
   assertReviewMergeAuthorityContract,
   assertReviewProtocolContract,
   assertWorkflowContractDoc,
@@ -412,6 +413,46 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     const result = dreamToolCall({ toolName: "write", input: { path: blocked } });
     assert.equal(result?.block, true, `dream must block ${blocked}`);
     assert.match(result.reason, /Dream runs may only modify/);
+  }
+});
+
+test("roles/AGENTS.md pins the delegated timeout recovery protocol", () => {
+  const instructions = readFileSync(resolve("roles/AGENTS.md"), "utf8");
+  assertDelegationTimeoutRecoveryContract(instructions, { label: "roles/AGENTS.md" });
+
+  const regressions = [
+    ["missing timeout code", instructions.replace(/delegation_timeout/g, "timeout")],
+    ["missing dream timeout code", instructions.replace(/dream_timeout/g, "timeout")],
+    [
+      "drops Dream recovery path",
+      instructions.replace(/On `dream_timeout`, [\s\S]*?partial work\./, ""),
+    ],
+    [
+      "skips artifact inspection",
+      instructions.replace(/`~\/\.pi-kit\/agent-runs\/<runId>\/meta\.json`, `output\.md`/g, "the logs"),
+    ],
+    [
+      "skips worktree inspection",
+      instructions.replace(/`git status` and `git diff`/g, "the working tree"),
+    ],
+    [
+      "re-runs instead of splitting",
+      instructions.replace(/If much work remains, the task should have been split into smaller tasks: split it instead of\s+re-running the same task\./, ""),
+    ],
+    [
+      "omits previous-run context",
+      instructions.replace(/pass the previous run's context [\s\S]*?`feedback`\./, ""),
+    ],
+    [
+      "drops timeout-as-success ban",
+      instructions.replace(/Never treat a timeout as success or silently discard partial work\./, ""),
+    ],
+  ];
+  for (const [label, mutated] of regressions) {
+    assert.throws(
+      () => assertDelegationTimeoutRecoveryContract(mutated, { label }),
+      `timeout recovery contract must reject regression: ${label}`,
+    );
   }
 });
 

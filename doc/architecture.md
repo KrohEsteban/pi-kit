@@ -1014,8 +1014,8 @@ role definitions. Provider Markdown prompts (`roles/developer.md`, `roles/review
 
 | Role ID | Prompt | Tools | Guard profile / extra env | Context | Timeout | Artifacts / workspace |
 | --- | --- | --- | --- | --- | --- | --- |
-| `developer` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean, no append | 20 min | `output.md`, git workspace, drift supervision |
-| `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean, no append | 20 min | `output.md`, git workspace, no drift |
+| `developer` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean, no append | 30 min | `output.md`, git workspace, drift supervision |
+| `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean, no append | 30 min | `output.md`, git workspace, no drift |
 | `dream` | `dream.md` | `read,write,edit,grep,find,ls,memory_search` | `dream` / `PI_KIT_DREAM_MODE=1` | clean, append `memory/context.md` | 15 min | `output.md`, `report.md`, no workspace/drift |
 
 `PiDelegationRuntime` and `DreamService` load and validate the manifest eagerly in their
@@ -1064,12 +1064,22 @@ milestones and every `delegation_progress_interval_seconds` (default 180, fracti
 allowed) of a running invocation, and maps progress to NDJSON records `{type:"progress", message}`
 with optional `kind` and `elapsedMs` fields that the extension turns into tool updates; progress
 is ephemeral and never written to `memory/history.jsonl`. Child timeouts come from
-`roles/roles.json` (20 minutes for developer and reviewer, 15 minutes for Dream); active children
+`roles/roles.json` (30 minutes for developer and reviewer, 15 minutes for Dream); active children
 are cancelled on session stop,
 client request abort, or engine shutdown; a second
 concurrent delegated run on the same directory is rejected. The runner writes atomic mode-600
 `prompt.md`, `output.md`, and `meta.json` under a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory
-and preserves partial output with `cancelled`/`timed_out` metadata. Delegated children do not
+and preserves partial output with `cancelled`/`timed_out` metadata. On `delegation_timeout`
+(developer/reviewer), the orchestrator inspects the run artifacts
+(`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`), error/exit details, and worktree state
+(`git status` and `git diff`), splits the task when much remains, or re-calls the subagent in the
+same conversation/worktree with the previous run's artifact paths and a concise done/remaining
+summary in `feedback` when little remains. On `dream_timeout` (Dream), it inspects the Dream run
+artifacts (`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`, `report.md`), error/exit details,
+Dream notifications, and the Dream lock lease; Dream has no `feedback` parameter and no git
+worktree, so the orchestrator re-runs Dream or lets the next scheduled run continue instead of
+passing `feedback` or inspecting a git worktree. It never treats a timeout as success or silently
+discards partial work. Delegated children do not
 inherit the delegation token or other engine secrets. There is no task database, queue, approval
 state machine, or background task runner.
 

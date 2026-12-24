@@ -38,6 +38,24 @@ themselves. Keep `memory/MEMORY.md` a short curated core (at most 5,000 characte
 The orchestrator receives a tiny pointer section instead of the wiki index; use `memory_search`
 for detail so the bounded memory context does not truncate them.
 
+Timeout recovery applies to any subagent call (`developer`, `reviewer`, `dream`). Developer and
+reviewer calls end with `delegation_timeout`; Dream calls end with `dream_timeout`.
+
+On `delegation_timeout`, inspect how much was actually done from the run artifacts
+(`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`), error/exit details, and worktree state
+(`git status` and `git diff`). Never treat a timeout as success or silently discard partial work.
+If much work remains, the task should have been split into smaller tasks: split it instead of
+re-running the same task. If little remains, call the subagent again in the same
+conversation/worktree and pass the previous run's context (artifact paths plus a concise summary of
+what was done and what remains) in `feedback`.
+
+On `dream_timeout`, inspect how much was actually done from the Dream run artifacts
+(`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`, `report.md`), error/exit details, Dream
+notifications, and the Dream lock lease. Dream has no `feedback` parameter and no git worktree:
+re-run Dream or let the next scheduled run continue instead of passing `feedback` or inspecting a
+git worktree. Never treat a Dream timeout as success or silently discard partial work. Keep the
+single-pass reviewer and the orchestrator-owned review loop unchanged.
+
 Use one of two flows with the same spine. Pick the flow with the decision rule:
 ephemeral/MVP/probe -> fast; durable code or an existing app -> quality; the operator can force
 either; when in doubt in an existing app, choose quality.
