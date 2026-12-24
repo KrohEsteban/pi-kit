@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DoctorService } from "../../../dist/application/doctor-service.js";
-import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
+import { ensureRuntimeConfig, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 import { UpdateRepository } from "../../../dist/infrastructure/update-repository.js";
 import { MAX_DOCTOR_UPDATE_DETAIL_CHARS } from "../../../dist/domain/update.js";
 
@@ -67,6 +67,27 @@ test("doctor reports prerequisites without creating runtime state", async (t) =>
   assert.equal(packagedSkills.ok, true);
   assert.equal(packagedSkills.detail, "no shadowed packaged skills (1 checked)");
   assert.ok(paths.home !== "");
+});
+
+
+test("doctor reports memory-context truncation as an optional warning without changing overall ok", async (t) => {
+  const { paths, doctor } = fixture(t);
+  ensureRuntimeConfig(paths);
+  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "m".repeat(3_000));
+  const truncated = (await doctor.check()).find((check) => check.name === "memory-context");
+  assert.equal(truncated.required, false);
+  assert.equal(truncated.ok, false);
+  assert.match(truncated.detail, /context \d+\/8000 chars/);
+  assert.match(truncated.detail, /memory:truncated 2200\/3000 chars \(budget 2200\)/);
+  assert.match(truncated.detail, /prune memory sources/);
+  const report = await doctor.report({ force: true });
+  assert.equal(report.ok, true, "optional memory-context failure does not change required-only ok");
+
+  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "# Long-term memory\n\nshort index\n");
+  const clean = (await doctor.check()).find((check) => check.name === "memory-context");
+  assert.equal(clean.required, false);
+  assert.equal(clean.ok, true);
+  assert.match(clean.detail, /all sections within budgets/);
 });
 
 test("doctor reports packaged-skill shadowing as optional without changing overall ok", async (t) => {

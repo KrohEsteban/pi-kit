@@ -9,12 +9,14 @@ import {
   type RuntimePaths,
 } from "../domain/config.js";
 import { sharedAgentsStatus } from "../infrastructure/agent-instructions.js";
-import { delegationCredentialStatus } from "../infrastructure/runtime-config.js";
+import { delegationCredentialStatus, readMemoryContextBudget, readMemoryContextSectionBudgets } from "../infrastructure/runtime-config.js";
+import { MemoryStore } from "../infrastructure/memory-store.js";
 import { inspectPackageLock } from "../infrastructure/package-lock.js";
 import { inspectPackagedSkills } from "../infrastructure/packaged-skills.js";
 import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { MAX_DOCTOR_UPDATE_DETAIL_CHARS, boundDiagnostic } from "../domain/update.js";
 import { errorMessage } from "../domain/errors.js";
+import { MemoryService } from "./memory-service.js";
 
 interface CommandCheck {
   command: string;
@@ -31,6 +33,41 @@ const COMMANDS: Record<string, CommandCheck> = {
   git: { command: "git", args: ["--version"], required: true },
   gh: { command: "gh", args: ["--version"], required: false },
 };
+
+function memoryContextCheck(paths: RuntimePaths): DoctorCheck {
+  try {
+    const context = new MemoryService(new MemoryStore(), paths, {
+      maxContextChars: readMemoryContextBudget(paths),
+      sectionBudgets: readMemoryContextSectionBudgets(paths),
+    }).contextStatus();
+    const issues = context.sections.filter((section) => section.truncated || section.omitted);
+    if (issues.length === 0) {
+      return {
+        name: "memory-context",
+        required: false,
+        ok: true,
+        detail: `context ${context.chars}/${context.budget} chars; all sections within budgets`,
+      };
+    }
+    const summary = issues.map((section) => (
+      `${section.key}:${section.omitted ? "omitted" : "truncated"} `
+      + `${section.includedChars}/${section.rawChars} chars (budget ${section.budget})`
+    )).join(", ");
+    return {
+      name: "memory-context",
+      required: false,
+      ok: false,
+      detail: `context ${context.chars}/${context.budget} chars; prune memory sources (${summary})`,
+    };
+  } catch (error) {
+    return {
+      name: "memory-context",
+      required: false,
+      ok: false,
+      detail: `could not compose memory context: ${errorMessage(error)}`,
+    };
+  }
+}
 
 export interface DoctorServiceOptions {
   commandTimeoutMs?: number;
@@ -140,6 +177,7 @@ export class DoctorService {
       ok: packagedSkills.ok,
       detail: packagedSkills.detail,
     });
+    checks.push(memoryContextCheck(this.paths));
     checks.push(this.updateOperationCheck());
     return checks;
   }

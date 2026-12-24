@@ -27,6 +27,7 @@ import {
   assertSafeForcePushReworkRule,
   assertSharedAgentsInstructions,
   assertSharedWorkingContract,
+  assertDelegatedMemoryHandoffContract,
   assertReviewMergeAuthorityContract,
   assertReviewProtocolContract,
   assertWorkflowContractDoc,
@@ -567,6 +568,18 @@ test("docs, roles, and skills match the workflow contract", () => {
   }
   const contract = readFileSync(resolve("doc/workflow-contract.md"), "utf8");
   assertWorkflowContractDoc(contract);
+  for (const [relativePath, content] of [
+    ["doc/workflow-contract.md", contract],
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+    ["roles/developer.md", readFileSync(resolve("roles/developer.md"), "utf8")],
+    ["roles/reviewer.md", readFileSync(resolve("roles/reviewer.md"), "utf8")],
+  ]) {
+    assertDelegatedMemoryHandoffContract(content, { label: relativePath });
+  }
+  assert.match(contract, /delegation_memory_chars/);
+  assert.match(contract, /default 0, never for the reviewer/i);
+  assert.match(contract, /possible future option/i);
+  assert.match(contract, /not implemented here/i);
   for (const relativePath of CURRENT_RUNTIME_GUIDANCE_DOCS) {
     const content = readFileSync(resolve(relativePath), "utf8");
     assertCurrentRuntimeGuidance(content, { label: relativePath });

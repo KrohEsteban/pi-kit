@@ -475,7 +475,7 @@ test("runtime and Dream load and validate the role registry eagerly in their con
     "invalid_role_manifest",
   );
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, 8000);
+  const memory = new MemoryService(store, paths, { maxContextChars: 8000 });
   expectRoleError(
     () => new DreamService(memory, store, paths, childRunner, badPackage),
     "invalid_role_manifest",

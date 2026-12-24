@@ -31,6 +31,7 @@ import { SystemProcessRunner } from "../infrastructure/process-runner.js";
 import {
   readDelegationRuntimeConfig,
   readMemoryContextBudget,
+  readMemoryContextSectionBudgets,
   resolveRuntimePaths,
   loadEngineSettings,
 } from "../infrastructure/runtime-config.js";
@@ -44,7 +45,10 @@ import { WebSessionRepository } from "../infrastructure/web-session-repository.j
 
 export function createMemoryService(): MemoryService {
   const paths = resolveRuntimePaths();
-  return new MemoryService(new MemoryStore(), paths, readMemoryContextBudget(paths));
+  return new MemoryService(new MemoryStore(), paths, {
+    maxContextChars: readMemoryContextBudget(paths),
+    sectionBudgets: readMemoryContextSectionBudgets(paths),
+  });
 }
 
 export function createNotificationService(): NotificationService {
@@ -81,7 +85,10 @@ export function createOperations(): Operations {
   const systemd = new SystemdManager(packageRoot, paths, runner, compose);
   const doctor = new DoctorService(packageRoot, paths, runner);
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, readMemoryContextBudget(paths));
+  const memory = new MemoryService(store, paths, {
+    maxContextChars: readMemoryContextBudget(paths),
+    sectionBudgets: readMemoryContextSectionBudgets(paths),
+  });
   const childRunner = new RpcPiChildRunner(runner);
   const delegationConfig = readDelegationRuntimeConfig(paths);
   const liveness = new SystemProcessLiveness();

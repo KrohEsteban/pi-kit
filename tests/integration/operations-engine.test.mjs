@@ -153,7 +153,7 @@ async function openEvents(context, headers) {
 function seedMemory(context, appendHistory = true) {
   const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, 8_000);
+  const memory = new MemoryService(store, paths, { maxContextChars: 8_000 });
   memory.seed();
   if (appendHistory) {
     memory.appendHistory("chat-1", "user", "first");
@@ -195,6 +195,19 @@ test("operations engine routes require auth and expose memory status, cached doc
   assert.deepEqual(status.stagingFiles, ["memory/staging/stage-note.md"]);
   assert.equal(status.dreamCursor, 1);
   assert.equal(status.pendingCount, 2);
+  assert.equal(status.context.path, "memory/context.md");
+  assert.equal(status.context.budget, 8000);
+  assert.ok(status.context.chars <= status.context.budget);
+  assert.equal(status.context.sections.length, 5);
+  assert.ok(status.context.sections.every((section) => (
+    typeof section.key === "string"
+    && typeof section.rawBytes === "number"
+    && typeof section.rawChars === "number"
+    && typeof section.budget === "number"
+    && typeof section.includedChars === "number"
+    && typeof section.truncated === "boolean"
+    && typeof section.omitted === "boolean"
+  )));
 
   const firstDoctor = await (await fetch(`${context.baseUrl}/v1/doctor`, { headers })).json();
   assert.equal(firstDoctor.cached, false);

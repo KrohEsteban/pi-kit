@@ -30,6 +30,12 @@ pivot on plateau; stop only on verified success, a real dead end, or an irrevers
 decision; report final evidence and stop reason and never relax the goal or checks. Use
 `/pi-kit status`, `/pi-kit doctor`, and `/pi-kit memory status` for local operational state.
 
+Delegated `developer` and `reviewer` runs receive no memory or identity context (`memory/context.md`)
+by design. Pass the relevant memory facts in the task or feedback yourself; project facts live in
+the repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`) and delegates read them
+themselves. Keep `memory/MEMORY.md` and `memory/wiki/index.md` short indexes (use `memory_search`
+for detail) so the bounded memory context does not truncate them.
+
 Use one of two flows with the same spine. Pick the flow with the decision rule:
 ephemeral/MVP/probe -> fast; durable code or an existing app -> quality; the operator can force
 either; when in doubt in an existing app, choose quality.

@@ -52,6 +52,7 @@ import {
   readDelegationRuntimeConfig,
   readJobRunTimeoutMs,
   readMemoryContextBudget,
+  readMemoryContextSectionBudgets,
   resolveRuntimePaths,
 } from "../infrastructure/runtime-config.js";
 import { SystemProcessRunner } from "../infrastructure/process-runner.js";
@@ -180,7 +181,10 @@ export async function startEngine(): Promise<void> {
 async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLiveness): Promise<void> {
   const settings = loadEngineSettings(paths);
   const memoryStore = new MemoryStore();
-  const memory = new MemoryService(memoryStore, paths, readMemoryContextBudget(paths));
+  const memory = new MemoryService(memoryStore, paths, {
+    maxContextChars: readMemoryContextBudget(paths),
+    sectionBudgets: readMemoryContextSectionBudgets(paths),
+  });
   memory.refreshContext();
   const chatLifecycle = readChatLifecycleConfig(paths);
   const delegationRuntimeConfig = readDelegationRuntimeConfig(paths);

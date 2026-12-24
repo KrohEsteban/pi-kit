@@ -53,6 +53,13 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.deepEqual(readDelegationRuntimeConfig(paths), DEFAULT_DELEGATION_CONFIG);
   const config = JSON.parse(readFileSync(paths.configFile, "utf8"));
   assert.equal(config.locale, "es");
+  assert.deepEqual(config.memory_context_section_chars, {
+    identity: 800,
+    user: 600,
+    rules: 2500,
+    memory: 2200,
+    wiki: 1900,
+  });
   assert.equal(config.delegation_progress_interval_seconds, 180);
   assert.equal(config.delegation_stall_timeout_seconds, 300);
   assert.equal(config.delegation_stall_abort_multiplier, 2);

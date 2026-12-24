@@ -91,7 +91,7 @@ function fixture(t, options = {}) {
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
   ensureRuntimeConfig(paths);
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, 8000, NOW);
+  const memory = new MemoryService(store, paths, { maxContextChars: 8000, now: NOW });
   const runner = new FakeChildRunner();
   const dream = new DreamService(memory, store, paths, runner, process.cwd(), {
     timeoutMs: 15 * 60_000,
@@ -219,7 +219,7 @@ test("rejects invalid progress intervals at construction before side effects", (
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
   ensureRuntimeConfig(paths);
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, 8000, NOW);
+  const memory = new MemoryService(store, paths, { maxContextChars: 8000, now: NOW });
   const runner = new FakeChildRunner();
   memory.appendHistory("chat-1", "user", "first");
   memory.propose("pending.md", "pending idea\n");
@@ -757,7 +757,7 @@ test("holds the shared Dream lease across two services and releases after comple
   ensureRuntimeConfig(paths);
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, 8000, NOW);
+  const memory = new MemoryService(store, paths, { maxContextChars: 8000, now: NOW });
   memory.appendHistory("chat-1", "user", "first");
   const runner = new DeferredRunner();
   const first = new DreamService(memory, store, paths, runner, process.cwd(), {
@@ -925,7 +925,7 @@ function fixtureFor(t) {
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
   ensureRuntimeConfig(paths);
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, 8000, NOW);
+  const memory = new MemoryService(store, paths, { maxContextChars: 8000, now: NOW });
   const runner = new FakeChildRunner();
   const dream = new DreamService(memory, store, paths, runner, process.cwd(), {
     timeoutMs: 15 * 60_000,

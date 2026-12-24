@@ -640,6 +640,17 @@ export function assertGenericSkillPolicyWording(content, { label = "skill" } = {
   assertNoRetiredWorkflowWording(content, { label });
 }
 
+export function assertDelegatedMemoryHandoffContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /no memory or identity context/i, `${label} must state delegated runs receive no memory or identity context`);
+  assert.match(flat, /by design/i, `${label} must state the clean delegated context is by design`);
+  assert.match(flat, /pass(?:es)? (?:the )?relevant (?:memory )?facts/i, `${label} must require passing relevant memory facts in the task or feedback`);
+  assert.match(flat, /project facts live in the repository/i, `${label} must locate project facts in the repository`);
+  assert.match(flat, /`AGENTS\.md`/i, `${label} must point delegates at repository AGENTS.md`);
+  assert.match(flat, /\.pi\/skills\/verify-<project>\/SKILL\.md/i, `${label} must point delegates at the project verification recipe`);
+  assert.match(flat, /read them (?:yourself|themselves)/i, `${label} must say delegates read repository facts themselves`);
+}
+
 export function assertWorkflowContractDoc(content, { label = "doc/workflow-contract.md" } = {}) {
   const flat = content.replace(/\s+/g, " ");
   assert.match(flat, /agreed target contract/i, `${label} must state the agreed target contract status`);

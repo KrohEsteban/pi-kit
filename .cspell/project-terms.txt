@@ -385,3 +385,10 @@ envío
 setpriv
 reuid
 regid
+contexto
+compuestos
+secciones
+presupuesto
+dentro
+truncada
+omitida

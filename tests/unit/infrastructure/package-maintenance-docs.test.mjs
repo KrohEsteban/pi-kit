@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertWorkflowContractDoc, extractRolePromptGuidelines } from "../../helpers/agents-doc.mjs";
+import { assertDelegatedMemoryHandoffContract, assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertWorkflowContractDoc, extractRolePromptGuidelines } from "../../helpers/agents-doc.mjs";
 
 const readme = readFileSync(resolve("README.md"), "utf8");
 const runbook = readFileSync(resolve("doc/runbook.md"), "utf8");
@@ -459,6 +459,68 @@ test("architecture distinguishes package code updates from restart transactions 
   assert.match(architecture, /self-correction/);
   assert.match(architecture, /project-verification/);
   assert.match(architecture, /autonomous-run/);
+});
+
+test("docs, Dream prompt, status, and changelog pin index-first memory and delegated-run handoff (issue #237)", () => {
+  const dream = readFileSync(resolve("roles/dream.md"), "utf8");
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+    ["roles/dream.md", dream],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /memory\/MEMORY\.md/, `${label} must name memory/MEMORY.md`);
+    assert.match(flat, /memory\/wiki\/index\.md/, `${label} must name memory/wiki/index.md`);
+    assert.match(flat, /short (?:bounded )?(?:index|indexes)/i, `${label} must document short indexes`);
+    assert.match(flat, /memory_search/, `${label} must point detail lookups to memory_search`);
+  }
+  assert.match(dream, /at most 80 lines/);
+  assert.match(dream, /at most 50 entries/);
+  assert.match(dream, /Never let either index grow unbounded/);
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(content, /memory_context_section_chars/, `${label} must document per-section budgets`);
+    assert.match(content, /memory-context/, `${label} must document the doctor memory-context check`);
+    assert.match(flat, /minimum 248/, `${label} must document the minimum total memory context budget`);
+    assert.match(flat, /at least 1/, `${label} must document the minimum section budget`);
+    assertDelegatedMemoryHandoffContract(content, { label });
+  }
+  assert.match(workflowContract, /issue #237/);
+  assert.match(architecture, /delegation_memory_chars/);
+  const operationsScript = readFileSync(resolve("web/scripts/operations.ts"), "utf8");
+  assert.match(operationsScript, /status\.context\.chars/);
+  assert.match(operationsScript, /status\.context\.budget/);
+  assert.match(operationsScript, /status\.context\.sections/);
+  assert.match(operationsScript, /section\.truncated/);
+  assert.match(operationsScript, /section\.omitted/);
+  assert.match(operationsScript, /operations\.memory\.context_section_entry/);
+  const catalogSource = readFileSync(resolve("src/i18n/catalogs.ts"), "utf8");
+  for (const key of [
+    "operations.memory.context",
+    "operations.memory.context_summary",
+    "operations.memory.context_sections",
+    "operations.memory.context_section_entry",
+    "operations.memory.context_status_ok",
+    "operations.memory.context_status_truncated",
+    "operations.memory.context_status_omitted",
+  ]) {
+    assert.equal(
+      catalogSource.split(`"${key}":`).length - 1,
+      2,
+      `${key} must be present in both EN and ES catalogs`,
+    );
+  }
+  const unreleased = section(changelog, "## [Unreleased]");
+  assert.match(unreleased, /\(issue #237\)/);
+  assert.match(unreleased, /memory_context_section_chars/);
+  assert.match(unreleased, /memory-context/);
+  assert.match(unreleased, /delegation_memory_chars/);
+  assert.match(unreleased, /no schema, dependency, lockfile, or role-manifest changes/);
 });
 
 test("README, runbook, architecture, and maintenance skill agree on detached update and optional tunnel", () => {

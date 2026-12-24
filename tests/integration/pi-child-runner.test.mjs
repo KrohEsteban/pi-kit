@@ -447,7 +447,7 @@ test("Dream keeps its result shape and unified artifacts, cursor, archive, and f
   const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
   ensureRuntimeConfig(paths);
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, 8000);
+  const memory = new MemoryService(store, paths, { maxContextChars: 8000 });
   const runner = new RpcPiChildRunner(new SystemProcessRunner());
   const dream = new DreamService(memory, store, paths, runner, process.cwd(), {
     progressIntervalMs: 50,

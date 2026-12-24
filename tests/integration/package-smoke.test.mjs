@@ -239,6 +239,9 @@ test("CLI memory status reports files without creating runtime state", () => {
     assert.equal(status.profileFiles.length, 5);
     assert.deepEqual(status.wikiFiles, []);
     assert.deepEqual(status.stagingFiles, []);
+    assert.equal(status.context.budget, 8000);
+    assert.equal(status.context.sections.length, 5);
+    assert.equal(status.context.exists, false);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
