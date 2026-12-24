@@ -1308,8 +1308,18 @@ restored so no stale POST dispatches without a bubble or lock. Same-chat snapsho
 the canonical history and pending overlay coherent: a snapshot that already contains the prompt
 message adopts that rendered node, while one that omits it reattaches exactly one pending/canonical
 bubble, and a later live SSE reconciles in place by content/identity rather than duplicating the
-bubble. Only a real chat switch or composer edit invalidates the intact draft snapshot, so a
-same-chat resync does not break draft restoration after a delayed rejection. Rejections with `400`,
+bubble. Composer state is kept per chat id plus the landing key (text, caret, height, attachments,
+ingestion queue/busy state, error, and revision): switching or resetting saves the current draft and
+restores the destination draft, returning restores the original draft, and deleting a chat clears its
+draft, attachments, pending records, tracks, probes, and lock with no ghost in the landing or another
+chat. Only an actual composer edit in that chat invalidates its intact draft snapshot, so a switch
+or same-chat resync does not break draft restoration after a delayed rejection. Late responses and
+rejections are bounded to their originating chat and restore the exact draft and attachments once
+only if untouched without mutating another chat's selected DOM, composer, error, or draft; reset and
+delete clean up pending records/locks for reset or non-current chats, other-chat pending settlement
+and non-current SSE never mutate the selected chat, and every delete entry point maps a `409
+chat_busy` rejection to the localized `chat.delete_busy` alert while keeping the chat and its draft
+intact. Rejections with `400`,
 `404`, `413`, a non-JSON body, or a request timeout roll back the bubble, restore the draft and
 attachments only when the composer is still intact, focus `#prompt-input`, and show a localized
 `#composer-error` (`role="alert"`) without retrying. Network failures and other uncertain dispatch

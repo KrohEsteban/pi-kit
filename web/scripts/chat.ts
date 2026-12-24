@@ -322,7 +322,127 @@ let liveRenderTimer: ReturnType<typeof setTimeout> | null = null;
 let lastLiveRenderAt = 0;
 let thinkingPanel: HTMLDetailsElement | null = null;
 const toolCards = new Map<string, HTMLDetailsElement>();
-const pendingAttachments: PendingAttachment[] = [];
+interface AttachmentReservationState {
+  attachments: Array<{ name: string; size: number }>;
+  bytes: number;
+}
+interface ComposerDraftState {
+  key: string;
+  text: string;
+  height: string;
+  selectionStart: number | null;
+  selectionEnd: number | null;
+  attachments: PendingAttachment[];
+  revision: number;
+  error: string | null;
+  generation: number;
+  queue: Promise<void>;
+  batchCount: number;
+  reservations: Map<number, AttachmentReservationState>;
+}
+const LANDING_COMPOSER_KEY = "__landing__";
+const composerDrafts = new Map<string, ComposerDraftState>();
+const deletedChatIds = new Set<string>();
+let activeComposerKey = LANDING_COMPOSER_KEY;
+
+function composerKey(chatId: string | null): string {
+  return chatId === null ? LANDING_COMPOSER_KEY : chatId;
+}
+
+function composerDraft(key: string): ComposerDraftState {
+  let state = composerDrafts.get(key);
+  if (state === undefined) {
+    state = {
+      key,
+      text: "",
+      height: "",
+      selectionStart: null,
+      selectionEnd: null,
+      attachments: [],
+      revision: 0,
+      error: null,
+      generation: 0,
+      queue: Promise.resolve(),
+      batchCount: 0,
+      reservations: new Map<number, AttachmentReservationState>(),
+    };
+    composerDrafts.set(key, state);
+  }
+  return state;
+}
+
+function activeDraft(): ComposerDraftState {
+  return composerDraft(activeComposerKey);
+}
+
+function draftForChat(chatId: string): ComposerDraftState {
+  return composerDraft(composerKey(chatId));
+}
+
+function readComposerSelection(): { start: number | null; end: number | null } {
+  const start = typeof (promptInput as HTMLTextAreaElement).selectionStart === "number"
+    ? (promptInput as HTMLTextAreaElement).selectionStart ?? null
+    : null;
+  const end = typeof (promptInput as HTMLTextAreaElement).selectionEnd === "number"
+    ? (promptInput as HTMLTextAreaElement).selectionEnd ?? null
+    : null;
+  return { start, end };
+}
+
+function syncActiveDraftFromComposer(options: { bumpRevision?: boolean } = {}): void {
+  const state = activeDraft();
+  state.text = promptInput.value;
+  state.height = typeof promptInput.style.height === "string" ? promptInput.style.height : "";
+  const selection = readComposerSelection();
+  state.selectionStart = selection.start;
+  state.selectionEnd = selection.end;
+  state.error = composerError.hidden ? null : composerError.textContent ?? "";
+  if (options.bumpRevision === true) state.revision += 1;
+}
+
+function saveActiveDraftFromComposer(): void {
+  syncActiveDraftFromComposer();
+}
+
+function applyComposerErrorDom(message: string | null): void {
+  composerError.hidden = message === null;
+  composerError.textContent = message ?? "";
+}
+
+function setComposerErrorForState(state: ComposerDraftState, message: string | null): void {
+  if (deletedChatIds.has(state.key)) return;
+  state.error = message;
+  if (state.key === activeComposerKey) applyComposerErrorDom(message);
+}
+
+function setComposerErrorForDraft(key: string, message: string | null): void {
+  if (deletedChatIds.has(key)) return;
+  setComposerErrorForState(composerDraft(key), message);
+}
+
+function restoreActiveDraft(key: string): void {
+  activeComposerKey = key;
+  const state = composerDraft(key);
+  promptInput.value = state.text;
+  promptInput.style.height = state.height.length > 0 ? state.height : "auto";
+  if (
+    state.selectionStart !== null
+    && typeof (promptInput as HTMLTextAreaElement).setSelectionRange === "function"
+  ) {
+    try {
+      (promptInput as HTMLTextAreaElement).setSelectionRange(
+        state.selectionStart,
+        state.selectionEnd ?? state.selectionStart,
+      );
+    } catch {
+      // Restoring the caret is best effort for detached or unsupported inputs.
+    }
+  }
+  applyComposerErrorDom(state.error);
+  renderAttachments();
+  updateAttachmentBusyState();
+}
+
 attachmentsBox.setAttribute("aria-busy", "false");
 let commands: PiCommand[] = [];
 const commandsCache = new Map<string, PiCommand[]>();
@@ -335,12 +455,8 @@ let slashIndex = 0;
 let createChatInFlight: Promise<CreateChatResult> | null = null;
 let chatBusy = false;
 let compactionActive = false;
-let attachmentGeneration = 0;
-let attachmentQueue: Promise<void> = Promise.resolve();
-let attachmentBatchCount = 0;
 let attachmentReservationSequence = 0;
 let promptSubmitInFlight = false;
-let composerRevision = 0;
 let pendingPromptSequence = 0;
 const pendingPrompts = new Map<string, PendingPrompt>();
 const promptTracks = new Map<string, PromptTrack>();
@@ -349,10 +465,6 @@ const promptProbes = new Map<string, PromptProbeState>();
 const MAX_PROMPT_TRACKS = 32;
 const promptLocks = new Map<string, string>();
 const cancelInFlight = new Set<string>();
-const attachmentReservations = new Map<number, {
-  attachments: Array<{ name: string; size: number }>;
-  bytes: number;
-}>();
 let historyNextCursor: string | null = null;
 let historyLoading = false;
 let renderedHistoryEntryIds = new Set<string>();
@@ -1319,8 +1431,7 @@ function showError(error: unknown): void {
 }
 
 function setComposerError(message: string | null): void {
-  composerError.hidden = message === null;
-  composerError.textContent = message ?? "";
+  setComposerErrorForDraft(activeComposerKey, message);
 }
 
 function showSessionError(message: string | null): void {
@@ -1940,10 +2051,10 @@ function updateSlashSelection(index: number, options: { scroll: boolean }): void
 }
 
 function chooseSlashCommand(command: PiCommand): void {
-  composerRevision += 1;
   promptInput.value = `/${command.name} `;
   promptInput.style.height = "auto";
   promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
+  syncActiveDraftFromComposer({ bumpRevision: true });
   hideSlashMenu();
   promptInput.focus();
 }
@@ -1991,11 +2102,24 @@ async function ensureCommandsLoaded(chatId: string): Promise<void> {
   }
 }
 
+function moveLandingDraftIntoActiveChat(): void {
+  if (currentChatId === null) return;
+  const landing = composerDrafts.get(LANDING_COMPOSER_KEY);
+  if (landing === undefined) return;
+  const targetKey = composerKey(currentChatId);
+  if (targetKey === LANDING_COMPOSER_KEY) return;
+  composerDrafts.delete(LANDING_COMPOSER_KEY);
+  landing.key = targetKey;
+  composerDrafts.set(targetKey, landing);
+  restoreActiveDraft(targetKey);
+}
+
 function ensureCommandsSession(): Promise<void> {
   if (currentChatId !== null) return Promise.resolve();
   return createChat()
     .then(async (result) => {
       if (!result.selected || currentChatId !== result.session.id) return;
+      moveLandingDraftIntoActiveChat();
       await ensureCommandsLoaded(result.session.id);
     })
     .catch(showError);
@@ -2027,21 +2151,27 @@ function attachmentIssueMessage(issue: AttachmentIssue): string {
 }
 
 function updateAttachmentBusyState(): void {
-  attachmentsBox.setAttribute("aria-busy", String(attachmentBatchCount > 0));
+  attachmentsBox.setAttribute("aria-busy", String(activeDraft().batchCount > 0));
 }
 
-function invalidateAttachmentIngestion(): void {
-  attachmentGeneration += 1;
-  attachmentQueue = Promise.resolve();
-  attachmentReservations.clear();
-  attachmentBatchCount = 0;
-  updateAttachmentBusyState();
+function removeAttachmentFromDraft(key: string, attachment: PendingAttachment): number {
+  const state = composerDraft(key);
+  const index = state.attachments.indexOf(attachment);
+  if (index < 0) return -1;
+  state.attachments.splice(index, 1);
+  state.revision += 1;
+  if (key === activeComposerKey) {
+    fileInput.value = "";
+    renderAttachments();
+  }
+  return index;
 }
 
 function renderAttachments(): void {
+  const state = activeDraft();
   attachmentsBox.replaceChildren();
-  attachmentsBox.hidden = pendingAttachments.length === 0;
-  pendingAttachments.forEach((attachment) => {
+  attachmentsBox.hidden = state.attachments.length === 0;
+  state.attachments.forEach((attachment) => {
     const chip = document.createElement("span");
     chip.className = "attachment-chip";
     const name = document.createElement("span");
@@ -2055,13 +2185,11 @@ function renderAttachments(): void {
     remove.setAttribute("aria-label", removeLabel);
     remove.append(iconSvg("M6 6l12 12M18 6 6 18"));
     remove.addEventListener("click", () => {
-      const index = pendingAttachments.indexOf(attachment);
+      const key = activeComposerKey;
+      const index = removeAttachmentFromDraft(key, attachment);
       if (index < 0) return;
-      composerRevision += 1;
-      pendingAttachments.splice(index, 1);
-      fileInput.value = "";
-      renderAttachments();
-      const nextIndex = Math.min(index, pendingAttachments.length - 1);
+      syncActiveDraftFromComposer();
+      const nextIndex = Math.min(index, activeDraft().attachments.length - 1);
       if (nextIndex >= 0) {
         const nextChip = attachmentsBox.children[nextIndex];
         const nextRemove = nextChip?.querySelector<HTMLButtonElement>(".attachment-remove");
@@ -2078,21 +2206,22 @@ function renderAttachments(): void {
 }
 
 async function ingestAttachmentFiles(
+  state: ComposerDraftState,
   files: readonly AttachmentFile[],
   generation: number,
 ): Promise<void> {
-  if (generation !== attachmentGeneration) return;
+  if (generation !== state.generation || deletedChatIds.has(state.key)) return;
   const reservationId = ++attachmentReservationSequence;
   try {
     const existing = [
-      ...pendingAttachments.map((attachment) => ({
+      ...state.attachments.map((attachment) => ({
         name: attachment.name,
         size: attachment.size,
       })),
-      ...Array.from(attachmentReservations.values()).flatMap((reservation) => reservation.attachments),
+      ...Array.from(state.reservations.values()).flatMap((reservation) => reservation.attachments),
     ];
     const screening = screenAttachmentBatch(existing, files);
-    attachmentReservations.set(reservationId, {
+    state.reservations.set(reservationId, {
       attachments: screening.accepted.map(({ file, name }) => ({ name, size: file.size })),
       bytes: screening.reservedBytes,
     });
@@ -2110,7 +2239,7 @@ async function ingestAttachmentFiles(
         } satisfies PendingAttachment;
       }),
     );
-    if (generation !== attachmentGeneration) return;
+    if (generation !== state.generation || deletedChatIds.has(state.key)) return;
     const issues: AttachmentIssue[] = [...screening.issues];
     const accepted: PendingAttachment[] = [];
     results.forEach((result, index) => {
@@ -2123,38 +2252,46 @@ async function ingestAttachmentFiles(
         issues.push({ key: "chat.attachment_read", name: screened.name });
       }
     });
-    if (accepted.length > 0) pendingAttachments.push(...accepted);
+    if (accepted.length > 0) {
+      state.attachments.push(...accepted);
+      if (state.key === activeComposerKey) renderAttachments();
+    }
     const firstIssue = issues[0];
-    setComposerError(firstIssue === undefined ? null : attachmentIssueMessage(firstIssue));
+    setComposerErrorForState(state, firstIssue === undefined ? null : attachmentIssueMessage(firstIssue));
   } catch (error) {
-    if (generation === attachmentGeneration) {
-      setComposerError(error instanceof Error ? error.message : t("chat.error"));
+    if (generation === state.generation && !deletedChatIds.has(state.key)) {
+      setComposerErrorForState(state, error instanceof Error ? error.message : t("chat.error"));
     }
   } finally {
-    attachmentReservations.delete(reservationId);
-    if (generation === attachmentGeneration) {
-      attachmentBatchCount = Math.max(0, attachmentBatchCount - 1);
-      updateAttachmentBusyState();
-      renderAttachments();
+    state.reservations.delete(reservationId);
+    if (generation === state.generation) {
+      state.batchCount = Math.max(0, state.batchCount - 1);
+      if (state.key === activeComposerKey) {
+        updateAttachmentBusyState();
+        renderAttachments();
+      }
     }
   }
 }
 
 function enqueueAttachmentFiles(files: readonly AttachmentFile[]): void {
   if (chatBusy || files.length === 0) return;
-  const generation = attachmentGeneration;
-  attachmentBatchCount += 1;
-  updateAttachmentBusyState();
-  const run = (): Promise<void> => ingestAttachmentFiles(files, generation);
-  attachmentQueue = attachmentQueue.then(run, run);
+  const state = composerDraft(activeComposerKey);
+  const generation = state.generation;
+  state.batchCount += 1;
+  if (state.key === activeComposerKey) updateAttachmentBusyState();
+  const run = (): Promise<void> => ingestAttachmentFiles(state, files, generation);
+  state.queue = state.queue.then(run, run);
 }
 
-async function drainAttachmentQueue(): Promise<void> {
-  let tail = attachmentQueue;
+async function drainAttachmentQueue(key: string = activeComposerKey): Promise<void> {
+  if (deletedChatIds.has(key)) return;
+  const state = composerDraft(key);
+  let tail = state.queue;
   while (true) {
     await tail;
-    if (attachmentQueue === tail) return;
-    tail = attachmentQueue;
+    if (state.queue === tail) return;
+    tail = state.queue;
   }
 }
 
@@ -2726,6 +2863,44 @@ function integratePromptOverlaysWithSnapshot(chatId: string): void {
   }
 }
 
+function draftComposerIntactForPending(pending: PendingPrompt): boolean {
+  if (deletedChatIds.has(pending.chatId)) return false;
+  const state = composerDrafts.get(pending.chatId);
+  if (state === undefined) return false;
+  if (currentChatId === pending.chatId) syncActiveDraftFromComposer();
+  return state.revision === pending.draftRevision
+    && state.text === ""
+    && state.attachments.length === 0;
+}
+
+function clearPendingPromptsForChat(
+  chatId: string,
+  options: { abort?: boolean } = {},
+): void {
+  cancelPromptProbe(chatId);
+  for (const [localId, pending] of [...pendingPrompts.entries()]) {
+    if (pending.chatId !== chatId) continue;
+    if (options.abort === true) {
+      try {
+        pending.controller.abort();
+      } catch {
+        // Aborting an abandoned prompt request is best effort.
+      }
+    }
+    removePromptTrack(localId);
+    pendingPrompts.delete(localId);
+    releasePromptLock(chatId, localId);
+  }
+  for (const [localId, track] of [...promptTracks.entries()]) {
+    if (track.chatId === chatId) promptTracks.delete(localId);
+  }
+  promptLocks.delete(chatId);
+}
+
+function removeDraftForChat(chatId: string): void {
+  composerDrafts.delete(composerKey(chatId));
+}
+
 function settlePendingPromptsForChat(chatId: string): void {
   const sameChat = currentChatId === chatId;
   cancelPromptProbe(chatId);
@@ -2738,7 +2913,7 @@ function settlePendingPromptsForChat(chatId: string): void {
         // Aborting the not-yet-dispatched prompt request is best effort.
       }
       rollbackPendingPrompt(pending, null, {
-        composerIntact: composerRevision === pending.draftRevision && promptInput.value === "",
+        composerIntact: draftComposerIntactForPending(pending),
       });
       continue;
     }
@@ -2913,28 +3088,36 @@ function requestPromptProbe(pending: PendingPrompt): void {
 
 function clearUncertainPromptState(pending: PendingPrompt): void {
   if (!pending.uncertain) return;
+  if (deletedChatIds.has(pending.chatId)) {
+    pending.uncertain = false;
+    pending.uncertainError = null;
+    pending.uncertainDraftRestored = false;
+    pending.uncertainAttachmentsRestored = [];
+    return;
+  }
+  const key = composerKey(pending.chatId);
+  const state = composerDraft(key);
   const sameChat = currentChatId === pending.chatId;
-  if (sameChat) {
-    const draftIntact = pending.uncertainDraftRestored
-      && composerRevision === pending.draftRevision
-      && promptInput.value === pending.text;
-    if (draftIntact) {
+  if (sameChat) syncActiveDraftFromComposer();
+  const draftIntact = pending.uncertainDraftRestored
+    && state.revision === pending.draftRevision
+    && state.text === pending.text;
+  if (draftIntact) {
+    state.text = "";
+    state.height = "auto";
+    for (const attachment of pending.uncertainAttachmentsRestored) {
+      const index = state.attachments.indexOf(attachment);
+      if (index >= 0) state.attachments.splice(index, 1);
+    }
+    pending.uncertainAttachmentsRestored = [];
+    if (key === activeComposerKey) {
       promptInput.value = "";
       promptInput.style.height = "auto";
-      for (const attachment of pending.uncertainAttachmentsRestored) {
-        const index = pendingAttachments.indexOf(attachment);
-        if (index >= 0) pendingAttachments.splice(index, 1);
-      }
-      pending.uncertainAttachmentsRestored = [];
       renderAttachments();
     }
-    if (
-      pending.uncertainError !== null
-      && composerError.hidden === false
-      && composerError.textContent === pending.uncertainError
-    ) {
-      setComposerError(null);
-    }
+  }
+  if (pending.uncertainError !== null && state.error === pending.uncertainError) {
+    setComposerErrorForDraft(key, null);
   }
   pending.uncertain = false;
   pending.uncertainError = null;
@@ -2943,27 +3126,42 @@ function clearUncertainPromptState(pending: PendingPrompt): void {
 }
 
 function restoreUncertainPromptDraft(pending: PendingPrompt, error: unknown): void {
+  if (deletedChatIds.has(pending.chatId)) return;
   pending.uncertain = true;
   const sameChat = currentChatId === pending.chatId;
-  if (sameChat) {
-    const composerIntact = composerRevision === pending.draftRevision && promptInput.value === "";
-    if (composerIntact) {
-      promptInput.value = pending.text;
-      promptInput.style.height = pending.draftHeight.length > 0 ? pending.draftHeight : "auto";
-      const restored: PendingAttachment[] = [];
-      for (const attachment of pending.attachments) {
-        if (!pendingAttachments.includes(attachment)) pendingAttachments.push(attachment);
-        restored.push(attachment);
-      }
-      pending.uncertainDraftRestored = true;
-      pending.uncertainAttachmentsRestored = restored;
-      renderAttachments();
-    }
-    const message = promptErrorMessage(error);
-    pending.uncertainError = message;
-    setComposerError(message);
-    focusElement(promptInput);
+  if (sameChat) syncActiveDraftFromComposer();
+  const composerIntact = draftComposerIntactForPending(pending);
+  if (composerIntact) {
+    restorePendingDraftIntoState(pending, null);
+    pending.uncertainDraftRestored = true;
+    pending.uncertainAttachmentsRestored = pending.attachments.slice();
   }
+  const message = promptErrorMessage(error);
+  pending.uncertainError = message;
+  setComposerErrorForDraft(composerKey(pending.chatId), message);
+  if (sameChat) focusElement(promptInput);
+}
+
+function restorePendingDraftIntoState(
+  pending: PendingPrompt,
+  message: string | null,
+): void {
+  if (deletedChatIds.has(pending.chatId)) return;
+  const key = composerKey(pending.chatId);
+  const state = composerDraft(key);
+  state.text = pending.text;
+  state.height = pending.draftHeight;
+  state.selectionStart = null;
+  state.selectionEnd = null;
+  for (const attachment of pending.attachments) {
+    if (!state.attachments.includes(attachment)) state.attachments.push(attachment);
+  }
+  if (key === activeComposerKey) {
+    promptInput.value = state.text;
+    promptInput.style.height = state.height.length > 0 ? state.height : "auto";
+    renderAttachments();
+  }
+  if (message !== null) setComposerErrorForDraft(key, message);
 }
 
 function snapshotUserMessages(snapshot: ChatSnapshot): SnapshotUserMessage[] {
@@ -3393,6 +3591,7 @@ function rollbackPendingPrompt(
   cancelPromptProbe(pending.chatId);
   removePromptTrack(pending.localId);
   const sameChat = currentChatId === pending.chatId;
+  const key = composerKey(pending.chatId);
   const activeLock = promptLocks.get(pending.chatId);
   const superseded = activeLock !== undefined && activeLock !== pending.localId;
   if (sameChat && pending.reconciledMessageId === null) {
@@ -3401,20 +3600,16 @@ function rollbackPendingPrompt(
   }
   discardPendingPromptRecord(pending);
   markPromptSettlement(pending.chatId);
-  if (!sameChat || superseded) return;
-  setBusy(false);
-  const composerIntact = options.composerIntact ?? (composerRevision === pending.draftRevision
-    && promptInput.value === ""
-    && pendingAttachments.length === 0);
-  if (options.restoreComposer !== false && composerIntact) {
-    promptInput.value = pending.text;
-    promptInput.style.height = pending.draftHeight.length > 0 ? pending.draftHeight : "auto";
-    for (const attachment of pending.attachments) {
-      if (!pendingAttachments.includes(attachment)) pendingAttachments.push(attachment);
-    }
-    renderAttachments();
+  if (deletedChatIds.has(pending.chatId) || superseded) return;
+  const composerIntact = options.composerIntact ?? draftComposerIntactForPending(pending);
+  const restored = options.restoreComposer !== false && composerIntact;
+  if (restored) {
+    restorePendingDraftIntoState(pending, message);
+  } else if (message !== null) {
+    setComposerErrorForDraft(key, message);
   }
-  if (message !== null) setComposerError(message);
+  if (!sameChat) return;
+  setBusy(false);
   if (options.focus !== false) focusElement(promptInput);
 }
 
@@ -3437,24 +3632,28 @@ function finalizeHandledPending(pending: PendingPrompt): void {
 }
 
 async function runExistingChatPrompt(pending: PendingPrompt): Promise<void> {
+  const key = composerKey(pending.chatId);
   try {
-    await drainAttachmentQueue();
+    await drainAttachmentQueue(key);
     const sameChatAfterDrain = currentChatId === pending.chatId;
-    const lateAttachments = sameChatAfterDrain ? pendingAttachments.slice() : [];
+    const originState = composerDrafts.get(key);
+    const lateAttachments = originState !== undefined && !deletedChatIds.has(pending.chatId)
+      ? originState.attachments.slice()
+      : [];
     if (pending.controller.signal.aborted) {
       const tracked = pendingPrompts.get(pending.localId) === pending;
       if (tracked) {
-        if (sameChatAfterDrain) {
-          for (const attachment of lateAttachments) {
-            const index = pendingAttachments.indexOf(attachment);
-            if (index >= 0) pendingAttachments.splice(index, 1);
-            if (!pending.attachments.includes(attachment)) {
-              pending.attachments.push(attachment);
-              pending.attachmentNames.push(attachment.name);
-            }
+        for (const attachment of lateAttachments) {
+          const origin = composerDrafts.get(key);
+          if (origin === undefined) break;
+          const index = origin.attachments.indexOf(attachment);
+          if (index >= 0) origin.attachments.splice(index, 1);
+          if (!pending.attachments.includes(attachment)) {
+            pending.attachments.push(attachment);
+            pending.attachmentNames.push(attachment.name);
           }
-          renderAttachments();
         }
+        if (sameChatAfterDrain) renderAttachments();
         rollbackPendingPrompt(pending, null);
       } else if (sameChatAfterDrain) {
         renderAttachments();
@@ -3463,12 +3662,14 @@ async function runExistingChatPrompt(pending: PendingPrompt): Promise<void> {
     }
     if (lateAttachments.length > 0) {
       for (const attachment of lateAttachments) {
-        if (sameChatAfterDrain) {
-          const index = pendingAttachments.indexOf(attachment);
-          if (index >= 0) pendingAttachments.splice(index, 1);
+        const origin = composerDrafts.get(key);
+        if (origin === undefined) break;
+        const index = origin.attachments.indexOf(attachment);
+        if (index >= 0) origin.attachments.splice(index, 1);
+        if (!pending.attachments.includes(attachment)) {
+          pending.attachments.push(attachment);
+          pending.attachmentNames.push(attachment.name);
         }
-        pending.attachments.push(attachment);
-        pending.attachmentNames.push(attachment.name);
       }
       if (sameChatAfterDrain) {
         renderAttachments();
@@ -3504,13 +3705,13 @@ async function runExistingChatPrompt(pending: PendingPrompt): Promise<void> {
     const typed = error instanceof Error ? error as ApiError : null;
     if (typed?.code === "aborted" || pending.controller.signal.aborted) return;
     const tracked = pendingPrompts.get(pending.localId) === pending;
-    if (currentChatId !== pending.chatId) {
-      rollbackPendingPrompt(pending, null);
-      return;
-    }
     if (typed?.status === 409 && typed.code === "chat_busy") {
       rollbackPendingPrompt(pending, promptErrorMessage(error));
       void resyncAfterBusyConflict(pending.chatId);
+      return;
+    }
+    if (currentChatId !== pending.chatId) {
+      rollbackPendingPrompt(pending, promptErrorMessage(error));
       return;
     }
     if (tracked && isUncertainPromptError(error)) {
@@ -3535,11 +3736,14 @@ function submitExistingChatPrompt(): void {
   if (currentChatId === null) return;
   const chatId = currentChatId;
   if (sendButton.hidden || chatBusy || promptLocks.has(chatId)) return;
-  const text = promptInput.value;
-  const draftHeight = typeof promptInput.style.height === "string" ? promptInput.style.height : "";
-  const draftRevision = composerRevision;
-  const attachmentsSnapshot = pendingAttachments.slice();
-  if (text.trim().length === 0 && attachmentsSnapshot.length === 0 && attachmentBatchCount === 0) {
+  if (activeComposerKey !== composerKey(chatId)) restoreActiveDraft(composerKey(chatId));
+  syncActiveDraftFromComposer();
+  const state = draftForChat(chatId);
+  const text = state.text;
+  const draftHeight = state.height;
+  const draftRevision = state.revision;
+  const attachmentsSnapshot = state.attachments.slice();
+  if (text.trim().length === 0 && attachmentsSnapshot.length === 0 && state.batchCount === 0) {
     setComposerError(t("chat.empty_prompt"));
     focusElement(promptInput);
     return;
@@ -3580,9 +3784,13 @@ function submitExistingChatPrompt(): void {
   syncPromptTrackFromPending(pending);
   promptLocks.set(chatId, localId);
   hideSlashMenu();
+  state.text = "";
+  state.height = "auto";
+  state.selectionStart = null;
+  state.selectionEnd = null;
+  state.attachments.length = 0;
   promptInput.value = "";
   promptInput.style.height = "auto";
-  pendingAttachments.length = 0;
   fileInput.value = "";
   renderAttachments();
   setComposerError(null);
@@ -3837,18 +4045,28 @@ function renderEmptyState(): void {
   messages.replaceChildren(empty);
 }
 
-function resetSelectedChat(options: { history?: "replace" | "none" } = {}): void {
+function resetSelectedChat(
+  options: { history?: "replace" | "none"; discardChatId?: string } = {},
+): void {
   const historyMode = options.history ?? "replace";
   const previousChatId = currentChatId;
   if (previousChatId !== null) {
     cancelPromptProbe(previousChatId);
     bumpPromptIdentity(previousChatId);
+    if (previousChatId !== options.discardChatId) saveActiveDraftFromComposer();
+  } else if (options.discardChatId === undefined) {
+    saveActiveDraftFromComposer();
   }
-  for (const chatId of [...promptProbes.keys()]) cancelPromptProbe(chatId);
-  composerRevision += 1;
-  invalidateAttachmentIngestion();
-  promptTracks.clear();
+  const resetChatIds = new Set<string>();
+  if (previousChatId !== null) resetChatIds.add(previousChatId);
+  if (options.discardChatId !== undefined) {
+    resetChatIds.add(options.discardChatId);
+    removeDraftForChat(options.discardChatId);
+  }
+  for (const chatId of resetChatIds) clearPendingPromptsForChat(chatId);
   currentChatId = null;
+  activeComposerKey = LANDING_COMPOSER_KEY;
+  restoreActiveDraft(LANDING_COMPOSER_KEY);
   closeExtensionUiStream();
   selectionSequence += 1;
   resetLiveState();
@@ -3884,11 +4102,16 @@ async function deleteChat(session: ChatSummary): Promise<void> {
   const wasCurrent = currentChatId === session.id;
   try {
     await api<{ deleted: boolean; id: string }>(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
-    cancelPromptProbe(session.id);
+    deletedChatIds.add(session.id);
     bumpPromptIdentity(session.id);
+    cancelPromptProbe(session.id);
+    clearPendingPromptsForChat(session.id, { abort: true });
+    removeDraftForChat(session.id);
+    promptChatStates.delete(session.id);
+    cancelInFlight.delete(session.id);
     invalidateCommands(session.id);
     if (editingChatId === session.id) editingChatId = null;
-    if (wasCurrent) resetSelectedChat();
+    if (wasCurrent) resetSelectedChat({ discardChatId: session.id });
     await loadSessions();
     focusSessionAt(index);
   } catch (error) {
@@ -3904,13 +4127,14 @@ async function selectChat(
   chatId: string,
   options: { history?: "push" | "replace" | "none" } = {},
 ): Promise<void> {
+  if (deletedChatIds.has(chatId)) return;
   const historyMode = options.history ?? "push";
   const sequence = ++selectionSequence;
   let snapshot: ChatSnapshot;
   try {
     snapshot = await api<ChatSnapshot>(`/api/sessions/${encodeURIComponent(chatId)}?limit=30`);
   } catch (error) {
-    if (sequence !== selectionSequence) return;
+    if (sequence !== selectionSequence || deletedChatIds.has(chatId)) return;
     if (isChatNotFoundError(error)) {
       resetSelectedChat({ history: "replace" });
       showSessionError(t("chat.not_found"));
@@ -3918,28 +4142,24 @@ async function selectChat(
     }
     throw error;
   }
-  if (sequence !== selectionSequence) return;
+  if (sequence !== selectionSequence || deletedChatIds.has(chatId)) return;
   const sameChatSelection = currentChatId === chatId;
   if (currentChatId !== null && currentChatId !== chatId) {
     cancelPromptProbe(currentChatId);
   }
   cancelPromptProbe(chatId);
   const composerIntactByLocalId = new Map<string, boolean>();
-  if (sameChatSelection) {
-    for (const pending of pendingPrompts.values()) {
-      if (pending.chatId !== chatId) continue;
-      composerIntactByLocalId.set(
-        pending.localId,
-        composerRevision === pending.draftRevision && promptInput.value === "",
-      );
-    }
+  for (const pending of pendingPrompts.values()) {
+    if (pending.chatId !== chatId) continue;
+    composerIntactByLocalId.set(pending.localId, draftComposerIntactForPending(pending));
   }
   if (!sameChatSelection) {
-    invalidateAttachmentIngestion();
-    composerRevision += 1;
-    promptTracks.clear();
+    saveActiveDraftFromComposer();
   }
   currentChatId = chatId;
+  if (!sameChatSelection) {
+    restoreActiveDraft(composerKey(chatId));
+  }
   showSessionError(null);
   resetLiveState();
   renderedNoticeIds = new Set<string>();
@@ -4115,18 +4335,25 @@ promptForm.addEventListener("submit", (event) => {
   if (sendButton.hidden || promptSubmitInFlight) return;
   promptSubmitInFlight = true;
   void (async () => {
+    const landingKey = LANDING_COMPOSER_KEY;
     let promptChatId: string | null = null;
     let promptSent = false;
+    let submittedRevision = 0;
     try {
-      await drainAttachmentQueue();
-      const text = promptInput.value;
-      if (text.trim().length === 0 && pendingAttachments.length === 0) {
+      syncActiveDraftFromComposer();
+      await drainAttachmentQueue(landingKey);
+      if (currentChatId !== null) return;
+      if (activeComposerKey === landingKey) syncActiveDraftFromComposer();
+      const landing = composerDraft(landingKey);
+      const text = landing.text;
+      const draftHeight = landing.height;
+      if (text.trim().length === 0 && landing.attachments.length === 0 && landing.batchCount === 0) {
         setComposerError(t("chat.empty_prompt"));
         promptInput.focus();
         return;
       }
-      setComposerError(null);
-      const submittedAttachments = pendingAttachments.slice();
+      setComposerErrorForDraft(landingKey, null);
+      const submittedAttachments = landing.attachments.slice();
       const attachments = submittedAttachments.map((attachment) => ({
         name: attachment.name,
         mimeType: attachment.mimeType,
@@ -4138,26 +4365,50 @@ promptForm.addEventListener("submit", (event) => {
       }
       if (currentChatId === null) return;
       promptChatId = currentChatId;
+      const targetKey = composerKey(promptChatId);
+      const target = composerDraft(targetKey);
+      target.text = text;
+      target.height = draftHeight;
+      target.attachments = submittedAttachments.slice();
+      target.error = null;
+      target.revision += 1;
+      submittedRevision = target.revision;
+      composerDrafts.delete(landingKey);
+      if (activeComposerKey === targetKey) {
+        promptInput.value = text;
+        promptInput.style.height = draftHeight.length > 0 ? draftHeight : "auto";
+        applyComposerErrorDom(null);
+        renderAttachments();
+      }
       hideSlashMenu();
       setBusy(true);
       promptSent = true;
-      await api(`/api/sessions/${encodeURIComponent(currentChatId)}/prompt`, {
+      await api(`/api/sessions/${encodeURIComponent(promptChatId)}/prompt`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text, attachments }),
       });
-      promptInput.value = "";
-      promptInput.style.height = "auto";
-      fileInput.value = "";
-      for (const attachment of submittedAttachments) {
-        const index = pendingAttachments.indexOf(attachment);
-        if (index >= 0) pendingAttachments.splice(index, 1);
+      if (!deletedChatIds.has(promptChatId)) {
+        const targetState = composerDraft(targetKey);
+        if (targetState.revision === submittedRevision && targetState.text === text) {
+          targetState.text = "";
+          targetState.height = "auto";
+          targetState.selectionStart = null;
+          targetState.selectionEnd = null;
+          targetState.attachments.length = 0;
+          if (activeComposerKey === targetKey) {
+            promptInput.value = "";
+            promptInput.style.height = "auto";
+            fileInput.value = "";
+            renderAttachments();
+          }
+        }
       }
-      renderAttachments();
     } catch (error) {
       if (promptSent && (promptChatId === null || currentChatId === promptChatId)) setBusy(false);
       const message = error instanceof Error ? error.message : t("chat.error");
-      setComposerError(message);
+      const errorKey = promptChatId !== null ? composerKey(promptChatId) : landingKey;
+      if (!deletedChatIds.has(errorKey)) setComposerErrorForDraft(errorKey, message);
     } finally {
       promptSubmitInFlight = false;
     }
@@ -4197,9 +4448,9 @@ promptInput.addEventListener("keydown", (event) => {
   }
 });
 promptInput.addEventListener("input", () => {
-  composerRevision += 1;
   promptInput.style.height = "auto";
   promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
+  syncActiveDraftFromComposer({ bumpRevision: true });
   updateSlashMenu();
 });
 
@@ -4207,14 +4458,14 @@ promptInput.addEventListener("paste", (event) => {
   const files = extractClipboardFiles(event.clipboardData ?? null);
   if (files.length === 0) return;
   event.preventDefault();
-  composerRevision += 1;
+  syncActiveDraftFromComposer({ bumpRevision: true });
   if (chatBusy) return;
   enqueueAttachmentFiles(files);
 });
 fileInput.addEventListener("change", () => {
   const files = Array.from(fileInput.files ?? []);
   fileInput.value = "";
-  composerRevision += 1;
+  syncActiveDraftFromComposer({ bumpRevision: true });
   if (chatBusy) return;
   enqueueAttachmentFiles(files);
 });
@@ -4225,7 +4476,7 @@ for (const target of [promptForm, messages]) {
     const files = Array.from(event.dataTransfer?.files ?? []);
     event.preventDefault();
     target.classList.remove("dragging");
-    composerRevision += 1;
+    syncActiveDraftFromComposer({ bumpRevision: true });
     if (chatBusy) return;
     enqueueAttachmentFiles(files);
   });
@@ -4271,7 +4522,7 @@ cancelButton.addEventListener("click", () => {
     if (pending.phase === "pending") {
       // A pre-dispatch cancel never reached the engine, so roll back deterministically now.
       rollbackPendingPrompt(pending, null, {
-        composerIntact: composerRevision === pending.draftRevision && promptInput.value === "",
+        composerIntact: draftComposerIntactForPending(pending),
       });
     }
   }

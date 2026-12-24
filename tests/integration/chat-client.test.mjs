@@ -86,6 +86,8 @@ class FakeElement {
     this.clientHeight = 0;
     this.scrollWidth = 0;
     this.clientWidth = 0;
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
     this.text = "";
     this.open = false;
     this.maxLength = undefined;
@@ -179,6 +181,11 @@ class FakeElement {
 
   scrollIntoView(options = {}) {
     this.scrollIntoViewCalls.push(options);
+  }
+
+  setSelectionRange(start, end) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
   }
 
   getBoundingClientRect() {
@@ -1172,7 +1179,7 @@ test("busy chats ignore paste, drop, and input attachment ingestion", { timeout:
   assert.equal(chat.elements["composer-error"].hidden, true);
 });
 
-test("switching chats invalidates stale attachment reads and clears busy state", { timeout: 20_000 }, async (t) => {
+test("switching chats keeps attachment ingestion state per chat and restores it on return", { timeout: 20_000 }, async (t) => {
   const gate = deferred();
   const chat = await mountChat(t, {
     sessions: [
@@ -1208,10 +1215,22 @@ test("switching chats invalidates stale attachment reads and clears busy state",
   chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
   await flush();
   assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
-  gate.resolve();
-  await flush(20);
   assert.equal(chat.elements.attachments.children.length, 0);
 
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "true", "chat A keeps its in-flight ingestion");
+  gate.resolve();
+  await flush(20);
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["stale.txt"],
+  );
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  assert.equal(chat.elements.attachments.children.length, 0);
   input.files = [makeAttachmentFile("fresh.txt")];
   input.dispatchEvent("change");
   await flush();
@@ -3499,6 +3518,7 @@ test("stale command responses are ignored after chat switch and delete", { timeo
   await flush();
   assert.equal(callsB, 0, "switching chats does not eagerly request commands");
   assertSlashMenuClosedAria(input, menu, "stale response chat switch");
+  input.value = "/";
   input.dispatchEvent("input");
   await flush();
   assert.equal(callsB, 1);
@@ -5841,7 +5861,7 @@ test("explicit selection during slash creation keeps the selected chat and slash
   assert.ok(chat.elements["messages"].textContent.includes("A history"));
   assert.equal(chat.elements["chat-status"].dataset.busy, "true");
   assert.equal(chat.elements["cancel-run"].hidden, false);
-  assert.equal(chat.elements["prompt-input"].value, "/");
+  assert.equal(chat.elements["prompt-input"].value, "", "the slash draft does not leak into another chat");
   assert.equal(chat.elements["slash-menu"].hidden, true);
   assert.equal(input.focusCount, 0, "the created chat does not steal focus");
   const rows = chat.elements["session-list"].querySelectorAll(".session-row");
@@ -5851,6 +5871,12 @@ test("explicit selection during slash creation keeps the selected chat and slash
   assert.ok(rowA !== undefined && rowNew !== undefined);
   assert.equal(rowA.dataset.active, "true");
   assert.equal(rowNew.dataset.active, "false");
+
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(input.value, "/", "the landing slash draft restores on return");
 });
 
 test("explicit selection during submit creation sends no prompt and preserves the draft", { timeout: 20_000 }, async (t) => {
@@ -5906,7 +5932,7 @@ test("explicit selection during submit creation sends no prompt and preserves th
   assert.ok(chat.elements["messages"].textContent.includes("A message"));
   assert.equal(chat.elements["chat-status"].dataset.busy, "true");
   assert.equal(chat.elements["cancel-run"].hidden, false);
-  assert.equal(input.value, "keep this draft");
+  assert.equal(input.value, "", "the landing draft does not leak into the selected chat");
   assert.equal(input.focusCount, 0);
   const rows = chat.elements["session-list"].querySelectorAll(".session-row");
   const rowA = rows.find((row) => row.dataset.sessionId === "chat-a");
@@ -5914,6 +5940,12 @@ test("explicit selection during submit creation sends no prompt and preserves th
   assert.ok(rowA !== undefined && rowNew !== undefined);
   assert.equal(rowA.dataset.active, "true");
   assert.equal(rowNew.dataset.active, "false");
+
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(input.value, "keep this draft", "the landing draft restores on return");
 });
 
 test("failed creation does not clear the busy state of a newer selection", { timeout: 20_000 }, async (t) => {
@@ -5951,12 +5983,18 @@ test("failed creation does not clear the busy state of a newer selection", { tim
 
   gate.resolve();
   await flush(40);
-  assert.equal(chat.elements["composer-error"].hidden, false);
-  assert.equal(chat.elements["composer-error"].textContent, "late failure");
-  assert.equal(input.value, "still here");
+  assert.equal(chat.elements["composer-error"].hidden, true, "the landing failure does not mutate the selected chat");
+  assert.equal(input.value, "", "the landing draft does not overwrite the selected chat");
   assert.equal(chat.elements["chat-status"].dataset.busy, "true");
   assert.equal(chat.elements["cancel-run"].hidden, false);
   assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(input.value, "still here", "the landing draft survives");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements["composer-error"].textContent, "late failure");
 });
 
 test("existing chat submit renders an optimistic bubble synchronously, dedupes submits, and reconciles user SSE in place", { timeout: 20_000 }, async (t) => {
@@ -8537,4 +8575,715 @@ test("failed chat delete keeps the uncertain probe alive so it reconciles and re
   assert.equal(users[1].dataset.messageId, "entry-a:500");
   assert.equal(chat.elements["send-prompt"].hidden, false);
   assert.equal(chat.elements["cancel-run"].hidden, true);
+});
+
+
+test("drafts, attachments, height, and caret stay isolated per chat across switch, reset, and delete", { timeout: 20_000 }, async (t) => {
+  let sessionsList = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions: sessionsList,
+    confirm: true,
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions: sessionsList });
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ summary: { id: "chat-b", title: "Chat B", busy: false }, messages: [] });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a" && init.method === "DELETE") {
+        sessionsList = sessionsList.filter((session) => session.id !== "chat-a");
+        return jsonResponse({ deleted: true, id: "chat-a" });
+      }
+      if (path === "/api/sessions/chat-b" && init.method === "DELETE") {
+        sessionsList = sessionsList.filter((session) => session.id !== "chat-b");
+        return jsonResponse({ deleted: true, id: "chat-b" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  input.value = "landing draft";
+  input.dispatchEvent("input");
+
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  assert.equal(input.value, "", "landing draft does not leak into chat A");
+  input.value = "draft A";
+  input.dispatchEvent("input");
+  input.style.height = "88px";
+  input.setSelectionRange(3, 5);
+  chat.elements["file-input"].files = [makeAttachmentFile("a.txt")];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  assert.equal(input.value, "", "chat A draft does not leak into chat B");
+  assert.equal(chat.elements.attachments.children.length, 0);
+  input.value = "draft B";
+  input.dispatchEvent("input");
+  chat.elements["file-input"].files = [makeAttachmentFile("b.txt")];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  assert.equal(input.value, "draft A");
+  assert.equal(input.style.height, "88px");
+  assert.equal(input.selectionStart, 3);
+  assert.equal(input.selectionEnd, 5);
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["a.txt"],
+  );
+
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  assert.equal(input.value, "draft B");
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["b.txt"],
+  );
+
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-delete").click();
+  await flush();
+  assert.equal(sessionRowByTitle(chat, "Chat A"), undefined);
+  assert.equal(input.value, "draft B", "deleting another chat preserves the selected draft");
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["b.txt"],
+  );
+
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(input.value, "landing draft", "reset restores the landing draft");
+
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  assert.equal(input.value, "draft B");
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-delete").click();
+  await flush();
+  assert.equal(input.value, "landing draft");
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+});
+
+test("late failure restores the draft once in its originating chat without touching another chat", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: [
+      { id: "chat-a", title: "Chat A", busy: false },
+      { id: "chat-b", title: "Chat B", busy: false },
+    ],
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-b", title: "Chat B", busy: false },
+          messages: [{ id: "b1", role: "assistant", text: "from B" }],
+        });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        JSON.parse(init.body);
+        if (promptCalls === 1) {
+          await gate.promise;
+          return jsonResponse({ code: "invalid_prompt", message: "bad" }, false, 400);
+        }
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  chat.elements["file-input"].files = [makeAttachmentFile("restore.txt")];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+  input.value = "prompt A";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  input.value = "draft B";
+  input.dispatchEvent("input");
+  chat.elements["file-input"].files = [makeAttachmentFile("b.txt")];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+  gate.resolve();
+  await flush();
+  assert.equal(input.value, "draft B");
+  assert.equal(chat.elements["composer-error"].hidden, true);
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["b.txt"],
+  );
+  assert.ok(chat.elements.messages.textContent.includes("from B"));
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0);
+
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  assert.equal(input.value, "prompt A");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(chat.elements["composer-error"].textContent, "The message could not be sent. Check it and try again.");
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["restore.txt"],
+  );
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 2, "the originating chat lock is released and can resubmit");
+});
+
+test("delete pending guards with chat_busy and clears per-chat draft, pending state, and ghosts", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  let deleteCalls = 0;
+  let sessionsList = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions: sessionsList,
+    confirm: true,
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions: sessionsList });
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-b", title: "Chat B", busy: false },
+          messages: [{ id: "b1", role: "assistant", text: "from B" }],
+        });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        await gate.promise;
+        return jsonResponse({ code: "invalid_prompt", message: "bad" }, false, 400);
+      }
+      if (path === "/api/sessions/chat-a" && init.method === "DELETE") {
+        deleteCalls += 1;
+        if (deleteCalls === 1) {
+          return jsonResponse({ code: "chat_busy", message: "busy" }, false, 409);
+        }
+        sessionsList = sessionsList.filter((session) => session.id !== "chat-a");
+        return jsonResponse({ deleted: true, id: "chat-a" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  input.value = "pending A";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.ok(chat.elements.messages.querySelector(".message-pending") !== null);
+
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  input.value = "draft B";
+  input.dispatchEvent("input");
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-delete").click();
+  await flush();
+  assert.equal(deleteCalls, 1);
+  assert.equal(chat.elements["session-error"].hidden, false);
+  assert.equal(chat.elements["session-error"].textContent, "Stop the active run before deleting this chat.");
+  assert.ok(sessionRowByTitle(chat, "Chat A") !== undefined);
+  assert.equal(input.value, "draft B");
+
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-delete").click();
+  await flush();
+  assert.equal(deleteCalls, 2);
+  assert.equal(sessionRowByTitle(chat, "Chat A"), undefined);
+  assert.equal(input.value, "draft B");
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+
+  gate.resolve();
+  await flush();
+  assert.equal(input.value, "draft B");
+  assert.equal(chat.elements["composer-error"].hidden, true);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0);
+  assert.ok(chat.elements.messages.textContent.includes("from B"));
+
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0);
+});
+
+test("switch away and back during busy keeps pending ownership, resync absent snapshot restores the draft, and other-chat SSE leaves the selection untouched", { timeout: 20_000 }, async (t) => {
+  let snapshotsA = 0;
+  let snapshotBusy = false;
+  const gate = deferred();
+  const chat = await mountChat(t, {
+    sessions: [
+      { id: "chat-a", title: "Chat A", busy: false },
+      { id: "chat-b", title: "Chat B", busy: false },
+    ],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshotsA += 1;
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: snapshotBusy },
+          messages: [],
+        });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-b", title: "Chat B", busy: false },
+          messages: [{ id: "b1", role: "assistant", text: "from B" }],
+        });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        await gate.promise;
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  chat.elements["file-input"].files = [makeAttachmentFile("held.txt")];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+  input.value = "busy A";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  input.value = "draft B";
+  input.dispatchEvent("input");
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "a-live", role: "assistant", text: "hidden A" } });
+  events.emit({ type: "delta", chatId: "chat-a", text: "hidden delta" });
+  events.emit({ type: "error", chatId: "chat-a", message: "hidden error" });
+  events.emit({ type: "status", chatId: "chat-a", busy: true });
+  await flush();
+  assert.equal(input.value, "draft B");
+  assert.ok(chat.elements.messages.textContent.includes("from B"));
+  assert.ok(!chat.elements.messages.textContent.includes("hidden A"));
+  assert.ok(!chat.elements.messages.textContent.includes("hidden delta"));
+  assert.equal(chat.elements.messages.querySelector(".message-error"), null);
+
+  snapshotBusy = true;
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  let pending = chat.elements.messages.querySelectorAll(".message-pending");
+  assert.equal(pending.length, 1, "the pending overlay reattaches once on return");
+  assert.ok(pending[0].querySelector(".message-text").textContent.includes("busy A"));
+  assert.equal(input.value, "", "the submitted draft stays cleared while busy");
+
+  snapshotBusy = false;
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0);
+  assert.equal(input.value, "busy A", "an authoritative idle snapshot restores the unconfirmed draft");
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["held.txt"],
+  );
+  assert.equal(chat.elements["chat-status"].dataset.busy, "false");
+  assert.ok(snapshotsA >= 3);
+  gate.resolve();
+  await flush();
+});
+
+test("same-chat resync preserves the draft, attachments, focus, and pending overlay without duplicates", { timeout: 20_000 }, async (t) => {
+  let snapshots = 0;
+  let snapshotBusy = false;
+  const gate = deferred();
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        snapshots += 1;
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: snapshotBusy },
+          messages: [],
+        });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        await gate.promise;
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  input.value = "keep draft";
+  input.dispatchEvent("input");
+  input.style.height = "72px";
+  input.focus();
+  chat.elements["file-input"].files = [makeAttachmentFile("keep.txt")];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(snapshots, 2);
+  assert.equal(input.value, "keep draft", "same-chat resync does not replace the draft");
+  assert.equal(input.style.height, "72px");
+  assert.equal(chat.document.activeElement, input);
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["keep.txt"],
+  );
+
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  let pending = chat.elements.messages.querySelectorAll(".message-pending");
+  assert.equal(pending.length, 1);
+  snapshotBusy = true;
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  pending = chat.elements.messages.querySelectorAll(".message-pending");
+  assert.equal(pending.length, 1, "same-chat busy resync keeps one pending overlay");
+  assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 1);
+  assert.equal(input.value, "");
+  gate.resolve();
+  await flush();
+});
+
+test("landing attachment ingestion in flight and queued during slash creation follows the moved draft into the created chat", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  let created = false;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        created = true;
+        return jsonResponse({ session });
+      }
+      if (path === "/api/sessions") {
+        return jsonResponse({ sessions: created ? [session] : [] });
+      }
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: session, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  const slow = makeAttachmentFile("landing.txt", {
+    text: "landing content",
+    arrayBuffer: async () => {
+      await gate.promise;
+      return new TextEncoder().encode("landing content").buffer;
+    },
+  });
+  const queued = makeAttachmentFile("queued.txt", { text: "queued content" });
+  chat.elements["file-input"].files = [slow];
+  chat.elements["file-input"].dispatchEvent("change");
+  chat.elements["file-input"].files = [queued];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "true");
+  assert.equal(chat.elements.attachments.children.length, 0);
+
+  const input = chat.elements["prompt-input"];
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush(30);
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "true");
+
+  gate.resolve();
+  await flush(40);
+  assert.deepEqual(
+    chat.elements.attachments.children.map((chip) => chip.children[0].textContent),
+    ["landing.txt", "queued.txt"],
+  );
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
+
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(chat.elements.attachments.children.length, 0, "landing has no leaked attachment chip");
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
+});
+
+test("deleting or resetting the current chat keeps another chat's pending prompt and lock intact", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  let promptCalls = 0;
+  let bBusy = false;
+  let sessionsList = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions: sessionsList,
+    confirm: true,
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions: sessionsList });
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ summary: { id: "chat-b", title: "Chat B", busy: bBusy }, messages: [] });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-b/prompt") {
+        promptCalls += 1;
+        await gate.promise;
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      if (path === "/api/sessions/chat-a" && init.method === "DELETE") {
+        sessionsList = sessionsList.filter((session) => session.id !== "chat-a");
+        return jsonResponse({ deleted: true, id: "chat-a" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  input.value = "pending B";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 1);
+  assert.ok(chat.elements.messages.querySelector(".message-pending") !== null);
+  bBusy = true;
+
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  assert.ok(chat.elements.messages.querySelector(".message-pending") !== null, "reset of chat A preserves chat B's pending prompt");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 1, "chat B's per-chat lock still blocks a second submit");
+
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-delete").click();
+  await flush();
+  assert.equal(sessionRowByTitle(chat, "Chat A"), undefined);
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  assert.ok(chat.elements.messages.querySelector(".message-pending") !== null, "deleting chat A preserves chat B's pending prompt");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush();
+  assert.equal(promptCalls, 1, "chat B's per-chat lock survives deleting chat A");
+  gate.resolve();
+  await flush();
+});
+
+test("late queued attachment ingestion after delete does not recreate deleted draft state", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  let sessionsList = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions: sessionsList,
+    confirm: true,
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions: sessionsList });
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a" && init.method === "DELETE") {
+        sessionsList = [];
+        return jsonResponse({ deleted: true, id: "chat-a" });
+      }
+      return undefined;
+    },
+  });
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  const slow = makeAttachmentFile("slow.txt", {
+    arrayBuffer: async () => {
+      await gate.promise;
+      return new ArrayBuffer(1);
+    },
+  });
+  chat.elements["file-input"].files = [slow];
+  chat.elements["file-input"].dispatchEvent("change");
+  chat.elements["file-input"].files = [makeAttachmentFile("queued.txt")];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-delete").click();
+  await flush();
+  assert.equal(sessionRowByTitle(chat, "Chat A"), undefined);
+
+  const originalSet = Map.prototype.set;
+  const recreated = [];
+  Map.prototype.set = function (key, value) {
+    if (
+      key === "chat-a"
+      && value !== null
+      && typeof value === "object"
+      && "batchCount" in value
+      && "queue" in value
+    ) {
+      recreated.push(key);
+    }
+    return originalSet.call(this, key, value);
+  };
+  try {
+    gate.resolve();
+    await flush(40);
+  } finally {
+    Map.prototype.set = originalSet;
+  }
+  assert.deepEqual(recreated, [], "no draft state is recreated for the deleted chat");
+  assert.equal(chat.elements.attachments.children.length, 0);
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
+});
+
+test("late landing prompt failure after delete does not recreate deleted draft state", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  let sessionsList = [];
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    confirm: true,
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        sessionsList = [session];
+        return jsonResponse({ session });
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions: sessionsList });
+      if (path === "/api/sessions/chat-new?limit=30") {
+        return jsonResponse({ summary: session, messages: [] });
+      }
+      if (path === "/api/sessions/chat-new/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-new/prompt") {
+        await gate.promise;
+        return jsonResponse({ code: "invalid_prompt", message: "bad" }, false, 400);
+      }
+      if (path === "/api/sessions/chat-new" && method === "DELETE") {
+        sessionsList = [];
+        return jsonResponse({ deleted: true, id: "chat-new" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  input.value = "landing prompt";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(30);
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  actionButton(sessionRowByTitle(chat, "New chat"), "session-delete").click();
+  await flush();
+  assert.equal(sessionRowByTitle(chat, "New chat"), undefined);
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+
+  const originalSet = Map.prototype.set;
+  const recreated = [];
+  Map.prototype.set = function (key, value) {
+    if (
+      key === "chat-new"
+      && value !== null
+      && typeof value === "object"
+      && "batchCount" in value
+      && "queue" in value
+    ) {
+      recreated.push(key);
+    }
+    return originalSet.call(this, key, value);
+  };
+  try {
+    gate.resolve();
+    await flush(40);
+  } finally {
+    Map.prototype.set = originalSet;
+  }
+  assert.deepEqual(recreated, [], "no draft state is recreated for the deleted chat");
+  assert.equal(chat.elements["composer-error"].hidden, true);
+});
+
+test("a late selectChat snapshot for a deleted chat never replaces the current selection", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  let sessionsList = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions: sessionsList,
+    confirm: true,
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions: sessionsList });
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          messages: [{ id: "a1", role: "assistant", text: "A history" }],
+        });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        await gate.promise;
+        return jsonResponse({
+          summary: { id: "chat-b", title: "Chat B", busy: false },
+          messages: [{ id: "b1", role: "assistant", text: "B history" }],
+        });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-b" && init.method === "DELETE") {
+        sessionsList = sessionsList.filter((session) => session.id !== "chat-b");
+        return jsonResponse({ deleted: true, id: "chat-b" });
+      }
+      return undefined;
+    },
+  });
+  actionButton(sessionRowByTitle(chat, "Chat A"), "session-item").click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
+  await flush();
+  actionButton(sessionRowByTitle(chat, "Chat B"), "session-delete").click();
+  await flush();
+  assert.equal(sessionRowByTitle(chat, "Chat B"), undefined);
+
+  gate.resolve();
+  await flush(30);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.ok(chat.elements.messages.textContent.includes("A history"));
+  assert.ok(!chat.elements.messages.textContent.includes("B history"));
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-a");
 });

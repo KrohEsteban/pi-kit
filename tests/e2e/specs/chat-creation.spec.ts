@@ -261,9 +261,54 @@ test("an explicit chat selection during creation wins without losing the draft",
   await expect(page.locator("#messages .message-text", { hasText: "Seed assistant reply" })).toBeVisible();
   await expect(rowA).toHaveAttribute("data-active", "true");
   await expect(rowNew).toHaveAttribute("data-active", "false");
-  await expect(input).toHaveValue("draft stays");
+  await expect(input).toHaveValue("");
   expect(readPromptLog(app)).toHaveLength(0);
   expect(snapshotRequests).toContain(`/api/sessions/${chatA.id}`);
   expect(snapshotRequests).not.toContain(`/api/sessions/${createdId}`);
+
+  await page.goBack();
+  await expect(page).toHaveURL(`${app.webUrl}/`);
+  await expect(page.locator("#chat-title")).toHaveText("New chat");
+  await expect(input).toHaveValue("draft stays");
   await page.unroute(SESSIONS_PATH);
+});
+
+test("drafts and attachments stay isolated per chat across switch and delete", async ({ page, app }) => {
+  const chatA = await app.createChat("Chat A");
+  const chatB = await app.createChat("Chat B");
+  await signIn(page, app);
+  const rowA = page.locator(`#session-list .session-row[data-session-id="${chatA.id}"]`);
+  const rowB = page.locator(`#session-list .session-row[data-session-id="${chatB.id}"]`);
+  await expect(rowA).toBeVisible();
+  const input = page.locator("#prompt-input");
+  const chips = page.locator("#attachments .attachment-chip");
+
+  await rowA.locator(".session-item").click();
+  await expect(page.locator("#chat-title")).toHaveText("Chat A");
+  await input.fill("draft A");
+  await page.locator("#file-input").setInputFiles({
+    name: "a.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("a"),
+  });
+  await expect(chips).toHaveCount(1);
+
+  await rowB.locator(".session-item").click();
+  await expect(page.locator("#chat-title")).toHaveText("Chat B");
+  await expect(input).toHaveValue("");
+  await expect(chips).toHaveCount(0);
+  await input.fill("draft B");
+
+  await rowA.locator(".session-item").click();
+  await expect(input).toHaveValue("draft A");
+  await expect(chips).toHaveCount(1);
+
+  await rowB.locator(".session-item").click();
+  await expect(input).toHaveValue("draft B");
+
+  page.once("dialog", async (dialog) => { await dialog.accept(); });
+  await rowA.locator(".session-delete").click();
+  await expect(rowA).toHaveCount(0);
+  await expect(input).toHaveValue("draft B");
+  await expect(chips).toHaveCount(0);
 });

@@ -328,9 +328,17 @@ overlay: a snapshot that already rendered the prompt message adopts that node (k
 `entryId` while updating `dataset.messageId` to a live replay id) and a snapshot that omits it
 re-inserts exactly one pending or canonical bubble, with a prompt track retaining content identity
 across settlement so a later live SSE updates the same node instead of adding a duplicate. Only a
-real chat switch or an actual composer edit increments `composerRevision`, so a same-chat resync
-keeps the intact draft snapshot for a delayed rejection or cancel. Late responses and rejections
-are bounded to their original chat id and never overwrite a newer selection or edited draft.
+actual composer edit increments that chat's composer revision, while switching preserves a
+separate per-chat draft snapshot, so a same-chat resync keeps the intact draft snapshot for a
+delayed rejection or cancel. Composer drafts are stored per chat id plus the landing key (text,
+caret, height, attachments, ingestion queue/busy state, error, and revision): switching saves and
+restores them, reset saves the previous chat and restores the landing draft, and delete removes the
+chat's draft, pending records, tracks, probes, and lock, leaving no ghost in the landing or another
+chat. Late responses and rejections are bounded to their original chat id, restore the exact draft
+and attachments once in the originating chat only when its revision is untouched, and never
+overwrite another chat's selection, DOM, error, or draft. Reset and delete clean up pending prompt
+records and locks across non-current/reset chats; other-chat pending settlement/SSE never mutates the
+selected chat DOM or composer, and non-current SSE events are ignored for rendering.
 Deterministic `400`/`404`/`413`, non-JSON, and request-timeout rejections remove the pending
 bubble, restore the draft/attachments only when the composer revision is unchanged, focus
 `#prompt-input`, and show a localized `#composer-error` (`role="alert"`) without automatic retry.
@@ -367,9 +375,9 @@ echo identity mapping, and React's `useOptimistic`. The client never assumes a l
 equals a history entry id and never blindly replaces the transcript while a send is in flight; it
 merges pending overlays by content/attachment match plus rendered-node identity, adopts canonical
 nodes rather than duplicating them, and only consumes a pending record after its rendered node is
-verified. This intentionally stays bounded: cross-chat switch/delete/draft interactions remain in
-issue #205, and deterministic server-side prompt correlation via a future `clientPromptId` belongs
-to issue #204 rather than this change. Tool SSE events coerce only valid string output and
+verified. Cross-chat draft isolation, reset/delete pending cleanup, and non-current SSE routing are
+covered by the per-chat composer drafts and pending ownership model; deterministic server-side prompt
+correlation via a future `clientPromptId` remains issue #204 rather than this change. Tool SSE events coerce only valid string output and
 finite non-negative durations, and malformed SSE JSON is ignored. ES/EN catalogs add
 `chat.prompt_*` and `chat.error_*` keys, and CSS styles the pending bubble with reduced-motion
 support.
@@ -438,7 +446,8 @@ while `chatBusy`, and reserves accepted names/sizes before reading bytes. Reads 
 `chat.attachment_read` issues while retaining valid files, and push fulfilled attachments with
 `file.type || "application/octet-stream"`. The composer shows the first screening or read issue in
 `#composer-error`; `#attachments` exposes `aria-busy`; reservations are cleared and stale-generation
-results discarded in `finally`, on `resetSelectedChat()`, and on chat switches. Clipboard paste is
+results discarded in `finally` and on delete, while per-chat ingestion state is saved and restored
+across switches and reset. Clipboard paste is
 handled only by `#prompt-input`: empty file extraction leaves text paste untouched, file extraction
 calls `preventDefault()`, and busy chats ignore it without mutation. Prompt submission drains the
 attachment queue until stable with an in-flight submit guard, then revalidates and snapshots text and
