@@ -19,6 +19,14 @@ function section(markdown, heading) {
   return next === -1 ? rest : rest.slice(0, next);
 }
 
+function block(markdown, startMarker, endMarker) {
+  const start = markdown.indexOf(startMarker);
+  assert.notEqual(start, -1, `missing block start ${startMarker}`);
+  const end = markdown.indexOf(endMarker, start + startMarker.length);
+  assert.notEqual(end, -1, `missing block end ${endMarker}`);
+  return markdown.slice(start, end + endMarker.length);
+}
+
 test("README states the pi-kit goal at the top", () => {
   const intro = readme.slice(0, readme.indexOf("## Prerequisites"));
   assert.match(intro, /^# pi-kit\n\n>\s*\*\*Goal\*\*:/);
@@ -954,4 +962,46 @@ test("docs and changelog document bounded uncertain prompt probes, strict identi
   assert.match(unreleased, /unresolved/);
   assert.match(unreleased, /409 chat_busy/);
   assert.match(unreleased, /no new dependencies, schema, or lockfile changes/i);
+});
+
+test("docs and changelog document Option A landing slash behavior (issue #203)", () => {
+  for (const [label, record] of [
+    [
+      "README.md Option A decision record",
+      block(
+        readme,
+        "On the landing with no selected chat the palette stays hidden (issue #203",
+        "IME contracts are unchanged.",
+      ),
+    ],
+    [
+      "doc/architecture.md Option A decision record",
+      block(
+        architecture,
+        "### Landing `/` command discovery decision (issue #203)",
+        "must not persist empty chats.",
+      ),
+    ],
+    [
+      "doc/runbook.md Option A decision record",
+      block(
+        runbook,
+        "On the landing with no selected chat the palette stays hidden",
+        "were not chosen).",
+      ),
+    ],
+  ]) {
+    assert.match(record, /Option A/i, label);
+    assert.match(record, /Option B/i, label);
+    assert.match(record, /keep-auto-create|Option C/i, label);
+    assert.match(record, /zero\s+`POST \/api\/sessions`|no\s+`POST \/api\/sessions`/i, label);
+    assert.match(record, /palette stays hidden|palette remains hidden|hide the palette/i, label);
+    assert.match(record, /back\/forward|back-and-forward/i, label);
+  }
+  const unreleased = section(changelog, "## [Unreleased]");
+  assert.match(unreleased, /\(issue #203\)/);
+  assert.match(unreleased, /Option A/);
+  assert.match(unreleased, /Option B/);
+  assert.match(unreleased, /keep-auto-create|Option C/i);
+  assert.match(unreleased, /no new dependencies, schema, i18n keys, or lockfile changes/i);
 });

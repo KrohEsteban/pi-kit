@@ -34,9 +34,40 @@ test("slash palette renders all discovered commands with bounded scroll, keyboar
   const input = page.locator("#prompt-input");
   const menu = page.locator("#slash-menu");
   const items = menu.locator(".slash-item");
+  let sessionPosts = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/sessions") sessionPosts += 1;
+  });
 
   await input.fill("/");
+  await expect.poll(async () => ({
+    chat: new URL(page.url()).searchParams.get("chat"),
+    menuHidden: await menu.isHidden(),
+    expanded: await input.getAttribute("aria-expanded"),
+    activeDescendant: await input.getAttribute("aria-activedescendant"),
+    rows: await page.locator("#session-list .session-row").count(),
+    sessionPosts,
+  })).toEqual({
+    chat: null,
+    menuHidden: true,
+    expanded: "false",
+    activeDescendant: null,
+    rows: 0,
+    sessionPosts: 0,
+  });
+  await input.fill("");
+  await input.fill("/");
+  await input.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(page).not.toHaveURL(/[?&]chat=/);
+  await expect(page.locator("#session-list .session-row")).toHaveCount(0);
+  expect(sessionPosts).toBe(0);
+
+  await input.fill("");
+  await page.locator("#new-chat").click();
   await expect(page).toHaveURL(/[?&]chat=[a-f0-9-]+/);
+  await expect(page.locator("#session-list .session-row")).toHaveCount(1);
+  await input.fill("/");
   await expect(menu).toBeVisible();
   await expect(menu).toHaveAttribute("id", "slash-menu");
   await expect(menu).toHaveAttribute("role", "listbox");
@@ -199,9 +230,33 @@ test.describe("slash palette on touch mobile", () => {
     const input = page.locator("#prompt-input");
     const menu = page.locator("#slash-menu");
     const items = menu.locator(".slash-item");
+    let sessionPosts = 0;
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/sessions") sessionPosts += 1;
+    });
 
     await input.fill("/");
+    await expect.poll(async () => ({
+      chat: new URL(page.url()).searchParams.get("chat"),
+      menuHidden: await menu.isHidden(),
+      expanded: await input.getAttribute("aria-expanded"),
+      activeDescendant: await input.getAttribute("aria-activedescendant"),
+      rows: await page.locator("#session-list .session-row").count(),
+      sessionPosts,
+    })).toEqual({
+      chat: null,
+      menuHidden: true,
+      expanded: "false",
+      activeDescendant: null,
+      rows: 0,
+      sessionPosts: 0,
+    });
+
+    await input.fill("");
+    await page.locator("#sidebar-toggle").tap();
+    await page.locator("#new-chat").tap();
     await expect(page).toHaveURL(/[?&]chat=[a-f0-9-]+/);
+    await input.fill("/");
     await expect(menu).toBeVisible();
     await expect(items).toHaveCount(14);
     await expect(input).toHaveAttribute("aria-expanded", "true");

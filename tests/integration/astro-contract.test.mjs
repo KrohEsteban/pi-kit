@@ -107,6 +107,9 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(script, /item\.setAttribute\("id", `\$\{SLASH_OPTION_ID_PREFIX\}\$\{index\}`\);/);
   assert.match(script, /function syncSlashMenuAria\(\): void \{[\s\S]*option\.setAttribute\("aria-selected", String\(selected\)\);[\s\S]*if \(activeOption === undefined\) \{[\s\S]*promptInput\.setAttribute\("aria-expanded", "false"\);[\s\S]*promptInput\.removeAttribute\("aria-activedescendant"\);[\s\S]*promptInput\.setAttribute\("aria-expanded", "true"\);[\s\S]*promptInput\.setAttribute\("aria-activedescendant", activeOption\.id\);/);
   assert.match(script, /function hideSlashMenu\(\): void \{[\s\S]*slashMenu\.replaceChildren\(\);[\s\S]*slashOptionElements = \[\];[\s\S]*syncSlashMenuAria\(\);/);
+  assert.match(script, /function updateSlashMenu\(\): void \{[\s\S]*if \(currentChatId === null\) \{\s*hideSlashMenu\(\);\s*return;\s*\}[\s\S]*const chatId = currentChatId;/);
+  assert.match(script, /function chooseSlashCommand\(command: PiCommand\): void \{\s*if \(currentChatId === null\) \{\s*hideSlashMenu\(\);\s*return;\s*\}/);
+  assert.doesNotMatch(script, /ensureCommandsSession|moveLandingDraftIntoActiveChat/);
   assert.match(readFileSync(resolve("web/pages/api/sessions/[id]/commands.ts"), "utf8"), /isAuthenticated/);
   assert.match(page, /id="session-error"/);
   assert.match(page, /role="alert"/);

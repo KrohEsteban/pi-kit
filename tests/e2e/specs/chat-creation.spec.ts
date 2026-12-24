@@ -102,7 +102,7 @@ test("double submit on the landing creates one chat and sends one prompt", async
   await page.unroute(SESSIONS_PATH);
 });
 
-test("slash creation on the landing and immediate submit share one chat and keep the palette working", async ({ page, app }) => {
+test("slash input on the landing waits for submit and creates one chat with the palette working after", async ({ page, app }) => {
   await signIn(page, app);
   const gate = deferred();
   let posts = 0;
@@ -124,10 +124,27 @@ test("slash creation on the landing and immediate submit share one chat and keep
   });
 
   const input = page.locator("#prompt-input");
+  const menu = page.locator("#slash-menu");
   await input.fill("/");
-  await expect.poll(() => posts).toBe(1);
+  await expect.poll(async () => ({
+    posts,
+    commandRequests,
+    chat: new URL(page.url()).searchParams.get("chat"),
+    menuHidden: await menu.isHidden(),
+    expanded: await input.getAttribute("aria-expanded"),
+    rows: await page.locator("#session-list .session-row").count(),
+  })).toEqual({
+    posts: 0,
+    commandRequests: 0,
+    chat: null,
+    menuHidden: true,
+    expanded: "false",
+    rows: 0,
+  });
+
   await input.fill("slash race prompt");
   await page.locator("#send-prompt").click();
+  await expect.poll(() => posts).toBe(1);
   gate.resolve();
 
   await expect(page).toHaveURL(/[?&]chat=[a-f0-9-]+/);
@@ -138,9 +155,9 @@ test("slash creation on the landing and immediate submit share one chat and keep
   await expect(page.locator("#session-list .session-row")).toHaveCount(1);
   expect(posts).toBe(1);
   expect(promptPaths).toEqual([`/api/sessions/${chatId}/prompt`]);
+  expect(commandRequests).toBe(0);
 
   await input.fill("/");
-  const menu = page.locator("#slash-menu");
   await expect(menu).toBeVisible();
   await expect(menu.locator(".slash-item")).toHaveCount(14);
   await expect(input).toHaveAttribute("aria-expanded", "true");
