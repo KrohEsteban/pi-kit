@@ -2,10 +2,11 @@
 
 Status: agreed target contract for issue #179, updated by issue #231 to a
 two-flow workflow, by issue #233 with tiered review phases, file-type skill
-coverage, blame traceability, and review/merge authority, and by issue #237 with
+coverage, blame traceability, and review/merge authority, by issue #237 with
 memory/context handoff (delegated developer/reviewer runs receive no memory or
 identity context; the optional bounded developer-only `delegation_memory_chars`
-slice remains a future follow-up). This is a
+slice remains a future follow-up), and by issue #250 with the developer
+local-verification completion rule. This is a
 documentation and instruction decision record; the runtime now uses
 orchestrator-owned review loops with single-pass read-only reviewer invocations.
 
@@ -68,8 +69,12 @@ orchestrator-owned review loops with single-pass read-only reviewer invocations.
 - **Implementer**: a single `developer` invocation that inspects the repository
   and task first, then either implements and verifies a short bounded task, or
   declines a task that is too large and reports why and how to split or clarify
-  it. There is no separate plan mode or plan approval; the operator defines the
-  task and confirms delivery.
+  it. Before declaring completion it runs the repository's local verification on
+  the changed surface (tests, typecheck, build, linters/spellcheck/markdown
+  style checks, and the project-local verification recipe when present), fixes
+  failures, and reports exact commands and observed results or `inconclusive`
+  with the reason. There is no separate plan mode or plan approval; the operator
+  defines the task and confirms delivery.
 - **Reviewer**: fresh, independent, read-only context. It receives the issue or
   request, its acceptance criteria, and the diff without implementer narrative,
   and returns findings to the orchestrator. A blocking finding must demonstrate

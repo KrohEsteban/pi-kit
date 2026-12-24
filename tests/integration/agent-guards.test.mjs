@@ -445,6 +445,13 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(developer, /highest effective level/i);
   assert.match(developer, /project-local verification recipe/i);
   assert.match(developer, /feature-to-evidence map/i);
+  assert.match(developer, /Before declaring the task complete, run the project's local verification on the changed surface/i);
+  assert.match(developer, /repository's available checks/i);
+  assert.match(developer, /tests \(unit\/integration as provided\), typecheck, build, and linters\/spellcheck\/markdown style checks/i);
+  assert.match(developer, /project-local verification recipe \(`\.pi\/skills\/verify-<project>\/SKILL\.md`\) when present/i);
+  assert.match(developer, /Fix failures before declaring completion/i);
+  assert.match(developer, /exact commands run and the observed results or artifacts/i);
+  assert.match(developer, /`inconclusive` with the reason when a local verification surface cannot be run/i);
   assert.match(developer, /autonomous-run/i);
   assert.match(developer, /checkable predicate/i);
   assert.match(developer, /decision log/i);

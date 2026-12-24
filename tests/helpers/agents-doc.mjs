@@ -700,6 +700,10 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /no-prose procedure/i, `${label} must reference the no-prose audit`);
   assert.match(flat, /Project verification/i, `${label} must describe project verification`);
   assert.match(flat, /project-local\s+verification recipe/i, `${label} must describe the project-local verification recipe`);
+  assert.match(flat, /local verification on the changed surface/i, `${label} must require developer local verification on the changed surface`);
+  assert.match(flat, /tests, typecheck, build, linters\/spellcheck\/markdown style checks/i, `${label} must list the local verification surface`);
+  assert.match(flat, /project-local verification recipe when present/i, `${label} must require the project-local verification recipe when present`);
+  assert.match(flat, /fixes failures, and reports exact commands and observed results or `inconclusive` with the reason/i, `${label} must require fixing failures and reporting exact commands or inconclusive with reason`);
   assert.match(flat, /feature-to-evidence map/i, `${label} must describe the feature-to-evidence map`);
   assert.match(flat, /drift is reported/i, `${label} must require reporting verification drift`);
   assert.match(flat, /Autonomous runs/i, `${label} must describe autonomous runs`);
