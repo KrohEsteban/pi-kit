@@ -262,7 +262,7 @@ directly and never spawns a Pi RPC process; when the session file is absent or e
 is an empty page. If the session file is missing a valid header or uses an unsupported version,
 the history reader declines and the engine falls back to the backend message list (spawning Pi
 only for that fallback). A request that omits the history query keeps the legacy
-`GET /v1/sessions/:id` `{ summary, messages, notices }` response: a valid session file supplies its
+`GET /v1/sessions/:id` `{ summary, messages, notices, context }` response: a valid session file supplies its
 legacy `messages` directly without spawning Pi, and only a reader fallback reads backend messages.
 This keeps older web clients and older engines compatible during rollout: the web UI renders
 structured `history` pages with collapsible thinking, tool cards, compaction blocks, typed notice
@@ -271,7 +271,7 @@ back to top-level notices once when a structured response lacks the flag (new we
 still renders legacy no-query `messages` snapshots, and prepends older pages through the native
 **Load earlier messages** button or upward scroll. Old web clients continue to ignore unknown
 notice entries and render the retained top-level notices (old web + new engine), while the legacy
-no-query response keeps its unchanged `{ summary, messages, notices }` shape with newest-50
+no-query response keeps its `{ summary, messages, notices, context }` shape (context is additive) with newest-50
 chronological notices. Notice DOM elements carry `data-notice-id` and are deduplicated across
 initial history, SSE `notice` events, top-level fallback, reconnect resync, chat switches, and
 older pages via `renderedNoticeIds`/`renderedHistoryEntryIds`, with both sets reset on selection
@@ -316,6 +316,42 @@ Or through the Pi command:
 ```text
 /pi-kit service install
 ```
+
+## Context usage and compaction
+
+The web chat header shows a discreet context indicator such as `Contexto 34% · 68k/200k`
+(ES/EN localized) from Pi's `get_session_stats` RPC: `tokens`, `contextWindow`, and `percent`.
+Pi returns `percent: null` (and `tokens: null`) immediately after compaction until the next
+assistant response; the indicator displays an explicit unknown state instead of failing. At 80%
+or above it switches to a warning state. The chat snapshot (`GET /v1/sessions/:id`, both the
+legacy `{ summary, messages, notices, context }` and structured `{ summary, history, notices,
+context }` shapes) carries `context: { tokens, contextWindow, percent } | null`; the engine
+caches it per chat from `get_session_stats`, refreshes it when the process becomes resident on
+chat open and after each settled turn or compaction, and emits `{ type: "context", chatId,
+tokens, contextWindow, percent }` on the global SSE stream. No SQLite schema stores context
+usage. `compaction_start` and `compaction_end` are forwarded as `{ type: "compaction", chatId,
+phase: "start" | "end", reason, aborted?, errorMessage? }`; while compacting, the chat status
+shows a localized compacting state and completion/abort/failure appears as a notice. Persisted
+compaction summaries continue to render as history blocks after reload.
+
+Manual compaction is available through the extension-only `/pi-kit compact` in web chat or a terminal Pi session (not a `pi-kit` CLI command); the extension invokes Pi's
+session compaction directly, so the live compaction events and the persisted history entry above
+apply without a new engine endpoint. Compaction behavior and thresholds are operator-owned Pi
+settings in `~/.pi/agent/settings.json` (or `$PI_CODING_AGENT_DIR/settings.json`): pi-kit never
+writes or merges that file, and the web chat runs with cwd = home so a project `.pi/settings.json`
+does not apply. Configure `compaction.enabled` (default `true`), `compaction.reserveTokens`
+(default `16384`), `compaction.keepRecentTokens` (default `20000`), and optional
+`compaction.modelOverrides["provider/modelId"]` with the same token fields. Recommended starting
+values by context window:
+
+| Context window | `reserveTokens` | `keepRecentTokens` |
+| --- | --- | --- |
+| 32k | 8192 | 8000 |
+| 64k | 12288 | 12000 |
+| 128k | 16384 | 20000 |
+| 200k | 16384 | 20000 |
+| 400k | 32768 | 40000 |
+| 1M | 65536 | 60000 |
 
 ## Updating
 
@@ -430,6 +466,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit restart [--tunnel]` | From an external terminal, synchronously refresh links, restart the installed and active engine unit, warn (in the command output and notification) when it is inactive or missing, and recreate Compose services from the current package; from web chat or an engine-managed process, schedule a detached restart transaction (`--tunnel` optional; see [Upgrades](doc/runbook.md#upgrades)) |
 | `/pi-kit update [--tunnel]` | From web chat or an engine-managed scope, schedule the detached code update transaction: stop engine, `pi update git:github.com/KrohEsteban/pi-kit`, reconcile lockfile, `execve` the new CLI, refresh links, start Compose (`--tunnel` optional), start engine, and verify; refused in an external terminal with `update_requires_host_pi_cli` (see [Upgrades](doc/runbook.md#upgrades)) |
 | `/pi-kit status` | Show the Compose services |
+| `/pi-kit compact` | Compact the current Pi session context in web chat or a terminal Pi session (extension-only; not available as a `pi-kit` CLI command) |
 | `/pi-kit doctor` | Check prerequisites, Docker daemon, and runtime state; CLI exits non-zero when a required check fails |
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, the Dream cursor, and per-section memory context sizes, budgets, and truncation flags |
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
@@ -438,9 +475,9 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit service install` | Install and enable the systemd user unit |
 | `pi-kit job` (`add`, `list`, `enable`, `disable`, `remove`, `history`) | Manage durable scheduled jobs from the CLI (see Scheduled jobs); the orchestrator uses the `cron` tool |
 
-The same commands exist in the `pi-kit` CLI.
+Every command except the extension-only `/pi-kit compact` exists in the `pi-kit` CLI.
 
-Command arguments are strict per command: only the flags shown in the table are accepted (`--tunnel` only for `start`, `restart`, and `update`; `--recover-lock` only for `dream`), `memory` requires `status`, `service` requires `install`, and `backup` accepts at most one destination path with no flags. Unknown or CLI-only commands such as `job` and `serve` are rejected by `/pi-kit`, and misplaced, duplicated, or unexpected arguments fail with `invalid_command_usage` instead of being forwarded as positionals.
+Command arguments are strict per command: only the flags shown in the table are accepted (`--tunnel` only for `start`, `restart`, and `update`; `--recover-lock` only for `dream`), `memory` requires `status`, `service` requires `install`, and `backup` accepts at most one destination path with no flags. Unknown or CLI-only commands such as `job` and `serve` are rejected by `/pi-kit`; the extension-only `compact` command is rejected by the `pi-kit` CLI with `invalid_command_usage`, and misplaced, duplicated, or unexpected arguments fail with `invalid_command_usage` instead of being forwarded as positionals.
 
 A `pi-kit restart` from an external terminal is synchronous: it refreshes runtime config, the `~/.pi-kit/current` link, launcher, and shared instructions, restarts the installed and active `pi-kit-engine.service` unit, and recreates Compose services from the current package. When the unit is inactive or missing it skips the engine restart, returns an actionable `warning` string in the JSON output, and publishes a warning notification with the install/start guidance; `warning` is `null` only when the engine restart completed. Restart never fetches package code or runs `pi update`. From web chat or any engine-managed process, `/pi-kit restart [--tunnel]` schedules a detached restart transaction and returns promptly with `{"operationId":"...","scheduled":true,"tunnel":false}`; `/pi-kit update [--tunnel]` uses the same response shape and preflight/single-flight rules to schedule the detached code update transaction (or a CLI `pi-kit update` run inside an engine-managed scope; an external terminal `pi-kit update` is refused with `update_requires_host_pi_cli`). The outcome arrives as a durable chat notice (chat snapshot notices plus the SSE `notice` event, rendered once per notice id) and an `update` notification, not in the Pi session transcript. Before any host change, dispatch requires an active `pi-kit-engine.service` user unit; an inactive or missing unit is refused with `503 update_dispatch_unavailable` and no host change, and an unavailable `systemd-run` fails with `update_dispatch_unavailable` and no mutation. Only one host update may be active at a time: restart and update share the lock, and a concurrent request returns `409 update_in_progress`. The restart transaction runs the ordered steps `refresh-links`, `compose-up`, `restart-engine`, and `verify`; the update transaction runs `stop-engine`, `package-update`, `reconcile-lockfile`, `reload-cli`, `refresh-links`, `compose-up`, `start-engine`, and `verify`. Both record durable rows in `tasks/pi-kit.sqlite` (`update_operations` with `kind`, `previous_revision`, and `current_revision`, plus `update_steps`) and are documented in the [Upgrades runbook](doc/runbook.md#upgrades) for step inspection, failure handling, cancellation, and manual recovery. Neither path automatically rolls back; in particular, a post-stop update failure leaves the engine stopped until the operator fixes the cause and starts it or rolls back. Terminal failed rows are immutable: retrying creates a new operation row, `pi-kit doctor` reports the latest operation (so a newer in-chat operation clears an earlier failure from that view), and an external `pi-kit restart` does not create a row. If `pi-kit doctor` reports the optional `package-lock` check after a Pi update with only `package-lock.json` modified, use the [package-lock check and recovery runbook](doc/runbook.md#package-lock-check-and-recovery) to review and restore that path; if `package.json` or other tracked files also differ, review and preserve intentional dependency changes instead of discarding them.
 

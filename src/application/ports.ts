@@ -4,6 +4,7 @@ import type {
   ExtensionUiRequest,
 } from "../domain/extension-ui.js";
 import type {
+  ChatContextUsage,
   ChatEvent,
   ChatMessage,
   ChatSummary,
@@ -40,6 +41,7 @@ export interface DelegationBaseStore {
 export interface ChatBackend {
   createChat(summary: ChatSummary): Promise<void>;
   getMessages(chatId: string): Promise<ChatMessage[]>;
+  contextUsage(chatId: string): Promise<ChatContextUsage | null>;
   /**
    * Submits a prompt to the chat backend. An absent/void or unrecognized result is normalized
    * to `DEFAULT_PROMPT_DISPOSITION` ("started") by `ChatService`.

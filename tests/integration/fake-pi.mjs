@@ -16,6 +16,28 @@ const envLog = process.env.FAKE_PI_ENV_LOG;
 if (envLog) appendFileSync(envLog, `${JSON.stringify(process.env)}\n`);
 const cwdPath = process.env.FAKE_PI_CWD;
 if (cwdPath) writeFileSync(cwdPath, process.cwd());
+const commandLog = process.env.FAKE_PI_COMMAND_LOG;
+function logCommand(command) {
+  if (commandLog) appendFileSync(commandLog, `${JSON.stringify(command)}\n`);
+}
+
+const contextWindow = (() => {
+  const value = Number(process.env.FAKE_PI_CONTEXT_WINDOW ?? "200000");
+  return Number.isFinite(value) && value > 0 ? value : 200000;
+})();
+
+function configuredContextUsage() {
+  const rawPercent = process.env.FAKE_PI_CONTEXT_PERCENT;
+  if (rawPercent === "null") return { tokens: null, contextWindow, percent: null };
+  const percent = rawPercent !== undefined && Number.isFinite(Number(rawPercent)) ? Number(rawPercent) : 34;
+  const rawTokens = process.env.FAKE_PI_CONTEXT_TOKENS;
+  const tokens = rawTokens !== undefined && Number.isFinite(Number(rawTokens))
+    ? Number(rawTokens)
+    : Math.round(contextWindow * percent / 100);
+  return { tokens, contextWindow, percent };
+}
+
+let contextUsage = configuredContextUsage();
 
 function nextCount(name) {
   const directory = process.env.FAKE_COUNTER_DIR;
@@ -169,6 +191,47 @@ function appendSessionMessage(message, options = {}) {
     message: storedMessage,
   };
   appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+}
+
+function appendSessionCompaction(summary, tokensBefore) {
+  if (sessionFile === null) return;
+  writeSessionHeaderIfNeeded();
+  const records = readSessionRecords();
+  let parentId = null;
+  for (const record of records) {
+    if (record.type !== "session" && typeof record.id === "string" && record.id.length > 0) parentId = record.id;
+  }
+  const entry = {
+    type: "compaction",
+    id: randomUUID().slice(0, 8),
+    parentId,
+    timestamp: new Date().toISOString(),
+    summary,
+    firstKeptEntryId: parentId,
+    tokensBefore,
+  };
+  appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+}
+
+function emitCompaction(reason) {
+  const summary = "Fake compaction summary";
+  const tokensBefore = contextUsage.tokens ?? 68000;
+  write({ type: "compaction_start", reason });
+  appendSessionCompaction(summary, tokensBefore);
+  contextUsage = { tokens: null, contextWindow, percent: null };
+  write({
+    type: "compaction_end",
+    reason,
+    result: {
+      summary,
+      firstKeptEntryId: "fake-kept",
+      tokensBefore,
+      estimatedTokensAfter: 12000,
+      details: {},
+    },
+    aborted: false,
+    willRetry: false,
+  });
 }
 
 function promptMessage(command) {
@@ -624,6 +687,7 @@ async function handleChatPrompt(command) {
   write({ type: "message_end", message: user });
   write({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Fake response" } });
   write({ type: "message_end", message: assistant });
+  contextUsage = configuredContextUsage();
   write({ type: "agent_settled", aborted: false });
 }
 
@@ -820,8 +884,26 @@ function abortActiveScriptRun() {
 }
 
 function handleChatCommand(command) {
+  logCommand(command);
   if (command.type === "get_state") {
     response(command, { sessionId: "fake-session", isStreaming: false });
+  } else if (command.type === "set_auto_compaction") {
+    response(command);
+  } else if (command.type === "get_session_stats") {
+    response(command, { contextUsage, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost: 0 });
+  } else if (command.type === "compact") {
+    const summary = "Fake compaction summary";
+    const tokensBefore = contextUsage.tokens ?? 68000;
+    const result = {
+      summary,
+      firstKeptEntryId: "fake-kept",
+      tokensBefore,
+      estimatedTokensAfter: 12000,
+      details: {},
+    };
+    response(command, result);
+    appendSessionCompaction(summary, tokensBefore);
+    contextUsage = { tokens: null, contextWindow, percent: null };
   } else if (command.type === "get_messages") {
     response(command, { messages: loadHistory() });
   } else if (command.type === "get_commands") {
@@ -843,6 +925,12 @@ function handleChatCommand(command) {
         { name: "skill:testing", description: "Testing strategy for any stack", source: "skill", sourceInfo: {} },
       ],
     });
+  } else if (command.type === "prompt" && command.message.startsWith("/pi-kit compact")) {
+    if (process.env.FAKE_PROMPT_LOG) {
+      appendFileSync(process.env.FAKE_PROMPT_LOG, `${JSON.stringify({ message: command.message, images: 0 })}\n`);
+    }
+    response(command, { disposition: "handled" });
+    emitCompaction("manual");
   } else if (command.type === "prompt" && command.message.startsWith("/pi-kit")) {
     if (process.env.FAKE_PROMPT_LOG) {
       appendFileSync(process.env.FAKE_PROMPT_LOG, `${JSON.stringify({ message: command.message, images: 0 })}\n`);

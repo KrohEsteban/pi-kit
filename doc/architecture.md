@@ -198,7 +198,7 @@ entries first, equal timestamps keep history before notices, and source order is
 each input without mutating either list). `paginateChatHistory` returns chronological windows
 newest-page-first over the merged array and points `nextCursor` at the first entry of the current
 page. `ChatService.getChat` has overloads: without a query it returns the legacy `ChatSnapshot`
-with `{ summary, messages, notices }`, and with `limit`/`cursor` it merges the repository's
+with `{ summary, messages, notices, context }`, and with `limit`/`cursor` it merges the repository's
 newest-50 notices (`MAX_CHAT_NOTICES_PER_SNAPSHOT`) into the timeline and returns
 `ChatHistorySnapshot` with `history: { entries, nextCursor, noticesMerged: true }` plus the
 retained chronological top-level `notices` array for older web clients.
@@ -507,6 +507,25 @@ fails with `chat_capacity` (HTTP 503). Lifecycle events are logged as JSON
 (`chat_process_start`, `chat_process_reap`, `chat_process_respawn`, `chat_process_stop`) with chat
 id and reason only, never secrets. Cancelling a chat also cancels its active delegated child.
 Cancelling an idle chat does not spawn a Pi process.
+
+Context usage is a live, non-persisted chat attribute. `PiRpcProcess.sessionStats()` issues
+`get_session_stats` and normalizes `contextUsage` to `{ tokens, contextWindow, percent }`
+(`tokens`/`percent` nullable after compaction); `PiRpcProcess` forwards
+`compaction_start`/`compaction_end` as `ChatEvent { type: "compaction", phase, reason, aborted?,
+errorMessage? }` and refreshes stats on `agent_settled` and `compaction_end` as
+`ChatEvent { type: "context", tokens, contextWindow, percent }`. `PiRpcBackend` caches the latest
+context per chat, updates it from context events, refreshes it from a resident process when
+`ChatService.getChat` builds either the legacy `{ summary, messages, notices, context }` or
+structured `{ summary, history, notices, context }` snapshot without spawning Pi, and clears it
+on delete/dispose. No SQLite schema or table stores context usage. `/pi-kit compact` invokes Pi's
+extension-context compaction directly, and pi-kit never writes Pi's settings file or sends
+runtime compaction-setting RPCs. The web client renders the snapshot/context SSE value in the
+localized header indicator (warning at 80%+, explicit unknown when `percent` is null), shows a
+compacting status and completion/abort/failure notice from compaction events, and keeps rendering
+persisted compaction history blocks on reload. Pi's `compaction.enabled` and
+`compaction.{reserveTokens,keepRecentTokens,modelOverrides}` thresholds remain in
+`~/.pi/agent/settings.json`, owned by Pi and never written or merged by pi-kit; the web chat cwd
+is home so project `.pi/settings.json` does not apply.
 
 ## Health and readiness
 
@@ -1572,7 +1591,7 @@ notification centre as a source `update` notification through
 diagnostic), and external terminal restarts publish source `update` notifications with
 `update:external:<invocationId>:outcome`.
 The chat snapshot returns the newest 50 notices chronologically: legacy no-query responses keep
-`{ summary, messages, notices }`, structured history merges the typed `notice` entries with
+`{ summary, messages, notices, context }`, structured history merges the typed `notice` entries with
 `createdAt` timestamps and sets `noticesMerged: true` while retaining the same top-level `notices`
 array for old web clients, and the UI renders initial/older history, snapshot/top-level fallback,
 SSE notices, reload/switch/resync, and older pages once each with per-chat

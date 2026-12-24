@@ -7,9 +7,11 @@ import {
   DEFAULT_MAX_RESIDENT_CHATS,
   type RuntimePaths,
 } from "../domain/config.js";
-import { AppError, promptCancelledError } from "../domain/errors.js";
+import { AppError, errorMessage, promptCancelledError } from "../domain/errors.js";
+import { boundDiagnostic } from "../domain/update.js";
 import type { ExtensionUiCancelReason, ExtensionUiReply, ExtensionUiRequest } from "../domain/extension-ui.js";
 import type {
+  ChatContextUsage,
   ChatEvent,
   ChatMessage,
   ChatSummary,
@@ -27,6 +29,8 @@ export interface PiRpcBackendOptions {
   delegation?: { url: string; tokenForChat: (chatId: string) => string };
 }
 
+const MAX_CONTEXT_USAGE_ERROR_CHARS = 300;
+
 type ProcessStopReason = "idle" | "capacity" | "context" | "deleted" | "cancelled";
 
 interface PromptAttempt {
@@ -43,6 +47,7 @@ interface PromptAttempt {
 export class PiRpcBackend implements ChatBackend {
   readonly #processes = new Map<string, PiRpcProcess>();
   readonly #contextDigests = new Map<string, string>();
+  readonly #contextUsage = new Map<string, ChatContextUsage>();
   readonly #busy = new Set<string>();
   readonly #listeners = new Set<(event: ChatEvent) => void>();
   readonly #lastUsed = new Map<string, number>();
@@ -79,6 +84,36 @@ export class PiRpcBackend implements ChatBackend {
 
   public async getMessages(chatId: string): Promise<ChatMessage[]> {
     return this.#withLease(chatId, undefined, (process) => process.messages());
+  }
+
+  public async contextUsage(chatId: string): Promise<ChatContextUsage | null> {
+    const process = this.#processes.get(chatId);
+    if (process === undefined) return this.#contextUsage.get(chatId) ?? null;
+    try {
+      const usage = await process.sessionStats();
+      if (usage === null) {
+        this.#contextUsage.delete(chatId);
+        return null;
+      }
+      this.#contextUsage.set(chatId, usage);
+      return usage;
+    } catch (error) {
+      this.#logContextUsageFailure(chatId, error);
+      return this.#contextUsage.get(chatId) ?? null;
+    }
+  }
+
+  #logContextUsageFailure(chatId: string, error: unknown): void {
+    try {
+      this.#logger({
+        level: "warning",
+        event: "chat_context_usage_failed",
+        chat_id: chatId,
+        message: boundDiagnostic(errorMessage(error), MAX_CONTEXT_USAGE_ERROR_CHARS),
+      });
+    } catch {
+      // Logging must never break context snapshot assembly.
+    }
   }
 
   public async prompt(chatId: string, text: string, images?: ImageAttachment[]): Promise<PromptDisposition> {
@@ -186,6 +221,7 @@ export class PiRpcBackend implements ChatBackend {
     const process = this.#processes.get(chatId);
     this.#processes.delete(chatId);
     this.#contextDigests.delete(chatId);
+    this.#contextUsage.delete(chatId);
     this.#lastUsed.delete(chatId);
     this.#leases.delete(chatId);
     this.#seenChats.delete(chatId);
@@ -222,6 +258,7 @@ export class PiRpcBackend implements ChatBackend {
     for (const [chatId] of entries) {
       this.#clearIdleTimer(chatId);
       this.#contextDigests.delete(chatId);
+      this.#contextUsage.delete(chatId);
       this.#lastUsed.delete(chatId);
       this.#leases.delete(chatId);
       this.#processes.delete(chatId);
@@ -453,6 +490,7 @@ export class PiRpcBackend implements ChatBackend {
             this.#delegation === undefined
               ? undefined
               : { url: this.#delegation.url, token: this.#delegation.tokenForChat(chatId) },
+            (entry) => { this.#logger(entry); },
           );
           this.#processes.set(chatId, spawned);
           this.#contextDigests.set(chatId, contextDigest);
@@ -519,6 +557,25 @@ export class PiRpcBackend implements ChatBackend {
     event: ChatEvent,
     token: object | null,
   ): void {
+    if (event.type === "context") {
+      if (this.#processes.get(chatId) !== sourceProcess) return;
+      if (event.contextWindow <= 0) {
+        this.#contextUsage.delete(chatId);
+      } else {
+        this.#contextUsage.set(chatId, {
+          tokens: event.tokens,
+          contextWindow: event.contextWindow,
+          percent: event.percent,
+        });
+      }
+      this.#notify(event);
+      return;
+    }
+    if (event.type === "compaction") {
+      if (this.#processes.get(chatId) !== sourceProcess) return;
+      this.#notify(event);
+      return;
+    }
     if (this.#isTurnEvent(event)) {
       if (this.#processes.get(chatId) !== sourceProcess) return;
       const current = this.#attempts.get(chatId);

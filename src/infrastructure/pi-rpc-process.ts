@@ -2,7 +2,14 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { resolve } from "node:path";
-import type { ChatEvent, ChatMessage, ImageAttachment, PiCommand, PromptDisposition } from "../domain/chat.js";
+import type {
+  ChatContextUsage,
+  ChatEvent,
+  ChatMessage,
+  ImageAttachment,
+  PiCommand,
+  PromptDisposition,
+} from "../domain/chat.js";
 import type { RuntimePaths } from "../domain/config.js";
 import {
   effectiveExtensionUiTimeoutMs,
@@ -16,7 +23,9 @@ import {
   type ExtensionUiRequest,
 } from "../domain/extension-ui.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
-import { AppError, promptCancelledError } from "../domain/errors.js";
+import type { Logger } from "../application/logger.js";
+import { AppError, errorMessage, promptCancelledError } from "../domain/errors.js";
+import { boundDiagnostic } from "../domain/update.js";
 import { DEFAULT_LOCALE, translate, type Locale, type TranslationKey } from "../i18n/catalogs.js";
 import { readConfiguredLocale } from "./runtime-config.js";
 import { mapAgentMessage, mapLiveAgentMessage, type AgentMessage } from "./pi-message-mapper.js";
@@ -45,6 +54,9 @@ interface RpcResponse {
   placeholder?: unknown;
   prefill?: unknown;
   timeout?: unknown;
+  reason?: unknown;
+  aborted?: unknown;
+  errorMessage?: unknown;
 }
 
 export const ORCHESTRATOR_TOOLS =
@@ -54,6 +66,26 @@ export interface ChatRpcSpec {
   args: string[];
   env: Record<string, string>;
 }
+
+function parseContextUsage(raw: unknown): ChatContextUsage | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const contextWindow = record.contextWindow;
+  if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) return null;
+  const tokens = record.tokens === null
+    ? null
+    : typeof record.tokens === "number" && Number.isFinite(record.tokens)
+      ? record.tokens
+      : null;
+  const percent = record.percent === null
+    ? null
+    : typeof record.percent === "number" && Number.isFinite(record.percent)
+      ? record.percent
+      : null;
+  return { tokens, contextWindow, percent };
+}
+
+const MAX_CONTEXT_USAGE_ERROR_CHARS = 300;
 
 export interface PiRpcPromptOptions {
   token?: object;
@@ -164,6 +196,7 @@ export class PiRpcProcess {
     private readonly emit: (event: ChatEvent, attemptToken?: object | null) => void,
     private readonly onExit: (chatId: string) => void,
     private readonly delegation?: { url: string; token: string },
+    private readonly log: Logger = () => {},
   ) {}
 
   public start(): Promise<void> {
@@ -287,6 +320,12 @@ export class PiRpcProcess {
     } finally {
       if (!dispatched && this.#activeTurnAttempt === token) this.#activeTurnAttempt = null;
     }
+  }
+
+  public async sessionStats(): Promise<ChatContextUsage | null> {
+    await this.start();
+    const data = await this.request({ type: "get_session_stats" }) as { contextUsage?: unknown };
+    return parseContextUsage(data.contextUsage);
   }
 
   public async commands(): Promise<PiCommand[]> {
@@ -466,6 +505,28 @@ export class PiRpcProcess {
     if (record.type === "agent_settled") {
       this.#emit({ type: "status", chatId: this.chatId, busy: false });
       this.#activeTurnAttempt = null;
+      this.#refreshContextUsage();
+      return;
+    }
+    if (record.type === "compaction_start") {
+      this.#emit({
+        type: "compaction",
+        chatId: this.chatId,
+        phase: "start",
+        reason: typeof record.reason === "string" ? record.reason : "unknown",
+      });
+      return;
+    }
+    if (record.type === "compaction_end") {
+      this.#emit({
+        type: "compaction",
+        chatId: this.chatId,
+        phase: "end",
+        reason: typeof record.reason === "string" ? record.reason : "unknown",
+        aborted: record.aborted === true,
+        ...(typeof record.errorMessage === "string" ? { errorMessage: record.errorMessage } : {}),
+      });
+      this.#refreshContextUsage();
       return;
     }
     if (record.type === "message_update" && record.assistantMessageEvent?.type === "text_delta") {
@@ -534,6 +595,39 @@ export class PiRpcProcess {
       }
       const message = mapLiveAgentMessage(agentMessage, `live-${this.#messageSequence++}`);
       if (message !== null) this.#emit({ type: "message", chatId: this.chatId, message });
+    }
+  }
+
+  #refreshContextUsage(): void {
+    void this.sessionStats().then((usage) => {
+      if (!this.#isProcessActive()) return;
+      this.emit({
+        type: "context",
+        chatId: this.chatId,
+        tokens: usage?.tokens ?? null,
+        contextWindow: usage?.contextWindow ?? 0,
+        percent: usage?.percent ?? null,
+      }, null);
+    }).catch((error: unknown) => {
+      if (!this.#isProcessActive()) return;
+      this.#logContextUsageFailure(error);
+    });
+  }
+
+  #isProcessActive(): boolean {
+    return !this.#stopping && this.#started && this.#child !== null;
+  }
+
+  #logContextUsageFailure(error: unknown): void {
+    try {
+      this.log({
+        level: "warning",
+        event: "chat_context_usage_refresh_failed",
+        chat_id: this.chatId,
+        message: boundDiagnostic(errorMessage(error), MAX_CONTEXT_USAGE_ERROR_CHARS),
+      });
+    } catch {
+      // Logging must never break the RPC event loop.
     }
   }
 

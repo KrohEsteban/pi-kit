@@ -435,7 +435,8 @@ test("structured history merges durable notices chronologically, paginates acros
   assert.equal(legacy.status, 200);
   const legacyBody = await legacy.json();
   assert.equal(legacyBody.history, undefined);
-  assert.deepEqual(Object.keys(legacyBody).sort(), ["messages", "notices", "summary"]);
+  assert.deepEqual(Object.keys(legacyBody).sort(), ["context", "messages", "notices", "summary"]);
+  assert.equal(legacyBody.context, null);
   assert.deepEqual(legacyBody.messages.map((message) => message.text), ["one", "two", "three", "four"]);
   assert.deepEqual(legacyBody.notices, expectedNotices);
   assert.equal(pidCount(), 0, "structured history, notices, and legacy snapshots must not spawn Pi");
@@ -503,12 +504,13 @@ test("newest-50 notices and the rolling compatibility matrix hold across structu
   assert.equal("noticesMerged" in oldEngineResponse.history, false);
   assert.deepEqual(oldEngineResponse.notices.map((notice) => notice.id), newestIds);
 
-  // Legacy no-query shape remains { summary, messages, notices } with newest-50 chronological notices.
+  // Legacy no-query shape remains { summary, messages, notices, context } with newest-50 chronological notices.
   const legacyResponse = await fetch(`${baseUrl}/v1/sessions/${chat.id}`, { headers });
   assert.equal(legacyResponse.status, 200);
   const legacy = await legacyResponse.json();
   assert.equal(legacy.history, undefined);
-  assert.deepEqual(Object.keys(legacy).sort(), ["messages", "notices", "summary"]);
+  assert.deepEqual(Object.keys(legacy).sort(), ["context", "messages", "notices", "summary"]);
+  assert.equal(legacy.context, null);
   assert.deepEqual(legacy.messages, []);
   assert.deepEqual(legacy.notices, structured.notices);
   assert.equal(pidCount(), 0, "rolling compatibility reads must not spawn Pi");

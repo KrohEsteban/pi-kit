@@ -276,7 +276,8 @@ export class ChatService {
       const messages = result.kind === "ok"
         ? result.legacyMessages
         : await this.backend.getMessages(chatId);
-      return { summary, messages, notices };
+      const context = await this.backend.contextUsage(chatId);
+      return { summary, messages, notices, context };
     }
     const limit = validateChatHistoryLimit(query.limit);
     const cursor = decodeChatHistoryCursor(query.cursor);
@@ -295,10 +296,12 @@ export class ChatService {
       ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
     };
     const page = paginateChatHistory(chatId, mergedEntries, validatedQuery);
+    const context = await this.backend.contextUsage(chatId);
     return {
       summary,
       history: { ...page, noticesMerged: true },
       notices,
+      context,
     };
   }
 

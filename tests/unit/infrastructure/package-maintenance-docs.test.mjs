@@ -689,6 +689,73 @@ test("CHANGELOG records issue #233 review protocol, authority, and cleanup", () 
   assertNoNineReviewCap(entry, { label: "CHANGELOG.md issue #233 entry" });
 });
 
+test("docs, architecture, and changelog pin context usage and compaction contracts (issue #235)", () => {
+  for (const [label, doc] of [["README", readme], ["runbook", runbook]]) {
+    const flat = doc.replace(/\s+/g, " ");
+    assert.match(flat, /get_session_stats/, `${label} must document get_session_stats`);
+    assert.match(flat, /compaction_start/, `${label} must document live compaction events`);
+    assert.match(flat, /compaction_end/, `${label} must document compaction completion events`);
+    assert.match(flat, /type: "context"/, `${label} must document the context SSE event`);
+    assert.match(flat, /type: "compaction"/, `${label} must document the compaction SSE event`);
+    assert.doesNotMatch(flat, /auto_compaction|set_auto_compaction/, `${label} must not document the removed runtime toggle`);
+    assert.match(flat, /operator-owned/, `${label} must document operator-owned Pi compaction settings`);
+    assert.match(flat, /pi-kit never writes or merges/, `${label} must document the no-settings-write boundary`);
+    assert.match(flat, /\/pi-kit compact/, `${label} must document manual compaction`);
+    assert.match(flat, /explicit unknown state/, `${label} must document the unknown percent state`);
+    assert.match(flat, /80%/, `${label} must document the warning threshold`);
+    assert.match(flat, /~\/\.pi\/agent\/settings\.json/, `${label} must locate Pi compaction settings`);
+    assert.match(flat, /\.pi\/settings\.json/, `${label} must explain the project settings boundary`);
+    assert.match(flat, /compaction\.enabled/, `${label} must document compaction.enabled`);
+    assert.match(flat, /compaction\.reserveTokens/, `${label} must document compaction.reserveTokens`);
+    assert.match(flat, /compaction\.keepRecentTokens/, `${label} must document compaction.keepRecentTokens`);
+    assert.match(flat, /compaction\.modelOverrides/, `${label} must document compaction.modelOverrides`);
+    for (const row of [
+      "| 32k | 8192 | 8000 |",
+      "| 64k | 12288 | 12000 |",
+      "| 128k | 16384 | 20000 |",
+      "| 200k | 16384 | 20000 |",
+      "| 400k | 32768 | 40000 |",
+      "| 1M | 65536 | 60000 |",
+    ]) {
+      assert.ok(flat.includes(row), `${label} must include recommended compaction row ${row}`);
+    }
+  }
+  const architectureFlat = architecture.replace(/\s+/g, " ");
+  assert.match(architectureFlat, /PiRpcProcess\.sessionStats\(\)/);
+  assert.match(architectureFlat, /PiRpcBackend/);
+  assert.match(architectureFlat, /ChatEvent \{ type: "context"/);
+  assert.match(architectureFlat, /ChatEvent \{ type: "compaction"/);
+  assert.match(architectureFlat, /No SQLite schema/);
+  assert.doesNotMatch(architectureFlat, /auto_compaction|set_auto_compaction/);
+  assert.match(architectureFlat, /operator-owned|owned by Pi/);
+  assert.match(architectureFlat, /never written or merged by\s+pi-kit/);
+  const unreleased = section(changelog, "## [Unreleased]");
+  const entry = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #235)"));
+  assert.ok(entry, "CHANGELOG must include an issue #235 entry");
+  assert.match(entry, /get_session_stats/);
+  assert.match(entry, /compaction_start/);
+  assert.doesNotMatch(entry, /auto_compaction|set_auto_compaction/);
+  assert.match(entry, /localized extension notices/);
+  assert.match(entry, /operator-owned/);
+  assert.match(entry, /never writes or merges/);
+  assert.match(entry, /\/pi-kit compact/);
+  assert.match(entry, /recommended values per context window/);
+  assert.match(entry, /no new dependencies, schema, or lockfile changes/);
+
+  const commands = section(readme, "### Available commands");
+  assert.match(
+    commands,
+    /\| `\/pi-kit compact` \|[^\n]*extension-only[^\n]*not available as a `pi-kit` CLI command/,
+  );
+  assert.doesNotMatch(commands, /The same commands exist in the `pi-kit` CLI/);
+  assert.match(commands, /Every command except the extension-only `\/pi-kit compact` exists in the `pi-kit` CLI/);
+  assert.match(commands, /extension-only `compact` command is rejected by the `pi-kit` CLI with `invalid_command_usage`/);
+  const contextUsage = section(readme, "## Context usage and compaction");
+  assert.match(contextUsage, /extension-only `\/pi-kit compact`[^\n]*not a `pi-kit` CLI command/);
+});
+
 test("CHANGELOG and maintenance skill record issue #146 with canonical commands and no stale install", () => {
   const unreleased = section(changelog, "## [Unreleased]");
   assert.match(unreleased, /Documented the canonical Pi package install\/update\/restart flow/);

@@ -144,8 +144,10 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 .chat-heading h2 { margin: 0; font-size: .98rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status { display: flex; align-items: center; gap: .4rem; margin: .25rem 0 0; color: var(--muted); font-size: .75rem; }
 .status-dot { width: .45rem; height: .45rem; border-radius: 50%; background: var(--success); }
-.status[data-busy="true"] .status-dot { background: var(--warning); animation: pulse 1s ease-in-out infinite; }
+.status[data-busy="true"] .status-dot, .status[data-compacting="true"] .status-dot { background: var(--warning); animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
+.context-usage { flex: 0 0 auto; margin: 0; color: var(--muted); font-size: .75rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.context-usage[data-state="warning"] { color: var(--warning); }
 
 .history-region { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; }
 .messages { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1rem .85rem 1.25rem; }

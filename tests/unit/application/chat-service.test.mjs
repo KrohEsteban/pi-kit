@@ -19,6 +19,7 @@ class FakeBackend {
   listeners = new Set();
   removedChats = [];
   getMessagesCalls = [];
+  contexts = new Map();
   extensionPending = new Map();
   extensionResponses = [];
   extensionCancellations = [];
@@ -26,6 +27,7 @@ class FakeBackend {
   promptDisposition = undefined;
   async createChat(summary) { this.messages.set(summary.id, []); }
   async getMessages(chatId) { this.getMessagesCalls.push(chatId); return this.messages.get(chatId) ?? []; }
+  async contextUsage(chatId) { return this.contexts.get(chatId) ?? null; }
   async prompt(chatId, text, images) {
     this.promptCalls.push({ chatId, text, images });
     this.busy.add(chatId);
@@ -70,6 +72,7 @@ class TurnBackend {
   constructor(behavior) { this.behavior = behavior; }
   async createChat() {}
   async getMessages() { return []; }
+  async contextUsage() { return null; }
   async prompt(chatId, text) {
     this.promptCalls.push({ chatId, text });
     return await this.behavior.prompt(chatId, text, this);
@@ -174,11 +177,23 @@ function fixture(t, attachmentStore) {
 }
 
 test("creates, lists, and reads a chat", async (t) => {
-  const { service } = fixture(t);
+  const { service, backend } = fixture(t);
   const created = await service.createChat();
   const snapshot = await service.getChat(created.id);
   assert.equal(snapshot.summary.title, "New chat");
   assert.deepEqual(snapshot.messages, []);
+  assert.equal(snapshot.context, null);
+  backend.contexts.set(created.id, { tokens: 68000, contextWindow: 200000, percent: 34 });
+  assert.deepEqual((await service.getChat(created.id)).context, {
+    tokens: 68000,
+    contextWindow: 200000,
+    percent: 34,
+  });
+  assert.deepEqual((await service.getChat(created.id, { limit: 10 })).context, {
+    tokens: 68000,
+    contextWindow: 200000,
+    percent: 34,
+  });
   assert.equal(service.listChats().sessions[0].id, created.id);
 });
 
@@ -929,6 +944,7 @@ test("getChat structured history caps merged notices at the newest 50 and handle
     summary: { ...empty, busy: false },
     history: { entries: [], nextCursor: null, noticesMerged: true },
     notices: [],
+    context: null,
   });
 
   const noticed = await service.createChat("Noticed");

@@ -88,6 +88,16 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
             </p>
           </div>
         </div>
+        <p
+          id="context-usage"
+          class="context-usage"
+          role="status"
+          aria-live="polite"
+          aria-label={translate(locale, "chat.context_label")}
+          title={translate(locale, "chat.context_label")}
+          data-state="unknown"
+          hidden
+        ></p>
       </header>
       <InstallPrompt locale={locale} />
       <p id="connection-error" class="form-error connection-error" role="alert" hidden></p>

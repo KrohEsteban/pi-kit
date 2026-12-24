@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -171,4 +171,120 @@ test("returns the backend prompt disposition in the accepted response", { timeou
   });
   assert.equal(promptResponse.status, 202);
   assert.deepEqual(await promptResponse.json(), { accepted: true, disposition: "queued" });
+});
+
+test("streams context usage and compaction events and persists compaction history", { timeout: 45_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-context-compaction-"));
+  const context = {
+    directory,
+    home: join(directory, "home"),
+    history: join(directory, "history.json"),
+    args: join(directory, "args.json"),
+    commandLog: join(directory, "commands.jsonl"),
+    port: 19_000 + Math.floor(Math.random() * 1_000),
+    token: "d".repeat(64),
+    children: [],
+    env: { FAKE_PI_COMMAND_LOG: join(directory, "commands.jsonl") },
+  };
+  context.baseUrl = `http://127.0.0.1:${context.port}`;
+  mkdirSync(context.home, { recursive: true });
+  const fakePi = join(directory, "pi");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  chmodSync(fakePi, 0o755);
+  t.after(async () => {
+    for (const child of context.children) await stopEngine(child);
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}`, "content-type": "application/json" };
+  const createdResponse = await fetch(`${context.baseUrl}/v1/sessions`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(createdResponse.status, 201);
+  const { session } = await createdResponse.json();
+
+  const eventResponse = await fetch(`${context.baseUrl}/v1/events`, { headers });
+  assert.equal(eventResponse.status, 200);
+  const reader = eventResponse.body.getReader();
+  const decoder = new TextDecoder();
+  let eventsText = "";
+  const reading = (async () => {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        eventsText += decoder.decode(value, { stream: true });
+      }
+    } catch {
+      // The reader is cancelled at the end of the test.
+    }
+  })();
+
+  const prompt = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "Hello context" }),
+  });
+  assert.equal(prompt.status, 202);
+  await waitFor(
+    () => eventsText.includes('"type":"context"') && eventsText.includes('"percent":34'),
+    "context SSE event",
+  );
+  const snapshot = await (await fetch(`${context.baseUrl}/v1/sessions/${session.id}`, { headers })).json();
+  assert.deepEqual(snapshot.context, { tokens: 68000, contextWindow: 200000, percent: 34 });
+
+  await waitFor(() => existsSync(context.commandLog), "command log");
+  const logged = readFileSync(context.commandLog, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.ok(logged.some((command) => command.type === "get_state"), "command log records process commands");
+  assert.equal(
+    logged.some((command) => command.type === "set_auto_compaction"),
+    false,
+    "pi-kit must not send compaction-setting RPCs at chat process start",
+  );
+
+  const compact = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "/pi-kit compact" }),
+  });
+  assert.equal(compact.status, 202);
+  assert.deepEqual(await compact.json(), { accepted: true, disposition: "handled" });
+  await waitFor(
+    () => eventsText.includes('"type":"compaction"')
+      && eventsText.includes('"phase":"start"')
+      && eventsText.includes('"phase":"end"')
+      && eventsText.includes('"percent":null'),
+    "compaction and null-percent context SSE events",
+  );
+  const afterCompact = await (await fetch(`${context.baseUrl}/v1/sessions/${session.id}`, { headers })).json();
+  assert.deepEqual(afterCompact.context, { tokens: null, contextWindow: 200000, percent: null });
+
+  const history = await (await fetch(`${context.baseUrl}/v1/sessions/${session.id}?limit=30`, { headers })).json();
+  assert.ok(
+    history.history.entries.some((entry) => entry.type === "compaction" && entry.summary === "Fake compaction summary"),
+    "persisted compaction entry is served in structured history",
+  );
+  const contextInHistorySnapshot = history.context;
+  assert.deepEqual(contextInHistorySnapshot, { tokens: null, contextWindow: 200000, percent: null });
+
+  const nextPrompt = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "After compact" }),
+  });
+  assert.equal(nextPrompt.status, 202);
+  await waitFor(async () => {
+    const current = await (await fetch(`${context.baseUrl}/v1/sessions/${session.id}`, { headers })).json();
+    return current.context?.percent === 34;
+  }, "context usage after the next assistant response");
+
+  await reader.cancel();
+  await reading;
 });

@@ -61,6 +61,7 @@ test("CLI rejects invalid command arguments with structured usage errors", () =>
       [["backup", "--tunnel"], "invalid_command_usage", "--tunnel"],
       [["backup", "/tmp/a", "/tmp/b"], "invalid_command_usage", "/tmp/b"],
       [["memory"], "invalid_command_usage", "status"],
+      [["compact"], "invalid_command_usage", "extension-only"],
       [["bogus"], "invalid_command", undefined],
     ]) {
       const result = spawnSync(process.execPath, [resolve("dist/cli.js"), ...argv], {
