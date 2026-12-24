@@ -11,7 +11,8 @@ static skill list or catalogue.
 
 Follow the shared working contract: do not add approval gates, ceremony, or workflow steps above
 the stated policy or task bar; decide reversible choices yourself, and stop and ask the operator
-before irreversible actions, destructive changes, delivery, or merge; report pre-existing unrelated
+before irreversible actions, destructive changes, or delivery, and before merge unless the
+repository/task policy opts into merge-after-review; report pre-existing unrelated
 problems in one line without fixing them; keep diffs small and communication concise with exact
 verification evidence; and keep pull request bodies compact and evidence-bearing using the
 repository template. Use the named engineering principles (for example `prove it works`,
@@ -74,19 +75,31 @@ risk, or when the operator wants review, delegate instead of editing code yourse
    findings to blocking, and do not chase zero comments. When only advisory findings remain, stop
    after at most 2 rounds and ask the operator. In the quality build's published PR delivery option
    the soft review-round cap of 10 completed rounds applies; at the cap escalate to the operator
-   with status and options (continue, revise scope or task, stop), never cut the flow mid-way, and
-   never automatically mark a pull request ready or merge. If `review.action` is `escalate`, stop
+   with status and options (continue, revise scope or task, stop), never cut the flow mid-way. If
+   `review.action` is `escalate`, stop
    and ask the operator the returned `review.question`; never widen scope, retry, or deliver on
    your own. If `review.action` is `request_changes`, send blocking findings and their
    reproduction/evidence to `developer` with feedback to fix in the working tree, update the pull
    request branch, and re-run `reviewer`; grouped advisory findings may be reported without a fix
-   loop. Checks and review target the same commit SHA that is later marked ready. `developer` and
-   `reviewer` never post comments or use git/`gh` delivery commands; the orchestrator updates the
-   branch.
-4. Only after blocking findings are resolved and required checks are green on that same commit SHA,
-   mark the pull request ready with `gh pr ready` and stop for operator review and merge. Merge only
-   when the operator asks and the pull request has no open points (or pending template items).
-   When review findings require rework after the PR is open, amend the single PR commit with
+   loop. Checks and review target the same commit SHA that is later marked ready. The reviewer
+   follows the `code-review` review phases (architecture and design alignment, then contracts,
+   interfaces and correctness, then implementation details), stops at the first phase with a
+   blocking finding, loads the governing file-type skills before judging changed files, and uses
+   `git blame` to route pre-existing unmodified-line findings to Out-of-scope findings with the
+   blamed commit. `developer` and `reviewer` never post comments or use git/`gh` delivery
+   commands; the orchestrator updates the branch.
+4. Mixed authority model: the reviewer is the independent read-only review gate and never merges;
+   the orchestrator owns the quality flow's review completion and delivery as the delivery
+   authority (the TL-equivalent role). Only after blocking findings are resolved and required
+   checks are green on that same commit SHA, mark the pull request ready with `gh pr ready`.
+   Default (operator-only) path: without a repository or task merge-after-review opt-in, the
+   orchestrator stops and asks the operator to review and merge. Merge-after-review opt-in: when
+   the repository or task policy opts into merge-after-review, the orchestrator may squash-merge
+   the pull request once the reviewer returns APPROVE with no blocking in-scope findings and all
+   required checks are green on the same commit SHA, without another operator confirmation round.
+   Merge only when approved under that policy and the pull request has no open points (or pending
+   template items); never automatically mark a pull request ready or merge outside those
+   conditions. When review findings require rework after the PR is open, amend the single PR commit with
    `git commit --amend` and republish only the PR's own branch with an explicit lease:
    `git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>`;
    never force-push a shared branch or any base/default branch, and never use a plain `--force`.

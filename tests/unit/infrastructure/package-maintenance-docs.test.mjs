@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertWorkflowContractDoc } from "../../helpers/agents-doc.mjs";
+import { assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertWorkflowContractDoc, extractRolePromptGuidelines } from "../../helpers/agents-doc.mjs";
 
 const readme = readFileSync(resolve("README.md"), "utf8");
 const runbook = readFileSync(resolve("doc/runbook.md"), "utf8");
@@ -506,6 +506,31 @@ test("README, architecture, runbook, roles, and workflow contract describe the t
   assertCurrentRuntimeGuidance(readFileSync(resolve("src/pi/extension.ts"), "utf8"));
 });
 
+test("runtime promptGuidelines pin review authority in developer and reviewer blocks separately", () => {
+  const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
+  for (const role of ["developer", "reviewer"]) {
+    const guidelines = extractRolePromptGuidelines(extension, role);
+    assert.match(guidelines, /merge-after-review opt-in/i, `${role} fixture must contain authority wording`);
+    const regressions = [
+      [
+        "authority wording removed",
+        extension.replace(guidelines, guidelines.replace(/merge-after-review opt-in/i, "legacy delivery choice")),
+      ],
+      [
+        "stale stop-for-operator wording added",
+        extension.replace(guidelines, `${guidelines.slice(0, -1)}, "stop for operator review and merge."]`),
+      ],
+    ];
+    for (const [label, mutated] of regressions) {
+      assert.throws(
+        () => assertCurrentRuntimeGuidance(mutated, { label: `regressed ${role} promptGuidelines` }),
+        new RegExp(`${role} promptGuidelines`),
+        `${label} in ${role} guidelines must fail`,
+      );
+    }
+  }
+});
+
 test("README files and docs link the workflow contract and describe orchestrator-owned review", () => {
   const docs = section(readme, "## Docs");
   assert.match(docs, /\[Workflow contract\]\(doc\/workflow-contract\.md\)/);
@@ -580,6 +605,26 @@ test("CHANGELOG records issue #231 goal and two-flow workflow", () => {
   const unchanged = entry.slice(entry.search(/No runtime/i));
   assert.match(unchanged, /`roles\/reviewer\.md`/);
   assert.doesNotMatch(unchanged, /`roles\/developer\.md`/);
+});
+
+test("CHANGELOG records issue #233 review protocol, authority, and cleanup", () => {
+  const unreleased = section(changelog, "## [Unreleased]");
+  const entry = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #233)"));
+  assert.ok(entry, "CHANGELOG must include an issue #233 entry");
+  assert.match(entry, /three gated review phases/i);
+  assert.match(entry, /file-type skill coverage gate/i);
+  assert.match(entry, /git blame/i);
+  assert.match(entry, /merge-after-review opt-in/i);
+  assert.match(entry, /delete_branch_on_merge/);
+  assert.match(entry, /working tree is dirty/i);
+  assert.match(entry, /force-aware `git branch -D`/i);
+  assert.match(entry, /promptGuidelines/i);
+  assert.match(entry, /build-project/i);
+  assert.match(entry, /no schema, CLI\/API, role-manifest, dependency, lockfile, or `roles\/roles\.json` changes/i);
+  assert.doesNotMatch(entry, /Instruction, docs, and tests only/i);
+  assertNoNineReviewCap(entry, { label: "CHANGELOG.md issue #233 entry" });
 });
 
 test("CHANGELOG and maintenance skill record issue #146 with canonical commands and no stale install", () => {

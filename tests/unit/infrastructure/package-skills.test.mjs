@@ -10,7 +10,14 @@ import {
   validateSkillDirectory,
   validateSkillsDirectory,
 } from "../../../scripts/validate-skills.mjs";
-import { assertGenericSkillPolicyWording, assertNoHardcodedNumericReviewCap, assertNoRetiredWorkflowWording } from "../../helpers/agents-doc.mjs";
+import {
+  assertGenericSkillPolicyWording,
+  assertNoHardcodedNumericReviewCap,
+  assertNoRetiredWorkflowWording,
+  assertPostMergeCleanupContract,
+  assertReviewMergeAuthorityContract,
+  assertReviewProtocolContract,
+} from "../../helpers/agents-doc.mjs";
 
 const SKILLS_ROOT = resolve("skills");
 const DEVELOPER_SKILLS = [
@@ -358,6 +365,37 @@ test("AC-3: create-pr documents the quality-build published PR delivery, finding
   assert.match(content, /shared working contract/i);
   assert.match(content, /compact and evidence-oriented/i);
   assert.match(content, /pre-existing unrelated problems in one line/i);
+});
+
+test("issue #233: code-review and create-pr pin review phases, file-type skill coverage, blame traceability, authority, and post-merge cleanup", () => {
+  const codeReview = readSkill("code-review");
+  assertReviewProtocolContract(codeReview, { label: "code-review" });
+  assertReviewMergeAuthorityContract(codeReview, { label: "code-review" });
+
+  const createPr = readSkill("create-pr");
+  assertReviewMergeAuthorityContract(createPr, { label: "create-pr" });
+  assertPostMergeCleanupContract(createPr, { label: "create-pr" });
+
+  assert.match(readSkill("ci-cd"), /merge-after-review opt-in/i);
+});
+
+test("issue #233: post-merge cleanup deletes the worktree before force-aware local branch deletion", () => {
+  const createPr = readSkill("create-pr");
+  assertPostMergeCleanupContract(createPr, { label: "create-pr" });
+  const flat = createPr.replace(/\s+/g, " ");
+  assert.match(flat, /git branch -D <branch>/);
+  assert.doesNotMatch(flat, /git branch -d <branch>/);
+  assert.match(flat, /squash and rebase merges/i);
+});
+
+test("issue #233: build-project aligns publishing with the review/merge authority model", () => {
+  const buildProject = readSkill("build-project");
+  const flat = buildProject.replace(/\s+/g, " ");
+  assert.match(flat, /operator-only merge by default/i);
+  assert.match(flat, /merge-after-review/i);
+  assert.match(flat, /squash-merge after APPROVE with no blocking in-scope findings/i);
+  assert.match(flat, /required checks green on the same commit SHA/i);
+  assert.doesNotMatch(flat, /ask the user to review, and merge only after confirmation/i);
 });
 
 test("ci-cd and quality-gates align on create-pr and the required QA and Guard checks", () => {

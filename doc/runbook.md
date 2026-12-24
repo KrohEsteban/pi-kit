@@ -630,16 +630,17 @@ docker compose -f .docker/compose.yaml run --rm e2e \
 The operator talks only to the orchestrator in the web chat or a terminal `pi` session. The
 orchestrator builds directly on the fast path or delegates a quality build synchronously in the
 same chat turn. The [workflow contract](workflow-contract.md) records the agreed two-flow target
-contract (issue #179, updated by issue #231): a **fast build (orchestrator)** with priority speed
-for MVPs, spikes, proofs of a simple thing, one-off scripts, small low-risk changes, or an
+contract (issue #179, updated by issues #231 and #233): a **fast build (orchestrator)** with
+priority speed for MVPs, spikes, proofs of a simple thing, one-off scripts, small low-risk changes, or an
 explicit operator request, and a **quality build (developer + reviewer)** with priority quality and
 not breaking the rest for real project code, changes to an existing app, production features or
 bugs, multi-file work, regression risk, or when the operator wants review. The decision rule:
 ephemeral/MVP/probe -> fast; durable code or an existing app -> quality; the operator can force
 either; when in doubt in an existing app, choose quality. The runtime uses single-pass read-only
-reviewer invocations and the orchestrator owns the review loop. Engine enforcement/config of
-reviewer policy and cap, per-project workflow policy configuration, optional task notes, and local
-service management are follow-ups that are not yet implemented.
+reviewer invocations and the orchestrator owns the review loop, review completion, and delivery;
+the reviewer is the independent read-only review gate and never merges. Engine enforcement/config
+of reviewer policy and cap, per-project workflow policy configuration, optional task notes, and
+local service management are follow-ups that are not yet implemented.
 
 The **fast build** is the orchestrator editing directly, verifying cheaply (running the work or
 reading output), and showing the result: no reviewer, no plan approval, no review loop. Delivery
@@ -684,15 +685,20 @@ zero comments. When only advisory findings remain, stop after at most 2 rounds a
 operator. In the quality build's published PR delivery option, the soft review-round cap of 10
 completed rounds applies (historical max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3
 margin rounded to 10); at the cap escalate to the operator with status and options (continue,
-revise scope or task, stop), never cut the flow mid-way, and never automatically mark a pull
-request ready or merge. On `request_changes`, the orchestrator relays every reviewer
-finding/comment as a PR comment, sends blocking findings and their evidence back to `developer`
-with feedback to fix in the working tree, updates the PR branch, and calls `reviewer` again;
+revise scope or task, stop), never cut the flow mid-way. On `request_changes`, the orchestrator
+relays every reviewer finding/comment as a PR comment, sends blocking findings and their evidence
+back to `developer` with feedback to fix in the working tree, updates the PR branch, and calls
+`reviewer` again;
 grouped advisory findings may be reported without a fix loop.
 Checks and review target the same commit SHA that is later marked ready. Only after blocking
 findings are resolved and required checks are green on that same commit SHA does it mark the PR
-ready with `gh pr ready` and stop for operator review and merge; only the operator defines the
-task, confirms delivery, and decides when to merge. Branch updates amend the single PR commit with
+ready with `gh pr ready`. Default (operator-only) path: stop and ask the operator to review and
+merge. With a repository or task merge-after-review opt-in, follow the
+[review and merge authority](workflow-contract.md#review-and-merge-authority) to squash-merge
+without another operator confirmation round; never automatically mark a pull request ready or
+merge outside those conditions. Merge only when approved under that policy and `Open points` (or
+pending template items) is empty; only the operator defines the task and confirms delivery.
+Branch updates amend the single PR commit with
 `git commit --amend` and use `git push --force-with-lease=<branch>:<sha> --force-if-includes origin
 <branch>` on the PR's own branch only, never a shared or base branch and never a plain `--force`.
 
@@ -841,17 +847,21 @@ orchestrator restores the original branch if PR creation fails. A fast-build PR 
 operator uses only these delivery steps and has no review loop. For a quality-build PR, the
 reviewer is called read-only on the draft PR diff with the issue or request and acceptance
 criteria, without implementer narrative; each call performs one clean-context read-only review and
-returns a structured result without calling developer or auto-reworking. The orchestrator owns the
-review loop and relays every reviewer finding/comment as a PR comment; on `request_changes` it
-sends blocking findings back to developer to fix in the working tree, updates the PR branch, and
-calls reviewer again. Non-blocking findings are grouped advisory notes, never promoted to
-blocking, and do not require chasing zero comments. In the quality build's published PR delivery
+returns a structured result without calling developer or auto-reworking. The review is gated in
+three phases (architecture and design alignment; contracts, interfaces, and correctness;
+implementation details), stops at the first phase with a blocking finding, loads each changed
+file type's governing packaged skill before judging it, and uses `git blame` to place
+pre-existing unmodified-line findings in Out-of-scope findings with the blamed commit. The
+orchestrator owns the review loop and relays every reviewer finding/comment as a PR comment; on
+`request_changes` it sends blocking findings back to developer to fix in the working tree, updates
+the PR branch, and calls reviewer again. Non-blocking findings are grouped advisory notes, never
+promoted to blocking, and do not require chasing zero comments. In the quality build's published PR delivery
 option, the soft review-round cap of 10 completed rounds applies; at the cap escalate to the
 operator with status and options (continue, revise scope or task, stop), never cut the flow
-mid-way, and never automatically mark a pull request ready or merge. Checks and review target the
-same commit SHA that is later marked ready.
+mid-way. Checks and review target the same commit SHA that is later marked ready.
 Only after blocking findings are resolved and required checks are green on that same commit SHA
-does the orchestrator mark the PR ready with `gh pr ready` and stop for operator review and merge.
+does the orchestrator mark the PR ready with `gh pr ready`; merge follows the
+[review and merge authority](workflow-contract.md#review-and-merge-authority).
 Branch updates amend the single PR commit with `git commit --amend` and use
 `git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own
 branch only, never a shared or base branch and never a plain `--force`.
