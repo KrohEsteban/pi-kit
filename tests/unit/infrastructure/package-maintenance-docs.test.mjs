@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { assertDelegatedMemoryHandoffContract, assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertWorkflowContractDoc, extractRolePromptGuidelines } from "../../helpers/agents-doc.mjs";
+import { assertDelegatedMemoryHandoffContract, assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertReviewerBlockingBarContract, assertWorkflowContractDoc, extractRolePromptGuidelines } from "../../helpers/agents-doc.mjs";
 
 const readme = readFileSync(resolve("README.md"), "utf8");
 const runbook = readFileSync(resolve("doc/runbook.md"), "utf8");
@@ -617,6 +617,42 @@ test("README, runbook, architecture, and maintenance skill agree on detached upd
   }
   assert.match(section(readme, "### Available commands"), /\/pi-kit update \[--tunnel\]/);
   assert.match(maintenanceSkill, /direct `pi update` stays external-terminal only/);
+});
+
+test("issue #253: workflow contract, roles, and docs pin the extended reviewer blocking bar", () => {
+  const surfaces = [
+    ["doc/workflow-contract.md", workflowContract],
+    ["roles/reviewer.md", readFileSync(resolve("roles/reviewer.md"), "utf8")],
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+    ["README.md", readme],
+    ["doc/runbook.md", runbook],
+    ["doc/architecture.md", architecture],
+  ];
+  for (const [label, content] of surfaces) {
+    assertReviewerBlockingBarContract(content, { label });
+    assertNoRetiredWorkflowWording(content, { label });
+  }
+  assert.throws(
+    () =>
+      assertReviewerBlockingBarContract(
+        "Blocking findings are bugs, security risks, unmet acceptance criteria, or failing checks. Non-blocking findings are advisory and grouped, never promoted to blocking. Do not chase zero comments.",
+        { label: "stale blocking bar" },
+      ),
+    /in-scope incomplete fulfillment/i,
+    "the helper must reject the old four-category blocking bar",
+  );
+  const unreleased = section(changelog, "## [Unreleased]");
+  const entry = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #253)"));
+  assert.ok(entry, "CHANGELOG must include an issue #253 entry");
+  assert.match(entry, /stated purpose left incomplete/i);
+  assert.match(entry, /guard or contract/i);
+  assert.match(entry, /stale wording/i);
+  assert.match(entry, /docs or changelog misdescribe/i);
+  assert.match(entry, /omitting coverage/i);
+  assert.match(entry, /advisory/i);
+  assert.match(entry, /no out-of-scope findings flow/i);
 });
 
 test("README, architecture, runbook, roles, and workflow contract describe the two-flow contract", () => {

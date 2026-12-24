@@ -109,8 +109,18 @@ requested explicitly and has no review loop.
    orchestrator. The orchestrator posts the reviewer's findings as one atomic
    pull request comment.
 7. Blocking findings are bugs, security risks, unmet acceptance criteria, or
-   failing checks; they go back to the developer to fix in the working tree.
-   Keep non-blocking advisory findings grouped into one summary and report them;
+   failing checks, or the change's own stated purpose left incomplete on the
+   surfaces it touches — for example, a guard or contract the change adds does
+   not reject a variant of the case it exists to reject, stale wording of the
+   model the change replaces remains in a file the change already modifies, or
+   the change's own docs or changelog misdescribe what changed, including
+   omitting coverage it adds — and require a `file:line` reference, expected
+   versus actual behavior, the violated criterion, and reproduction or evidence
+   when runtime proof is needed; they go back to the developer to fix in the
+   working tree. Keep non-blocking advisory findings grouped into one summary
+   and report them — hardening beyond the touched surfaces, expanding coverage
+   to unrelated files, speculative future risk, pre-existing issues (Out-of-scope
+   findings on unmodified lines per blame traceability), and style or taste;
    never promote advisory findings to blocking, and do not chase zero comments. The
    developer never commits, pushes, or comments directly; the orchestrator posts
    the developer's response as a pull request comment and updates the pull

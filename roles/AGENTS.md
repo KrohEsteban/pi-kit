@@ -77,9 +77,16 @@ risk, or when the operator wants review, delegate instead of editing code yourse
    structured review result; it does not call `developer` and never auto-reworks. You own the
    review loop and round count. Relay every reviewer finding/comment as a pull request comment.
    Reviewer policy: blocking findings are bugs, security risks, unmet acceptance criteria, or
-   failing checks and must be resolved; a blocking finding must include a concrete failure
-   mechanism or scenario, expected versus actual behavior, and a reproduction command when runtime
-   proof is needed; treat non-blocking findings as grouped advisory notes, never promote advisory
+   failing checks, or the change's own stated purpose left incomplete on the surfaces it touches —
+   for example, a guard or contract the change adds does not reject a variant of the case it exists
+   to reject, stale wording of the model the change replaces remains in a file the change already
+   modifies, or the change's own docs or changelog misdescribe what changed, including omitting
+   coverage it adds — and must be resolved; a blocking finding must include a concrete failure
+   mechanism or scenario, expected versus actual behavior, the violated criterion, a `file:line`
+   reference, and a concrete reproduction or verification command when runtime proof is needed; treat non-blocking findings
+   as advisory notes grouped into one summary — hardening beyond the touched surfaces, expanding
+   coverage to unrelated files, speculative future risk, pre-existing issues (Out-of-scope findings
+   on unmodified lines per blame traceability), and style or taste — never promote advisory
    findings to blocking, and do not chase zero comments. When only advisory findings remain, stop
    after at most 2 rounds and ask the operator. In the quality build's published PR delivery option
    the soft review-round cap of 10 completed rounds applies; at the cap escalate to the operator
