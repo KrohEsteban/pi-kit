@@ -135,14 +135,23 @@ interface PendingPrompt {
   reconciledMessageId: string | null;
   snapshotMessageId: string | null;
   baselineMessageKeys: Set<string>;
+  baselineRenderedNodes: Set<HTMLElement>;
   draftRevision: number;
   draftHeight: string;
+  uncertain: boolean;
+  uncertainError: string | null;
+  uncertainDraftRestored: boolean;
+  uncertainAttachmentsRestored: PendingAttachment[];
+  recordSequence: number;
+  activitySequence: number;
+  identityEpoch: number;
 }
 
 interface PromptMatchSource {
   text: string;
   attachmentNames: string[];
   attachments: PendingAttachment[];
+  baselineMessageKeys?: Set<string>;
 }
 
 interface PromptTrack {
@@ -153,6 +162,41 @@ interface PromptTrack {
   attachments: PendingAttachment[];
   node: HTMLElement;
   messageId: string | null;
+  snapshotMessageId: string | null;
+  liveMessageId: string | null;
+  baselineMessageKeys: Set<string>;
+  textAdoptionUsed: boolean;
+  unresolved: boolean;
+  recordSequence: number;
+  activitySequence: number;
+  identityEpoch: number;
+}
+
+interface PromptChatState {
+  activitySequence: number;
+  identityEpoch: number;
+  recordSequence: number;
+}
+
+interface SnapshotUserMessage {
+  id: string;
+  text: string;
+  kind: "entry" | "message";
+}
+
+interface PromptProbeTrigger {
+  pending: PendingPrompt;
+}
+
+interface PromptProbeState {
+  chatId: string;
+  trigger: PromptProbeTrigger;
+  queued: PromptProbeTrigger | null;
+  inFlight: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  delays: number[];
+  retryIndex: number;
+  lastSnapshot: ChatSnapshot | null;
 }
 
 interface ApiError extends Error {
@@ -253,6 +297,8 @@ const MAX_TOOL_ARGS_CHARS = 600;
 const MAX_TOOL_OUTPUT_CHARS = 2000;
 const CONTEXT_WARNING_PERCENT = 80;
 const PROMPT_REQUEST_TIMEOUT_MS = 30_000;
+const PROMPT_SNAPSHOT_TIMEOUT_MS = 10_000;
+const PROMPT_PROBE_RETRY_DELAYS_MS = [250, 500, 1_000];
 const CANCEL_REQUEST_TIMEOUT_MS = 10_000;
 // Mirrors the live user-message cap in src/infrastructure/pi-message-mapper.ts.
 const MAX_LIVE_PROMPT_TEXT_CHARS = 20_000;
@@ -298,6 +344,8 @@ let composerRevision = 0;
 let pendingPromptSequence = 0;
 const pendingPrompts = new Map<string, PendingPrompt>();
 const promptTracks = new Map<string, PromptTrack>();
+const promptChatStates = new Map<string, PromptChatState>();
+const promptProbes = new Map<string, PromptProbeState>();
 const MAX_PROMPT_TRACKS = 32;
 const promptLocks = new Map<string, string>();
 const cancelInFlight = new Set<string>();
@@ -2180,6 +2228,44 @@ function findPendingPromptForChat(chatId: string): PendingPrompt | undefined {
   return undefined;
 }
 
+function promptChatState(chatId: string): PromptChatState {
+  let state = promptChatStates.get(chatId);
+  if (state === undefined) {
+    state = {
+      activitySequence: 0,
+      identityEpoch: 0,
+      recordSequence: 0,
+    };
+    promptChatStates.set(chatId, state);
+  }
+  return state;
+}
+
+function bumpPromptIdentity(chatId: string, options: { refreshPending?: boolean } = {}): PromptChatState {
+  const state = promptChatState(chatId);
+  state.identityEpoch += 1;
+  if (options.refreshPending === true) {
+    for (const pending of pendingPrompts.values()) {
+      if (pending.chatId === chatId) pending.identityEpoch = state.identityEpoch;
+    }
+  }
+  return state;
+}
+
+function markPromptSubmit(chatId: string): PromptChatState {
+  const state = promptChatState(chatId);
+  state.activitySequence += 1;
+  state.identityEpoch += 1;
+  return state;
+}
+
+function markPromptSettlement(chatId: string): PromptChatState {
+  const state = promptChatState(chatId);
+  state.activitySequence += 1;
+  state.identityEpoch += 1;
+  return state;
+}
+
 function trimPromptTracks(): void {
   while (promptTracks.size > MAX_PROMPT_TRACKS) {
     let removed = false;
@@ -2204,6 +2290,14 @@ function syncPromptTrackFromPending(pending: PendingPrompt): PromptTrack {
       attachments: pending.attachments.slice(),
       node: pending.node,
       messageId: pending.reconciledMessageId,
+      snapshotMessageId: pending.snapshotMessageId,
+      liveMessageId: pending.reconciledMessageId,
+      baselineMessageKeys: new Set(pending.baselineMessageKeys),
+      textAdoptionUsed: pending.reconciledMessageId !== null,
+      unresolved: false,
+      recordSequence: pending.recordSequence,
+      activitySequence: pending.activitySequence,
+      identityEpoch: pending.identityEpoch,
     };
     promptTracks.set(pending.localId, track);
     trimPromptTracks();
@@ -2214,7 +2308,17 @@ function syncPromptTrackFromPending(pending: PendingPrompt): PromptTrack {
   track.attachmentNames = pending.attachmentNames.slice();
   track.attachments = pending.attachments.slice();
   track.node = pending.node;
-  if (pending.reconciledMessageId !== null) track.messageId = pending.reconciledMessageId;
+  track.snapshotMessageId = pending.snapshotMessageId;
+  track.baselineMessageKeys = new Set(pending.baselineMessageKeys);
+  track.recordSequence = pending.recordSequence;
+  track.activitySequence = pending.activitySequence;
+  track.identityEpoch = pending.identityEpoch;
+  if (pending.reconciledMessageId !== null) {
+    track.messageId = pending.reconciledMessageId;
+    track.liveMessageId = pending.reconciledMessageId;
+  } else if (track.messageId === null && pending.snapshotMessageId !== null) {
+    track.messageId = pending.snapshotMessageId;
+  }
   return track;
 }
 
@@ -2233,15 +2337,19 @@ function captureRenderedUserMessageKeys(): Set<string> {
     if (messageId !== undefined && !String(messageId).startsWith("pending-")) {
       keys.add(`message:${messageId}`);
     }
+    const pendingId = element.dataset?.pendingId;
+    if (pendingId !== undefined) keys.add(`pending:${pendingId}`);
   }
   return keys;
 }
 
-function isBaselineRenderedNode(pending: PendingPrompt, node: HTMLElement): boolean {
+function isBaselineRenderedNode(baselineKeys: Set<string>, node: HTMLElement): boolean {
   const entryId = node.dataset?.entryId;
-  if (entryId !== undefined && pending.baselineMessageKeys.has(`entry:${entryId}`)) return true;
+  if (entryId !== undefined && baselineKeys.has(`entry:${entryId}`)) return true;
   const messageId = node.dataset?.messageId;
-  return messageId !== undefined && pending.baselineMessageKeys.has(`message:${messageId}`);
+  if (messageId !== undefined && baselineKeys.has(`message:${messageId}`)) return true;
+  const pendingId = node.dataset?.pendingId;
+  return pendingId !== undefined && baselineKeys.has(`pending:${pendingId}`);
 }
 
 function renderedUserMessageText(node: HTMLElement): string {
@@ -2250,16 +2358,42 @@ function renderedUserMessageText(node: HTMLElement): string {
 
 function findMatchingRenderedUserNode(
   source: PromptMatchSource,
-  options: { claimed?: Set<HTMLElement>; pending?: PendingPrompt } = {},
+  options: {
+    claimed?: Set<HTMLElement>;
+    pending?: PendingPrompt;
+    baselineKeys?: Set<string>;
+    preferredIds?: Array<string | null>;
+  } = {},
 ): HTMLElement | null {
+  const baselineKeys = options.pending?.baselineMessageKeys
+    ?? options.baselineKeys
+    ?? source.baselineMessageKeys
+    ?? null;
   const children = messages.children;
+  const preferred = (options.preferredIds ?? []).filter((id): id is string => typeof id === "string" && id.length > 0);
+  if (preferred.length > 0) {
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      const node = children[index] as HTMLElement;
+      if (node === undefined || typeof node.classList?.contains !== "function") continue;
+      if (!node.classList.contains("message-user")) continue;
+      if (node.classList.contains("message-pending")) continue;
+      if (options.claimed?.has(node) === true) continue;
+      if (baselineKeys !== null && isBaselineRenderedNode(baselineKeys, node)) continue;
+      const nodeMessageId = node.dataset?.messageId;
+      const nodeEntryId = node.dataset?.entryId;
+      if ((nodeMessageId !== undefined && preferred.includes(nodeMessageId))
+        || (nodeEntryId !== undefined && preferred.includes(nodeEntryId))) {
+        return node;
+      }
+    }
+  }
   for (let index = children.length - 1; index >= 0; index -= 1) {
     const node = children[index] as HTMLElement;
     if (node === undefined || typeof node.classList?.contains !== "function") continue;
     if (!node.classList.contains("message-user")) continue;
     if (node.classList.contains("message-pending")) continue;
     if (options.claimed?.has(node) === true) continue;
-    if (options.pending !== undefined && isBaselineRenderedNode(options.pending, node)) continue;
+    if (baselineKeys !== null && isBaselineRenderedNode(baselineKeys, node)) continue;
     if (!pendingMatchesMessage(source, renderedUserMessageText(node))) continue;
     return node;
   }
@@ -2384,36 +2518,73 @@ function pendingMatchesMessage(pending: PromptMatchSource, text: string): boolea
   return matchPromptTokens(tokens, normalizePromptMatchText(raw), false);
 }
 
-function findActivePendingForMessage(chatId: string, text: string): PendingPrompt | undefined {
-  let found: PendingPrompt | undefined;
-  for (const candidate of pendingPrompts.values()) {
-    if (candidate.chatId !== chatId) continue;
-    if (!pendingMatchesMessage(candidate, text)) continue;
-    found = candidate;
-  }
-  return found;
+function canAdoptPromptByText(
+  record: { textAdoptionUsed?: boolean; identityEpoch: number; activitySequence: number },
+  state: PromptChatState,
+): boolean {
+  if (record.textAdoptionUsed === true) return false;
+  if (record.identityEpoch !== state.identityEpoch) return false;
+  return record.activitySequence === state.activitySequence;
 }
 
-function findPromptTrackForMessage(chatId: string, text: string): PromptTrack | undefined {
-  let found: PromptTrack | undefined;
-  for (const track of promptTracks.values()) {
-    if (track.chatId !== chatId) continue;
-    if (!pendingMatchesMessage(track, text)) continue;
-    found = track;
+type LivePromptMatch =
+  | { kind: "pending"; pending: PendingPrompt; strict: boolean }
+  | { kind: "track"; track: PromptTrack; strict: boolean };
+
+function selectLivePromptMatch(chatId: string, message: ChatMessage): LivePromptMatch | null {
+  const state = promptChatState(chatId);
+  const active = Array.from(pendingPrompts.values()).filter((pending) => pending.chatId === chatId);
+  for (const pending of active) {
+    if (
+      pending.reconciledMessageId === message.id
+      || pending.snapshotMessageId === message.id
+    ) {
+      return { kind: "pending", pending, strict: true };
+    }
   }
-  return found;
+  const tracks = Array.from(promptTracks.values())
+    .filter((track) => track.chatId === chatId && !pendingPrompts.has(track.localId))
+    .sort((left, right) => right.recordSequence - left.recordSequence);
+  for (const track of tracks) {
+    if (
+      track.liveMessageId === message.id
+      || track.snapshotMessageId === message.id
+      || track.messageId === message.id
+    ) {
+      return { kind: "track", track, strict: true };
+    }
+  }
+  const latestPending = active[active.length - 1];
+  if (
+    latestPending !== undefined
+    && pendingMatchesMessage(latestPending, message.text)
+    && latestPending.reconciledMessageId === null
+    && canAdoptPromptByText(latestPending, state)
+  ) {
+    return { kind: "pending", pending: latestPending, strict: false };
+  }
+  for (const track of tracks) {
+    if (!pendingMatchesMessage(track, message.text)) continue;
+    if (!canAdoptPromptByText(track, state)) continue;
+    return { kind: "track", track, strict: false };
+  }
+  return null;
 }
 
 function reconcileUserMessage(chatId: string, message: ChatMessage): boolean {
   if (currentChatId !== chatId) return false;
-  const active = findActivePendingForMessage(chatId, message.text);
-  const track = active !== undefined ? syncPromptTrackFromPending(active) : findPromptTrackForMessage(chatId, message.text);
-  if (active === undefined && track === undefined) return false;
-  let node: HTMLElement | null = active !== undefined ? active.node : track?.node ?? null;
+  const selected = selectLivePromptMatch(chatId, message);
+  if (selected === null) return false;
+  const source: PromptMatchSource = selected.kind === "pending" ? selected.pending : selected.track;
+  let node: HTMLElement | null = selected.kind === "pending" ? selected.pending.node : selected.track.node;
   if (node === null || !isNodeInMessages(node)) {
-    const renderedMatch = findMatchingRenderedUserNode(active ?? track as PromptTrack, {
+    const preferredIds: Array<string | null> = selected.kind === "pending"
+      ? [selected.pending.reconciledMessageId, selected.pending.snapshotMessageId, selected.pending.localId]
+      : [selected.track.liveMessageId, selected.track.snapshotMessageId, selected.track.messageId, selected.track.localId];
+    const renderedMatch = findMatchingRenderedUserNode(source, {
       claimed: new Set<HTMLElement>(),
-      ...(active === undefined ? {} : { pending: active }),
+      baselineKeys: source.baselineMessageKeys ?? new Set<string>(),
+      preferredIds,
     });
     if (renderedMatch !== null) {
       node = renderedMatch;
@@ -2427,27 +2598,46 @@ function reconcileUserMessage(chatId: string, message: ChatMessage): boolean {
     }
   }
   if (node === null) return false;
-  // Only consume/reconcile the pending record after the rendered node is verified.
-  if (active !== undefined) {
-    active.node = node;
-    active.phase = "reconciled";
-    active.reconciledMessageId = message.id;
-  }
-  if (track !== undefined) {
-    track.node = node;
-    track.messageId = message.id;
-  }
   node.dataset.messageId = message.id;
   const text = node.querySelector<HTMLElement>(".message-text");
   if (text !== null) text.textContent = message.text;
   stripPendingIndicator(node);
+  if (selected.kind === "pending") {
+    const pending = selected.pending;
+    pending.node = node;
+    pending.phase = "reconciled";
+    pending.reconciledMessageId = message.id;
+    const track = syncPromptTrackFromPending(pending);
+    track.node = node;
+    track.messageId = message.id;
+    track.liveMessageId = message.id;
+    track.textAdoptionUsed = true;
+    track.unresolved = false;
+    if (pending.uncertain) {
+      clearUncertainPromptState(pending);
+      cancelPromptProbe(chatId);
+      pendingPrompts.delete(pending.localId);
+      releasePromptLock(chatId, pending.localId);
+      setBusy(true);
+    }
+  } else {
+    const track = selected.track;
+    track.node = node;
+    track.messageId = message.id;
+    track.liveMessageId = message.id;
+    track.textAdoptionUsed = true;
+  }
   const stick = isNearBottom();
   applyNewContent(stick);
   return true;
 }
 
 function handleLiveMessage(chatId: string, message: ChatMessage): void {
-  if (message.role === "user" && reconcileUserMessage(chatId, message)) return;
+  if (message.role === "user") {
+    if (reconcileUserMessage(chatId, message)) return;
+  } else {
+    bumpPromptIdentity(chatId, { refreshPending: true });
+  }
   if (hasRenderedMessageId(message.id)) return;
   if (isLiveVisibleMessage(message)) appendMessage(message);
 }
@@ -2461,6 +2651,7 @@ function isConfirmedPendingPrompt(pending: PendingPrompt): boolean {
 }
 
 function integratePromptOverlaysWithSnapshot(chatId: string): void {
+  const state = promptChatState(chatId);
   const claimed = new Set<HTMLElement>();
   const activeLocalIds = new Set<string>();
   const activePendingList = Array.from(pendingPrompts.values())
@@ -2469,7 +2660,11 @@ function integratePromptOverlaysWithSnapshot(chatId: string): void {
   for (const pending of activePendingList) {
     activeLocalIds.add(pending.localId);
     const track = syncPromptTrackFromPending(pending);
-    const match = findMatchingRenderedUserNode(pending, { claimed, pending });
+    const match = findMatchingRenderedUserNode(pending, {
+      claimed,
+      pending,
+      preferredIds: [pending.reconciledMessageId, pending.snapshotMessageId, pending.localId],
+    });
     if (match !== null) {
       claimed.add(match);
       pending.node = match;
@@ -2477,14 +2672,16 @@ function integratePromptOverlaysWithSnapshot(chatId: string): void {
       const snapshotId = typeof match.dataset.messageId === "string" && match.dataset.messageId.length > 0
         ? match.dataset.messageId
         : null;
+      if (snapshotId !== null) pending.snapshotMessageId = snapshotId;
       if (pending.reconciledMessageId !== null) {
         // A live event already established the identity; keep it when canonical history replays.
         match.dataset.messageId = pending.reconciledMessageId;
         track.messageId = pending.reconciledMessageId;
       } else {
-        pending.snapshotMessageId = snapshotId;
         if (track.messageId === null) track.messageId = snapshotId;
       }
+      pending.identityEpoch = state.identityEpoch;
+      track.identityEpoch = state.identityEpoch;
       stripPendingIndicator(match);
       continue;
     }
@@ -2494,17 +2691,34 @@ function integratePromptOverlaysWithSnapshot(chatId: string): void {
       messages.append(node);
     }
     track.node = node;
+    pending.identityEpoch = state.identityEpoch;
+    track.identityEpoch = state.identityEpoch;
   }
   const settledTracks = Array.from(promptTracks.values())
     .filter((track) => track.chatId === chatId && !activeLocalIds.has(track.localId))
-    .reverse();
+    .sort((left, right) => right.recordSequence - left.recordSequence);
   for (const track of settledTracks) {
-    const match = findMatchingRenderedUserNode(track, { claimed });
+    const match = findMatchingRenderedUserNode(track, {
+      claimed,
+      baselineKeys: track.baselineMessageKeys,
+      preferredIds: [track.liveMessageId, track.snapshotMessageId, track.messageId, track.localId],
+    });
     if (match !== null) {
       claimed.add(match);
       track.node = match;
+      const snapshotId = typeof match.dataset.messageId === "string" && match.dataset.messageId.length > 0
+        ? match.dataset.messageId
+        : null;
       if (track.messageId !== null) match.dataset.messageId = track.messageId;
+      else {
+        if (snapshotId !== null) track.snapshotMessageId = snapshotId;
+        track.messageId = snapshotId;
+      }
+      track.identityEpoch = state.identityEpoch;
       stripPendingIndicator(match);
+    } else if (track.unresolved) {
+      if (isNodeInMessages(track.node)) track.node.remove();
+      removePromptTrack(track.localId);
     } else if (!isNodeInMessages(track.node)) {
       if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
       messages.append(track.node);
@@ -2514,6 +2728,7 @@ function integratePromptOverlaysWithSnapshot(chatId: string): void {
 
 function settlePendingPromptsForChat(chatId: string): void {
   const sameChat = currentChatId === chatId;
+  cancelPromptProbe(chatId);
   for (const [localId, pending] of [...pendingPrompts.entries()]) {
     if (pending.chatId !== chatId) continue;
     if (!isConfirmedPendingPrompt(pending) && pending.phase === "pending") {
@@ -2527,7 +2742,14 @@ function settlePendingPromptsForChat(chatId: string): void {
       });
       continue;
     }
-    syncPromptTrackFromPending(pending);
+    const state = markPromptSettlement(chatId);
+    const track = syncPromptTrackFromPending(pending);
+    track.activitySequence = state.activitySequence;
+    track.identityEpoch = state.identityEpoch;
+    if (pending.uncertain) {
+      track.unresolved = true;
+      pending.uncertain = false;
+    }
     if (sameChat && pending.reconciledMessageId === null) stripPendingIndicator(pending.node);
     pendingPrompts.delete(localId);
     releasePromptLock(chatId, localId);
@@ -2544,6 +2766,7 @@ function settlePendingPromptsForSnapshot(
   composerIntactByLocalId: ReadonlyMap<string, boolean>,
 ): void {
   const sameChat = currentChatId === chatId;
+  cancelPromptProbe(chatId);
   for (const [localId, pending] of [...pendingPrompts.entries()]) {
     if (pending.chatId !== chatId) continue;
     if (!isConfirmedPendingPrompt(pending)) {
@@ -2560,7 +2783,11 @@ function settlePendingPromptsForSnapshot(
       });
       continue;
     }
-    syncPromptTrackFromPending(pending);
+    if (pending.uncertain) clearUncertainPromptState(pending);
+    const state = markPromptSettlement(chatId);
+    const track = syncPromptTrackFromPending(pending);
+    track.activitySequence = state.activitySequence;
+    track.identityEpoch = state.identityEpoch;
     if (sameChat && pending.reconciledMessageId === null) stripPendingIndicator(pending.node);
     pendingPrompts.delete(localId);
     releasePromptLock(chatId, localId);
@@ -2596,6 +2823,557 @@ function promptErrorMessage(error: unknown): string {
   return detail.length > 0 ? detail : t("chat.error");
 }
 
+function isUncertainPromptError(error: unknown): boolean {
+  const typed = error instanceof Error ? error as ApiError : null;
+  if (typed?.code === "aborted" || typed?.kind === "aborted") return false;
+  if (typed?.kind === "timeout" || typed?.code === "timeout") return false;
+  if (typed?.kind === "network" || typed?.code === "network") return true;
+  if (typeof typed?.status === "number") {
+    return typed.status >= 500 || typed.status === 408 || typed.status === 429;
+  }
+  return true;
+}
+
+function promptProbeRetryDelaysMs(): number[] {
+  if (typeof window !== "undefined") {
+    const scoped = window as Window & {
+      __PI_KIT_PROMPT_PROBE_MS__?: unknown;
+      __PI_KIT_PROMPT_PROBE_DELAYS_MS__?: unknown;
+      __PI_KIT_PROMPT_PROBE_RETRY_MS__?: unknown;
+    };
+    const rawDelays = scoped.__PI_KIT_PROMPT_PROBE_DELAYS_MS__;
+    if (
+      Array.isArray(rawDelays)
+      && rawDelays.length > 0
+      && rawDelays.every((value) => typeof value === "number" && Number.isFinite(value) && value > 0)
+    ) {
+      return rawDelays.slice();
+    }
+    for (const candidate of [scoped.__PI_KIT_PROMPT_PROBE_MS__, scoped.__PI_KIT_PROMPT_PROBE_RETRY_MS__]) {
+      if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > 0) {
+        return PROMPT_PROBE_RETRY_DELAYS_MS.map(() => candidate);
+      }
+    }
+  }
+  return PROMPT_PROBE_RETRY_DELAYS_MS.slice();
+}
+
+function cancelPromptProbe(chatId: string): void {
+  const state = promptProbes.get(chatId);
+  if (state === undefined) return;
+  if (state.timer !== null) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  state.queued = null;
+  promptProbes.delete(chatId);
+}
+
+function finishPromptProbe(state: PromptProbeState): void {
+  if (state.timer !== null) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  state.queued = null;
+  state.inFlight = false;
+  if (promptProbes.get(state.chatId) === state) promptProbes.delete(state.chatId);
+}
+
+function requestPromptProbe(pending: PendingPrompt): void {
+  if (currentChatId !== pending.chatId) return;
+  if (pendingPrompts.get(pending.localId) !== pending || !pending.uncertain) return;
+  const existing = promptProbes.get(pending.chatId);
+  if (existing !== undefined) {
+    existing.queued = { pending };
+    if (!existing.inFlight && existing.timer !== null) {
+      clearTimeout(existing.timer);
+      existing.timer = null;
+      const queued = existing.queued;
+      existing.queued = null;
+      if (queued !== null) {
+        existing.trigger = queued;
+        void runPromptProbeAttempt(existing);
+      }
+    }
+    return;
+  }
+  const state: PromptProbeState = {
+    chatId: pending.chatId,
+    trigger: { pending },
+    queued: null,
+    inFlight: false,
+    timer: null,
+    delays: promptProbeRetryDelaysMs(),
+    retryIndex: 0,
+    lastSnapshot: null,
+  };
+  promptProbes.set(pending.chatId, state);
+  void runPromptProbeAttempt(state);
+}
+
+function clearUncertainPromptState(pending: PendingPrompt): void {
+  if (!pending.uncertain) return;
+  const sameChat = currentChatId === pending.chatId;
+  if (sameChat) {
+    const draftIntact = pending.uncertainDraftRestored
+      && composerRevision === pending.draftRevision
+      && promptInput.value === pending.text;
+    if (draftIntact) {
+      promptInput.value = "";
+      promptInput.style.height = "auto";
+      for (const attachment of pending.uncertainAttachmentsRestored) {
+        const index = pendingAttachments.indexOf(attachment);
+        if (index >= 0) pendingAttachments.splice(index, 1);
+      }
+      pending.uncertainAttachmentsRestored = [];
+      renderAttachments();
+    }
+    if (
+      pending.uncertainError !== null
+      && composerError.hidden === false
+      && composerError.textContent === pending.uncertainError
+    ) {
+      setComposerError(null);
+    }
+  }
+  pending.uncertain = false;
+  pending.uncertainError = null;
+  pending.uncertainDraftRestored = false;
+  pending.uncertainAttachmentsRestored = [];
+}
+
+function restoreUncertainPromptDraft(pending: PendingPrompt, error: unknown): void {
+  pending.uncertain = true;
+  const sameChat = currentChatId === pending.chatId;
+  if (sameChat) {
+    const composerIntact = composerRevision === pending.draftRevision && promptInput.value === "";
+    if (composerIntact) {
+      promptInput.value = pending.text;
+      promptInput.style.height = pending.draftHeight.length > 0 ? pending.draftHeight : "auto";
+      const restored: PendingAttachment[] = [];
+      for (const attachment of pending.attachments) {
+        if (!pendingAttachments.includes(attachment)) pendingAttachments.push(attachment);
+        restored.push(attachment);
+      }
+      pending.uncertainDraftRestored = true;
+      pending.uncertainAttachmentsRestored = restored;
+      renderAttachments();
+    }
+    const message = promptErrorMessage(error);
+    pending.uncertainError = message;
+    setComposerError(message);
+    focusElement(promptInput);
+  }
+}
+
+function snapshotUserMessages(snapshot: ChatSnapshot): SnapshotUserMessage[] {
+  const historyPage = snapshot.history;
+  if (historyPage !== undefined && Array.isArray(historyPage.entries)) {
+    const result: SnapshotUserMessage[] = [];
+    for (const entry of historyPage.entries) {
+      if (entry.type !== "message" || entry.role !== "user") continue;
+      result.push({ id: entry.id, text: entry.text, kind: "entry" });
+    }
+    return result;
+  }
+  const legacy = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+  return legacy
+    .filter((message) => message.role === "user")
+    .map((message) => ({ id: message.id, text: message.text, kind: "message" as const }));
+}
+
+function snapshotCandidateIsBaseline(
+  baselineKeys: Set<string>,
+  candidate: SnapshotUserMessage,
+): boolean {
+  const key = candidate.kind === "entry" ? `entry:${candidate.id}` : `message:${candidate.id}`;
+  return baselineKeys.has(key) || baselineKeys.has(`message:${candidate.id}`) || baselineKeys.has(`entry:${candidate.id}`);
+}
+
+function isLatestPendingPrompt(pending: PendingPrompt): boolean {
+  let latest: PendingPrompt | undefined;
+  for (const candidate of pendingPrompts.values()) {
+    if (candidate.chatId === pending.chatId) latest = candidate;
+  }
+  return latest === pending;
+}
+
+function findSnapshotMatchForPending(
+  pending: PendingPrompt,
+  snapshot: ChatSnapshot,
+): SnapshotUserMessage | null {
+  const state = promptChatState(pending.chatId);
+  const candidates = snapshotUserMessages(snapshot)
+    .filter((candidate) => !snapshotCandidateIsBaseline(pending.baselineMessageKeys, candidate));
+  const strictIds = [pending.reconciledMessageId, pending.snapshotMessageId]
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  if (strictIds.length > 0) {
+    for (let index = candidates.length - 1; index >= 0; index -= 1) {
+      const candidate = candidates[index];
+      if (candidate !== undefined && strictIds.includes(candidate.id)) return candidate;
+    }
+  }
+  if (!isLatestPendingPrompt(pending)) return null;
+  if (pending.snapshotMessageId !== null) return null;
+  if (pending.identityEpoch !== state.identityEpoch) return null;
+  if (pending.activitySequence !== state.activitySequence) return null;
+  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+    const candidate = candidates[index];
+    if (candidate !== undefined && pendingMatchesMessage(pending, candidate.text)) return candidate;
+  }
+  return null;
+}
+
+function findRenderedNodeForSnapshotMessage(messageId: string): HTMLElement | null {
+  for (let index = messages.children.length - 1; index >= 0; index -= 1) {
+    const node = messages.children[index] as HTMLElement;
+    if (node === undefined || typeof node.classList?.contains !== "function") continue;
+    if (!node.classList.contains("message-user")) continue;
+    if (node.dataset?.messageId === messageId || node.dataset?.entryId === messageId) return node;
+  }
+  return null;
+}
+
+function hasRenderedEntryId(entryId: string): boolean {
+  return Array.from(messages.children).some((child) => {
+    const element = child as HTMLElement;
+    return element.dataset?.entryId === entryId || element.dataset?.messageId === entryId;
+  });
+}
+
+function snapshotComparableText(text: string): string {
+  return text.replace(/\r\n?/g, "\n").trim();
+}
+
+function renderedMessageText(node: HTMLElement): string {
+  return node.querySelector<HTMLElement>(".message-text")?.textContent ?? "";
+}
+
+function canonicalMessageText(role: "user" | "assistant", text: string): string {
+  if (role !== "assistant") return text;
+  const container = document.createElement("div");
+  renderMarkdown(container, text);
+  return container.textContent ?? "";
+}
+
+function mergeProbeSnapshot(
+  pending: PendingPrompt,
+  snapshot: ChatSnapshot,
+  match: SnapshotUserMessage,
+): void {
+  let appended = false;
+  const ensureContainer = (): void => {
+    if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+  };
+  const liveNodes = Array.from(messages.children).filter((child): child is HTMLElement => {
+    if (typeof child !== "object" || child === null) return false;
+    const node = child as HTMLElement;
+    if (typeof node.classList?.contains !== "function") return false;
+    if (node === pending.node || pending.baselineRenderedNodes.has(node)) return false;
+    return node.classList.contains("message")
+      || node.classList.contains("tool-card")
+      || node.classList.contains("thinking-panel");
+  });
+  const claimedLiveNodes = new Set<HTMLElement>();
+  const claimLiveMessageNode = (role: "user" | "assistant", text: string): HTMLElement | null => {
+    const expected = snapshotComparableText(canonicalMessageText(role, text));
+    for (const node of liveNodes) {
+      if (claimedLiveNodes.has(node) || !node.classList.contains("message")) continue;
+      if (node.classList.contains("message-pending")) continue;
+      const nodeRole = node.classList.contains("message-assistant")
+        ? "assistant"
+        : node.classList.contains("message-user") ? "user" : null;
+      if (nodeRole !== role) continue;
+      if (snapshotComparableText(renderedMessageText(node)) !== expected) continue;
+      claimedLiveNodes.add(node);
+      return node;
+    }
+    return null;
+  };
+  const claimLiveToolNode = (entry: ChatHistoryToolEntry): HTMLElement | null => {
+    for (const node of liveNodes) {
+      if (claimedLiveNodes.has(node) || !node.classList.contains("tool-card")) continue;
+      const liveCallId = typeof node.dataset?.toolCallId === "string" ? node.dataset.toolCallId : "";
+      if (entry.toolCallId.length > 0 && liveCallId.length > 0) {
+        if (liveCallId !== entry.toolCallId) continue;
+      } else {
+        const liveName = node.querySelector<HTMLElement>(".tool-label strong")?.textContent ?? "";
+        if (liveName !== entry.name) continue;
+      }
+      claimedLiveNodes.add(node);
+      return node;
+    }
+    return null;
+  };
+  const claimLiveThinkingNode = (text: string): HTMLElement | null => {
+    const expected = snapshotComparableText(text);
+    for (const node of liveNodes) {
+      if (claimedLiveNodes.has(node) || !node.classList.contains("thinking-panel")) continue;
+      const liveText = node.querySelector<HTMLElement>(".thinking-text")?.textContent ?? "";
+      if (snapshotComparableText(liveText) !== expected) continue;
+      claimedLiveNodes.add(node);
+      return node;
+    }
+    return null;
+  };
+  const adoptMessageNode = (
+    node: HTMLElement,
+    id: string,
+    kind: "entry" | "message",
+    role: "user" | "assistant",
+    text: string,
+  ): void => {
+    node.dataset.messageId = id;
+    if (kind === "entry") node.dataset.entryId = id;
+    const textElement = node.querySelector<HTMLElement>(".message-text");
+    if (textElement !== null) {
+      if (role === "assistant") renderMarkdown(textElement, text);
+      else textElement.textContent = text;
+    }
+    if (node === liveAssistant) resetLiveState();
+  };
+  const adoptHistoryEntryLiveNode = (entry: ChatHistoryEntry): boolean => {
+    if (entry.type === "message") {
+      if (entry.role !== "user" && entry.role !== "assistant") return false;
+      const node = claimLiveMessageNode(entry.role, entry.text);
+      if (node === null) return false;
+      adoptMessageNode(node, entry.id, "entry", entry.role, entry.text);
+      renderedHistoryEntryIds.add(entry.id);
+      return true;
+    }
+    if (entry.type === "tool") {
+      const node = claimLiveToolNode(entry);
+      if (node === null) return false;
+      node.dataset.entryId = entry.id;
+      renderedHistoryEntryIds.add(entry.id);
+      updateToolCardContent(node as HTMLDetailsElement, {
+        name: entry.name,
+        args: entry.args,
+        output: entry.output,
+        status: entry.status,
+      });
+      toolCards.set(entry.toolCallId, node as HTMLDetailsElement);
+      return true;
+    }
+    if (entry.type === "thinking") {
+      const node = claimLiveThinkingNode(entry.text);
+      if (node === null) return false;
+      node.dataset.entryId = entry.id;
+      renderedHistoryEntryIds.add(entry.id);
+      const textElement = node.querySelector<HTMLElement>(".thinking-text");
+      if (textElement !== null) textElement.textContent = entry.text;
+      if (thinkingPanel === null) thinkingPanel = node as HTMLDetailsElement;
+      return true;
+    }
+    return false;
+  };
+  const adoptLegacyLiveNode = (message: ChatMessage): boolean => {
+    if (message.role !== "user" && message.role !== "assistant") return false;
+    const node = claimLiveMessageNode(message.role, message.text);
+    if (node === null) return false;
+    adoptMessageNode(node, message.id, "message", message.role, message.text);
+    return true;
+  };
+  const historyPage = snapshot.history;
+  if (historyPage !== undefined && Array.isArray(historyPage.entries)) {
+    for (const entry of historyPage.entries) {
+      if (pending.baselineMessageKeys.has(`entry:${entry.id}`)) continue;
+      if (entry.id === match.id && match.kind === "entry") {
+        renderedHistoryEntryIds.add(entry.id);
+        continue;
+      }
+      if (renderedHistoryEntryIds.has(entry.id) || hasRenderedEntryId(entry.id)) continue;
+      if (adoptHistoryEntryLiveNode(entry)) continue;
+      const element = renderHistoryEntry(entry);
+      if (element === null) continue;
+      renderedHistoryEntryIds.add(entry.id);
+      if (entry.type === "notice") renderedNoticeIds.add(entry.id);
+      if (entry.type === "message" && entry.role === "assistant" && liveAssistant !== null) {
+        liveAssistant.remove();
+        resetLiveState();
+      }
+      ensureContainer();
+      messages.append(element);
+      appended = true;
+    }
+  } else {
+    const legacy = Array.isArray(snapshot.messages) ? snapshot.messages : [];
+    for (const message of legacy) {
+      if (pending.baselineMessageKeys.has(`message:${message.id}`)) continue;
+      if (message.id === match.id && match.kind === "message") continue;
+      if (hasRenderedMessageId(message.id) || hasRenderedEntryId(message.id)) continue;
+      if (adoptLegacyLiveNode(message)) continue;
+      if (message.role === "assistant" && liveAssistant !== null) {
+        liveAssistant.remove();
+        resetLiveState();
+      }
+      ensureContainer();
+      messages.append(renderMessage(message));
+      appended = true;
+    }
+  }
+  if (appended) applyNewContent(isNearBottom());
+}
+
+function confirmPendingWithSnapshot(
+  pending: PendingPrompt,
+  snapshot: ChatSnapshot,
+  match: SnapshotUserMessage,
+): void {
+  const chatId = pending.chatId;
+  const sameChat = currentChatId === chatId;
+  const state = bumpPromptIdentity(chatId);
+  let node: HTMLElement | null = pending.node;
+  if (node === null || !isNodeInMessages(node)) {
+    node = findRenderedNodeForSnapshotMessage(match.id);
+  }
+  if (node === null || !isNodeInMessages(node)) {
+    const renderedMatch = findMatchingRenderedUserNode(pending, {
+      baselineKeys: pending.baselineMessageKeys,
+      preferredIds: [pending.reconciledMessageId, pending.snapshotMessageId, match.id],
+    });
+    if (renderedMatch !== null) node = renderedMatch;
+  }
+  if (node === null && pending.node !== null) node = pending.node;
+  if (node === null) {
+    node = renderMessage({ id: match.id, role: "user", text: match.text });
+  }
+  if (!isNodeInMessages(node)) {
+    if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+    messages.append(node);
+  }
+  const displayId = pending.reconciledMessageId ?? match.id;
+  pending.node = node;
+  pending.snapshotMessageId = match.id;
+  pending.phase = "reconciled";
+  pending.identityEpoch = state.identityEpoch;
+  pending.activitySequence = state.activitySequence;
+  node.dataset.messageId = displayId;
+  if (match.kind === "entry") {
+    node.dataset.entryId = match.id;
+    renderedHistoryEntryIds.add(match.id);
+  }
+  const text = node.querySelector<HTMLElement>(".message-text");
+  if (text !== null) text.textContent = match.text;
+  stripPendingIndicator(node);
+  clearUncertainPromptState(pending);
+  const track = syncPromptTrackFromPending(pending);
+  track.node = node;
+  track.snapshotMessageId = match.id;
+  track.messageId = displayId;
+  track.liveMessageId = pending.reconciledMessageId;
+  track.unresolved = false;
+  track.identityEpoch = state.identityEpoch;
+  track.activitySequence = state.activitySequence;
+  pendingPrompts.delete(pending.localId);
+  releasePromptLock(chatId, pending.localId);
+  mergeProbeSnapshot(pending, snapshot, match);
+  if (sameChat) {
+    setBusy(snapshot.summary.busy);
+    applyNewContent(isNearBottom());
+  }
+}
+
+function exhaustUncertainPending(pending: PendingPrompt, snapshotBusy: boolean): void {
+  if (pendingPrompts.get(pending.localId) !== pending) return;
+  const chatId = pending.chatId;
+  const sameChat = currentChatId === chatId;
+  const state = markPromptSettlement(chatId);
+  const track = syncPromptTrackFromPending(pending);
+  track.node = pending.node;
+  track.baselineMessageKeys = new Set(pending.baselineMessageKeys);
+  track.unresolved = true;
+  track.activitySequence = state.activitySequence;
+  track.identityEpoch = state.identityEpoch;
+  track.recordSequence = pending.recordSequence;
+  pendingPrompts.delete(pending.localId);
+  releasePromptLock(chatId, pending.localId);
+  let node = pending.node;
+  if (sameChat && !isNodeInMessages(node)) {
+    const renderedMatch = findMatchingRenderedUserNode(track, {
+      baselineKeys: track.baselineMessageKeys,
+      preferredIds: [track.liveMessageId, track.snapshotMessageId, track.messageId],
+    });
+    if (renderedMatch !== null) {
+      node = renderedMatch;
+      track.node = node;
+    } else {
+      if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+      messages.append(node);
+    }
+  }
+  stripPendingIndicator(node);
+  if (sameChat) setBusy(snapshotBusy === true);
+}
+
+async function runPromptProbeAttempt(state: PromptProbeState): Promise<void> {
+  if (promptProbes.get(state.chatId) !== state) return;
+  const pending = state.trigger.pending;
+  if (
+    currentChatId !== state.chatId
+    || pendingPrompts.get(pending.localId) !== pending
+    || !pending.uncertain
+  ) {
+    finishPromptProbe(state);
+    return;
+  }
+  state.inFlight = true;
+  let snapshot: ChatSnapshot | null = null;
+  try {
+    snapshot = await api<ChatSnapshot>(
+      `/api/sessions/${encodeURIComponent(state.chatId)}?limit=30`,
+      { timeoutMs: PROMPT_SNAPSHOT_TIMEOUT_MS },
+    );
+  } catch {
+    snapshot = null;
+  }
+  state.inFlight = false;
+  if (promptProbes.get(state.chatId) !== state) return;
+  if (
+    currentChatId !== state.chatId
+    || pendingPrompts.get(pending.localId) !== pending
+    || !pending.uncertain
+  ) {
+    finishPromptProbe(state);
+    return;
+  }
+  if (snapshot !== null) {
+    state.lastSnapshot = snapshot;
+    const match = findSnapshotMatchForPending(pending, snapshot);
+    if (match !== null) {
+      confirmPendingWithSnapshot(pending, snapshot, match);
+      finishPromptProbe(state);
+      return;
+    }
+  }
+  if (state.retryIndex < state.delays.length) {
+    if (state.queued !== null) {
+      const queued = state.queued;
+      state.queued = null;
+      if (
+        currentChatId === state.chatId
+        && pendingPrompts.get(queued.pending.localId) === queued.pending
+        && queued.pending.uncertain
+      ) {
+        state.trigger = queued;
+        void runPromptProbeAttempt(state);
+        return;
+      }
+    }
+    const delay = state.delays[state.retryIndex] ?? PROMPT_PROBE_RETRY_DELAYS_MS[0]!;
+    state.retryIndex += 1;
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      if (promptProbes.get(state.chatId) !== state) return;
+      void runPromptProbeAttempt(state);
+    }, delay);
+    return;
+  }
+  state.queued = null;
+  exhaustUncertainPending(pending, state.lastSnapshot?.summary.busy === true);
+  finishPromptProbe(state);
+}
+
 function discardPendingPromptRecord(pending: PendingPrompt): void {
   pendingPrompts.delete(pending.localId);
   releasePromptLock(pending.chatId, pending.localId);
@@ -2612,6 +3390,7 @@ function rollbackPendingPrompt(
   message: string | null,
   options: RollbackPendingOptions = {},
 ): void {
+  cancelPromptProbe(pending.chatId);
   removePromptTrack(pending.localId);
   const sameChat = currentChatId === pending.chatId;
   const activeLock = promptLocks.get(pending.chatId);
@@ -2621,6 +3400,7 @@ function rollbackPendingPrompt(
     if (node !== null && typeof node.remove === "function" && isNodeInMessages(node)) node.remove();
   }
   discardPendingPromptRecord(pending);
+  markPromptSettlement(pending.chatId);
   if (!sameChat || superseded) return;
   setBusy(false);
   const composerIntact = options.composerIntact ?? (composerRevision === pending.draftRevision
@@ -2639,6 +3419,7 @@ function rollbackPendingPrompt(
 }
 
 function finalizeHandledPending(pending: PendingPrompt): void {
+  cancelPromptProbe(pending.chatId);
   removePromptTrack(pending.localId);
   const sameChat = currentChatId === pending.chatId;
   const tracked = pendingPrompts.get(pending.localId) === pending;
@@ -2646,6 +3427,7 @@ function finalizeHandledPending(pending: PendingPrompt): void {
     const node = pending.node;
     if (node !== null && typeof node.remove === "function" && isNodeInMessages(node)) node.remove();
   }
+  markPromptSettlement(pending.chatId);
   if (!tracked) {
     releasePromptLock(pending.chatId, pending.localId);
     return;
@@ -2721,7 +3503,31 @@ async function runExistingChatPrompt(pending: PendingPrompt): Promise<void> {
   } catch (error) {
     const typed = error instanceof Error ? error as ApiError : null;
     if (typed?.code === "aborted" || pending.controller.signal.aborted) return;
+    const tracked = pendingPrompts.get(pending.localId) === pending;
+    if (currentChatId !== pending.chatId) {
+      rollbackPendingPrompt(pending, null);
+      return;
+    }
+    if (typed?.status === 409 && typed.code === "chat_busy") {
+      rollbackPendingPrompt(pending, promptErrorMessage(error));
+      void resyncAfterBusyConflict(pending.chatId);
+      return;
+    }
+    if (tracked && isUncertainPromptError(error)) {
+      restoreUncertainPromptDraft(pending, error);
+      requestPromptProbe(pending);
+      return;
+    }
     rollbackPendingPrompt(pending, promptErrorMessage(error));
+  }
+}
+
+async function resyncAfterBusyConflict(chatId: string): Promise<void> {
+  if (currentChatId !== chatId) return;
+  try {
+    await selectChat(chatId, { history: "none" });
+  } catch {
+    // A failed busy resync must not keep the optimistic prompt lock alive; rollback already released it.
   }
 }
 
@@ -2739,9 +3545,13 @@ function submitExistingChatPrompt(): void {
     return;
   }
   setComposerError(null);
+  const promptState = markPromptSubmit(chatId);
   const localId = `pending-${++pendingPromptSequence}`;
   const attachmentNames = attachmentsSnapshot.map((attachment) => attachment.name);
   const baselineMessageKeys = captureRenderedUserMessageKeys();
+  const baselineRenderedNodes = new Set<HTMLElement>(
+    Array.from(messages.children, (child) => child as HTMLElement),
+  );
   const node = renderPendingPrompt(localId, text, attachmentNames);
   const pending: PendingPrompt = {
     chatId,
@@ -2755,8 +3565,16 @@ function submitExistingChatPrompt(): void {
     reconciledMessageId: null,
     snapshotMessageId: null,
     baselineMessageKeys,
+    baselineRenderedNodes,
     draftRevision,
     draftHeight,
+    uncertain: false,
+    uncertainError: null,
+    uncertainDraftRestored: false,
+    uncertainAttachmentsRestored: [],
+    recordSequence: ++promptState.recordSequence,
+    activitySequence: promptState.activitySequence,
+    identityEpoch: promptState.identityEpoch,
   };
   pendingPrompts.set(localId, pending);
   syncPromptTrackFromPending(pending);
@@ -3021,6 +3839,12 @@ function renderEmptyState(): void {
 
 function resetSelectedChat(options: { history?: "replace" | "none" } = {}): void {
   const historyMode = options.history ?? "replace";
+  const previousChatId = currentChatId;
+  if (previousChatId !== null) {
+    cancelPromptProbe(previousChatId);
+    bumpPromptIdentity(previousChatId);
+  }
+  for (const chatId of [...promptProbes.keys()]) cancelPromptProbe(chatId);
   composerRevision += 1;
   invalidateAttachmentIngestion();
   promptTracks.clear();
@@ -3060,6 +3884,8 @@ async function deleteChat(session: ChatSummary): Promise<void> {
   const wasCurrent = currentChatId === session.id;
   try {
     await api<{ deleted: boolean; id: string }>(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
+    cancelPromptProbe(session.id);
+    bumpPromptIdentity(session.id);
     invalidateCommands(session.id);
     if (editingChatId === session.id) editingChatId = null;
     if (wasCurrent) resetSelectedChat();
@@ -3067,6 +3893,10 @@ async function deleteChat(session: ChatSummary): Promise<void> {
     focusSessionAt(index);
   } catch (error) {
     showSessionError(sessionErrorMessage(error, "delete"));
+    if (currentChatId === session.id && !promptProbes.has(session.id)) {
+      const pending = findPendingPromptForChat(session.id);
+      if (pending !== undefined && pending.uncertain) requestPromptProbe(pending);
+    }
   }
 }
 
@@ -3090,6 +3920,10 @@ async function selectChat(
   }
   if (sequence !== selectionSequence) return;
   const sameChatSelection = currentChatId === chatId;
+  if (currentChatId !== null && currentChatId !== chatId) {
+    cancelPromptProbe(currentChatId);
+  }
+  cancelPromptProbe(chatId);
   const composerIntactByLocalId = new Map<string, boolean>();
   if (sameChatSelection) {
     for (const pending of pendingPrompts.values()) {
@@ -3147,9 +3981,23 @@ async function selectChat(
       showNotice(`${notice.title}\n${notice.body}`, notice.level, notice.id);
     }
   }
+  bumpPromptIdentity(chatId);
   integratePromptOverlaysWithSnapshot(chatId);
   setBusy(snapshot.summary.busy);
-  if (!snapshot.summary.busy) settlePendingPromptsForSnapshot(chatId, composerIntactByLocalId);
+  if (!snapshot.summary.busy) {
+    settlePendingPromptsForSnapshot(chatId, composerIntactByLocalId);
+  } else {
+    for (const pending of [...pendingPrompts.values()]) {
+      if (pending.chatId !== chatId || !pending.uncertain) continue;
+      if (pending.snapshotMessageId !== null || pending.reconciledMessageId !== null) {
+        clearUncertainPromptState(pending);
+        pendingPrompts.delete(pending.localId);
+        releasePromptLock(chatId, pending.localId);
+      } else {
+        requestPromptProbe(pending);
+      }
+    }
+  }
   cancelButton.disabled = cancelInFlight.has(chatId);
   if (historyMode !== "none") writeChatUrl(chatId, historyMode);
   renderSessions();
@@ -3498,20 +4346,26 @@ function openEventStream(): EventSource {
     if (event.type === "status") {
       if (event.busy) {
         setBusy(true);
+        for (const pending of pendingPrompts.values()) {
+          if (pending.chatId === event.chatId && pending.uncertain) requestPromptProbe(pending);
+        }
       } else {
         setBusy(false);
         settlePendingPromptsForChat(event.chatId);
         refreshSessions();
       }
     } else if (event.type === "thinking") {
+      bumpPromptIdentity(event.chatId, { refreshPending: true });
       const stick = isNearBottom();
       const details = ensureThinkingPanel();
       const text = details.querySelector<HTMLElement>(".thinking-text");
       if (text !== null) appendText(text, event.text);
       applyNewContent(stick);
     } else if (event.type === "tool") {
+      bumpPromptIdentity(event.chatId, { refreshPending: true });
       handleToolEvent(event);
     } else if (event.type === "delta") {
+      bumpPromptIdentity(event.chatId, { refreshPending: true });
       const stick = isNearBottom();
       let firstChunk = false;
       if (liveAssistant === null) {

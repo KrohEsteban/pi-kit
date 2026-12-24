@@ -331,18 +331,34 @@ across settlement so a later live SSE updates the same node instead of adding a 
 real chat switch or an actual composer edit increments `composerRevision`, so a same-chat resync
 keeps the intact draft snapshot for a delayed rejection or cancel. Late responses and rejections
 are bounded to their original chat id and never overwrite a newer selection or edited draft.
-Deterministic `400`/`404`/`413` and non-JSON rejections remove the pending bubble, restore the
-draft/attachments only when the composer revision is unchanged, focus `#prompt-input`, and show a
-localized `#composer-error` (`role="alert"`) without automatic retry; network and request-timeout
-failures use localized generic/prompt messages. `api()` wraps `fetch` with a timeout and external
-abort signal, parses response text safely without assuming JSON, and exposes typed error codes.
-Cancel is single-flight per chat with a disabled button and a bounded request timeout and aborts the
-in-flight prompt controller. Confirmed prompts leave busy clearing to the authoritative SSE
-idle/error state or a `busy:false` snapshot; a pre-dispatch cancel rolls back the optimistic
-bubble and restores the intact draft/attachments immediately, while an unconfirmed request with
-uncertain dispatch settles deterministically when the cancel request completes so a held or
-offline prompt POST that never reaches the engine cannot wedge pending state, locks, busy, or
-`aria-busy`.
+Deterministic `400`/`404`/`413`, non-JSON, and request-timeout rejections remove the pending
+bubble, restore the draft/attachments only when the composer revision is unchanged, focus
+`#prompt-input`, and show a localized `#composer-error` (`role="alert"`) without automatic retry.
+Network failures and other uncertain dispatch outcomes (5xx/408/429 or unclassified transport
+errors) restore the intact draft and localized error and start a bounded snapshot probe
+(`PROMPT_PROBE_RETRY_DELAYS_MS` of 250/500/1000 ms with per-attempt 10 s timeout and a positive-finite
+test override): concurrent triggers dedupe into at most one in-flight probe plus one queued
+follow-up, timers are cancelled on terminal cleanup, and the prompt POST is never auto-retried.
+A successful probe reconciles against the snapshot excluding pre-send rendered baseline ids,
+prefers the snapshot message id, consumes a strict pending/snapshot/live identity once, and allows
+one-shot text adoption only for the newest unconsumed pending record whose identity epoch and
+activity sequence still match; adoption is invalidated by new submits, settlements, chat
+selection/reset/delete, and assistant/thinking/tool/status activity so an old identical message
+cannot consume a later live user message. Probe success adopts/merges canonical history into one
+node, clears the restored draft and error, applies snapshot busy state, and releases the lock.
+Exhaustion releases the submit lock, keeps the unconfirmed bubble in the unresolved bucket with
+pending indicators stripped and optimistic busy cleared, preserves the draft/error, allows a
+subsequent submit, and lets late SSE or an authoritative snapshot reconcile or remove that bubble
+without duplicates. A `409 chat_busy` rejection rolls back and releases the pending lock, restores
+the intact draft/error, and triggers a same-chat snapshot resync whose failure still leaves the
+lock released. `api()` wraps `fetch` with a timeout and external abort signal, parses response
+text safely without assuming JSON, and exposes typed error codes. Cancel is single-flight per chat
+with a disabled button and a bounded request timeout and aborts the in-flight prompt controller.
+Confirmed prompts leave busy clearing to the authoritative SSE idle/error state or a `busy:false`
+snapshot; a pre-dispatch cancel rolls back the optimistic bubble and restores the intact
+draft/attachments immediately, while an unconfirmed request with uncertain dispatch settles
+deterministically when the cancel request completes so a held or offline prompt POST that never
+reaches the engine cannot wedge pending state, locks, busy, or `aria-busy`.
 
 Design note and prior art: the transcript is a canonical layer (history entries and confirmed live
 messages) with an optimistic pending overlay, following the same shape as Open WebUI's
@@ -351,13 +367,12 @@ echo identity mapping, and React's `useOptimistic`. The client never assumes a l
 equals a history entry id and never blindly replaces the transcript while a send is in flight; it
 merges pending overlays by content/attachment match plus rendered-node identity, adopts canonical
 nodes rather than duplicating them, and only consumes a pending record after its rendered node is
-verified. This intentionally stays bounded: uncertain reconciliation probes remain in issue #214,
-cross-chat switch/delete/draft interactions in issue #205, and deterministic server-side prompt
-correlation via a future `clientPromptId` belongs to issues #204/#214 rather than this change.
-Tool SSE events coerce only valid string output and finite non-negative durations, and malformed
-SSE JSON is ignored. ES/EN catalogs add `chat.prompt_*` and `chat.error_*` keys, CSS styles the
-pending bubble with reduced-motion support, and busy-chat `409 chat_busy` interaction remains
-scoped to issue #214.
+verified. This intentionally stays bounded: cross-chat switch/delete/draft interactions remain in
+issue #205, and deterministic server-side prompt correlation via a future `clientPromptId` belongs
+to issue #204 rather than this change. Tool SSE events coerce only valid string output and
+finite non-negative durations, and malformed SSE JSON is ignored. ES/EN catalogs add
+`chat.prompt_*` and `chat.error_*` keys, and CSS styles the pending bubble with reduced-motion
+support.
 
 Prompt requests may include up to 10 base64 attachments (10 MiB each, 25 MiB total) and share a
 40 MiB request-body cap that covers base64 expansion and JSON framing. `domain/prompt.ts` stays

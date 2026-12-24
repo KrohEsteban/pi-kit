@@ -761,6 +761,18 @@ test("optimistic chat prompts, cancel guards, safe API/SSE parsing, tool validat
   assert.match(script, /function settlePendingPromptsForChat\(/);
   assert.match(script, /function settlePendingPromptsForSnapshot\(/);
   assert.match(script, /function isConfirmedPendingPrompt\(/);
+  assert.match(script, /PROMPT_PROBE_RETRY_DELAYS_MS/);
+  assert.match(script, /__PI_KIT_PROMPT_PROBE_DELAYS_MS__/);
+  assert.match(script, /function requestPromptProbe\(/);
+  assert.match(script, /function cancelPromptProbe\(/);
+  assert.match(script, /function exhaustUncertainPending\(/);
+  assert.match(script, /function confirmPendingWithSnapshot\(/);
+  assert.match(script, /function canAdoptPromptByText\(/);
+  assert.match(script, /resyncAfterBusyConflict/);
+  assert.match(script, /code === "chat_busy"/);
+  assert.match(script, /textAdoptionUsed/);
+  assert.match(script, /identityEpoch/);
+  assert.match(script, /activitySequence/);
   assert.doesNotMatch(script, /\.then\(\(\) => setBusy\(false\)\)/);
   assert.match(script, /cancelButton\.disabled = true/);
   assert.match(script, /timeoutMs: CANCEL_REQUEST_TIMEOUT_MS/);
