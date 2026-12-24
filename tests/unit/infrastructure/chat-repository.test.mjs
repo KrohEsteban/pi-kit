@@ -224,3 +224,18 @@ test("listNotices retains the newest 50 rows chronologically with rowid ties", (
   assert.deepEqual(repository.listNotices("chat-many", 50), []);
   assert.equal(repository.listNotices("chat-ties", 50).length, 50);
 });
+
+test("listAll returns every chat newest first for retention scans", (t) => {
+  const repository = openRepository(t);
+  seed(repository, [
+    { id: "chat-a", updatedAt: "2026-01-01T00:00:00.000Z" },
+    { id: "chat-b", updatedAt: "2026-01-03T00:00:00.000Z" },
+    { id: "chat-c", updatedAt: "2026-01-02T00:00:00.000Z" },
+  ]);
+  assert.deepEqual(
+    repository.listAll().map((chat) => chat.id),
+    ["chat-b", "chat-c", "chat-a"],
+  );
+  assert.ok(repository.listAll().every((chat) => chat.busy === false));
+  assert.deepEqual(openRepository(t).listAll(), []);
+});

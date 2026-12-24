@@ -87,6 +87,7 @@ export class DreamService {
   readonly #liveness: ProcessLiveness;
   readonly #providedLockManager: DreamLockManager | undefined;
   #lockManager: DreamLockManager | undefined;
+  readonly #activeRunIds = new Set<string>();
   #closed = false;
   readonly #failureProducer = new DreamFailureProducer();
   readonly #completionProducer = new DreamCompletionProducer();
@@ -196,6 +197,10 @@ export class DreamService {
     });
   }
 
+  public isRunActive(runId: string): boolean {
+    return this.#activeRunIds.has(runId);
+  }
+
   public pendingCount(): number {
     const records = this.store.historyRecords(this.paths);
     const cursor = this.store.readDreamCursor(this.paths);
@@ -223,6 +228,7 @@ export class DreamService {
     options: { signal?: AbortSignal } = {},
   ): Promise<DreamResult> {
     const runId = lease.runId;
+    this.#activeRunIds.add(runId);
     const outcomeGuard = { published: false };
     const startedAt = this.#now().toISOString();
     try {
@@ -394,6 +400,8 @@ export class DreamService {
         this.#publishFailureOutcome(outcomeGuard, { runId, code, message, startedAt });
       }
       throw error;
+    } finally {
+      this.#activeRunIds.delete(runId);
     }
   }
 }

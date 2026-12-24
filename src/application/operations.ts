@@ -12,6 +12,11 @@ import type { SecretRotationService } from "./secret-rotation-service.js";
 import { secretRotationRequiresHostTerminalError } from "./secret-rotation-service.js";
 import type { HostUpdateService } from "./host-update-service.js";
 import type { UpdateOrigin } from "./update-origin.js";
+import type {
+  PruneRequest,
+  RetentionResult,
+  RetentionService,
+} from "./retention-service.js";
 import {
   ExternalUpdateNotificationProducer,
   type ExternalUpdateRestartEvent,
@@ -32,6 +37,8 @@ export class Operations {
     private readonly detectOrigin: () => UpdateOrigin,
     private readonly closeResources?: () => void,
     private readonly notifications?: NotificationPublisher,
+    private readonly retentionService?: RetentionService,
+    private readonly engineRunning?: () => Promise<boolean>,
   ) {}
 
   public close(): void {
@@ -142,6 +149,20 @@ export class Operations {
 
   public memoryStatus() {
     return this.memoryService.status();
+  }
+
+  public async prune(options: PruneRequest = {}): Promise<RetentionResult> {
+    if (this.retentionService === undefined) {
+      throw new AppError("retention_unavailable", "Retention service is not configured", 500);
+    }
+    if (options.dryRun !== true && await this.engineRunning?.() === true) {
+      throw new AppError(
+        "prune_requires_engine_stopped",
+        "Live retention pruning runs in the engine janitor while the engine is running; stop the engine first, or use pi-kit prune --dry-run for a read-only plan",
+        409,
+      );
+    }
+    return this.retentionService.run(options);
   }
 
   public dream() {

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { DreamLockManager } from "../../../dist/application/dream-lock.js";
+import { DreamLockManager, classifyDreamLockWithLiveness } from "../../../dist/application/dream-lock.js";
 import {
   DREAM_LOCK_POST_RUN_GRACE_MS,
   classifyDreamLock,
@@ -227,6 +227,41 @@ test("classifies active, stale, and unverifiable leases with fail-closed identit
   );
   liveness.processes.set(200, { starttime: "child-start", alive: false });
   assert.equal(classify(orphan).status, "stale", "dead orphan child is stale");
+});
+
+test("shared classifier treats a missing processStatus probe as unverifiable", () => {
+  const state = clock();
+  const baseLiveness = {
+    currentBootId: () => "boot-a",
+    selfStarttime: () => "self-start",
+    isAlive: () => false,
+    readParentPid: () => null,
+    readStarttime: () => null,
+  };
+  const record = baseRecord({ ownerHost: "host-a" });
+  const options = { now: state.now, hostname: "host-a" };
+  const missingProbe = classifyDreamLockWithLiveness(record, baseLiveness, options);
+  assert.equal(missingProbe.status, "unverifiable");
+  assert.match(missingProbe.reason, /owner liveness could not be verified/);
+
+  const throwingProbe = classifyDreamLockWithLiveness(
+    record,
+    {
+      ...baseLiveness,
+      processStatus: () => {
+        throw new Error("stat unreadable");
+      },
+    },
+    options,
+  );
+  assert.equal(throwingProbe.status, "unverifiable");
+
+  const provenDead = classifyDreamLockWithLiveness(
+    record,
+    { ...baseLiveness, processStatus: () => "dead" },
+    options,
+  );
+  assert.equal(provenDead.status, "stale");
 });
 
 test("acquires one row, records child identity scoped by runId, and releases idempotently", (t) => {

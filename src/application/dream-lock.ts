@@ -11,7 +11,28 @@ import {
   type DreamLockProbe,
   type DreamLockRecord,
 } from "../domain/dream-lock.js";
-import type { DreamLockChildIdentity, DreamLockStore, ProcessLiveness } from "./ports.js";
+import type { DreamLockChildIdentity, DreamLockStore, ProcessLiveness, ProcessStatus } from "./ports.js";
+
+
+/**
+ * Reads process liveness through the fail-closed ProcessLiveness contract. A missing or throwing
+ * `processStatus` probe is unknown and never falls back to the boolean `isAlive` helper, which
+ * cannot distinguish a proven-dead process from unverifiable metadata.
+ */
+export function probeProcessStatus(
+  liveness: ProcessLiveness,
+  pid: number,
+  starttime: string | null,
+  bootId: string | null,
+): ProcessStatus {
+  if (typeof liveness.processStatus !== "function") return "unknown";
+  try {
+    const status = liveness.processStatus(pid, starttime, bootId);
+    return status === "alive" || status === "dead" ? status : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
 
 export const DEFAULT_DREAM_LOCK_TIMEOUT_MS = 15 * 60_000;
 export const DEFAULT_DREAM_LOCK_RELEASE_ATTEMPTS = 3;
@@ -31,6 +52,48 @@ export interface DreamLeaseOptions {
   releaseAttempts?: number;
   releaseRetryDelayMs?: number;
   onReleased?: (lease: DreamLease) => void;
+}
+
+export interface DreamLockClassificationOptions {
+  now?: () => Date;
+  hostname?: string;
+}
+
+/**
+ * Classifies a persisted lease using the shared liveness probe contract. Missing or failed
+ * probes classify as unverifiable so callers fail closed instead of assuming the lease is stale.
+ */
+export function classifyDreamLockWithLiveness(
+  record: DreamLockRecord,
+  liveness: ProcessLiveness,
+  options: DreamLockClassificationOptions = {},
+): DreamLockClassification {
+  const nowMs = (options.now ?? (() => new Date()))().getTime();
+  let currentBootId: string | null = null;
+  let selfStarttime: string | null = null;
+  try {
+    currentBootId = liveness.currentBootId();
+  } catch {
+    currentBootId = null;
+  }
+  try {
+    selfStarttime = liveness.selfStarttime();
+  } catch {
+    selfStarttime = null;
+  }
+  const probe: DreamLockProbe = {
+    localHost: options.hostname ?? systemHostname(),
+    currentBootId,
+    procAvailable: currentBootId !== null && selfStarttime !== null,
+    nowMs,
+    isAlive: (pid, starttime, bootId) => {
+      const status = probeProcessStatus(liveness, pid, starttime, bootId);
+      if (status === "alive") return true;
+      if (status === "dead") return false;
+      return null;
+    },
+  };
+  return classifyDreamLock(record, probe);
 }
 
 function sleepSync(ms: number): void {
@@ -247,39 +310,10 @@ export class DreamLockManager {
   }
 
   #classify(record: DreamLockRecord): DreamLockClassification {
-    const nowMs = this.#now().getTime();
-    let currentBootId: string | null = null;
-    let selfStarttime: string | null = null;
-    try {
-      currentBootId = this.liveness.currentBootId();
-    } catch {
-      currentBootId = null;
-    }
-    try {
-      selfStarttime = this.liveness.selfStarttime();
-    } catch {
-      selfStarttime = null;
-    }
-    const probe: DreamLockProbe = {
-      localHost: this.#hostname,
-      currentBootId,
-      procAvailable: currentBootId !== null && selfStarttime !== null,
-      nowMs,
-      isAlive: (pid, starttime, bootId) => {
-        try {
-          if (typeof this.liveness.processStatus === "function") {
-            const status = this.liveness.processStatus(pid, starttime, bootId);
-            if (status === "alive") return true;
-            if (status === "dead") return false;
-            return null;
-          }
-          return this.liveness.isAlive(pid, starttime, bootId);
-        } catch {
-          return null;
-        }
-      },
-    };
-    return classifyDreamLock(record, probe);
+    return classifyDreamLockWithLiveness(record, this.liveness, {
+      now: this.#now,
+      hostname: this.#hostname,
+    });
   }
 }
 

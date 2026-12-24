@@ -985,6 +985,77 @@ to the live engine after the snapshot must not appear. `GET /v1/sessions` is pag
 max 100, `{ sessions, nextCursor }`), so follow `nextCursor` with `?limit=100&cursor=<cursor>`
 until it is `null` instead of assuming a single response contains every chat.
 
+## Retention and archive recovery
+
+Retention is opt-in and disabled by default: `session_retention_days`,
+`agent_run_retention_days`, and `memory_history_retention_days` in `PI_KIT_HOME/config.json`
+default to `0` (0 = never touch). Pruning archives by default: each regular file is
+gzip-compressed into `PI_KIT_HOME/archive/` at the same relative path with a `.gz` suffix (mode
+600 files in mode 700 directories) before the original is removed. Memory history records are
+written to `archive/memory/history-<timestamp>.jsonl.gz`; everything else mirrors its source path
+(for example `sessions/<file>.jsonl.gz`, `uploads/<chat-id>/<file>.gz`,
+`agent-runs/<runId>/<file>.gz`). Archives are never deleted automatically.
+
+The janitor runs once at engine startup and every 24 hours while the engine is running, and is
+skipped when all retention days are 0. Live-state pruning is single-writer: the engine janitor is
+the only path that prunes while the engine runs and executes synchronously in the engine event
+loop, so no awaits interleave between reading, archiving, and renaming history, session, upload,
+or run state. For sessions, a whole chat is treated as the unit: it is pruned only when the chat
+is not busy/active, its row `updated_at` and all its session/upload mtimes are older than
+`session_retention_days`, at which point the chat row plus `chat_notices` are deleted before its
+session JSONL files and `uploads/<chat-id>/` tree are archived and removed; active or busy chats
+are skipped, so a chat row never remains with missing history and a failed file step leaves
+orphan files for a later run. Row-only inactive chats (no session files or uploads) still count
+as `chats/<chat-id>` items for notifications and doctor overdue reporting. After deleting a chat
+row the janitor calls `backend.removeChat(chatId)` to drop the resident Pi process and caches.
+Orphaned session JSONL files and upload directories with no chat row are archived and removed by
+age; `agent-runs/<runId>/` directories older than `agent_run_retention_days` are archived and
+removed, skipping active run directories tracked by the delegation runtime and Dream. Memory
+history removes only records older than `memory_history_retention_days` (unparseable lines are
+kept), and `memory/.dream_cursor` is rebased so already-processed kept records stay processed.
+When the shared Dream lease is active, unverifiable (missing or failed liveness probe), or
+corrupt, retention skips all agent-run and memory-history pruning for that run (not only per-run
+active directories or cursor rebase), leaving both artifact sets and the memory cursor untouched
+and recording the lease reason. When anything is archived the janitor publishes one bounded info
+notification with `source: retention`, counts and bytes, skipped active/busy chats, any skipped
+Dream lease reason, and `ref: /operations`; nothing is sent when nothing is pruned.
+
+Manual runs use the CLI:
+
+```bash
+pi-kit prune --dry-run
+pi-kit prune --sessions --agent-runs --older-than 30d
+```
+
+Mutating CLI runs refuse with typed `prune_requires_engine_stopped` (exit status 1) while
+`pi-kit-engine.service` or a live engine record is running because live pruning belongs to the
+engine janitor; an unverifiable engine record also fails closed and refuses, while `--dry-run`
+remains read-only and allowed and surfaces chat store read failures
+as `chat_store_read_failed`. Every mutating run (janitor or standalone CLI) holds an exclusive
+`run/retention.lock`, and stale locks from dead processes are recovered, so standalone prunes
+cannot race each other or the janitor. `--dry-run` lists candidates and changes nothing.
+`--sessions` and `--agent-runs` select classes; without selectors all configured classes
+(including memory history) apply; `--older-than Nd` overrides the window and manually enables the
+selected/all classes even when their config value is 0. Unknown flags, duplicates, positionals,
+and malformed `Nd` values fail with typed `invalid_prune_usage` and CLI exit status 2.
+
+To restore archived artifacts, stop the engine first and decompress each needed `.gz` file back
+to its original relative path, for example:
+
+```bash
+gzip -dc ~/.pi-kit/archive/sessions/<file>.jsonl.gz > ~/.pi-kit/sessions/<file>.jsonl
+gzip -dc ~/.pi-kit/archive/uploads/<chat-id>/<file>.gz > ~/.pi-kit/uploads/<chat-id>/<file>
+gzip -dc ~/.pi-kit/archive/agent-runs/<runId>/<file>.gz > ~/.pi-kit/agent-runs/<runId>/<file>
+gzip -dc ~/.pi-kit/archive/memory/history-<timestamp>.jsonl.gz >> ~/.pi-kit/memory/history.jsonl
+```
+
+Chat rows and `chat_notices` are not stored in `archive/`; if a deleted inactive chat must reappear
+with its metadata, restore `tasks/pi-kit.sqlite` from a backup using the
+[backup and restore procedure](#backup-and-restore) and re-import the decompressed session/uploads
+files. For memory history, restore the archived lines by preserving timestamp order and reconcile
+`memory/.dream_cursor` (or rerun Dream from a cursor adjusted to the restored line count). The chat
+delete path is unchanged.
+
 ## Doctor
 
 `pi-kit doctor` checks required tools (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
@@ -995,7 +1066,9 @@ orchestrator instructions (`orchestrator-instructions`), the local delegation cr
 `packaged-skills` diagnostic for host skills shadowing packaged skills in Pi's default user auto
 roots (winner and package paths; read-only), the optional `memory-context` check that reports
 truncated or omitted memory context sections with their raw/budget/included chars so the operator
-can prune `memory/MEMORY.md` or `memory/wiki/index.md`, and the latest host update transaction
+can prune `memory/MEMORY.md` or `memory/wiki/index.md`, the optional read-only `retention` check
+reporting sessions/agent-runs/uploads/memory-history sizes/counts plus a dry-run of the configured
+policy without mutating files or the database, and the latest host update transaction
 (`update-operation`, optional; detail summarizes `status`, `id`, `kind`, `finished`, `error`,
 `previous` and `current` revisions, and per-step statuses, and `ok` is false for failed,
 interrupted, or cancelled). It exits non-zero when a

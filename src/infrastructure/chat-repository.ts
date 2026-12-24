@@ -90,6 +90,13 @@ export class ChatRepository {
     return { rows: rows.slice(0, options.limit).map(mapRow), hasMore };
   }
 
+  public listAll(): ChatSummary[] {
+    const rows = this.#database.prepare(
+      "SELECT id, title, created_at, updated_at FROM chats ORDER BY updated_at DESC, id DESC",
+    ).all() as unknown as ChatRow[];
+    return rows.map(mapRow);
+  }
+
   public find(id: string): ChatSummary | null {
     const row = this.#database.prepare(
       "SELECT id, title, created_at, updated_at FROM chats WHERE id = ?",

@@ -8,7 +8,11 @@ import { NotificationService } from "../application/notification-service.js";
 import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
 import { Operations } from "../application/operations.js";
 import { SecretRotationService } from "../application/secret-rotation-service.js";
+import { RetentionService } from "../application/retention-service.js";
 import { isInEngineScope } from "../application/engine-scope.js";
+import { probeProcessStatus } from "../application/dream-lock.js";
+import type { ProcessLiveness } from "../application/ports.js";
+import type { RuntimePaths } from "../domain/config.js";
 import { detectUpdateOrigin } from "../application/update-origin.js";
 import {
   UpdateTransaction,
@@ -77,6 +81,21 @@ export function createLazyNotificationPublisher(): NotificationPublisher {
   };
 }
 
+export function createEngineRunning(
+  paths: RuntimePaths,
+  liveness: ProcessLiveness,
+  systemd: Pick<SystemdManager, "engineActive">,
+): () => Promise<boolean> {
+  return async (): Promise<boolean> => {
+    const record = readEngineRecord(paths);
+    if (record !== null) {
+      const status = probeProcessStatus(liveness, record.pid, record.starttime, record.bootId);
+      if (status !== "dead") return true;
+    }
+    return await systemd.engineActive();
+  };
+}
+
 export function createOperations(): Operations {
   const packageRoot = findPackageRoot();
   const paths = resolveRuntimePaths();
@@ -100,6 +119,7 @@ export function createOperations(): Operations {
     liveness,
   });
   const backup = new BackupService(paths, runner, undefined, undefined, notifications);
+  const retention = new RetentionService(paths, { notifications });
   const originDeps = {
     env: process.env,
     currentPid: process.pid,
@@ -161,6 +181,7 @@ export function createOperations(): Operations {
     notifications,
   });
   const detectOrigin = () => detectUpdateOrigin(originDeps);
+  const engineRunning = createEngineRunning(paths, liveness, systemd);
   return new Operations(
     compose,
     systemd,
@@ -173,6 +194,8 @@ export function createOperations(): Operations {
     detectOrigin,
     closeResources,
     notifications,
+    retention,
+    engineRunning,
   );
 }
 

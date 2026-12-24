@@ -17,6 +17,7 @@ import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { MAX_DOCTOR_UPDATE_DETAIL_CHARS, boundDiagnostic } from "../domain/update.js";
 import { errorMessage } from "../domain/errors.js";
 import { MemoryService } from "./memory-service.js";
+import { RetentionService } from "./retention-service.js";
 
 interface CommandCheck {
   command: string;
@@ -65,6 +66,41 @@ function memoryContextCheck(paths: RuntimePaths): DoctorCheck {
       required: false,
       ok: false,
       detail: `could not compose memory context: ${errorMessage(error)}`,
+    };
+  }
+}
+
+function retentionCheck(paths: RuntimePaths): DoctorCheck {
+  try {
+    const service = new RetentionService(paths);
+    const stats = service.stats();
+    const plan = service.run({ dryRun: true });
+    const overdue = plan.totals.items > 0;
+    const detail = [
+      `sessions ${stats.sessions.files} files/${stats.sessions.bytes}B`,
+      `agent-runs ${stats.agentRuns.directories} dirs/${stats.agentRuns.bytes}B`,
+      `uploads ${stats.uploads.directories} dirs/${stats.uploads.bytes}B`,
+      `memory-history ${stats.memoryHistory.records} records/${stats.memoryHistory.bytes}B`,
+      `dry-run sessions ${plan.sessions.files} files/${plan.sessions.bytes}B (${plan.sessions.chats} chats, ${plan.sessions.orphanFiles} orphans, ${plan.sessions.skippedActive} active skipped, ${plan.sessions.skippedBusy} busy skipped)`,
+      `agent-runs ${plan.agentRuns.runs} runs/${plan.agentRuns.bytes}B`,
+      `uploads ${plan.uploads.directories} dirs/${plan.uploads.bytes}B`,
+      `memory-history ${plan.memoryHistory.records} records/${plan.memoryHistory.bytes}B`,
+      ...(plan.agentRuns.skippedActiveDream || plan.memoryHistory.skippedActiveDream
+        ? [`live-state pruning skipped while Dream lease is active/unverifiable/corrupt: ${plan.dreamLease?.reason ?? "unknown reason"}`]
+        : []),
+    ].join("; ");
+    return {
+      name: "retention",
+      required: false,
+      ok: !overdue,
+      detail,
+    };
+  } catch (error) {
+    return {
+      name: "retention",
+      required: false,
+      ok: false,
+      detail: `could not inspect retention state: ${errorMessage(error)}`,
     };
   }
 }
@@ -178,6 +214,7 @@ export class DoctorService {
       detail: packagedSkills.detail,
     });
     checks.push(memoryContextCheck(this.paths));
+    checks.push(retentionCheck(this.paths));
     checks.push(this.updateOperationCheck());
     return checks;
   }

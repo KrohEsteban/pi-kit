@@ -474,8 +474,9 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit rotate-secrets` | Atomically rotate the engine, web, and SearXNG secrets in `~/.pi-kit/.env`, revoke all web sessions, and restart the engine and web/SearXNG containers; supported only from an external host terminal or terminal Pi session outside the `pi-kit-engine.service` cgroup and refused in web chat, chat bash, and in-engine processes before any mutation |
 | `/pi-kit service install` | Install and enable the systemd user unit |
 | `pi-kit job` (`add`, `list`, `enable`, `disable`, `remove`, `history`) | Manage durable scheduled jobs from the CLI (see Scheduled jobs); the orchestrator uses the `cron` tool |
+| `pi-kit prune [--sessions] [--agent-runs] [--older-than Nd] [--dry-run]` | CLI-only manual retention run/archive or dry-run candidate listing (see Retention and pruning); disabled by default and never touches active or busy chats |
 
-Every command except the extension-only `/pi-kit compact` exists in the `pi-kit` CLI.
+Every command except the extension-only `/pi-kit compact` exists in the `pi-kit` CLI; `pi-kit prune` is CLI-only.
 
 Command arguments are strict per command: only the flags shown in the table are accepted (`--tunnel` only for `start`, `restart`, and `update`; `--recover-lock` only for `dream`), `memory` requires `status`, `service` requires `install`, and `backup` accepts at most one destination path with no flags. Unknown or CLI-only commands such as `job` and `serve` are rejected by `/pi-kit`; the extension-only `compact` command is rejected by the `pi-kit` CLI with `invalid_command_usage`, and misplaced, duplicated, or unexpected arguments fail with `invalid_command_usage` instead of being forwarded as positionals.
 
@@ -664,7 +665,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
 | `delegation/bases.json` | Durable per-task base commit records under `PI_KIT_HOME/delegation/bases.json`: schema version 1 `{version, entries}`, bounded to 256 entries and 262144 bytes, mode 600 in a mode 700 directory; stores hashed `contextKey`/`taskFingerprint` values and no raw task, directory, or chat id |
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
-| `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `memory_context_section_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`) |
+| `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `memory_context_section_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`, and opt-in `session_retention_days`/`agent_run_retention_days`/`memory_history_retention_days` defaulting to `0` = never touch) |
 | `sessions/` | Pi session JSONL files |
 | `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v8) with chat metadata, durable notifications (including `dedupe_key` unique-when-present idempotency and newest-first keyset index), scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations` with `kind` restart/update and previous/current revisions, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`) |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |
@@ -675,6 +676,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/context.md` | Generated bounded context injected into chat and Dream processes (`--append-system-prompt`) |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
 | `agent-runs/<id>/` | Unified run artifacts: `prompt.md`/`output.md`/`meta.json`; Dream also writes `report.md` and temporarily `slice.jsonl` |
+| `archive/` | Gzip archives written by retention pruning, mirroring the source relative path with a `.gz` suffix (mode 600 in mode 700 directories); memory history archives are `archive/memory/history-<timestamp>.jsonl.gz`; never deleted automatically |
 
 `pi-kit-dream.timer` is independent of scheduled jobs and is not modified by them.
 
@@ -781,6 +783,69 @@ the global notification centre as `update` notifications, while notification-cen
 never injected into Pi session transcripts. Stored notification titles and bodies stay English;
 the `/notifications` page localizes its own labels, filters, scope hints, pagination, and controls.
 Delegated roles do not receive `notifications_list`, `notify`, or `cron`.
+
+## Retention and pruning
+
+Retention is opt-in and disabled by default: `session_retention_days`,
+`agent_run_retention_days`, and `memory_history_retention_days` in `config.json` default to `0`
+(0 = never touch). Artifacts are archived by default rather than deleted: pruning gzip-compresses
+each file into `PI_KIT_HOME/archive/` mirroring the relative source path with a `.gz` suffix
+(mode 600 in mode 700 directories) and removes the original only after the archive is written.
+Chat-linked sessions are pruned only when the whole chat is inactive beyond
+`session_retention_days` (`chats.updated_at`, session and upload mtimes all older than the
+cutoff), and busy/active chats are never touched. An inactive chat is archived and removed as a
+unit with its row deleted first: its chat row and `chat_notices` are deleted before its session
+JSONL files and `uploads/<chat-id>/` tree are archived and removed, so a failed file step leaves
+orphan files for a later run and a chat row never remains with missing history. Row-only
+inactive chats (no session files or uploads) still count as `chats/<chat-id>` items so
+notifications and the doctor overdue check include them, and archive collisions never overwrite
+an existing archive (typed `archive_collision_exhausted`); dry-run chat store read failures
+surface as `chat_store_read_failed` instead of listing every session as an orphan. Orphaned session
+JSONL files and upload directories (no chat row) older than the window, and
+`agent-runs/<runId>/` directories older than `agent_run_retention_days`, are archived and
+removed. Memory history prunes only records older than `memory_history_retention_days`: old lines
+are archived to `archive/memory/history-<timestamp>.jsonl.gz`, newer and unparseable lines
+remain in `memory/history.jsonl`, and `memory/.dream_cursor` is rebased to the remaining kept
+records. When the shared Dream lease is active, unverifiable (missing or failed liveness probe),
+or corrupt, retention skips all agent-run and memory-history pruning for that run (not only
+per-run active directories or cursor rebase), leaving both artifact sets and the memory cursor
+untouched and recording the lease reason. The janitor runs once at engine startup and daily
+(24 h) while the engine is running; it is skipped when all retention days are 0. Live-state
+pruning is single-writer: the engine janitor is the only path that prunes while the engine runs
+and executes synchronously in the engine event loop (no awaits between reading, archiving, and
+renaming history, session, upload, or run state); it skips active agent-run directories tracked
+by the delegation runtime and Dream, and calls `backend.removeChat(chatId)` after deleting a chat
+row to drop the resident Pi process and caches. When it archives anything it publishes one
+bounded info notification with `source: retention`, counts/bytes, skipped active/busy chats, any
+skipped Dream lease reason, and `ref: /operations`; when nothing is pruned no notification is emitted.
+`pi-kit doctor` adds an optional read-only `retention` check reporting current
+sessions/agent-runs/uploads/memory-history sizes/counts and a dry-run of the configured policy,
+including the Dream lease reason when live-state pruning is skipped, without mutating files or the
+database.
+
+Manual runs use the CLI:
+
+```bash
+pi-kit prune --dry-run
+pi-kit prune --sessions --agent-runs --older-than 30d
+```
+
+Mutating CLI runs refuse with typed `prune_requires_engine_stopped` (exit status 1) while
+`pi-kit-engine.service` or a live engine record is running because live pruning belongs to the
+engine janitor; an unverifiable engine record also fails closed and refuses, while `--dry-run`
+stays read-only and allowed. Every mutating run (janitor or standalone
+CLI) holds an exclusive `run/retention.lock`, and stale locks from dead processes are recovered,
+so standalone prunes cannot race each other or the janitor. `--dry-run` lists candidates (relative paths, counts, bytes) and changes nothing. `--sessions` and `--agent-runs` select
+classes; without selectors all configured classes (including memory history) apply, and selected
+classes use their configured days. `--older-than Nd` overrides the window and enables the
+selected/all classes manually even when their config value is 0. Unknown flags, duplicates,
+positionals, and malformed `Nd` values fail with typed `invalid_prune_usage` and CLI exit status
+2. To recover archived artifacts stop the engine, decompress the desired `.gz` file back to its
+original relative path (for example `gzip -dc
+~/.pi-kit/archive/sessions/<file>.gz > ~/.pi-kit/sessions/<file>`), and restore any required
+chat rows/notices from a backup: chat rows and `chat_notices` are deleted with the archived
+inactive chat and are not stored in `archive/`. Archived files remain until the operator removes
+them; retention never deletes `archive/` automatically and does not change the chat-delete path.
 
 ## Scheduled jobs
 
