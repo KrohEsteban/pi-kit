@@ -818,7 +818,7 @@ a fixed bottom inset. Under `@media (display-mode: standalone) and (max-width: 7
 `body.chat-page` raises `--safe-bottom` to `max(env(safe-area-inset-bottom, 0px), 3rem)`, so the
 sidebar and composer reserve a 48px (`3rem`) bottom fallback when `env(safe-area-inset-bottom)` is
 zero while the composer's `.75rem`/`1rem` insets remain the `max()` floors; other shells keep root
-`env()` values. Square attach/send/stop buttons align to the textarea. Secondary pages rely on document
+`env()` values. The composer stacks a full-width textarea above one controls row with attach/palette on the left and stop/send on the right using square 44px mobile / 36px desktop buttons. Secondary pages rely on document
 scroll, stack controls full-width on mobile, align
 the login locale select and button at equal height through `.locale-controls`, and keep operations
 tables horizontally scrollable inside `.operations-table-wrap` (`min-width: 36rem`) without document

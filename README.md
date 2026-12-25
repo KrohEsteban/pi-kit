@@ -167,7 +167,7 @@ Safe-area variables feed the shell padding: the composer honours
 only pads top/horizontal safe areas (fixed bottom), and standalone mobile layout raises
 `--safe-bottom` only for the chat shell so the sidebar and composer fall back to a 48px bottom
 inset when `env()` is zero while the `.75rem`/`1rem` composer insets stay as the `max()` floor;
-square 44px mobile / 36px desktop attach, palette, send, and stop controls align to the textarea.
+the composer stacks a full-width textarea above one controls row with attach and palette controls on the left and stop and send controls on the right, using square 44px mobile / 36px desktop buttons.
 Mobile touch targets, login locale select/button alignment, and full-width
 notifications/operations controls keep pages free of horizontal document overflow from 320px upward;
 wide operations tables scroll inside their wrapper, and Markdown tables scroll inside `.table-wrap` with
