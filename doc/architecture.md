@@ -1102,7 +1102,8 @@ supervision stay in one place. Guard profiles select the existing extension hand
 environment variables: `none` registers no guard and relies on the tool allowlist, `developer`
 confines writes to the project and blocks delivery/`gh`/shell indirection, `reviewer` blocks
 write/edit and allows only read-only git bash commands, and `dream` allows writes only under
-`memory/MEMORY.md` and `memory/wiki/`.
+`memory/MEMORY.md` and `memory/wiki/`, resolving symlinks through the same path walker as the
+developer guard so symlink escapes and over-budget symlink chains fail closed.
 
 Delegation tools in the extension post to `/v1/delegations` on the engine. A web chat's Pi RPC
 child authenticates with its per-chat token injected through `PI_KIT_DELEGATION_URL` and
@@ -1372,8 +1373,8 @@ remains `dream_failed`. `DreamResult`, cursor advance, staging archive, and part
 retention are unchanged.
 
 The extension registers a `tool_call` guard in Dream mode that blocks `write` and `edit` unless
-the target is `memory/MEMORY.md` or inside `memory/wiki/`; `memory/staging/` is not writable by
-Dream. The cursor is updated only after Pi exits with code 0. On success, consumed staging
+the symlink-resolved target is `memory/MEMORY.md` or inside `memory/wiki/`; `memory/staging/` is
+not writable by Dream. The cursor is updated only after Pi exits with code 0. On success, consumed staging
 proposals are archived under `memory/archive/staging-<timestamp>/`, the derived `slice.jsonl` is
 removed, and `prompt.md`, `output.md`, `report.md` plus `meta.json` remain. A failed run leaves
 pending history and staging proposals untouched and keeps `slice.jsonl`, any partial

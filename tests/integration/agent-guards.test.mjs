@@ -6,6 +6,7 @@ import test from "node:test";
 import { createJiti } from "jiti";
 import { analyzeBashCommand } from "../../dist/application/bash-guard.js";
 import { resolveGuardedPath, validateAgentWrite } from "../../dist/application/agent-path-guard.js";
+import { isDreamWriteAllowed } from "../../dist/application/dream-guard.js";
 import { resolveSupervisionConfig } from "../../dist/application/pi-child.js";
 import { buildRoleRunRequest } from "../../dist/application/role-spec.js";
 import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
@@ -155,6 +156,57 @@ test("agent path guard fails closed when symlink expansion exceeds the budget", 
     assert.match(verdict.reason, /developer guard/);
     assert.match(verdict.reason, /symlink expansion depth/);
   }
+});
+
+test("dream guard follows symlinks and fails closed on escapes, loops, and over-budget chains", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-dream-guard-symlinks-"));
+  const home = join(root, "home");
+  const outside = join(root, "outside");
+  mkdirSync(join(home, "memory", "wiki"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(home, "memory", "MEMORY.md"), "memory\n");
+  writeFileSync(join(home, "memory", "wiki", "page.md"), "page\n");
+  writeFileSync(join(outside, "pwn.md"), "outside\n");
+  writeFileSync(join(outside, "MEMORY.md"), "outside\n");
+  symlinkSync(outside, join(home, "memory", "wiki", "link"), "dir");
+  symlinkSync(join(outside, "pwn.md"), join(home, "memory", "wiki", "file.md"));
+  symlinkSync(join(outside, "missing.md"), join(home, "memory", "wiki", "dangling.md"));
+  symlinkSync("page.md", join(home, "memory", "wiki", "alias.md"));
+  symlinkSync("chain0", join(home, "memory", "wiki", "chain1"));
+  for (let index = 2; index <= 42; index += 1) {
+    symlinkSync(`chain${index - 1}`, join(home, "memory", "wiki", `chain${index}`));
+  }
+  symlinkSync("page.md", join(home, "memory", "wiki", "chain0"));
+  symlinkSync("loop-b", join(home, "memory", "wiki", "loop-a"));
+  symlinkSync("loop-a", join(home, "memory", "wiki", "loop-b"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  for (const allowed of [
+    "memory/MEMORY.md",
+    "memory/wiki/page.md",
+    "@memory/wiki/page.md",
+    join(home, "memory", "wiki", "page.md"),
+    "memory/wiki/alias.md",
+  ]) {
+    assert.equal(isDreamWriteAllowed(allowed, home), true, `dream must allow ${allowed}`);
+  }
+
+  for (const blocked of [
+    "memory/wiki/link/pwn.md",
+    "memory/wiki/file.md",
+    "memory/wiki/dangling.md",
+    "memory/wiki/../SOUL.md",
+    "../outside/MEMORY.md",
+    "memory/wiki/loop-a",
+    "memory/wiki/chain42",
+    "memory/MEMORY.md/../MEMORY.md.bak",
+    "@@memory/wiki/page.md",
+    "@@memory/MEMORY.md",
+  ]) {
+    assert.equal(isDreamWriteAllowed(blocked, home), false, `dream must block ${blocked}`);
+  }
+  assert.equal(isDreamWriteAllowed("/etc/passwd", home), false);
+  assert.equal(isDreamWriteAllowed("", home), false);
 });
 
 test("bash guard blocks delivery for developer and only allows read-only git for reviewer", () => {
