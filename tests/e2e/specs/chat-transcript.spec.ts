@@ -265,6 +265,10 @@ test("composer focus keeps border and background while removing the textarea out
   expect(focusedTextarea.textareaOutlineStyle === "none" || focusedTextarea.textareaOutlineWidth === "0px").toBe(true);
 
   await page.keyboard.press("Tab");
+  await expect(page.locator("#file-input")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#command-palette-open")).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(page.locator("#send-prompt")).toBeFocused();
   const focusedButton = await readStyles();
   expect(focusedButton.composerBorder).toBe(before.composerBorder);

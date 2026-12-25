@@ -111,11 +111,15 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(page, /stop-button/);
   assert.match(page, /attach-button/);
   assert.match(page, /command-button/);
-  const paletteButtonIndex = page.indexOf('id="command-palette-open"');
   const promptInputIndex = page.indexOf('id="prompt-input"');
+  const fileInputIndex = page.indexOf('id="file-input"');
+  const paletteButtonIndex = page.indexOf('id="command-palette-open"');
+  const cancelButtonIndex = page.indexOf('id="cancel-run"');
   const sendButtonIndex = page.indexOf('id="send-prompt"');
-  assert.ok(paletteButtonIndex >= 0 && paletteButtonIndex < promptInputIndex, "palette button precedes the prompt textarea in tab order");
-  assert.ok(promptInputIndex < sendButtonIndex, "send button follows the prompt textarea in tab order");
+  assert.ok(promptInputIndex >= 0 && promptInputIndex < fileInputIndex, "prompt textarea precedes the attach control in tab order");
+  assert.ok(fileInputIndex < paletteButtonIndex, "attach control precedes the palette button in tab order");
+  assert.ok(paletteButtonIndex >= 0 && paletteButtonIndex < cancelButtonIndex, "palette button precedes the stop button in tab order");
+  assert.ok(cancelButtonIndex < sendButtonIndex, "send button follows the stop button in tab order");
   assert.match(script, /attachments/);
   assert.match(script, /attachment-input/);
   assert.match(script, /extractClipboardFiles/);

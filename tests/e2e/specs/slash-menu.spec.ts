@@ -78,7 +78,7 @@ test("command palette opens via slash/button/Ctrl+K, groups commands and actions
   await expect(results).toHaveAttribute("aria-label", "Command palette: commands, sessions, and actions");
   await expect(page.locator("#command-palette-open")).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator("#prompt-input")).toHaveValue("");
-  await expect(page.locator("#command-palette-foot")).toContainText("Ctrl/⌘K");
+  await expect(page.locator("#command-palette-foot")).toContainText("Ctrl+K");
   await expect(page.locator("#command-palette-close")).toHaveAttribute("aria-label", "Close");
   await page.keyboard.press("Escape");
   await expect(overlay).toBeHidden();

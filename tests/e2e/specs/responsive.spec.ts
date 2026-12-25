@@ -373,13 +373,37 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
     const composerWrap = document.querySelector<HTMLElement>(".composer-wrap");
     const composer = document.querySelector<HTMLElement>(".composer");
     const attach = document.querySelector<HTMLElement>(".attach-button");
+    const palette = document.querySelector<HTMLElement>("#command-palette-open");
     const send = document.querySelector<HTMLElement>("#send-prompt");
     const cancel = document.querySelector<HTMLElement>("#cancel-run");
     const textarea = document.querySelector<HTMLElement>("#prompt-input");
-    if (!messages || !history || !composerWrap || !composer || !attach || !send || !cancel || !textarea) {
+    if (!messages || !history || !composerWrap || !composer || !attach || !palette || !send || !cancel || !textarea) {
       throw new Error("missing chat layout elements");
     }
     const rect = (element: HTMLElement) => element.getBoundingClientRect();
+    const cancelWasHidden = cancel.hidden;
+    cancel.hidden = false;
+    const composerRect = rect(composer);
+    const composerStyle = getComputedStyle(composer);
+    const textareaRect = rect(textarea);
+    const controlMetrics = (element: HTMLElement) => {
+      const controlRect = rect(element);
+      return {
+        width: controlRect.width,
+        height: controlRect.height,
+        top: controlRect.top,
+        bottom: controlRect.bottom,
+        left: controlRect.left,
+        right: controlRect.right,
+      };
+    };
+    const controls = {
+      attach: controlMetrics(attach),
+      palette: controlMetrics(palette),
+      cancel: controlMetrics(cancel),
+      send: controlMetrics(send),
+    };
+    cancel.hidden = cancelWasHidden;
     const cards = [...document.querySelectorAll<HTMLElement>(".thinking-text, .compaction-summary, .tool-args, .tool-output pre")];
     return {
       overflowX: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - document.documentElement.clientWidth,
@@ -391,15 +415,22 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
       messagesOverflowX: messages.scrollWidth - messages.clientWidth,
       historyGap: Math.abs(rect(history).bottom - rect(composerWrap).top),
       messagesGap: Math.abs(rect(messages).bottom - rect(history).bottom),
-      composerBottomGap: window.innerHeight - rect(composer).bottom,
-      attach: { width: rect(attach).width, height: rect(attach).height, bottom: rect(attach).bottom },
-      send: { width: rect(send).width, height: rect(send).height, bottom: rect(send).bottom },
-      cancel: {
-        width: parseFloat(getComputedStyle(cancel).width),
-        height: parseFloat(getComputedStyle(cancel).height),
-        bottom: rect(cancel).bottom,
+      composerBottomGap: window.innerHeight - composerRect.bottom,
+      composerContent: {
+        left: composerRect.left + parseFloat(composerStyle.borderLeftWidth) + parseFloat(composerStyle.paddingLeft),
+        right: composerRect.right - parseFloat(composerStyle.borderRightWidth) - parseFloat(composerStyle.paddingRight),
       },
-      textareaBottom: rect(textarea).bottom,
+      textarea: {
+        width: textareaRect.width,
+        top: textareaRect.top,
+        bottom: textareaRect.bottom,
+        left: textareaRect.left,
+        right: textareaRect.right,
+      },
+      attach: controls.attach,
+      palette: controls.palette,
+      cancel: controls.cancel,
+      send: controls.send,
       cards: cards.map((element) => ({
         className: element.className,
         scrollHeight: element.scrollHeight,
@@ -421,14 +452,25 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
   expect(metrics.messagesGap).toBeLessThanOrEqual(1);
   expect(metrics.composerBottomGap).toBeGreaterThanOrEqual(11);
   expect(metrics.composerBottomGap).toBeLessThanOrEqual(13);
-  for (const control of [metrics.attach, metrics.send, metrics.cancel]) {
+  for (const control of [metrics.attach, metrics.palette, metrics.cancel, metrics.send]) {
     expect(control.width).toBeGreaterThanOrEqual(43.5);
     expect(control.width).toBeLessThanOrEqual(44.5);
     expect(control.height).toBeGreaterThanOrEqual(43.5);
     expect(control.height).toBeLessThanOrEqual(44.5);
   }
-  expect(Math.abs(metrics.attach.bottom - metrics.textareaBottom)).toBeLessThanOrEqual(1);
-  expect(Math.abs(metrics.send.bottom - metrics.textareaBottom)).toBeLessThanOrEqual(1);
+  for (const control of [metrics.palette, metrics.cancel, metrics.send]) {
+    expect(Math.abs(control.top - metrics.attach.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(control.bottom - metrics.attach.bottom)).toBeLessThanOrEqual(1);
+  }
+  expect(metrics.textarea.bottom).toBeLessThanOrEqual(metrics.attach.top);
+  expect(Math.abs(metrics.textarea.left - metrics.composerContent.left)).toBeLessThanOrEqual(1);
+  expect(Math.abs(metrics.textarea.right - metrics.composerContent.right)).toBeLessThanOrEqual(1);
+  expect(Math.abs(metrics.textarea.width - (metrics.composerContent.right - metrics.composerContent.left))).toBeLessThanOrEqual(1);
+  expect(Math.abs(metrics.attach.left - metrics.composerContent.left)).toBeLessThanOrEqual(1);
+  expect(Math.abs(metrics.send.right - metrics.composerContent.right)).toBeLessThanOrEqual(1);
+  expect(metrics.attach.left).toBeLessThan(metrics.palette.left);
+  expect(metrics.palette.right).toBeLessThan(metrics.cancel.left);
+  expect(metrics.cancel.left).toBeLessThan(metrics.send.left);
   expect(metrics.cards).toHaveLength(4);
   for (const card of metrics.cards) {
     expect(card.overflowY).not.toBe("auto");
@@ -438,7 +480,7 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
   }
 });
 
-test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem composer inset, and square aligned controls", async ({ page, app }) => {
+test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem composer inset, and square controls in a two-row composer", async ({ page, app }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   const chat = await seedResponsiveHistory(app);
   await signIn(page, app);
@@ -459,6 +501,7 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
     const composerWrap = document.querySelector<HTMLElement>(".composer-wrap");
     const composer = document.querySelector<HTMLElement>(".composer");
     const attach = document.querySelector<HTMLElement>(".attach-button");
+    const palette = document.querySelector<HTMLElement>("#command-palette-open");
     const send = document.querySelector<HTMLElement>("#send-prompt");
     const cancel = document.querySelector<HTMLElement>("#cancel-run");
     const textarea = document.querySelector<HTMLElement>("#prompt-input");
@@ -468,13 +511,36 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
     const operationsNav = document.querySelector<HTMLElement>(".operations-nav");
     const badge = document.querySelector<HTMLElement>("#notification-badge");
     if (!sidebar || !chatPanel || !messages || !history || !composerWrap || !composer
-      || !attach || !send || !cancel || !textarea || !toggle || !backdrop
+      || !attach || !palette || !send || !cancel || !textarea || !toggle || !backdrop
       || !notificationNav || !operationsNav || !badge) {
       throw new Error("missing desktop chat elements");
     }
     badge.hidden = false;
     badge.textContent = "3";
     const rect = (element: HTMLElement) => element.getBoundingClientRect();
+    const cancelWasHidden = cancel.hidden;
+    cancel.hidden = false;
+    const composerRect = rect(composer);
+    const composerStyle = getComputedStyle(composer);
+    const textareaRect = rect(textarea);
+    const controlMetrics = (element: HTMLElement) => {
+      const controlRect = rect(element);
+      return {
+        width: controlRect.width,
+        height: controlRect.height,
+        top: controlRect.top,
+        bottom: controlRect.bottom,
+        left: controlRect.left,
+        right: controlRect.right,
+      };
+    };
+    const controls = {
+      attach: controlMetrics(attach),
+      palette: controlMetrics(palette),
+      cancel: controlMetrics(cancel),
+      send: controlMetrics(send),
+    };
+    cancel.hidden = cancelWasHidden;
     const cards = [...document.querySelectorAll<HTMLElement>(".thinking-text, .compaction-summary, .tool-args, .tool-output pre")];
     const messagesStyle = getComputedStyle(messages);
     const messagesRect = rect(messages);
@@ -511,15 +577,22 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
       messagesOverflowY: getComputedStyle(messages).overflowY,
       historyGap: Math.abs(rect(history).bottom - rect(composerWrap).top),
       messagesGap: Math.abs(rect(messages).bottom - rect(history).bottom),
-      composerBottomGap: window.innerHeight - rect(composer).bottom,
-      attach: { width: rect(attach).width, height: rect(attach).height, bottom: rect(attach).bottom },
-      send: { width: rect(send).width, height: rect(send).height, bottom: rect(send).bottom },
-      cancel: {
-        width: parseFloat(getComputedStyle(cancel).width),
-        height: parseFloat(getComputedStyle(cancel).height),
-        bottom: rect(cancel).bottom,
+      composerBottomGap: window.innerHeight - composerRect.bottom,
+      composerContent: {
+        left: composerRect.left + parseFloat(composerStyle.borderLeftWidth) + parseFloat(composerStyle.paddingLeft),
+        right: composerRect.right - parseFloat(composerStyle.borderRightWidth) - parseFloat(composerStyle.paddingRight),
       },
-      textareaBottom: rect(textarea).bottom,
+      textarea: {
+        width: textareaRect.width,
+        top: textareaRect.top,
+        bottom: textareaRect.bottom,
+        left: textareaRect.left,
+        right: textareaRect.right,
+      },
+      attach: controls.attach,
+      palette: controls.palette,
+      cancel: controls.cancel,
+      send: controls.send,
       nav: {
         notificationDisplay: getComputedStyle(notificationNav).display,
         operationsDisplay: getComputedStyle(operationsNav).display,
@@ -563,14 +636,25 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
   expect(metrics.messagesGap).toBeLessThanOrEqual(1);
   expect(metrics.composerBottomGap).toBeGreaterThanOrEqual(15);
   expect(metrics.composerBottomGap).toBeLessThanOrEqual(17);
-  for (const control of [metrics.attach, metrics.send, metrics.cancel]) {
+  for (const control of [metrics.attach, metrics.palette, metrics.cancel, metrics.send]) {
     expect(control.width).toBeGreaterThanOrEqual(35.5);
     expect(control.width).toBeLessThanOrEqual(36.5);
     expect(control.height).toBeGreaterThanOrEqual(35.5);
     expect(control.height).toBeLessThanOrEqual(36.5);
   }
-  expect(Math.abs(metrics.attach.bottom - metrics.textareaBottom)).toBeLessThanOrEqual(1);
-  expect(Math.abs(metrics.send.bottom - metrics.textareaBottom)).toBeLessThanOrEqual(1);
+  for (const control of [metrics.palette, metrics.cancel, metrics.send]) {
+    expect(Math.abs(control.top - metrics.attach.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(control.bottom - metrics.attach.bottom)).toBeLessThanOrEqual(1);
+  }
+  expect(metrics.textarea.bottom).toBeLessThanOrEqual(metrics.attach.top);
+  expect(Math.abs(metrics.textarea.left - metrics.composerContent.left)).toBeLessThanOrEqual(1);
+  expect(Math.abs(metrics.textarea.right - metrics.composerContent.right)).toBeLessThanOrEqual(1);
+  expect(Math.abs(metrics.textarea.width - (metrics.composerContent.right - metrics.composerContent.left))).toBeLessThanOrEqual(1);
+  expect(Math.abs(metrics.attach.left - metrics.composerContent.left)).toBeLessThanOrEqual(1);
+  expect(Math.abs(metrics.send.right - metrics.composerContent.right)).toBeLessThanOrEqual(1);
+  expect(metrics.attach.left).toBeLessThan(metrics.palette.left);
+  expect(metrics.palette.right).toBeLessThan(metrics.cancel.left);
+  expect(metrics.cancel.left).toBeLessThan(metrics.send.left);
   expect(metrics.cards).toHaveLength(4);
   for (const card of metrics.cards) {
     expect(card.overflowY).not.toBe("auto");
