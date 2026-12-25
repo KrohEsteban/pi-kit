@@ -82,12 +82,14 @@ function initLocaleForms(): void {
     }, true);
   }
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    const resyncForms = (): void => {
+      for (const form of forms) syncLocaleReturnTo(form);
+    };
     window.addEventListener("pageshow", () => {
-      for (const form of forms) {
-        delete form.dataset.submitting;
-        syncLocaleReturnTo(form);
-      }
+      for (const form of forms) delete form.dataset.submitting;
+      resyncForms();
     });
+    window.addEventListener("popstate", resyncForms);
   }
 }
 

@@ -146,11 +146,14 @@ reconciliation, strict identical-message identity adoption, 409 chat_busy lock/r
 single-flight cancel waiting for engine idle), streaming
 follow-tail versus detached jump-latest behavior
 and in-flow jump geometry/focus restore, command palette lazy
-loading plus the desktop 1280x800 and touch mobile 390x844 slash-menu spec (14 commands, source
-counts, bounded internal scroll, `scrollIntoView`/`aria-selected`, listbox association and
-`aria-expanded`/`aria-activedescendant` synchronization, filtering, Enter/Tab/click/tap fill without
-submit, Escape hide, normal prompt and extension notice execution, and 44px mobile
-options), desktop Enter send/Shift+Enter newline versus mobile/coarse-pointer Enter newline with
+loading plus the desktop 1280x800 and touch mobile 390x844 command-palette spec (Pi commands,
+`/pi-kit` catalog, client actions, source counts, draft-preserving insert/slash prompts, slash
+mode Send message, rename dialog, debounced/paginated session search, full-screen mobile sheet,
+bounded internal scroll, `scrollIntoView`/`aria-selected`, combobox/listbox
+`aria-expanded`/`aria-activedescendant` synchronization, inert/aria-hidden background, filtering,
+Enter/Tab/click/tap fill or execute semantics, Escape/overlay close, focus trap/return, normal
+prompt and extension notice execution, and 44px mobile options), desktop Enter send/Shift+Enter newline versus
+mobile/coarse-pointer Enter newline with
 auto-grow and send button submission, composer focus border/background stability with textarea
 outline removal and retained button focus rings, table overflow at 320/390/768/1280, and
 responsive mobile-first checks at 390x844 and 1280x720. The responsive spec verifies
@@ -203,7 +206,7 @@ columns, break-word wrapping, an 18rem cap on header and body cells, and no docu
 The jump-latest control is in flow below the messages and above the composer (not an absolute
 overlay), so it never covers content or the composer; mobile/coarse-pointer Enter inserts a newline
 and auto-grows while desktop Enter sends and Shift+Enter inserts a newline, with an IME guard when
-the slash menu is closed and slash-menu selection taking precedence. Composer focus leaves the border/background unchanged and
+the palette is closed and palette selection taking precedence. Composer focus leaves the border/background unchanged and
 removes only the textarea outline while other controls retain focus rings. The input is `.sr-only`
 so keyboard focus reaches the attach control, and mobile targets (session actions, attachment
 chips, secondary buttons) are at least 44px. Login
@@ -1533,24 +1536,45 @@ that restores focus to the summary. Legacy `messages` snapshots still render, so
 can be deployed independently in either order during rollout: new web + new engine uses merged
 `noticesMerged: true` history, new web + old engine falls back to top-level notices once, and
 old web + new engine ignores unknown notice entries and renders retained top-level notices, while
-the legacy no-query shape stays `{ summary, messages, notices, context }`. The `/` palette calls
-`GET /v1/sessions/<id>/commands` lazily on the first
-slash input per chat, caches successful results in memory, deduplicates in-flight requests,
-retries after failures, and invalidates the chat cache on resync or delete; selecting a chat no
-longer fetches commands or spawns Pi. On the landing with no selected chat the palette stays hidden
-and slash input creates no chat: `/`, deleting it, Escape, and back/forward navigation make zero
-`POST /api/sessions`, set no `?chat=`, add no sidebar row, and request no commands; submit on the
-landing still creates one chat and sends one prompt through single-flight creation (issue #203
-Option A; a global non-persisted command-discovery API, Option B, and keep-auto-create, Option C,
-were not chosen). It shows all matching extension, prompt, and skill commands
-with source badges in a bounded scrollable menu (`max-height: min(320px, 50dvh)` with contained
-overscroll and no horizontal overflow). The native textarea keeps its textbox semantics and tracks
-the listbox through `aria-controls`/`aria-haspopup="listbox"`/`aria-autocomplete="list"`,
-`aria-expanded`, and `aria-activedescendant` pointing at the unique selected option id (cleared on
-close, no match, failure, chat switch/delete/resync, choose, or submit); ArrowUp/ArrowDown wrap and
-update `aria-selected` with `scrollIntoView({ block: "nearest" })`, Enter/Tab/click/tap fill
-`/name` followed by a space without submitting, Escape only hides, and TUI built-in commands are
-out of scope. Use `?limit=30&cursor=<nextCursor>`
+the legacy no-query shape stays `{ summary, messages, notices, context }`. The composer command
+palette (`#command-palette`) calls
+`GET /v1/sessions/<id>/commands` lazily on the first palette open per chat, caches successful
+results in memory, deduplicates in-flight requests, retries after failures, and invalidates the
+chat cache on resync or delete; stale responses/failures after chat switch, delete, resync, or
+landing reset are ignored; selecting a chat no longer fetches commands or spawns Pi. On the
+landing with no selected chat, any palette trigger (typing `/`, the `/` button, or Ctrl/⌘K) opens
+locally with client slash actions, Actions, and Sessions (loaded sessions list/search plus New
+conversation) and creates no chat: opening it or typing `/`, deleting it, Escape, and back/forward
+navigation make zero `POST /api/sessions`, set no `?chat=`, add no sidebar row, and request no
+commands; explicit New conversation/`/nuevo` creates a chat, and submit on the landing still
+creates one chat and sends one prompt through single-flight creation (issue #203 Option A; a
+global non-persisted command-discovery API, Option B, and keep-auto-create, Option C, were not
+chosen). Typing `/` in the composer opens query `/` without destroying the draft, Escape/close
+restores the draft and focus, insertion over an existing draft replaces only a bare/trailing slash
+token or appends, direct-execute entries return focus to the composer, and slash mode offers Send
+message when no command matches so slash-prefixed prompts send through `/prompt` while preserving
+the active-chat draft (landing selection still uses single-flight creation). It shows all matching extension, prompt, and skill commands plus the explicit `/pi-kit`
+subcommand catalog with argument hints and local client slash actions `/nuevo`, `/idioma`,
+`/limpiar`; safe no-arg `/pi-kit status`, `/pi-kit doctor`, `/pi-kit memory status`, and `/pi-kit
+compact` execute through the optimistic prompt path preserving the draft, lifecycle/flagged entries
+insert `/pi-kit …` with a trailing space for confirmation, and host-only
+`rotate-secrets`/`service install` stay hidden. Actions cover new conversation, clear
+draft/attachments (bumping the draft generation, clearing reservations/queue, ignoring
+old-generation attachment reads, and clearing `aria-busy`), locale switch (refreshing the hidden
+`return_to` to the current URL after client-side navigation/popstate), focus composer, jump to
+last message, `/notifications`, `/operations`, and compact context; Sessions cover debounced
+`GET /api/sessions?q=` with `limit=100` and bounded `nextCursor` pagination (no silent truncation
+beyond 30), explicit server-vs-local fallback semantics (locally loaded sessions remain usable
+while search is pending or fails), switch with per-chat drafts, new conversation, and rename
+(prefilled native dialog PATCHing the title even when the sidebar filter hides the current chat or
+it is outside the loaded page) / delete current with busy/409 handling. The combobox search input
+(`role="combobox"`, `aria-controls="command-palette-results"`, `aria-expanded`,
+`aria-autocomplete="list"`, `aria-activedescendant`) controls the grouped `role="listbox"` with
+the generic localized `chat.palette_label` label and unique selected option ids; Tab/Shift+Tab trap
+focus, close/Escape/overlay restore focus to the opener, `/` button/Ctrl+⌘K/typing `/` open it
+with the rest of the page `inert`/`aria-hidden` and the `/` button mirroring
+`aria-controls`/`aria-expanded`, and a full-screen mobile sheet keeps 44px targets. Use
+`?limit=30&cursor=<nextCursor>`
 to page older messages when inspecting history manually or in logs.
 
 ## Services

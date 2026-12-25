@@ -138,6 +138,7 @@ interface PendingPrompt {
   baselineRenderedNodes: Set<HTMLElement>;
   draftRevision: number;
   draftHeight: string;
+  preserveComposer?: boolean;
   uncertain: boolean;
   uncertainError: string | null;
   uncertainDraftRestored: boolean;
@@ -273,8 +274,17 @@ const cancelButton = requiredElement<HTMLButtonElement>("#cancel-run");
 const sendButton = requiredElement<HTMLButtonElement>("#send-prompt");
 const fileInput = requiredElement<HTMLInputElement>("#file-input");
 const attachmentsBox = requiredElement<HTMLElement>("#attachments");
-const slashMenu = requiredElement<HTMLElement>("#slash-menu");
-const SLASH_OPTION_ID_PREFIX = `${slashMenu.id}-option-`;
+const commandPaletteOpenButton = requiredElement<HTMLButtonElement>("#command-palette-open");
+const commandPaletteOverlay = requiredElement<HTMLElement>("#command-palette-overlay");
+const paletteInput = requiredElement<HTMLInputElement>("#command-palette-input");
+const paletteCloseButton = requiredElement<HTMLButtonElement>("#command-palette-close");
+const paletteResults = requiredElement<HTMLElement>("#command-palette-results");
+const PALETTE_OPTION_ID_PREFIX = "command-palette-option-";
+const renameChatDialog = requiredElement<HTMLDialogElement>("#rename-chat-dialog");
+const renameChatForm = requiredElement<HTMLFormElement>("#rename-chat-form");
+const renameChatInput = requiredElement<HTMLInputElement>("#rename-chat-input");
+const renameChatError = requiredElement<HTMLElement>("#rename-chat-error");
+const renameChatCancel = requiredElement<HTMLButtonElement>("#rename-chat-cancel");
 const composerError = requiredElement<HTMLElement>("#composer-error");
 const connectionError = requiredElement<HTMLElement>("#connection-error");
 const loadOlderButton = requiredElement<HTMLButtonElement>("#load-older");
@@ -306,6 +316,9 @@ const PROMPT_TRUNCATED_SUFFIX = "\n[truncated]";
 const ATTACHED_FILE_PREFIX = "Attached file: ";
 
 const FILTER_DEBOUNCE_MS = 250;
+const PALETTE_SEARCH_DEBOUNCE_MS = 200;
+const PALETTE_SEARCH_PAGE_LIMIT = 100;
+const PALETTE_SEARCH_MAX_PAGES = 10;
 
 let currentChatId: string | null = null;
 let sessions: ChatSummary[] = [];
@@ -449,9 +462,34 @@ const commandsCache = new Map<string, PiCommand[]>();
 const commandsInFlight = new Map<string, Promise<PiCommand[] | null>>();
 const commandsGeneration = new Map<string, number>();
 let commandsGenerationCounter = 0;
-let slashItems: PiCommand[] = [];
-let slashOptionElements: HTMLButtonElement[] = [];
-let slashIndex = 0;
+interface PaletteEntry {
+  group: "commands" | "sessions" | "actions" | "send";
+  category: number;
+  badge: string;
+  label: string;
+  description: string;
+  haystack: string;
+  rankBare?: string;
+  skipFilter?: boolean;
+  run: () => void;
+}
+let paletteOpen = false;
+let paletteOpener: HTMLElement | null = null;
+let paletteEntries: PaletteEntry[] = [];
+let paletteOptionElements: HTMLButtonElement[] = [];
+let paletteIndex = 0;
+let paletteSearchSequence = 0;
+let paletteSearchQuery = "";
+let paletteSearchResults: ChatSummary[] = [];
+let paletteSearchTimer: ReturnType<typeof setTimeout> | null = null;
+let paletteOpenedByTypingSlash = false;
+let paletteBackgroundState: {
+  sidebarInert: boolean;
+  sidebarAriaHidden: string | null;
+  chatPanelInert: boolean;
+  chatPanelAriaHidden: string | null;
+} | null = null;
+let renamingChatId: string | null = null;
 let createChatInFlight: Promise<CreateChatResult> | null = null;
 let chatBusy = false;
 let compactionActive = false;
@@ -678,7 +716,60 @@ function trapDrawerFocus(event: KeyboardEvent): void {
 }
 
 function handleDocumentKeydown(event: KeyboardEvent): void {
-  if (isExtensionDialogOpen()) return;
+  if (
+    isExtensionDialogOpen()
+    || renameChatDialog.open === true
+    || renameChatDialog.getAttribute("open") !== null
+  ) return;
+  if (event.isComposing === true || event.keyCode === 229) return;
+  const key = typeof event.key === "string" ? event.key : "";
+  const lower = key.toLowerCase();
+  if ((event.ctrlKey === true || event.metaKey === true) && lower === "k") {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    if (paletteOpen) closeCommandPalette();
+    else openCommandPalette("");
+    return;
+  }
+  if (paletteOpen) {
+    if (event.defaultPrevented) return;
+    if (key === "Escape") {
+      event.preventDefault();
+      closeCommandPalette();
+      return;
+    }
+    if (key === "Tab") {
+      trapPaletteFocus(event);
+      return;
+    }
+    if (key === "ArrowDown") {
+      event.preventDefault();
+      movePaletteSelection(1);
+      return;
+    }
+    if (key === "ArrowUp") {
+      event.preventDefault();
+      movePaletteSelection(-1);
+      return;
+    }
+    if (key === "Home") {
+      event.preventDefault();
+      setPaletteSelection(0);
+      return;
+    }
+    if (key === "End") {
+      event.preventDefault();
+      setPaletteSelection(paletteEntries.length - 1);
+      return;
+    }
+    if (key === "Enter") {
+      if (event.target === paletteCloseButton) return;
+      event.preventDefault();
+      executePaletteSelection();
+      return;
+    }
+    return;
+  }
   if (!drawerOpen) return;
   if (event.key === "Escape") {
     if (event.defaultPrevented) return;
@@ -860,9 +951,14 @@ function writeChatUrl(chatId: string | null, mode: "push" | "replace"): void {
     const next = `${url.pathname}${url.search}${url.hash}`;
     if (mode === "push") window.history.pushState(null, "", next);
     else window.history.replaceState(null, "", next);
+    syncLocaleReturnToInput();
   } catch {
     // URL updates are best effort; in-memory selection remains authoritative.
   }
+}
+
+function syncLocaleReturnToOnNavigation(): void {
+  syncLocaleReturnToInput();
 }
 
 function isChatNotFoundError(error: unknown): boolean {
@@ -1941,125 +2037,922 @@ extensionUiDialog.addEventListener("keydown", (event) => {
   cancelActiveExtensionUi();
 });
 
-function syncSlashMenuAria(): void {
-  slashOptionElements.forEach((option, optionIndex) => {
-    const selected = optionIndex === slashIndex;
+const PI_KIT_PALETTE_COMMANDS: ReadonlyArray<{
+  label: string;
+  descriptionKey: TranslationKey;
+  execute: boolean;
+  insertText?: string;
+}> = [
+  { label: "/pi-kit status", descriptionKey: "chat.cmd_pi_kit_status", execute: true },
+  { label: "/pi-kit doctor", descriptionKey: "chat.cmd_pi_kit_doctor", execute: true },
+  { label: "/pi-kit memory status", descriptionKey: "chat.cmd_pi_kit_memory_status", execute: true },
+  { label: "/pi-kit compact", descriptionKey: "chat.cmd_pi_kit_compact", execute: true },
+  { label: "/pi-kit dream", descriptionKey: "chat.cmd_pi_kit_dream", execute: false, insertText: "/pi-kit dream " },
+  { label: "/pi-kit backup", descriptionKey: "chat.cmd_pi_kit_backup", execute: false, insertText: "/pi-kit backup " },
+  { label: "/pi-kit start", descriptionKey: "chat.cmd_pi_kit_start", execute: false, insertText: "/pi-kit start " },
+  { label: "/pi-kit stop", descriptionKey: "chat.cmd_pi_kit_stop", execute: false, insertText: "/pi-kit stop " },
+  { label: "/pi-kit restart", descriptionKey: "chat.cmd_pi_kit_restart", execute: false, insertText: "/pi-kit restart " },
+  { label: "/pi-kit update", descriptionKey: "chat.cmd_pi_kit_update", execute: false, insertText: "/pi-kit update " },
+];
+
+const CLIENT_SLASH_ACTIONS: ReadonlyArray<{
+  token: string;
+  labelKey: TranslationKey;
+  descriptionKey: TranslationKey;
+  keywords: string;
+}> = [
+  {
+    token: "/nuevo",
+    labelKey: "chat.palette_client_new",
+    descriptionKey: "chat.palette_client_new_desc",
+    keywords: "nueva new conversation conversacion sesion session",
+  },
+  {
+    token: "/idioma",
+    labelKey: "chat.palette_client_language",
+    descriptionKey: "chat.palette_client_language_desc",
+    keywords: "idioma language english espanol spanish",
+  },
+  {
+    token: "/limpiar",
+    labelKey: "chat.palette_client_clear",
+    descriptionKey: "chat.palette_client_clear_desc",
+    keywords: "limpiar clear draft borrador adjuntos attachments",
+  },
+];
+
+function normalizePaletteText(value: string): string {
+  return value
+    .toLocaleLowerCase(locale === "es" ? "es" : "en")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+function paletteGroupLabel(group: PaletteEntry["group"]): string {
+  if (group === "commands") return t("chat.commands");
+  if (group === "sessions") return t("chat.palette_sessions");
+  if (group === "actions") return t("chat.palette_actions");
+  return t("chat.palette_send");
+}
+
+function syncPaletteAria(scroll = false): void {
+  paletteOptionElements.forEach((option, index) => {
+    const selected = index === paletteIndex;
     option.dataset.selected = String(selected);
     option.setAttribute("aria-selected", String(selected));
   });
-  const activeOption = slashMenu.hidden ? undefined : slashOptionElements[slashIndex];
-  if (activeOption === undefined) {
-    promptInput.setAttribute("aria-expanded", "false");
-    promptInput.removeAttribute("aria-activedescendant");
+  const active = paletteOptionElements[paletteIndex];
+  if (active === undefined) {
+    paletteInput.removeAttribute("aria-activedescendant");
     return;
   }
-  promptInput.setAttribute("aria-expanded", "true");
-  promptInput.setAttribute("aria-activedescendant", activeOption.id);
+  paletteInput.setAttribute("aria-activedescendant", active.id);
+  if (scroll && typeof active.scrollIntoView === "function") {
+    active.scrollIntoView({ block: "nearest" });
+  }
 }
 
-function hideSlashMenu(): void {
-  slashMenu.hidden = true;
-  slashMenu.replaceChildren();
-  slashOptionElements = [];
-  slashItems = [];
-  slashIndex = 0;
-  syncSlashMenuAria();
+function invalidateDraftIngestion(state: ComposerDraftState): void {
+  state.generation += 1;
+  state.reservations.clear();
+  state.batchCount = 0;
+  state.queue = Promise.resolve();
 }
 
-function slashRank(command: PiCommand, query: string): number {
-  const name = command.name.toLowerCase();
-  const bare = command.source === "skill" && name.startsWith("skill:") ? name.slice(6) : name;
-  if (bare === query || name === query) return 0;
-  if (bare.startsWith(query) || name.startsWith(query)) return 1;
-  if (name.includes(query)) return 2;
-  return 3;
+function clearComposerTextForPalette(): void {
+  const state = activeDraft();
+  state.text = "";
+  state.height = "auto";
+  state.selectionStart = null;
+  state.selectionEnd = null;
+  state.revision += 1;
+  promptInput.value = "";
+  promptInput.style.height = "auto";
 }
 
-function updateSlashMenu(): void {
-  const value = promptInput.value;
-  if (!value.startsWith("/") || value.includes(" ") || value.includes("\n")) {
-    hideSlashMenu();
+function clearActiveComposerDraft(): void {
+  const state = activeDraft();
+  invalidateDraftIngestion(state);
+  state.text = "";
+  state.height = "auto";
+  state.selectionStart = null;
+  state.selectionEnd = null;
+  state.attachments.length = 0;
+  state.error = null;
+  state.revision += 1;
+  promptInput.value = "";
+  promptInput.style.height = "auto";
+  fileInput.value = "";
+  applyComposerErrorDom(null);
+  renderAttachments();
+  updateAttachmentBusyState();
+}
+
+function currentReturnToPath(): string {
+  if (typeof window === "undefined") return "/";
+  const location = window.location as Location & { pathname?: string; search?: string; hash?: string; href?: string };
+  if (typeof location.pathname === "string" && typeof location.search === "string") {
+    const hash = typeof location.hash === "string" ? location.hash : "";
+    return `${location.pathname}${location.search}${hash}`;
+  }
+  if (typeof location.href === "string") {
+    try {
+      const url = new URL(location.href);
+      return `${url.pathname}${url.search}${url.hash}`;
+    } catch {
+      return "/";
+    }
+  }
+  return "/";
+}
+
+function syncLocaleReturnToInput(): void {
+  const form = document.querySelector<HTMLFormElement>("#locale-form");
+  if (form === null) return;
+  const input = form.querySelector<HTMLInputElement>('input[name="return_to"]');
+  if (input === null) return;
+  input.value = currentReturnToPath();
+}
+
+function submitLocaleSwitch(): void {
+  const form = document.querySelector<HTMLFormElement>("#locale-form");
+  const select = document.querySelector<HTMLSelectElement>("#locale-switch");
+  if (form === null || select === null) return;
+  syncLocaleReturnToInput();
+  select.value = locale === "es" ? "en" : "es";
+  if (typeof form.requestSubmit === "function") {
+    try {
+      form.requestSubmit();
+      return;
+    } catch {
+      // Fall through to direct submission.
+    }
+  }
+  if (typeof form.submit === "function") form.submit();
+}
+
+function focusComposerFromPalette(): void {
+  closeCommandPalette({ restoreFocus: false });
+  focusElement(promptInput);
+}
+
+function scrollToLastMessageFromPalette(): void {
+  closeCommandPalette({ restoreFocus: false });
+  hasUnseenContent = false;
+  updateJumpLatestState();
+  scrollToBottom();
+  focusElement(promptInput);
+}
+
+function navigateFromPalette(path: string): void {
+  closeCommandPalette({ restoreFocus: false });
+  if (typeof window !== "undefined" && window.location !== undefined) {
+    window.location.href = path;
+  }
+}
+
+function executeNewConversation(): void {
+  closeCommandPalette({ restoreFocus: false });
+  void createChat().catch(showError);
+}
+
+function openRenameChatDialog(chatId: string): void {
+  const session = sessions.find((item) => item.id === chatId);
+  const title = session?.title ?? (chatId === currentChatId ? chatTitle.textContent : null) ?? t("chat.new");
+  renamingChatId = chatId;
+  renameChatInput.value = title;
+  renameChatError.textContent = "";
+  renameChatError.hidden = true;
+  if (typeof renameChatDialog.showModal === "function") {
+    try {
+      if (!renameChatDialog.open) renameChatDialog.showModal();
+    } catch {
+      renameChatDialog.open = true;
+      renameChatDialog.setAttribute("open", "");
+    }
+  } else {
+    renameChatDialog.open = true;
+    renameChatDialog.setAttribute("open", "");
+  }
+  focusElement(renameChatInput);
+  try {
+    (renameChatInput as HTMLInputElement & { select?: () => void }).select?.();
+  } catch {
+    // Selection is best effort.
+  }
+}
+
+function closeRenameChatDialog(restoreFocus = true): void {
+  renamingChatId = null;
+  if (typeof renameChatDialog.close === "function") {
+    try {
+      if (renameChatDialog.open) renameChatDialog.close();
+    } catch {
+      // Fall through to attribute cleanup.
+    }
+  }
+  renameChatDialog.open = false;
+  renameChatDialog.removeAttribute("open");
+  renameChatError.textContent = "";
+  renameChatError.hidden = true;
+  if (restoreFocus) focusElement(promptInput);
+}
+
+function applyRenamedSession(chatId: string, session: ChatSummary): void {
+  const index = sessions.findIndex((item) => item.id === chatId);
+  if (index >= 0) {
+    const existing = sessions[index];
+    if (existing !== undefined) sessions[index] = { ...existing, ...session };
+  }
+  if (chatId === currentChatId) chatTitle.textContent = session.title;
+  renderSessions();
+}
+
+async function submitRenameChatDialog(): Promise<void> {
+  const chatId = renamingChatId;
+  if (chatId === null) return;
+  let title: string;
+  try {
+    title = validateChatTitle(renameChatInput.value);
+  } catch {
+    renameChatError.textContent = t("chat.title_invalid");
+    renameChatError.hidden = false;
     return;
   }
-  if (currentChatId === null) {
-    hideSlashMenu();
+  renameChatError.textContent = "";
+  renameChatError.hidden = true;
+  try {
+    const data = await api<{ session: ChatSummary }>(`/api/sessions/${encodeURIComponent(chatId)}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title }),
+    });
+    applyRenamedSession(chatId, data.session);
+  } catch (error) {
+    renameChatError.textContent = sessionErrorMessage(error, "rename");
+    renameChatError.hidden = false;
     return;
   }
+  closeRenameChatDialog(true);
+  try {
+    await loadSessions();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function renameCurrentConversationFromPalette(): void {
+  if (currentChatId === null) return;
   const chatId = currentChatId;
-  const cached = commandsCache.get(chatId);
-  if (cached === undefined) {
-    commands = [];
-    hideSlashMenu();
-    void ensureCommandsLoaded(chatId);
-    return;
-  }
-  commands = cached;
-  const query = value.slice(1).toLowerCase();
-  slashItems = commands
-    .filter((command) => command.name.toLowerCase().includes(query)
-      || command.description.toLowerCase().includes(query))
-    .sort((a, b) => slashRank(a, query) - slashRank(b, query) || a.name.localeCompare(b.name, locale));
-  if (slashItems.length === 0) {
-    hideSlashMenu();
-    return;
-  }
-  slashIndex = Math.max(0, Math.min(slashIndex, slashItems.length - 1));
-  renderSlashMenu();
+  closeCommandPalette({ restoreFocus: false });
+  openRenameChatDialog(chatId);
 }
 
-function renderSlashMenu(): void {
-  slashMenu.replaceChildren();
-  slashOptionElements = [];
-  slashMenu.hidden = false;
-  slashItems.forEach((command, index) => {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = "slash-item";
-    item.tabIndex = -1;
-    item.setAttribute("tabindex", "-1");
-    item.setAttribute("role", "option");
-    item.setAttribute("id", `${SLASH_OPTION_ID_PREFIX}${index}`);
-    const name = document.createElement("span");
-    name.className = "slash-name";
-    name.textContent = `/${command.name}`;
-    const description = document.createElement("span");
-    description.className = "slash-description";
-    description.textContent = command.description;
-    const source = document.createElement("span");
-    source.className = "slash-source";
-    source.textContent = command.source;
-    item.append(name, description, source);
-    item.addEventListener("mousedown", (event) => { event.preventDefault(); });
-    item.addEventListener("click", () => { chooseSlashCommand(command); });
-    slashOptionElements.push(item);
-    slashMenu.append(item);
-  });
-  slashMenu.scrollTop = 0;
-  syncSlashMenuAria();
+function deleteCurrentConversationFromPalette(): void {
+  if (currentChatId === null) return;
+  const session = sessions.find((item) => item.id === currentChatId) ?? {
+    id: currentChatId,
+    title: chatTitle.textContent ?? t("chat.new"),
+    busy: chatBusy,
+  };
+  closeCommandPalette({ restoreFocus: false });
+  void deleteChat(session);
 }
 
-function updateSlashSelection(index: number, options: { scroll: boolean }): void {
-  if (slashItems.length === 0 || slashOptionElements.length === 0) return;
-  slashIndex = Math.max(0, Math.min(index, slashItems.length - 1));
-  syncSlashMenuAria();
-  if (!options.scroll) return;
-  const selected = slashOptionElements[slashIndex];
-  if (selected !== undefined && typeof selected.scrollIntoView === "function") {
-    selected.scrollIntoView({ block: "nearest" });
+function executeClientSlashAction(token: string): boolean {
+  if (token === "/nuevo") {
+    executeNewConversation();
+    return true;
   }
+  if (token === "/idioma") {
+    closeCommandPalette({ restoreFocus: false });
+    submitLocaleSwitch();
+    return true;
+  }
+  if (token === "/limpiar") {
+    clearActiveComposerDraft();
+    closeCommandPalette({ restoreFocus: false });
+    focusElement(promptInput);
+    return true;
+  }
+  return false;
 }
 
-function chooseSlashCommand(command: PiCommand): void {
-  if (currentChatId === null) {
-    hideSlashMenu();
-    return;
+function isClientSlashAction(token: string): boolean {
+  return CLIENT_SLASH_ACTIONS.some((entry) => entry.token === token);
+}
+
+function nextComposerTextForPaletteInsert(current: string, text: string): string {
+  if (current.length === 0) return text;
+  const trimmed = current.trim();
+  if (trimmed.startsWith("/") && !/\s/.test(trimmed)) return text;
+  const trailingSlashToken = /(^|\s)(\/[^\s]*)$/.exec(current);
+  if (trailingSlashToken !== null) {
+    return `${current.slice(0, trailingSlashToken.index + (trailingSlashToken[1] ?? "").length)}${text}`;
   }
-  promptInput.value = `/${command.name} `;
+  return /\s$/.test(current) ? `${current}${text}` : `${current} ${text}`;
+}
+
+function insertPaletteText(text: string): void {
+  promptInput.value = paletteOpenedByTypingSlash
+    ? text
+    : nextComposerTextForPaletteInsert(promptInput.value, text);
   promptInput.style.height = "auto";
   promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
   syncActiveDraftFromComposer({ bumpRevision: true });
-  hideSlashMenu();
-  promptInput.focus();
+  closeCommandPalette({ restoreFocus: false });
+  focusElement(promptInput);
+}
+
+function submitPalettePrompt(text: string): void {
+  if (currentChatId === null) return;
+  const chatId = currentChatId;
+  if (sendButton.hidden || chatBusy || promptLocks.has(chatId)) return;
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return;
+  if (activeComposerKey !== composerKey(chatId)) restoreActiveDraft(composerKey(chatId));
+  setComposerError(null);
+  const promptState = markPromptSubmit(chatId);
+  const localId = `pending-${++pendingPromptSequence}`;
+  const baselineMessageKeys = captureRenderedUserMessageKeys();
+  const baselineRenderedNodes = new Set<HTMLElement>(
+    Array.from(messages.children, (child) => child as HTMLElement),
+  );
+  const node = renderPendingPrompt(localId, trimmed, []);
+  const pending: PendingPrompt = {
+    chatId,
+    localId,
+    text: trimmed,
+    attachmentNames: [],
+    attachments: [],
+    node,
+    controller: new AbortController(),
+    phase: "pending",
+    reconciledMessageId: null,
+    snapshotMessageId: null,
+    baselineMessageKeys,
+    baselineRenderedNodes,
+    draftRevision: -1,
+    draftHeight: "auto",
+    preserveComposer: true,
+    uncertain: false,
+    uncertainError: null,
+    uncertainDraftRestored: false,
+    uncertainAttachmentsRestored: [],
+    recordSequence: ++promptState.recordSequence,
+    activitySequence: promptState.activitySequence,
+    identityEpoch: promptState.identityEpoch,
+  };
+  pendingPrompts.set(localId, pending);
+  syncPromptTrackFromPending(pending);
+  promptLocks.set(chatId, localId);
+  setBusy(true);
+  if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+  const stick = isNearBottom();
+  messages.append(node);
+  applyNewContent(stick);
+  void runExistingChatPrompt(pending);
+}
+
+function buildPaletteEntries(rawQuery: string): PaletteEntry[] {
+  const trimmed = rawQuery.trim();
+  const slashMode = trimmed.startsWith("/");
+  const query = normalizePaletteText(trimmed);
+  const activeChatId = currentChatId;
+  const entries: PaletteEntry[] = [];
+  const add = (entry: PaletteEntry): void => { entries.push(entry); };
+
+  const includePaletteSessionsAndActions = !slashMode || activeChatId === null;
+  if (includePaletteSessionsAndActions) {
+    const serverSearchApplied = paletteSearchQuery === query;
+    const sessionsForPalette = serverSearchApplied ? paletteSearchResults : sessions;
+    const seenSessions = new Set<string>();
+    for (const item of sessionsForPalette) {
+      if (seenSessions.has(item.id)) continue;
+      seenSessions.add(item.id);
+      const description = item.id === activeChatId
+        ? t("chat.palette_session_current")
+        : t("chat.palette_session_open");
+      add({
+        group: "sessions",
+        category: 0,
+        badge: "§",
+        label: item.title,
+        description,
+        haystack: `${item.title} ${description} session sesion conversacion chat ${item.id}`,
+        skipFilter: serverSearchApplied,
+        run: () => {
+          closeCommandPalette({ restoreFocus: false });
+          void selectChat(item.id).catch(markConnectionLost);
+        },
+      });
+    }
+    add({
+      group: "sessions",
+      category: 1,
+      badge: "＋",
+      label: t("chat.new_label"),
+      description: t("chat.palette_new_chat_desc"),
+      haystack: `nueva new chat conversation conversacion sesion session ${t("chat.new_label")} ${t("chat.palette_new_chat_desc")}`,
+      run: executeNewConversation,
+    });
+    if (activeChatId !== null) {
+      const activeSession = sessions.find((item) => item.id === activeChatId);
+      const activeTitle = activeSession?.title ?? chatTitle.textContent ?? t("chat.new");
+      add({
+        group: "sessions",
+        category: 2,
+        badge: "✎",
+        label: t("chat.palette_rename_current"),
+        description: activeTitle,
+        haystack: `renombrar rename ${activeTitle} sesion session conversacion conversacion actual`,
+        run: renameCurrentConversationFromPalette,
+      });
+      add({
+        group: "sessions",
+        category: 2,
+        badge: "🗑",
+        label: t("chat.palette_delete_current"),
+        description: activeTitle,
+        haystack: `eliminar borrar delete ${activeTitle} sesion session conversacion actual`,
+        run: deleteCurrentConversationFromPalette,
+      });
+    }
+  }
+
+  if (activeChatId !== null) {
+    for (const command of commands) {
+      const label = `/${command.name}`;
+      const bare = command.source === "skill" && command.name.startsWith("skill:")
+        ? command.name.slice(6)
+        : command.name;
+      add({
+        group: "commands",
+        category: 0,
+        badge: command.source,
+        label,
+        description: command.description,
+        haystack: `${label} ${command.description} command comando ${command.source}`,
+        rankBare: bare.toLowerCase(),
+        run: () => { insertPaletteText(`${label} `); },
+      });
+    }
+    for (const command of PI_KIT_PALETTE_COMMANDS) {
+      const description = t(command.descriptionKey);
+      const commandText = command.insertText ?? command.label;
+      add({
+        group: "commands",
+        category: 1,
+        badge: "pi-kit",
+        label: command.label,
+        description,
+        haystack: `${command.label} ${description} pi-kit command comando ${commandText}`,
+        rankBare: command.label.slice(1).toLowerCase(),
+        run: () => {
+          if (command.execute) {
+            closeCommandPalette({ restoreFocus: false });
+            submitPalettePrompt(command.label);
+            focusElement(promptInput);
+          } else {
+            insertPaletteText(commandText);
+          }
+        },
+      });
+    }
+  }
+
+  for (const action of CLIENT_SLASH_ACTIONS) {
+    const commandName = action.token.slice(1);
+    if (commands.some((command) => command.name === commandName)) continue;
+    const label = action.token;
+    const description = t(action.descriptionKey);
+    add({
+      group: "commands",
+      category: 2,
+      badge: "web",
+      label,
+      description,
+      haystack: `${label} ${t(action.labelKey)} ${description} command comando ${action.keywords}`,
+      rankBare: commandName,
+      run: () => { executeClientSlashAction(action.token); },
+    });
+  }
+
+  if (includePaletteSessionsAndActions) {
+    add({
+      group: "actions",
+      category: 0,
+      badge: "＋",
+      label: t("chat.new_label"),
+      description: t("chat.palette_new_chat_desc"),
+      haystack: `nueva new chat conversation conversacion sesion session ${t("chat.new_label")} ${t("chat.palette_new_chat_desc")}`,
+      run: executeNewConversation,
+    });
+    add({
+      group: "actions",
+      category: 1,
+      badge: "⌫",
+      label: t("chat.palette_clear_draft"),
+      description: t("chat.palette_clear_draft_desc"),
+      haystack: `limpiar clear borrador draft adjuntos attachments ${t("chat.palette_clear_draft")} ${t("chat.palette_clear_draft_desc")}`,
+      run: () => {
+        clearActiveComposerDraft();
+        closeCommandPalette({ restoreFocus: false });
+        focusElement(promptInput);
+      },
+    });
+    add({
+      group: "actions",
+      category: 2,
+      badge: "EN",
+      label: t("chat.palette_change_language"),
+      description: t("chat.palette_change_language_desc"),
+      haystack: `idioma language english espanol spanish ${t("chat.palette_change_language")} ${t("chat.palette_change_language_desc")}`,
+      run: () => {
+        closeCommandPalette({ restoreFocus: false });
+        submitLocaleSwitch();
+      },
+    });
+    add({
+      group: "actions",
+      category: 3,
+      badge: "⌁",
+      label: t("chat.palette_focus_composer"),
+      description: t("chat.palette_focus_composer_desc"),
+      haystack: `composer compositor escribir focus enfocar input campo mensaje ${t("chat.palette_focus_composer")} ${t("chat.palette_focus_composer_desc")}`,
+      run: focusComposerFromPalette,
+    });
+    add({
+      group: "actions",
+      category: 4,
+      badge: "↓",
+      label: t("chat.palette_last_message"),
+      description: t("chat.palette_last_message_desc"),
+      haystack: `final ultimo last end bottom scroll mensaje message ${t("chat.palette_last_message")} ${t("chat.palette_last_message_desc")}`,
+      run: scrollToLastMessageFromPalette,
+    });
+    add({
+      group: "actions",
+      category: 5,
+      badge: "🔔",
+      label: t("chat.palette_open_notifications"),
+      description: t("chat.palette_open_notifications_desc"),
+      haystack: `notificaciones notifications inbox ${t("chat.palette_open_notifications")} ${t("chat.palette_open_notifications_desc")}`,
+      run: () => { navigateFromPalette("/notifications"); },
+    });
+    add({
+      group: "actions",
+      category: 6,
+      badge: "⚙",
+      label: t("chat.palette_open_operations"),
+      description: t("chat.palette_open_operations_desc"),
+      haystack: `operaciones operations doctor dream backup ${t("chat.palette_open_operations")} ${t("chat.palette_open_operations_desc")}`,
+      run: () => { navigateFromPalette("/operations"); },
+    });
+    if (activeChatId !== null) {
+      add({
+        group: "actions",
+        category: 7,
+        badge: "◫",
+        label: t("chat.palette_compact"),
+        description: t("chat.palette_compact_desc"),
+        haystack: `compact compactar contexto context ${t("chat.palette_compact")} ${t("chat.palette_compact_desc")} /pi-kit compact`,
+        run: () => {
+          closeCommandPalette({ restoreFocus: false });
+          submitPalettePrompt("/pi-kit compact");
+          focusElement(promptInput);
+        },
+      });
+    }
+  }
+
+  const filterQuery = slashMode ? query.replace(/^\//, "") : query;
+  const filtered = entries.filter((entry) => {
+    if (slashMode && activeChatId !== null && entry.group !== "commands") return false;
+    if (entry.skipFilter === true) return true;
+    if (filterQuery.length === 0) return true;
+    const haystack = normalizePaletteText(`${entry.label} ${entry.description} ${entry.haystack}`);
+    return haystack.includes(filterQuery);
+  });
+
+  if (slashMode && query.length > 0) {
+    const queryBare = query.startsWith("/") ? query.slice(1) : query;
+    const rank = (entry: PaletteEntry): number => {
+      const bare = normalizePaletteText(entry.rankBare ?? entry.label.replace(/^\//, ""));
+      if (bare.length > 0 && bare === queryBare) return 0;
+      if (bare.startsWith(queryBare)) return 1;
+      if (bare.includes(queryBare)) return 2;
+      return 3;
+    };
+    filtered.sort((a, b) => (
+      a.group === "commands" && b.group === "commands"
+        ? rank(a) - rank(b)
+          || a.category - b.category
+          || a.label.localeCompare(b.label, locale)
+        : 0
+    ));
+  }
+
+  const noMatchingSlashCommand = slashMode && !filtered.some((entry) => entry.group === "commands");
+  if (trimmed.length > 0 && (!slashMode || noMatchingSlashCommand)) {
+    filtered.push({
+      group: "send",
+      category: 0,
+      badge: "↵",
+      label: t("chat.palette_send_message"),
+      description: formatMessage("chat.palette_send_message_desc", { query: trimmed }),
+      haystack: trimmed,
+      run: () => {
+        closeCommandPalette({ restoreFocus: false });
+        if (activeChatId !== null) {
+          submitPalettePrompt(trimmed);
+        } else {
+          promptInput.value = trimmed;
+          promptInput.style.height = "auto";
+          syncActiveDraftFromComposer({ bumpRevision: true });
+          promptForm.requestSubmit();
+        }
+        focusElement(promptInput);
+      },
+    });
+  }
+
+  return filtered;
+}
+
+function renderPalette(): void {
+  if (!paletteOpen) return;
+  paletteEntries = buildPaletteEntries(paletteInput.value);
+  paletteResults.replaceChildren();
+  paletteOptionElements = [];
+  if (paletteEntries.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "palette-empty";
+    empty.textContent = t("chat.palette_no_matches");
+    paletteResults.append(empty);
+    paletteInput.removeAttribute("aria-activedescendant");
+    return;
+  }
+  paletteIndex = Math.max(0, Math.min(paletteIndex, paletteEntries.length - 1));
+  let lastGroup: PaletteEntry["group"] | null = null;
+  paletteEntries.forEach((entry, index) => {
+    if (entry.group !== lastGroup) {
+      lastGroup = entry.group;
+      const groupLabel = document.createElement("div");
+      groupLabel.className = "palette-group-label";
+      groupLabel.setAttribute("role", "presentation");
+      groupLabel.textContent = paletteGroupLabel(entry.group);
+      paletteResults.append(groupLabel);
+    }
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "slash-item palette-option";
+    item.tabIndex = -1;
+    item.setAttribute("tabindex", "-1");
+    item.setAttribute("role", "option");
+    item.setAttribute("id", `${PALETTE_OPTION_ID_PREFIX}${index}`);
+    item.setAttribute("aria-selected", String(index === paletteIndex));
+    item.dataset.selected = String(index === paletteIndex);
+    item.dataset.group = entry.group;
+    const name = document.createElement("span");
+    name.className = "slash-name";
+    name.textContent = entry.label;
+    const description = document.createElement("span");
+    description.className = "slash-description";
+    description.textContent = entry.description;
+    const badge = document.createElement("span");
+    badge.className = "slash-source";
+    badge.textContent = entry.badge;
+    item.append(name, description, badge);
+    item.addEventListener("mousedown", (event) => { event.preventDefault(); });
+    item.addEventListener("click", () => {
+      paletteIndex = index;
+      executePaletteSelection();
+    });
+    paletteOptionElements.push(item);
+    paletteResults.append(item);
+  });
+  syncPaletteAria();
+}
+
+function movePaletteSelection(delta: number): void {
+  if (paletteEntries.length === 0) return;
+  paletteIndex = (paletteIndex + delta + paletteEntries.length) % paletteEntries.length;
+  syncPaletteAria(true);
+}
+
+function setPaletteSelection(index: number): void {
+  if (paletteEntries.length === 0) return;
+  paletteIndex = Math.max(0, Math.min(index, paletteEntries.length - 1));
+  syncPaletteAria(true);
+}
+
+function executePaletteSelection(): void {
+  const entry = paletteEntries[paletteIndex];
+  if (entry === undefined) return;
+  entry.run();
+}
+
+function cancelPaletteSessionSearch(): void {
+  if (paletteSearchTimer !== null) {
+    clearTimeout(paletteSearchTimer);
+    paletteSearchTimer = null;
+  }
+  paletteSearchSequence += 1;
+  paletteSearchResults = [];
+  paletteSearchQuery = "";
+}
+
+async function loadPaletteSessionSearch(
+  query: string,
+  normalized: string,
+  sequence: number,
+): Promise<void> {
+  const collected: ChatSummary[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  let pages = 0;
+  try {
+    do {
+      const params = new URLSearchParams();
+      params.set("q", query);
+      params.set("limit", String(PALETTE_SEARCH_PAGE_LIMIT));
+      if (cursor !== null) params.set("cursor", cursor);
+      const data = await api<SessionListResponse>(`/api/sessions?${params.toString()}`);
+      if (sequence !== paletteSearchSequence || !paletteOpen) return;
+      if (normalizePaletteText(paletteInput.value.trim()) !== normalized) return;
+      const page = Array.isArray(data.sessions) ? data.sessions : [];
+      for (const item of page) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        collected.push(item);
+      }
+      cursor = typeof data.nextCursor === "string" && data.nextCursor.length > 0 ? data.nextCursor : null;
+      pages += 1;
+    } while (cursor !== null && pages < PALETTE_SEARCH_MAX_PAGES);
+    if (sequence !== paletteSearchSequence || !paletteOpen) return;
+    if (normalizePaletteText(paletteInput.value.trim()) !== normalized) return;
+    paletteSearchResults = collected;
+    paletteSearchQuery = normalized;
+    renderPalette();
+  } catch {
+    // Session search failures keep the locally loaded session list usable.
+  }
+}
+
+function requestPaletteSessionSearch(rawQuery: string): void {
+  if (paletteSearchTimer !== null) {
+    clearTimeout(paletteSearchTimer);
+    paletteSearchTimer = null;
+  }
+  const trimmed = rawQuery.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("/")) {
+    paletteSearchSequence += 1;
+    paletteSearchResults = [];
+    paletteSearchQuery = "";
+    return;
+  }
+  const normalized = normalizePaletteText(trimmed);
+  const sequence = ++paletteSearchSequence;
+  paletteSearchTimer = setTimeout(() => {
+    paletteSearchTimer = null;
+    void loadPaletteSessionSearch(trimmed, normalized, sequence);
+  }, PALETTE_SEARCH_DEBOUNCE_MS);
+}
+
+function setPaletteQuery(value: string): void {
+  paletteInput.value = value;
+  paletteIndex = 0;
+  renderPalette();
+  requestPaletteSessionSearch(value);
+  if (currentChatId !== null && commandsCache.get(currentChatId) === undefined) {
+    void ensureCommandsLoaded(currentChatId);
+  }
+}
+
+function setPaletteBackgroundHidden(hidden: boolean): void {
+  if (hidden) {
+    if (paletteBackgroundState !== null) return;
+    paletteBackgroundState = {
+      sidebarInert: sidebar.inert === true,
+      sidebarAriaHidden: sidebar.getAttribute("aria-hidden"),
+      chatPanelInert: chatPanel.inert === true,
+      chatPanelAriaHidden: chatPanel.getAttribute("aria-hidden"),
+    };
+    sidebar.setAttribute("inert", "");
+    sidebar.inert = true;
+    sidebar.setAttribute("aria-hidden", "true");
+    chatPanel.setAttribute("inert", "");
+    chatPanel.inert = true;
+    chatPanel.setAttribute("aria-hidden", "true");
+    return;
+  }
+  const previous = paletteBackgroundState;
+  paletteBackgroundState = null;
+  if (previous === null) return;
+  if (previous.sidebarInert) {
+    sidebar.setAttribute("inert", "");
+    sidebar.inert = true;
+  } else {
+    sidebar.removeAttribute("inert");
+    sidebar.inert = false;
+  }
+  if (previous.sidebarAriaHidden === null) sidebar.removeAttribute("aria-hidden");
+  else sidebar.setAttribute("aria-hidden", previous.sidebarAriaHidden);
+  if (previous.chatPanelInert) {
+    chatPanel.setAttribute("inert", "");
+    chatPanel.inert = true;
+  } else {
+    chatPanel.removeAttribute("inert");
+    chatPanel.inert = false;
+  }
+  if (previous.chatPanelAriaHidden === null) chatPanel.removeAttribute("aria-hidden");
+  else chatPanel.setAttribute("aria-hidden", previous.chatPanelAriaHidden);
+}
+
+function openCommandPalette(initialQuery = "", options: { fromComposerSlash?: boolean } = {}): void {
+  if (paletteOpen) {
+    if (initialQuery.length > 0) setPaletteQuery(initialQuery);
+    else setPaletteQuery(paletteInput.value);
+    focusElement(paletteInput);
+    return;
+  }
+  const active = typeof document.activeElement === "object"
+    ? document.activeElement as HTMLElement | null
+    : null;
+  paletteOpener = canRestoreFocus(active) ? active : commandPaletteOpenButton;
+  paletteOpenedByTypingSlash = options.fromComposerSlash === true;
+  paletteOpen = true;
+  commandPaletteOverlay.hidden = false;
+  setPaletteBackgroundHidden(true);
+  commandPaletteOpenButton.setAttribute("aria-expanded", "true");
+  paletteInput.setAttribute("aria-expanded", "true");
+  promptInput.setAttribute("aria-expanded", "true");
+  paletteIndex = 0;
+  paletteInput.value = initialQuery;
+  renderPalette();
+  requestPaletteSessionSearch(initialQuery);
+  if (currentChatId !== null) {
+    if (commandsCache.get(currentChatId) === undefined) void ensureCommandsLoaded(currentChatId);
+  }
+  focusElement(paletteInput);
+  try {
+    const length = paletteInput.value.length;
+    paletteInput.setSelectionRange(length, length);
+  } catch {
+    // Caret placement is best effort.
+  }
+}
+
+function closeCommandPalette(options: { restoreFocus?: boolean } = {}): void {
+  if (!paletteOpen) return;
+  const restoreFocus = options.restoreFocus !== false;
+  paletteOpen = false;
+  commandPaletteOverlay.hidden = true;
+  setPaletteBackgroundHidden(false);
+  commandPaletteOpenButton.setAttribute("aria-expanded", "false");
+  paletteResults.replaceChildren();
+  paletteEntries = [];
+  paletteOptionElements = [];
+  paletteIndex = 0;
+  paletteInput.value = "";
+  paletteInput.setAttribute("aria-expanded", "false");
+  paletteInput.removeAttribute("aria-activedescendant");
+  promptInput.setAttribute("aria-expanded", "false");
+  cancelPaletteSessionSearch();
+  paletteOpenedByTypingSlash = false;
+  const opener = paletteOpener;
+  paletteOpener = null;
+  if (restoreFocus) {
+    const target = canRestoreFocus(opener) ? opener : commandPaletteOpenButton;
+    focusElement(target);
+  }
+}
+
+function hideSlashMenu(): void {
+  closeCommandPalette({ restoreFocus: false });
+}
+
+function trapPaletteFocus(event: KeyboardEvent): void {
+  const focusables: HTMLElement[] = [paletteInput, paletteCloseButton];
+  const active = typeof document.activeElement === "object"
+    ? document.activeElement as HTMLElement | null
+    : null;
+  const currentIndex = active === null ? -1 : focusables.indexOf(active);
+  if (currentIndex === -1) {
+    event.preventDefault();
+    focusElement(event.shiftKey ? focusables[focusables.length - 1] ?? paletteInput : focusables[0] ?? paletteInput);
+    return;
+  }
+  if (event.shiftKey) {
+    if (currentIndex <= 0) {
+      event.preventDefault();
+      focusElement(focusables[focusables.length - 1] ?? paletteInput);
+    }
+  } else if (currentIndex === focusables.length - 1) {
+    event.preventDefault();
+    focusElement(focusables[0] ?? paletteInput);
+  }
 }
 
 function invalidateCommands(chatId: string): void {
@@ -2097,11 +2990,11 @@ async function ensureCommandsLoaded(chatId: string): Promise<void> {
     const loaded = await fetchCommands(chatId);
     if (loaded === null || currentChatId !== chatId) return;
     commands = loaded;
-    updateSlashMenu();
+    if (paletteOpen) renderPalette();
   } catch {
     if (currentChatId !== chatId) return;
     commands = [];
-    hideSlashMenu();
+    if (paletteOpen) renderPalette();
   }
 }
 
@@ -2844,6 +3737,7 @@ function integratePromptOverlaysWithSnapshot(chatId: string): void {
 }
 
 function draftComposerIntactForPending(pending: PendingPrompt): boolean {
+  if (pending.preserveComposer === true) return false;
   if (deletedChatIds.has(pending.chatId)) return false;
   const state = composerDrafts.get(pending.chatId);
   if (state === undefined) return false;
@@ -2878,7 +3772,10 @@ function clearPendingPromptsForChat(
 }
 
 function removeDraftForChat(chatId: string): void {
-  composerDrafts.delete(composerKey(chatId));
+  const key = composerKey(chatId);
+  const state = composerDrafts.get(key);
+  if (state !== undefined) invalidateDraftIngestion(state);
+  composerDrafts.delete(key);
 }
 
 function settlePendingPromptsForChat(chatId: string): void {
@@ -3617,7 +4514,9 @@ async function runExistingChatPrompt(pending: PendingPrompt): Promise<void> {
     await drainAttachmentQueue(key);
     const sameChatAfterDrain = currentChatId === pending.chatId;
     const originState = composerDrafts.get(key);
-    const lateAttachments = originState !== undefined && !deletedChatIds.has(pending.chatId)
+    const lateAttachments = pending.preserveComposer !== true
+      && originState !== undefined
+      && !deletedChatIds.has(pending.chatId)
       ? originState.attachments.slice()
       : [];
     if (pending.controller.signal.aborted) {
@@ -3752,6 +4651,7 @@ function submitExistingChatPrompt(): void {
     baselineRenderedNodes,
     draftRevision,
     draftHeight,
+    preserveComposer: false,
     uncertain: false,
     uncertainError: null,
     uncertainDraftRestored: false,
@@ -4308,6 +5208,16 @@ function handleToolEvent(event: Extract<ChatEvent, { type: "tool" }>): void {
 
 promptForm.addEventListener("submit", (event) => {
   event.preventDefault();
+  const rawComposerText = promptInput.value.trim();
+  if (rawComposerText.length > 0) {
+    const token = rawComposerText.split(/\s+/)[0] ?? "";
+    const loadedCommand = commands.some((command) => command.name === token.slice(1) || `/${command.name}` === token);
+    if (rawComposerText === token && isClientSlashAction(token) && !loadedCommand) {
+      clearComposerTextForPalette();
+      executeClientSlashAction(token);
+      return;
+    }
+  }
   if (currentChatId !== null) {
     submitExistingChatPrompt();
     return;
@@ -4353,6 +5263,8 @@ promptForm.addEventListener("submit", (event) => {
       target.error = null;
       target.revision += 1;
       submittedRevision = target.revision;
+      const landingState = composerDrafts.get(landingKey);
+      if (landingState !== undefined) invalidateDraftIngestion(landingState);
       composerDrafts.delete(landingKey);
       if (activeComposerKey === targetKey) {
         promptInput.value = text;
@@ -4371,6 +5283,7 @@ promptForm.addEventListener("submit", (event) => {
       if (!deletedChatIds.has(promptChatId)) {
         const targetState = composerDraft(targetKey);
         if (targetState.revision === submittedRevision && targetState.text === text) {
+          invalidateDraftIngestion(targetState);
           targetState.text = "";
           targetState.height = "auto";
           targetState.selectionStart = null;
@@ -4381,6 +5294,7 @@ promptForm.addEventListener("submit", (event) => {
             promptInput.style.height = "auto";
             fileInput.value = "";
             renderAttachments();
+            updateAttachmentBusyState();
           }
         }
       }
@@ -4396,29 +5310,8 @@ promptForm.addEventListener("submit", (event) => {
 });
 
 promptInput.addEventListener("keydown", (event) => {
-  // IME composition takes precedence over every slash-menu shortcut so candidate
-  // confirmation keys (Enter/Tab/Arrow/Escape) never select, hide, or submit.
+  // IME composition takes precedence over Enter submission.
   if (event.isComposing === true || event.keyCode === 229) return;
-  const menuOpen = !slashMenu.hidden && slashItems.length > 0;
-  if (menuOpen && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-    event.preventDefault();
-    const nextIndex = event.key === "ArrowDown"
-      ? (slashIndex + 1) % slashItems.length
-      : (slashIndex - 1 + slashItems.length) % slashItems.length;
-    updateSlashSelection(nextIndex, { scroll: true });
-    return;
-  }
-  if (menuOpen && (event.key === "Enter" || event.key === "Tab")) {
-    event.preventDefault();
-    const command = slashItems[slashIndex];
-    if (command !== undefined) chooseSlashCommand(command);
-    return;
-  }
-  if (menuOpen && event.key === "Escape") {
-    event.preventDefault();
-    hideSlashMenu();
-    return;
-  }
   if (event.key === "Enter") {
     if (prefersMobileEnter()) return;
     if (!event.shiftKey) {
@@ -4428,10 +5321,16 @@ promptInput.addEventListener("keydown", (event) => {
   }
 });
 promptInput.addEventListener("input", () => {
+  if (promptInput.value === "/") {
+    const draft = activeDraft();
+    promptInput.value = draft.text;
+    promptInput.style.height = draft.height.length > 0 ? draft.height : "auto";
+    openCommandPalette("/", { fromComposerSlash: true });
+    return;
+  }
   promptInput.style.height = "auto";
   promptInput.style.height = `${Math.min(promptInput.scrollHeight, 200)}px`;
   syncActiveDraftFromComposer({ bumpRevision: true });
-  updateSlashMenu();
 });
 
 promptInput.addEventListener("paste", (event) => {
@@ -4463,6 +5362,41 @@ for (const target of [promptForm, messages]) {
 }
 
 newChatButton.addEventListener("click", () => { void createChat().catch(showError); });
+renameChatForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void submitRenameChatDialog();
+});
+renameChatCancel.addEventListener("click", () => { closeRenameChatDialog(true); });
+renameChatDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeRenameChatDialog(true);
+});
+renameChatDialog.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  closeRenameChatDialog(true);
+});
+commandPaletteOpenButton.addEventListener("click", () => { openCommandPalette("/"); });
+paletteCloseButton.addEventListener("click", () => { closeCommandPalette(); });
+commandPaletteOverlay.addEventListener("click", (event) => {
+  if (event.target === commandPaletteOverlay) closeCommandPalette();
+});
+paletteInput.addEventListener("input", () => { setPaletteQuery(paletteInput.value); });
+paletteInput.addEventListener("keydown", (event) => {
+  if (event.isComposing === true || event.keyCode === 229) return;
+  const key = event.key;
+  if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End" || key === "Enter" || key === "Escape") {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    if (typeof event.stopPropagation === "function") event.stopPropagation();
+    if (key === "ArrowDown") movePaletteSelection(1);
+    else if (key === "ArrowUp") movePaletteSelection(-1);
+    else if (key === "Home") setPaletteSelection(0);
+    else if (key === "End") setPaletteSelection(paletteEntries.length - 1);
+    else if (key === "Enter") executePaletteSelection();
+    else closeCommandPalette();
+  }
+});
 sidebarToggle.addEventListener("click", () => {
   if (!prefersMobileLayout()) return;
   if (drawerOpen) closeDrawer(true);
@@ -4670,7 +5604,10 @@ openEventStream();
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("focus", () => { void loadNotificationBadge(); });
-  window.addEventListener("popstate", () => { void restoreSelectionFromLocation(); });
+  window.addEventListener("popstate", () => {
+    syncLocaleReturnToOnNavigation();
+    void restoreSelectionFromLocation();
+  });
   window.addEventListener("resize", syncViewportState);
   window.addEventListener("online", handleAppResume);
   window.addEventListener("pageshow", handlePageShow);

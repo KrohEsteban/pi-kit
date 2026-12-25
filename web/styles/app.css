@@ -241,7 +241,6 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 
 /* Composer */
 .composer-wrap { position: relative; flex: 0 0 auto; width: min(820px, calc(100% - 1.5rem)); margin: 0 auto; padding: max(0rem, var(--safe-top)) max(0rem, var(--safe-right)) max(.75rem, var(--safe-bottom)) max(0rem, var(--safe-left)); }
-.slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + .45rem); z-index: 20; max-height: 320px; max-height: min(320px, 50dvh); min-width: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: .35rem; border: 1px solid var(--border); border-radius: .8rem; background: #16161f; box-shadow: 0 18px 45px rgba(0, 0, 0, .45); }
 .slash-item { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto; align-items: center; gap: .55rem; width: 100%; min-width: 0; padding: .45rem .55rem; border: 0; border-radius: .5rem; background: transparent; color: #ddd; text-align: left; cursor: pointer; }
 .slash-item[data-selected="true"] { background: #2a2340; }
 .slash-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; color: #f0e9ff; white-space: nowrap; }
@@ -259,6 +258,24 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 .composer textarea:focus-visible { outline: none; }
 .composer textarea::placeholder { color: #777786; }
 .composer .icon-button, .composer .attach-button { width: 2.75rem; height: 2.75rem; }
+
+/* Command palette */
+.command-button { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.05rem; line-height: 1; }
+.command-palette-overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-start; justify-content: center; padding: max(4rem, 10vh) max(.75rem, var(--safe-right)) max(.75rem, var(--safe-bottom)) max(.75rem, var(--safe-left)); background: rgba(0, 0, 0, .58); }
+.command-palette { display: flex; flex-direction: column; width: min(620px, 100%); max-height: min(70dvh, 540px); min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: .9rem; background: #16161f; box-shadow: 0 24px 80px rgba(0, 0, 0, .5); animation: command-palette-in .16s ease-out; }
+.command-palette-input-wrap { display: flex; align-items: center; gap: .5rem; flex: 0 0 auto; padding: .55rem .65rem; border-bottom: 1px solid var(--border); }
+.command-palette-glyph { color: var(--accent-soft); font-size: 1rem; line-height: 1; }
+.command-palette-input { flex: 1; min-width: 0; min-height: 2.75rem; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel); padding: .5rem .65rem; color: #fff; }
+.command-palette-input::placeholder { color: var(--muted); }
+.command-palette-close { flex: 0 0 auto; min-width: 2.75rem; min-height: 2.75rem; padding: .4rem .55rem; border: 1px solid var(--border); border-radius: .55rem; background: transparent; color: var(--muted); font-size: .72rem; }
+.command-palette-close:hover, .command-palette-close:focus-visible { border-color: var(--accent); color: #fff; }
+.command-palette-results { flex: 1 1 auto; min-height: 0; max-height: min(50dvh, 360px); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: .3rem .35rem; }
+.palette-group-label { padding: .45rem .55rem .25rem; color: var(--muted); font-size: .68rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.command-palette .slash-item { min-height: 2.5rem; }
+.slash-item[aria-selected="true"] { background: #2a2340; }
+.palette-empty { margin: 0; padding: 20px 12px; text-align: center; color: var(--muted); font-size: .84rem; }
+.command-palette-foot { flex: 0 0 auto; margin: 0; padding: .5rem .75rem; border-top: 1px solid var(--border); color: var(--muted); font-size: .7rem; line-height: 1.4; overflow-wrap: anywhere; }
+@keyframes command-palette-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 
 /* Error / misc */
 .form-error { color: var(--danger); font-size: .85rem; }
@@ -283,17 +300,17 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 .install-prompt-action, .install-prompt-dismiss { min-height: 2.75rem; max-width: 100%; padding: .55rem .85rem; white-space: normal; }
 
 /* ── Extension UI dialog ─────────────────────────────────── */
-.extension-ui-dialog { width: min(520px, calc(100vw - 2rem)); padding: 0; border: 1px solid var(--border); border-radius: .9rem; background: var(--panel); color: #fff; box-shadow: 0 24px 80px rgba(0, 0, 0, .45); }
-.extension-ui-dialog::backdrop { background: rgba(0, 0, 0, .62); }
-.extension-ui-form { display: grid; gap: .8rem; padding: 1.1rem; }
-.extension-ui-title { margin: 0; font-size: 1.05rem; }
+.extension-ui-dialog, .chat-rename-dialog { width: min(520px, calc(100vw - 2rem)); padding: 0; border: 1px solid var(--border); border-radius: .9rem; background: var(--panel); color: #fff; box-shadow: 0 24px 80px rgba(0, 0, 0, .45); }
+.extension-ui-dialog::backdrop, .chat-rename-dialog::backdrop { background: rgba(0, 0, 0, .62); }
+.extension-ui-form, .chat-rename-form { display: grid; gap: .8rem; padding: 1.1rem; }
+.extension-ui-title, .chat-rename-title { margin: 0; font-size: 1.05rem; }
 .extension-ui-message { margin: 0; color: #d8d8e2; font-size: .9rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .extension-ui-label { display: grid; gap: .35rem; color: var(--muted); font-size: .8rem; }
-.extension-ui-control { width: 100%; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel-soft); padding: .6rem .65rem; color: #fff; }
+.extension-ui-control, .chat-rename-control { width: 100%; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel-soft); padding: .6rem .65rem; color: #fff; }
 .extension-ui-editor { min-height: 8rem; resize: vertical; line-height: 1.45; }
-.extension-ui-error { margin: 0; }
-.extension-ui-actions { display: flex; flex-direction: column-reverse; gap: .5rem; margin-top: .2rem; }
-.extension-ui-actions button { width: 100%; min-width: 5.5rem; }
+.extension-ui-error, .chat-rename-error { margin: 0; }
+.extension-ui-actions, .chat-rename-actions { display: flex; flex-direction: column-reverse; gap: .5rem; margin-top: .2rem; }
+.extension-ui-actions button, .chat-rename-actions button { width: 100%; min-width: 5.5rem; }
 
 /* ── Notifications ───────────────────────────────────────── */
 .notifications-shell { min-height: 100vh; min-height: 100dvh; padding: max(1rem, var(--safe-top)) max(1rem, var(--safe-right)) max(1rem, var(--safe-bottom)) max(1rem, var(--safe-left)); background: var(--bg); }
@@ -384,6 +401,20 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 .locale-controls button { flex: 0 0 auto; height: 2.75rem; white-space: nowrap; }
 
 /* ── Standalone mobile safe-area fallback ───────────────── */
+@media (max-width: 767px) {
+  .command-palette-overlay { align-items: stretch; padding: 0; }
+  .command-palette { width: 100%; max-width: none; height: 100%; max-height: none; border: 0; border-radius: 0; }
+  .command-palette-input-wrap { padding: max(.5rem, var(--safe-top)) max(.6rem, var(--safe-right)) .55rem max(.6rem, var(--safe-left)); }
+  .command-palette-input { font-size: 16px; }
+  .command-palette-results { max-height: none; padding-bottom: max(.35rem, var(--safe-bottom)); }
+  .command-palette .slash-item { min-height: 2.75rem; }
+  .command-palette-foot { padding-bottom: max(.65rem, var(--safe-bottom)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .command-palette { animation: none; }
+}
+
 @media (display-mode: standalone) and (max-width: 767px) {
   body.chat-page {
     --safe-bottom: max(env(safe-area-inset-bottom, 0px), 3rem);
@@ -434,8 +465,8 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
   .install-prompt-actions { width: auto; flex: 0 0 auto; }
   .install-prompt-action, .install-prompt-dismiss { min-height: 2.25rem; padding: .4rem .75rem; }
 
-  .extension-ui-actions { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; }
-  .extension-ui-actions button { width: auto; }
+  .extension-ui-actions, .chat-rename-actions { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; }
+  .extension-ui-actions button, .chat-rename-actions button { width: auto; }
 
   .notifications-shell { padding: max(1.5rem, var(--safe-top)) max(1.5rem, var(--safe-right)) max(1.5rem, var(--safe-bottom)) max(1.5rem, var(--safe-left)); }
   .notifications-header { flex-direction: row; align-items: center; justify-content: space-between; }

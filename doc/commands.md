@@ -73,21 +73,44 @@ so completions never offer a subcommand or flag that the handler rejects.
 ### Commands sent as prompts in web chat
 
 The web composer does not execute Pi commands on the client. On a selected chat
-it calls `GET /api/sessions/:id/commands`, which the engine proxies to Pi's
-`get_commands` RPC. The `#slash-menu` listbox therefore shows extension
-commands, prompt templates, and skills for that active chat, with source
-badges; terminal-UI built-ins are absent by design, and the palette stays
-hidden on the landing until a chat exists (issue #203).
+the web command palette (`#command-palette`, opened by the composer `/` button,
+Ctrl/⌘K, or typing `/`) calls `GET /api/sessions/:id/commands`, which the engine
+proxies to Pi's `get_commands` RPC. The palette's Commands group therefore
+shows extension commands, prompt templates, and skills for that active chat,
+with source badges; terminal-UI built-ins are absent by design. On the landing
+with no selected chat, any trigger (typing `/`, the `/` button, or Ctrl/⌘K)
+opens locally with client slash actions, Actions, and Sessions (loaded sessions
+list/search plus New conversation), and requests no commands and no session
+creation (issue #203 Option A); creating a conversation happens only on an
+explicit New conversation or `/nuevo` choice. Typing `/` opens query `/` without
+destroying the composer draft, Escape/close restores draft and focus, and slash
+mode adds a Send message entry when no command matches so slash-prefixed prompts
+send normally; inserting over an existing draft replaces only a bare/trailing
+slash token or appends, and direct execution returns focus to the composer.
 
-Choosing an item inserts `/name` followed by a space without submitting.
+Choosing an extension, prompt, or skill item inserts `/name` followed by a
+space without submitting (the old inline `#slash-menu` was replaced by the
+accessible palette dialog with combobox search and listbox options, generic
+localized `chat.palette_label` dialog/listbox label, `inert`/`aria-hidden`
+background, and `/` button `aria-controls`/`aria-expanded` mirroring).
 Submitting sends the text through the normal prompt route. Pi then handles an
 extension command immediately (`disposition: "handled"`), expands a prompt
 template or skill command into a prompt, or starts a normal agent turn.
 Extension notifications stream back as inline `notice` SSE events, and
 interactive `select`/`confirm`/`input`/`editor` requests open the web extension
-UI dialog. This means any prompt-executable command already in `get_commands`
-works from the composer, while terminal-UI built-ins need a dedicated engine or
-web action rather than text insertion.
+UI dialog. The palette also lists the explicit `/pi-kit` subcommand catalog
+with argument hints: `/pi-kit status`, `/pi-kit doctor`, `/pi-kit memory
+status`, and `/pi-kit compact` execute directly through the optimistic prompt
+path (preserving the composer draft), while `/pi-kit dream [--recover-lock]`,
+`/pi-kit backup [path]`, `/pi-kit start [--tunnel]`, `/pi-kit stop`, `/pi-kit
+restart [--tunnel]`, and `/pi-kit update [--tunnel]` insert `/pi-kit …` with a trailing space for
+operator confirmation/flags. Host-only `/pi-kit rotate-secrets` and
+`/pi-kit service install` stay hidden from the web palette. Local client slash
+actions `/nuevo`, `/idioma`, and `/limpiar` also execute locally on palette
+selection and on composer submit when not shadowed by a loaded Pi command.
+This means any prompt-executable command already in `get_commands` works from
+the composer, while terminal-UI built-ins need a dedicated engine or web
+action rather than text insertion.
 
 ### Tools versus commands, and other Pi interfaces
 
@@ -269,9 +292,25 @@ Verified in `web/pages/index.astro`, `web/pages/notifications.astro`,
   cards, compaction summaries, typed notice cards, sanitized Markdown, load
   older pages, reverse scroll, and jump-latest.
 - **Composer:** per-chat drafts, image/file attachments through file input,
-  paste, and drag/drop, attachment chips, `#slash-menu` command listbox for
-  extension/prompt/skill commands of the active chat (hidden on the landing),
-  send button, and stop/cancel button.
+  paste, and drag/drop, attachment chips, `/` command palette button opening the
+  accessible modal `#command-palette` (`role="dialog"`, `aria-modal`, combobox
+  search input, grouped `role="listbox"` options, focus trap/return, mobile
+  full-screen sheet, ES/EN), send button, and stop/cancel button. The palette
+  shows active-chat extension/prompt/skill commands from `get_commands`, the
+  explicit `/pi-kit` subcommand catalog with argument hints, client slash
+  actions, Actions (new conversation, clear draft/attachments with in-flight
+  ingestion invalidation, locale switch refreshing `return_to` after client-side
+  navigation, focus composer, jump to last message, `/notifications`,
+  `/operations`, compact context), and Sessions (debounced `GET /api/sessions?q=`
+  with `limit=100` and bounded `nextCursor` pagination instead of silent
+  truncation beyond 30, server-vs-local fallback semantics, switch with per-chat
+  drafts, new conversation, rename dialog via PATCH working even when the sidebar
+  filter hides the chat or it is outside the loaded page, and delete current with
+  busy/409 handling). On the landing all triggers open locally with client slash
+  actions, Actions, and Sessions without creating a chat, session rows, or
+  commands requests (issue #203 Option A). Typing `/` preserves the composer
+  draft, slash mode offers Send message when no command matches, and direct or
+  inserted palette actions return focus to the composer.
 - **Extension UI and notices:** inline notice events, native `<dialog>` for
   extension `select`/`confirm`/`input`/`editor` requests with per-chat queue and
   60-second timeout, and compaction status/notices plus persisted compaction
@@ -290,13 +329,16 @@ Verified in `web/pages/index.astro`, `web/pages/notifications.astro`,
   pi-kit web authentication, not Pi provider `/login`.
 
 The web UI already expresses several Pi commands through other controls:
-**New chat** is the sidebar button; **session list/search** is the sidebar
-filter, pagination, and selection; **rename/delete** are sidebar row actions;
-**compact** is `/pi-kit compact` through the slash palette/prompt path;
-**notifications** are the `/notifications` page, sidebar badge, and inline chat
-notices; **operations/memory** are the `/operations` page; **language** is the
-locale select; and **logout** is the sidebar/logout route that revokes the web
-session.
+**New chat** is the sidebar button, the editor **`/` button** and Ctrl/⌘K, or
+the palette **New conversation** / `/nuevo` action; **session list/search** is
+the sidebar filter, pagination, and selection plus the palette Sessions group;
+**rename/delete** are sidebar row actions and palette current-session actions;
+**compact** is `/pi-kit compact` through the palette/prompt path and palette
+**Compact context** action; **notifications** are the `/notifications` page, sidebar badge, and inline chat
+notices plus the palette action; **operations/memory**
+are the `/operations` page and palette action; **language** is the locale
+select and palette action; and **logout** is the sidebar/logout route that
+revokes the web session.
 
 ## Coverage table
 
@@ -313,16 +355,16 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/login [provider]` | Pi built-in | not applicable | not exposed | Out of web scope; provider auth stays on the host via terminal Pi or `pi auth login` (web `/login` is pi-kit auth). |
 | `/logout` | Pi built-in | not applicable | not exposed | Out of web scope; use terminal Pi or `pi auth logout` (web logout revokes the web session). |
 | `/llama` | Pi built-in | absent | not exposed | Out of web scope; terminal llama.cpp router management. |
-| `/new` | Pi built-in | available | client action | Already covered by the sidebar **New chat** button; optional #261 alias to the same action. |
-| `/resume` | Pi built-in | available | client action | Already covered by sidebar session list/search/selection; optional #261 alias that focuses or filters the list. |
-| `/name [name]` | Pi built-in | partial | client action | Sidebar inline rename updates only the pi-kit chat title; Pi session name metadata remains separate. Follow-up: map rename to Pi session name metadata or expose session naming separately. |
+| `/new` | Pi built-in | available | client action | Covered by the sidebar **New chat** button and #261 palette/client action `/nuevo` (plus palette New conversation action); creates one chat via the shared single-flight creation. |
+| `/resume` | Pi built-in | available | client action | Covered by sidebar session list/search/selection and #261 palette Sessions group search/selection (`/api/sessions?q=`); preserves per-chat drafts. |
+| `/name [name]` | Pi built-in | partial | client action | Sidebar inline rename and #261 palette **Rename current conversation** update only the pi-kit chat title; Pi session name metadata remains separate. Follow-up: map rename to Pi session name metadata or expose session naming separately. |
 | `/session` | Pi built-in | partial | page/button/link | Header shows context usage and URL carries `?chat=`; follow-up session info panel using RPC `get_session_stats` (file/id/count/cost), then #261 entry. |
 | `/tree` | Pi built-in | absent | not exposed | Follow-up using RPC `get_tree`/`navigateTree` and a web tree dialog; not in #261 alone. |
 | `/fork` | Pi built-in | absent | not exposed | Follow-up using RPC `get_fork_messages`/`fork` plus engine/BFF routes. |
 | `/clone` | Pi built-in | absent | not exposed | Follow-up using RPC `clone` plus engine/BFF routes. |
-| `/compact [instructions]` | Pi built-in | partial | insert text / execute prompt | Base compaction is available through extension-only `/pi-kit compact`; custom instructions are unsupported (`compact` `maxPositionals: 0` in `command-args.ts`, so `/pi-kit compact focus on X` is rejected with `invalid_command_usage`, and `ctx.compact` is called without custom instructions). Follow-up: add instruction pass-through to `/pi-kit compact` or an RPC route; #261 lists it from `get_commands` (built-in `/compact` is not in `get_commands`). |
+| `/compact [instructions]` | Pi built-in | partial | insert text / execute prompt | Base compaction is available through extension-only `/pi-kit compact`; custom instructions are unsupported (`compact` `maxPositionals: 0` in `command-args.ts`, so `/pi-kit compact focus on X` is rejected with `invalid_command_usage`, and `ctx.compact` is called without custom instructions). Follow-up: add instruction pass-through to `/pi-kit compact` or an RPC route; #261 lists `/pi-kit compact` from `get_commands` and palette catalog/action (built-in `/compact` is not in `get_commands`). |
 | `/import <path>` | Pi built-in | absent | not exposed | Follow-up session import upload/API, otherwise out of web scope because it accepts host paths. |
-| `/copy` | Pi built-in | absent | not exposed | Follow-up client clipboard action on the last assistant message; #261 can expose it once implemented as a client action. |
+| `/copy` | Pi built-in | absent | not exposed | Follow-up client clipboard action on the last assistant message; not added in #261 because no safe implementation was defined. |
 | `/export [path]` | Pi built-in | absent | not exposed | Follow-up download endpoint using RPC `export_html` or session JSONL, with review warning. |
 | `/share` | Pi built-in | absent | not exposed | Out of web scope; uploads to Radius/gist and requires transcript review first. |
 | `/bug [description]` | Pi built-in | absent | not exposed | Out of web scope; terminal diagnostic report and optional upload/zip. |
@@ -332,21 +374,21 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/hotkeys` | Pi built-in | not applicable | not exposed | Out of web scope; terminal keybindings have no web equivalent. |
 | `/changelog` | Pi built-in | absent | not exposed | Out of web scope or a follow-up static page over `CHANGELOG.md`. |
 | `/quit` | Pi built-in | not applicable | not exposed | Out of web scope; browser logout ends web auth and the engine owns Pi child lifecycle. |
-| `/pi-kit` and all subcommands | Extension command | available | insert text / execute prompt | Listed by `get_commands`; #261 can surface it as a top-level palette entry with argument hints; terminal argument completion added in #260. |
-| `/pi-kit start [--tunnel]` | Extension/CLI | available | execute prompt | #261 palette entry; host lifecycle caution remains. |
-| `/pi-kit stop` | Extension/CLI | available | execute prompt | #261 palette entry. |
-| `/pi-kit restart [--tunnel]` | Extension/CLI | available | execute prompt | Detached transaction from web chat; #261 palette entry. |
-| `/pi-kit update [--tunnel]` | Extension/CLI | available | execute prompt | Detached transaction from web chat; #261 palette entry. |
-| `/pi-kit status` | Extension/CLI | available | execute prompt | #261 palette entry; no dedicated status panel today. |
-| `/pi-kit doctor` | Extension/CLI | available | execute prompt / page/button/link | `/operations` doctor panel and `/pi-kit doctor`; #261 entry can link or execute. |
-| `/pi-kit memory status` | Extension/CLI | available | execute prompt / page/button/link | `/operations` memory panel and `/pi-kit memory status`; #261 entry. |
-| `/pi-kit dream [--recover-lock]` | Extension/CLI | available | execute prompt / page/button/link | `/operations` Dream trigger plus `/pi-kit dream`; `--recover-lock` is chat/CLI only; #261 entry. |
-| `/pi-kit compact` | Extension-only | available | insert text / execute prompt | #261 palette entry (already in `get_commands`); header shows compaction state. |
-| `/pi-kit backup [path]` | Extension/CLI | available | execute prompt / page/button/link | `/operations` backup form plus `/pi-kit backup`; #261 entry. |
-| `/pi-kit rotate-secrets` | Extension/CLI host-only | absent | not exposed | Out of web scope; refused in web chat and engine scope (`secret_rotation_requires_host_terminal`). |
-| `/pi-kit service install` | Extension/CLI host-oriented | partial | execute prompt | Callable through the chat extension but rewrites and enables host systemd units; keep host-terminal operational guidance and do not add a web button. |
-| `/pi-kit-status` | Prompt template | available | insert text / execute prompt | #261 palette entry; Pi expands the template on submit. |
-| `/skill:<name>` (15 skills) | Skills | available | insert text / execute prompt | #261 palette entries; submit loads skill instructions. |
+| `/pi-kit` and all subcommands | Extension command | available | insert text / execute prompt | Listed by `get_commands`; #261 palette lists it as a top-level command that inserts `/pi-kit` plus a space and exposes the explicit subcommand catalog with argument hints; terminal argument completion added in #260. |
+| `/pi-kit start [--tunnel]` | Extension/CLI | available | insert text / execute prompt | #261 palette catalog inserts `/pi-kit start` plus a space so the operator confirms/adds `[--tunnel]`; host lifecycle caution remains. |
+| `/pi-kit stop` | Extension/CLI | available | insert text / execute prompt | #261 palette catalog inserts `/pi-kit stop` plus a space for confirmation. |
+| `/pi-kit restart [--tunnel]` | Extension/CLI | available | insert text / execute prompt | #261 palette catalog inserts `/pi-kit restart` plus a space; detached transaction from web chat. |
+| `/pi-kit update [--tunnel]` | Extension/CLI | available | insert text / execute prompt | #261 palette catalog inserts `/pi-kit update` plus a space; detached transaction from web chat. |
+| `/pi-kit status` | Extension/CLI | available | execute prompt | #261 palette catalog executes directly through the optimistic prompt path preserving draft; no dedicated status panel today. |
+| `/pi-kit doctor` | Extension/CLI | available | execute prompt / page/button/link | `/operations` doctor panel and #261 palette catalog direct execution of `/pi-kit doctor`. |
+| `/pi-kit memory status` | Extension/CLI | available | execute prompt / page/button/link | `/operations` memory panel and #261 palette catalog direct execution of `/pi-kit memory status`. |
+| `/pi-kit dream [--recover-lock]` | Extension/CLI | available | page/button/link / insert text | `/operations` Dream trigger plus #261 palette catalog inserts `/pi-kit dream` plus a space (argument hint `[--recover-lock]`) for confirmation; `--recover-lock` is chat/CLI only. |
+| `/pi-kit compact` | Extension-only | available | insert text / execute prompt | #261 lists it in `get_commands` insertion, palette catalog direct execution, and Compact context action; header shows compaction state. |
+| `/pi-kit backup [path]` | Extension/CLI | available | page/button/link / insert text | `/operations` backup form plus #261 palette catalog inserts `/pi-kit backup` plus a space (argument hint `[path]`) for confirmation. |
+| `/pi-kit rotate-secrets` | Extension/CLI host-only | absent | not exposed | Out of web scope; refused in web chat and engine scope (`secret_rotation_requires_host_terminal`); #261 palette hides it. |
+| `/pi-kit service install` | Extension/CLI host-oriented | partial | execute prompt | Callable through the chat extension but rewrites and enables host systemd units; keep host-terminal operational guidance and do not add a web button; #261 palette hides it. |
+| `/pi-kit-status` | Prompt template | available | insert text / execute prompt | #261 palette entry inserts `/pi-kit-status` plus a space; Pi expands the template on submit. |
+| `/skill:<name>` (15 skills) | Skills | available | insert text / execute prompt | #261 palette entries insert `/skill:<name>` plus a space; submit loads skill instructions. |
 | `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | Pi built-in tools | available | model tool call | Out of web scope; model-facing tools invoked during turns, not composer commands. |
 | `codemode`, `tool_search` | Pi built-in extension tools | absent | not exposed | Out of web scope; off by default and not configured for chat. |
 | `memory_search`, `memory_propose` | Extension tools | available | model tool call | Out of web scope as UI; agent invokes them during chat. |
@@ -355,7 +397,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `cron` | Extension tool | available | model tool call | Model-facing job management; no jobs page yet (follow-up if needed). |
 | `developer`, `reviewer` | Extension tools | available | model tool call | Model-facing delegation; no manual web trigger. |
 | MCP tools | Pi MCP extension | partial | model tool call | Available only when host MCP servers are configured; management stays terminal (`pi mcp`). |
-| `pi-kit` CLI lifecycle/operations | pi-kit CLI | partial | execute prompt | Chat equivalents exist through `/pi-kit`; direct host CLI is out of web scope. #261 can surface the chat equivalents only. |
+| `pi-kit` CLI lifecycle/operations | pi-kit CLI | partial | execute prompt | Chat equivalents exist through `/pi-kit` and #261 palette catalog; direct host CLI is out of web scope. |
 | `pi-kit job add/list/enable/disable/remove/history` | pi-kit CLI / `cron` tool | absent | not exposed | CLI-only by design plus orchestrator `cron` tool; follow-up jobs page/API if operators need UI. |
 | `pi-kit prune [--dry-run]` | pi-kit CLI | absent | not exposed | CLI-only while engine is stopped; `/operations` has no retention trigger; follow-up retention panel only if needed. |
 | `pi-kit serve` | pi-kit CLI | not applicable | not exposed | Out of web scope; host foreground engine process for hosts without systemd. |
@@ -368,17 +410,18 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/operations` memory/Dream/doctor/backup | pi-kit web | available | page/button/link | Existing page; optional retention panel is a separate follow-up. |
 | `/notifications` inbox and sidebar badge | pi-kit web | available | page/button/link | Existing page and badge; commands can link to it. |
 | `/login` web auth | pi-kit web | available | page/button/link | Existing pi-kit web login; distinct from Pi provider `/login`. |
-| Composer slash palette (`#slash-menu`) | pi-kit web | available | insert text / execute prompt | Existing extension/prompt/skill list; #261 extends it into a full command palette with client actions and argument help. |
+| Composer command palette (`#command-palette`, replacing `#slash-menu`) | pi-kit web | available | insert text / execute prompt / client action / page/button/link | #261 implements the accessible palette overlay (`/` button, Ctrl/⌘K, typing `/`) with combobox/listbox, generic `chat.palette_label`, inert/aria-hidden background, `/` button ARIA mirroring, groups Commands (active-chat `get_commands`, explicit `/pi-kit` catalog, client `/nuevo` `/idioma` `/limpiar`), Actions, and Sessions, draft-preserving slash input and insert, slash-mode Send message for slash-prefixed prompts, direct-execute composer focus, debounced/paginated `/api/sessions?q=` with local fallback, rename dialog independent of sidebar filter/pagination, clear-draft ingestion invalidation, locale `return_to` refresh, stale command cache guards, focus trap/return, mobile sheet, ES/EN, lazy command caching, landing Option A zero-session behavior with identical composition on all landing triggers, draft-safe session switching, and direct vs insert command semantics. |
 
 ## Gaps and next steps
 
-Issue #261 should cover the web command palette over capabilities that already
+Issue #261 now covers the web command palette over capabilities that already
 work through the composer or existing pages/actions, including argument hints
 for `/pi-kit` and client-action entries for new chat, session search, rename,
-delete, compact, notifications, operations, locale, and logout. It can show
-only the Pi resources returned by `get_commands` plus an explicit pi-kit web
-catalog; it must not pretend terminal-UI built-ins are Pi commands unless a
-web action exists.
+delete, compact, notifications, operations, locale (with current-URL
+`return_to`), and local `/nuevo`, `/idioma`, and `/limpiar` slash actions. It
+shows only the Pi resources returned by `get_commands` plus an explicit pi-kit
+web catalog and local actions; it does not pretend terminal-UI built-ins are Pi
+commands unless a web action exists.
 
 Follow-ups outside #261 are needed for Pi capabilities that require new engine
 or BFF APIs: session info (`/session`), tree navigation, fork, clone, model and

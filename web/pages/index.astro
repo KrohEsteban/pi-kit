@@ -5,6 +5,7 @@ import { isAuthenticated } from "../lib/auth";
 import { getLocale } from "../lib/locale";
 import { translate } from "../i18n/catalogs";
 import { MAX_PROMPT_CHARS } from "../../src/domain/prompt.js";
+import { MAX_CHAT_TITLE_CHARS } from "../../src/domain/chat-title.js";
 
 if (!(await isAuthenticated(Astro.request))) return Astro.redirect("/login");
 const locale = await getLocale(Astro.request);
@@ -55,7 +56,7 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
       </button>
       <p id="session-error" class="form-error sidebar-error" role="alert" hidden></p>
       <footer class="sidebar-footer">
-        <form method="post" action="/api/locale" class="locale-inline" data-locale-form>
+        <form id="locale-form" method="post" action="/api/locale" class="locale-inline" data-locale-form>
           <input type="hidden" name="return_to" value={returnTo} />
           <label class="sr-only" for="locale-switch">{translate(locale, "language.label")}</label>
           <select id="locale-switch" name="locale" data-locale-select aria-label={translate(locale, "language.label")}>
@@ -117,7 +118,6 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
         </button>
       </div>
       <div class="composer-wrap">
-        <div id="slash-menu" class="slash-menu" role="listbox" aria-label={translate(locale, "chat.commands")} hidden></div>
         <div id="attachments" class="attachments" hidden></div>
         <p id="composer-error" class="form-error composer-error" role="alert" hidden></p>
         <form id="prompt-form" class="composer">
@@ -125,16 +125,18 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
             <input id="file-input" class="sr-only" type="file" multiple />
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5 12.5 21a5 5 0 0 1-7-7L14 5.5a3.5 3.5 0 0 1 5 5L10.5 19a2 2 0 0 1-3-3L15 8.5" /></svg>
           </label>
+          <button id="command-palette-open" class="icon-button subtle command-button" type="button" title={translate(locale, "chat.commands")} aria-label={translate(locale, "chat.commands")} aria-haspopup="dialog" aria-controls="command-palette" aria-expanded="false">
+            <span aria-hidden="true">/</span>
+          </button>
           <label class="sr-only" for="prompt-input">{translate(locale, "chat.input")}</label>
           <textarea
             id="prompt-input"
             rows="1"
             maxlength={MAX_PROMPT_CHARS}
             placeholder={translate(locale, "chat.input")}
-            aria-controls="slash-menu"
-            aria-haspopup="listbox"
+            aria-controls="command-palette"
+            aria-haspopup="dialog"
             aria-expanded="false"
-            aria-autocomplete="list"
           ></textarea>
           <button id="cancel-run" class="icon-button stop-button" type="button" title={translate(locale, "chat.stop_label")} aria-label={translate(locale, "chat.stop_label")} hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" /></svg>
@@ -146,6 +148,41 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
       </div>
     </main>
   </div>
+  <div id="command-palette-overlay" class="command-palette-overlay" hidden>
+    <div id="command-palette" class="command-palette" role="dialog" aria-modal="true" aria-label={translate(locale, "chat.palette_label")}>
+      <div class="command-palette-input-wrap">
+        <span class="command-palette-glyph" aria-hidden="true">⌕</span>
+        <input
+          id="command-palette-input"
+          class="command-palette-input"
+          type="text"
+          role="combobox"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder={translate(locale, "chat.palette_search_placeholder")}
+          aria-label={translate(locale, "chat.palette_search_label")}
+          aria-expanded="false"
+          aria-controls="command-palette-results"
+          aria-autocomplete="list"
+        />
+        <button id="command-palette-close" class="command-palette-close" type="button" title={translate(locale, "chat.palette_close")} aria-label={translate(locale, "chat.palette_close")}>Esc</button>
+      </div>
+      <div id="command-palette-results" class="command-palette-results" role="listbox" aria-label={translate(locale, "chat.palette_label")}></div>
+      <p id="command-palette-foot" class="command-palette-foot">{translate(locale, "chat.palette_foot")}</p>
+    </div>
+  </div>
+  <dialog id="rename-chat-dialog" class="chat-rename-dialog" aria-labelledby="rename-chat-title">
+    <form id="rename-chat-form" class="chat-rename-form">
+      <h2 id="rename-chat-title" class="chat-rename-title">{translate(locale, "chat.rename")}</h2>
+      <label class="sr-only" for="rename-chat-input">{translate(locale, "chat.rename_title")}</label>
+      <input id="rename-chat-input" class="chat-rename-control" type="text" maxlength={MAX_CHAT_TITLE_CHARS} />
+      <p id="rename-chat-error" class="form-error chat-rename-error" role="alert" hidden></p>
+      <div class="chat-rename-actions">
+        <button type="submit" class="chat-rename-submit">{translate(locale, "chat.rename_save")}</button>
+        <button id="rename-chat-cancel" type="button" class="chat-rename-cancel">{translate(locale, "chat.rename_cancel")}</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="extension-ui-dialog" class="extension-ui-dialog" aria-labelledby="extension-ui-title"></dialog>
   <script>
     import "../scripts/chat";
