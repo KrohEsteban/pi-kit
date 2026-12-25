@@ -1131,9 +1131,12 @@ the role's session with its history retained. Keep the same `task` text and put 
 `feedback` to resume; a different `task` (new task or split sub-task) starts a fresh session.
 Developer and reviewer use separate role directories and ids even for the same task, so the
 reviewer never sees developer history or implementer narrative, and sessions never cross chats
-or directories. The runner creates the session directory with mode 0700 and tightens session
-JSONL files to mode 0600 while keeping guard profiles, tools, prompts, and `--no-context-files`
-unchanged on first run and resume. The prompt
+or directories. The runner creates the session directory with mode 0700, pre-creates a new Pi
+session JSONL header with mode 0600 (Pi finds it by session id and appends without changing its
+mode), and tightens existing session JSONL files to mode 0600, without altering the delegated
+child's umask so its tool subprocesses create project and test files with the host umask, while
+keeping guard profiles, tools, prompts, and `--no-context-files` unchanged on first run and
+resume. The prompt
 travels as a `prompt` RPC command on stdin, completion waits for `agent_settled` (not the first
 `agent_end`), extension UI dialogs (`select`, `confirm`, `input`, `editor`) are auto-cancelled so a
 headless child cannot block, stdout is framed strictly on LF/CR with `StringDecoder`, and the child

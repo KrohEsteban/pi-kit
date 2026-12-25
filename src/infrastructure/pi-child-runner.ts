@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -48,7 +49,6 @@ import { appendCaptured, TERMINATE_GRACE_MS } from "./subprocess.js";
 export interface PiChildLaunchSpec {
   args: string[];
   env: Record<string, string>;
-  umaskShell?: boolean;
 }
 
 export interface PiChildIsolationProbes {
@@ -89,12 +89,6 @@ function executableOnPath(command: string, env: NodeJS.ProcessEnv): boolean {
  * a direct spawn when the dispatcher invocation fails before the wrapper starts.
  */
 function directPiChildProcess(spec: PiChildLaunchSpec): PiChildProcessSpec {
-  if (spec.umaskShell === true && process.platform !== "win32") {
-    return {
-      command: "/bin/sh",
-      args: ["-c", 'umask 077; exec "$@"', "pi-kit-session-umask", "pi", ...spec.args],
-    };
-  }
   return { command: "pi", args: spec.args };
 }
 
@@ -237,18 +231,24 @@ function ensureSessionDirectory(directory: string): void {
   chmodSync(directory, 0o700);
 }
 
-function tightenSessionFilePermissions(session: PiChildSessionSpec): void {
-  const prefix = `${session.id}.jsonl`;
-  const suffix = `_${session.id}.jsonl`;
+function isSessionFileFor(name: string, id: string): boolean {
+  return name === `${id}.jsonl` || name.endsWith(`_${id}.jsonl`);
+}
+
+function matchingSessionFiles(session: PiChildSessionSpec): string[] {
   let entries;
   try {
     entries = readdirSync(session.directory, { withFileTypes: true });
   } catch {
-    return;
+    return [];
   }
-  for (const entry of entries) {
-    if (!entry.isFile() || (entry.name !== prefix && !entry.name.endsWith(suffix))) continue;
-    const target = join(session.directory, entry.name);
+  return entries
+    .filter((entry) => entry.isFile() && isSessionFileFor(entry.name, session.id))
+    .map((entry) => join(session.directory, entry.name));
+}
+
+function tightenSessionFilePermissions(session: PiChildSessionSpec): void {
+  for (const target of matchingSessionFiles(session)) {
     try {
       const stats = lstatSync(target);
       if (!stats.isFile() || stats.isSymbolicLink()) continue;
@@ -256,6 +256,61 @@ function tightenSessionFilePermissions(session: PiChildSessionSpec): void {
     } catch {
       // Session files may be created or rotated concurrently by the child.
     }
+  }
+}
+
+function sessionCwd(cwd: string): string {
+  try {
+    return realpathSync.native(cwd);
+  } catch {
+    return resolve(cwd);
+  }
+}
+
+/**
+ * Pi creates a new session JSONL with the process umask, and a process-wide `umask 077` wrapper
+ * would also mask every project/test file a delegated child writes. Instead the runner creates
+ * the initial Pi session header itself with mode 0600; Pi finds that file by its session id and
+ * appends to it without changing its mode, while the child keeps the host umask for its own files.
+ */
+function ensureSessionFile(session: PiChildSessionSpec, cwd: string): string | null {
+  if (matchingSessionFiles(session).length > 0) {
+    tightenSessionFilePermissions(session);
+    return null;
+  }
+  const timestamp = new Date().toISOString();
+  const header = {
+    type: "session",
+    version: 3,
+    id: session.id,
+    timestamp,
+    cwd: sessionCwd(cwd),
+  };
+  const target = join(
+    session.directory,
+    `${timestamp.replace(/[:.]/g, "-")}_${session.id}.jsonl`,
+  );
+  const temporary = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(header)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+    });
+    chmodSync(temporary, 0o600);
+    renameSync(temporary, target);
+    chmodSync(target, 0o600);
+    return target;
+  } catch (error) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // Best-effort cleanup of an unpublished session header.
+    }
+    const existing = matchingSessionFiles(session);
+    if (existing.length === 0) throw error;
+    tightenSessionFilePermissions(session);
+    return null;
   }
 }
 
@@ -316,12 +371,8 @@ export class RpcPiChildRunner implements PiChildRunner {
     meta.failureReason = null;
     meta.supervision = [];
     const session = resolveSessionSpec(request);
-    if (session !== null) {
-      ensureSessionDirectory(session.directory);
-      tightenSessionFilePermissions(session);
-    }
+    if (session !== null) ensureSessionDirectory(session.directory);
     const spec = buildPiChildArgs(request);
-    const launchSpec: PiChildLaunchSpec = session === null ? spec : { ...spec, umaskShell: true };
     writeRunFile(request.artifactDirectory, "prompt.md", `${request.prompt}\n`);
     writeRunFile(request.artifactDirectory, "meta.json", `${JSON.stringify(meta, null, 2)}\n`);
 
@@ -346,6 +397,11 @@ export class RpcPiChildRunner implements PiChildRunner {
         finishedAt,
         supervision: [],
       };
+    }
+
+    let createdSessionFile: string | null = null;
+    if (session !== null) {
+      createdSessionFile = ensureSessionFile(session, request.cwd);
     }
 
     return await new Promise<PiChildOutcome>((resolveOutcome) => {
@@ -800,6 +856,15 @@ export class RpcPiChildRunner implements PiChildRunner {
           emitStartProgress();
         }
         await refreshGitFilesBounded();
+        if (failureReason === "spawn" && createdSessionFile !== null) {
+          const orphan = createdSessionFile;
+          createdSessionFile = null;
+          try {
+            rmSync(orphan, { force: true });
+          } catch {
+            // Best-effort cleanup of a session header for a child that never started.
+          }
+        }
         if (session !== null) tightenSessionFilePermissions(session);
         emitProgress("end", status);
         const supervisionSummary: PiChildSupervisionEvent[] = [...supervisionEvents];
@@ -931,7 +996,7 @@ export class RpcPiChildRunner implements PiChildRunner {
           removeDispatchMarker();
           stderr = "";
           stdoutBuffer = "";
-          startLaunch(directPiChildProcess(launchSpec), false);
+          startLaunch(directPiChildProcess(spec), false);
           if (promptAttempted) writeCommand(promptCommand);
           return true;
         };
@@ -991,7 +1056,7 @@ export class RpcPiChildRunner implements PiChildRunner {
         });
       };
 
-      startLaunch(isolatedPiChildProcess(launchSpec, this.options.isolation), true);
+      startLaunch(isolatedPiChildProcess(spec, this.options.isolation), true);
 
       if (request.signal?.aborted === true) {
         terminateFor("cancelled", "Delegated run cancelled");

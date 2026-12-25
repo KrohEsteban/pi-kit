@@ -626,7 +626,9 @@ while pre-existing uncommitted changes remain counted.
 Delegated developer and reviewer runs keep one Pi session per task and role with a clean context
 per task, resumed within the same task. The deterministic session id hashes the role, chat id,
 resolved directory, and normalized task fingerprint; `--session-dir` is
-`PI_KIT_HOME/sessions/delegated/<role>/` (mode 0700, session JSONL files mode 0600). Continuations
+`PI_KIT_HOME/sessions/delegated/<role>/` (mode 0700; the runner pre-creates a new Pi session JSONL
+header with mode 0600 and Pi appends to it without changing the mode, while the delegated child
+keeps the host umask for project files and tests). Continuations
 of the same task (rework with feedback, re-review rounds, or resuming after a timeout) resume the
 role's session when they keep the same `task` text and put deltas in `feedback`; a different
 `task` text (a new task or split sub-task) starts a fresh session. Developer and reviewer sessions

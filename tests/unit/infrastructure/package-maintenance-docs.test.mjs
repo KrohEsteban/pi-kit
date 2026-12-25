@@ -1280,6 +1280,27 @@ test("docs, roles, and changelog document per-task delegated sessions (issue #25
   assert.doesNotMatch(extension, /clean-context read-only review across/i);
 });
 
+test("docs and changelog describe delegated session permissions without a umask wrapper (issue #263)", () => {
+  const entry254 = section(changelog, "## [Unreleased]")
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #254)"));
+  assert.ok(entry254, "CHANGELOG must include an issue #254 entry");
+  assert.doesNotMatch(entry254, /umask 077/);
+  assert.match(readme, /runner pre-creates a new Pi session JSONL\s+header with mode 0600/);
+  assert.match(readme, /delegated child\s+keeps the host umask/);
+  assert.match(architecture, /pre-creates a new Pi\s+session JSONL header with mode 0600/);
+  assert.match(architecture, /without altering the delegated\s+child's umask/);
+  assert.match(runbook, /pre-creates new session JSONL files with mode 0600/);
+  assert.match(runbook, /delegated children keep the host umask/);
+  const entry263 = section(changelog, "## [Unreleased]")
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #263)"));
+  assert.ok(entry263, "CHANGELOG must include an issue #263 entry");
+  assert.match(entry263, /pre-creates a valid Pi v3 session header file with mode 0600/);
+  assert.match(entry263, /host umask/);
+  assert.match(entry263, /no schema or dependency changes/i);
+});
+
 test("command and capability coverage audit is linked and enumerates Pi, pi-kit, and web surfaces (issue #260)", () => {
   assert.match(readme, /\[Commands and capability coverage\]\(doc\/commands\.md\)/);
   assert.match(architecture, /\[Commands and capability coverage\]\(commands\.md\)/);
