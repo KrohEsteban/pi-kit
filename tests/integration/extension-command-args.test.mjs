@@ -40,6 +40,34 @@ test("extension dispatches strict /pi-kit arguments without leaking flags into b
     registerTool: () => {},
     on: () => () => {},
   });
+  const piKitCommand = commands.get("pi-kit");
+  assert.equal(typeof piKitCommand.getArgumentCompletions, "function");
+  const completions = (prefix) => piKitCommand.getArgumentCompletions(prefix);
+  assert.deepEqual(
+    completions("").map((item) => item.label),
+    [
+      "start",
+      "stop",
+      "restart",
+      "update",
+      "status",
+      "doctor",
+      "memory",
+      "dream",
+      "compact",
+      "backup",
+      "rotate-secrets",
+      "service",
+    ],
+  );
+  assert.deepEqual(completions("memory ").map((item) => item.value), ["memory status"]);
+  assert.deepEqual(completions("service ").map((item) => item.value), ["service install"]);
+  assert.deepEqual(completions("dream ").map((item) => item.value), ["dream --recover-lock"]);
+  assert.deepEqual(completions("start ").map((item) => item.value), ["start --tunnel"]);
+  assert.deepEqual(completions("restart ").map((item) => item.value), ["restart --tunnel"]);
+  assert.deepEqual(completions("update ").map((item) => item.value), ["update --tunnel"]);
+  assert.equal(completions("backup "), null);
+  assert.equal(completions("unknown "), null);
   const runCommand = async (args) => {
     const notices = [];
     await commands.get("pi-kit").handler(args, {

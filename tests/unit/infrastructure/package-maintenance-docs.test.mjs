@@ -8,6 +8,7 @@ const readme = readFileSync(resolve("README.md"), "utf8");
 const runbook = readFileSync(resolve("doc/runbook.md"), "utf8");
 const architecture = readFileSync(resolve("doc/architecture.md"), "utf8");
 const workflowContract = readFileSync(resolve("doc/workflow-contract.md"), "utf8");
+const commandsAudit = readFileSync(resolve("doc/commands.md"), "utf8");
 const changelog = readFileSync(resolve("CHANGELOG.md"), "utf8");
 const maintenanceSkill = readFileSync(resolve("skills/pi-kit-maintenance/SKILL.md"), "utf8");
 
@@ -1274,4 +1275,147 @@ test("docs, roles, and changelog document per-task delegated sessions (issue #25
   assert.match(extension, /same `task` text/i);
   assert.match(extension, /deltas.*`feedback`/i);
   assert.doesNotMatch(extension, /clean-context read-only review across/i);
+});
+
+test("command and capability coverage audit is linked and enumerates Pi, pi-kit, and web surfaces (issue #260)", () => {
+  assert.match(readme, /\[Commands and capability coverage\]\(doc\/commands\.md\)/);
+  assert.match(architecture, /\[Commands and capability coverage\]\(commands\.md\)/);
+
+  for (const heading of [
+    "# Commands and capability coverage",
+    "## How Pi handles commands",
+    "### Command sources and precedence",
+    "### Argument completion",
+    "### Commands sent as prompts in web chat",
+    "### Tools versus commands, and other Pi interfaces",
+    "## Pi capabilities",
+    "### Built-in interactive slash commands",
+    "### Resources loaded by Pi",
+    "### Pi CLI commands and flags",
+    "### Pi RPC and session APIs",
+    "## pi-kit surfaces",
+    "### pi-kit CLI",
+    "### Extension command, tools, template, jobs, and notifications",
+    "## Web surfaces today",
+    "## Coverage table",
+    "## Gaps and next steps",
+  ]) {
+    assert.ok(commandsAudit.includes(heading), `doc/commands.md must contain heading ${heading}`);
+  }
+
+  const builtInSlashCommands = [
+    "/settings", "/model", "/thinking", "/scoped-models", "/login", "/logout", "/llama",
+    "/new", "/resume", "/name", "/session", "/tree", "/fork", "/clone", "/compact",
+    "/import", "/copy", "/export", "/share", "/bug", "/trust", "/mcp", "/reload",
+    "/hotkeys", "/changelog", "/quit",
+  ];
+  for (const command of builtInSlashCommands) {
+    assert.ok(commandsAudit.includes(`\`${command}`), `audit must enumerate Pi built-in ${command}`);
+  }
+  const packagedSkills = [
+    "architecture", "autonomous-run", "build-project", "ci-cd", "code-review",
+    "conventions", "create-pr", "docker", "pi-kit-maintenance", "project-layout",
+    "project-verification", "quality-gates", "security", "self-correction", "testing",
+  ];
+  assert.match(commandsAudit, /fifteen packaged skills/);
+  for (const skill of packagedSkills) {
+    assert.ok(commandsAudit.includes(`\`${skill}\``), `audit must list packaged skill ${skill}`);
+  }
+  assert.match(commandsAudit, /`\/pi-kit-status`/);
+  assert.match(commandsAudit, /`getArgumentCompletions\(argumentPrefix\)`/);
+  assert.match(commandsAudit, /`getPiKitArgumentCompletions`/);
+  for (const tool of [
+    "memory_search", "memory_propose", "web_search", "web_fetch", "notifications_list",
+    "notify", "cron", "developer", "reviewer",
+  ]) {
+    assert.ok(commandsAudit.includes(`\`${tool}\``), `audit must list pi-kit tool ${tool}`);
+  }
+  assert.match(commandsAudit, /`pi install <source>`/);
+  assert.match(commandsAudit, /`pi update \[target\]`/);
+  assert.match(commandsAudit, /`pi auth login <provider>`/);
+  assert.match(commandsAudit, /`pi mcp add`/);
+  assert.match(commandsAudit, /`--print`/);
+  assert.match(commandsAudit, /`--mode text\|json\|rpc`/);
+  assert.match(commandsAudit, /`--continue`/);
+  assert.match(commandsAudit, /`--resume`/);
+  assert.match(commandsAudit, /`--session-id`/);
+  assert.match(commandsAudit, /`--no-session`/);
+  assert.match(commandsAudit, /`--tools`/);
+  assert.match(commandsAudit, /`--extension`/);
+  assert.match(commandsAudit, /`get_commands`/);
+  assert.match(commandsAudit, /`get_tree`/);
+  assert.match(commandsAudit, /`new_session`/);
+  assert.match(commandsAudit, /`pi-kit job add\|list\|enable\|disable\|remove\|history`/);
+  assert.match(commandsAudit, /`pi-kit prune \[--sessions\] \[--agent-runs\] \[--older-than Nd\] \[--dry-run\]`/);
+  assert.match(commandsAudit, /`pi-kit serve`/);
+  assert.match(commandsAudit, /`secret_rotation_requires_host_terminal`/);
+  assert.match(commandsAudit, /CLI-only `job`, `prune`, and `serve`/);
+
+  assert.match(commandsAudit, /`#slash-menu`/);
+  assert.match(commandsAudit, /hidden on the landing/);
+  assert.match(commandsAudit, /`\/operations`/);
+  assert.match(commandsAudit, /`\/notifications`/);
+  assert.match(commandsAudit, /`\/login`/);
+  assert.match(commandsAudit, /notifications link and badge live in the sidebar, not the header/);
+  const commandsAuditFlat = commandsAudit.replace(/\s+/g, " ");
+  assert.match(commandsAuditFlat, /`InstallPrompt` renders just below `<header class="chat-header">` inside the chat panel, not inside the header/);
+  assert.match(commandsAuditFlat, /`notify` extension tool records only a durable global notification with source `orchestrator`/);
+  assert.match(commandsAuditFlat, /not injected into chat transcripts/);
+  assert.match(commandsAuditFlat, /Host-update outcomes are durable chat-scoped `chat_notices`/);
+  assert.match(commandsAuditFlat, /`ctx\.ui\.notify` messages and compaction notices are ephemeral inline SSE notices not persisted in the chat transcript/);
+  assert.doesNotMatch(commandsAuditFlat, /chat notices \(update outcomes/);
+  assert.match(commandsAudit, /There is no retention\/prune trigger panel/);
+  assert.match(commandsAudit, /\*\*New chat\*\* is the sidebar button/);
+  assert.match(commandsAudit, /\*\*rename\/delete\*\* are sidebar row actions/);
+  assert.match(commandsAudit, /\*\*compact\*\* is `\/pi-kit compact`/);
+  assert.match(commandsAudit, /\*\*notifications\*\* are the `\/notifications` page, sidebar badge, and inline chat/);
+  assert.match(commandsAudit, /\*\*logout\*\* is the sidebar\/logout route/);
+
+  assert.match(
+    commandsAudit,
+    /\| Capability or command \| Source \| Web status \| Web execution mode \| Proposal \|/,
+  );
+  for (const status of ["available", "partial", "absent", "not applicable"]) {
+    assert.ok(commandsAudit.includes(`| ${status} |`), `coverage table must use status ${status}`);
+  }
+  for (const phrase of [
+    "Follow-up",
+    "Out of web scope",
+    "#261",
+    "insert text",
+    "execute prompt",
+    "client action",
+    "page/button/link",
+    "not exposed",
+  ]) {
+    assert.ok(commandsAudit.includes(phrase), `coverage table must mention ${phrase}`);
+  }
+  for (const feature of ["Models and settings", "/tree", "/fork", "/clone", "/export", "/share", "/copy", "/import", "/mcp", "/reload", "/trust", "/hotkeys", "/changelog", "/bug"]) {
+    assert.ok(commandsAudit.includes(feature), `coverage audit must cover ${feature}`);
+  }
+
+  const compactRow = commandsAudit.split("\n").find((line) => line.startsWith("| `/compact [instructions]` |"));
+  assert.ok(compactRow, "coverage table must include /compact [instructions]");
+  assert.match(compactRow, /\| Pi built-in \| partial \| insert text \/ execute prompt \|/);
+  assert.match(compactRow, /Base compaction is available through extension-only `\/pi-kit compact`/);
+  assert.match(compactRow, /custom instructions are unsupported/);
+  assert.match(compactRow, /`\/pi-kit compact focus on X` is rejected with `invalid_command_usage`/);
+  assert.match(compactRow, /Follow-up: add instruction pass-through/);
+  const nameRow = commandsAudit.split("\n").find((line) => line.startsWith("| `/name [name]` |"));
+  assert.ok(nameRow, "coverage table must include /name [name]");
+  assert.match(nameRow, /\| Pi built-in \| partial \| client action \|/);
+  assert.match(nameRow, /Pi session name metadata remains separate/);
+  assert.match(nameRow, /Follow-up/);
+
+  const unreleased = section(changelog, "## [Unreleased]");
+  const entry = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #260)"));
+  assert.ok(entry, "CHANGELOG must include an issue #260 entry");
+  assert.match(entry, /getPiKitArgumentCompletions/);
+  assert.match(entry, /getArgumentCompletions/);
+  assert.match(entry, /doc\/commands\.md/);
+  assert.match(entry, /coverage table/);
+  assert.match(entry, /fifteen packaged skills/);
+  assert.match(entry, /no web UI, runtime API, schema, dependency, or lockfile changes beyond the terminal completion registration/);
 });
