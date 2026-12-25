@@ -100,8 +100,8 @@ case "$1" in
 esac
 case " $* " in
   *" up "*)
-    if [ -n "\${FAKE_DOCKER_UP_CURRENT_LOG:-}" ]; then
-      printf 'current=%s\\n' "$(readlink "$PI_KIT_HOME/current" 2>/dev/null)" >> "$FAKE_DOCKER_UP_CURRENT_LOG"
+    if [ -n "\${FAKE_DOCKER_UP_LAUNCHER_LOG:-}" ]; then
+      if [ -f "$HOME/.local/bin/pi-kit" ]; then cat "$HOME/.local/bin/pi-kit" > "$FAKE_DOCKER_UP_LAUNCHER_LOG"; fi
     fi
     if [ "\${FAKE_DOCKER_UP_DELAY_TICKS:-0}" != "0" ]; then
       trap 'exit 143' TERM INT
@@ -141,8 +141,8 @@ function setup(t) {
   const hostLog = join(root, "host.log");
   const systemdRunLog = join(root, "systemd-run.log");
   const systemdPidLog = join(root, "systemd-run-pids.log");
-  const currentLog = join(root, "current.log");
-  for (const file of [hostLog, systemdRunLog, systemdPidLog, currentLog]) writeFileSync(file, "");
+  const launcherLog = join(root, "launcher.log");
+  for (const file of [hostLog, systemdRunLog, systemdPidLog, launcherLog]) writeFileSync(file, "");
   for (const directory of [bin, localBin]) {
     writeExecutable(join(directory, "systemctl"), SYSTEMCTL_FAKE);
     writeExecutable(join(directory, "docker"), DOCKER_FAKE);
@@ -168,7 +168,7 @@ function setup(t) {
     FAKE_HOST_LOG: hostLog,
     FAKE_SYSTEMD_RUN_LOG: systemdRunLog,
     FAKE_SYSTEMD_RUN_PID_LOG: systemdPidLog,
-    FAKE_DOCKER_UP_CURRENT_LOG: currentLog,
+    FAKE_DOCKER_UP_LAUNCHER_LOG: launcherLog,
   });
   const context = {
     root,
@@ -179,7 +179,7 @@ function setup(t) {
     hostLog,
     systemdRunLog,
     systemdPidLog,
-    currentLog,
+    launcherLog,
     env,
     children: [],
     servers: [],
@@ -387,7 +387,7 @@ test("in-chat restart dispatches a detached systemd-run transaction without sync
   ]);
 });
 
-test("detached update transaction refreshes links, starts Compose, restarts the engine, and verifies readiness in order", { timeout: 45_000 }, async (t) => {
+test("detached update transaction refreshes runtime config and the launcher, starts Compose, restarts the engine, and verifies readiness in order", { timeout: 45_000 }, async (t) => {
   const context = setup(t);
   const engineServer = await startLoopbackServer(t, (_request, response) => {
     response.writeHead(200, { "content-type": "application/json" });
@@ -399,6 +399,7 @@ test("detached update transaction refreshes links, starts Compose, restarts the 
   });
   const stale = join(context.root, "stale-package");
   mkdirSync(stale, { recursive: true });
+  writeFileSync(context.paths.launcherFile, "#!/bin/sh\necho stale-launcher\n", { mode: 0o755 });
   symlinkSync(stale, join(context.home, "current"), "dir");
 
   const result = runCli(context, ["restart"], inChatEnv({
@@ -446,9 +447,10 @@ test("detached update transaction refreshes links, starts Compose, restarts the 
   assert.ok(upIndex >= 0, host.join("\n"));
   assert.ok(restartIndex >= 0, host.join("\n"));
   assert.ok(upIndex < restartIndex, "Compose must start before the engine restart");
-  const currentLines = lines(context.currentLog);
-  assert.ok(currentLines.includes(`current=${process.cwd()}`), currentLines.join("\n"));
-  assert.equal(readlinkSync(join(context.home, "current")), process.cwd());
+  const launcherAtUp = readFileSync(context.launcherLog, "utf8");
+  assert.ok(launcherAtUp.includes(resolve("bin", "pi-kit.mjs")), launcherAtUp);
+  assert.ok(!launcherAtUp.includes("stale-launcher"), "refresh-links must regenerate the launcher before compose-up");
+  assert.equal(readlinkSync(join(context.home, "current")), stale, "leftover current symlink is ignored");
 });
 
 test("compose failure prevents the engine restart and skips verify", { timeout: 30_000 }, async (t) => {
@@ -512,7 +514,7 @@ test("unavailable systemd-run reports update_dispatch_unavailable with no host m
   assert.ok(error.message.length <= 500);
   const host = lines(context.hostLog);
   assert.ok(host.every((line) => line === "systemctl --user is-active pi-kit-engine.service"), host.join("\n"));
-  assert.equal(existsSync(join(context.home, "current")), false);
+  assert.equal(existsSync(context.paths.launcherFile), false);
   const { updates } = openRepositories(context);
   t.after(() => updates.close());
   const latest = updates.latestOperation();
@@ -551,7 +553,7 @@ test("inactive engine unit refuses in-chat dispatch before recording an operatio
   assert.deepEqual(lines(context.hostLog), ["systemctl --user is-active pi-kit-engine.service"]);
   assert.equal(systemdRunCalls(context).length, 0);
   assert.equal(existsSync(context.paths.databaseFile), false, "refusal must not record an operation");
-  assert.equal(existsSync(join(context.home, "current")), false, "refusal must not refresh links");
+  assert.equal(existsSync(context.paths.launcherFile), false, "refusal must not install the launcher");
 });
 
 test("engine reconciles interrupted work, delivers snapshot/SSE notices once, records chat_missing, and reports doctor", { timeout: 60_000 }, async (t) => {
@@ -592,7 +594,7 @@ test("engine reconciles interrupted work, delivers snapshot/SSE notices once, re
     status: "succeeded",
     finishedAt: at(2_500),
     exitCode: 0,
-    summary: "Refreshed links",
+    summary: "Refreshed runtime config",
   });
   updates.skipPendingSteps(deliveredOperationId, at(2_500), "Skipped after compose failed");
   updates.finishOperation(deliveredOperationId, {
@@ -677,7 +679,7 @@ test("engine reconciles interrupted work, delivers snapshot/SSE notices once, re
   assert.equal(initialSnapshot.notices[0].operationId, deliveredOperationId);
   assert.equal(initialSnapshot.notices[0].title, "Host update succeeded");
   assert.equal(initialSnapshot.notices[0].level, "info");
-  assert.match(initialSnapshot.notices[0].body, /refresh-links: succeeded - Refreshed links/);
+  assert.match(initialSnapshot.notices[0].body, /refresh-links: succeeded - Refreshed runtime config/);
   assert.equal(initialSnapshot.history, undefined, "legacy snapshots keep the unchanged no-query shape");
 
   const structuredResponse = await fetch(`${engine.baseUrl}/v1/sessions/${existingChatId}?limit=30`, {
@@ -958,7 +960,7 @@ test("running internal update-run id is rejected before config or host construct
   assert.equal(existsSync(context.paths.agentRunsDirectory), false);
   assert.equal(existsSync(join(context.home, "SOUL.md")), false);
   assert.equal(existsSync(join(context.home, "AGENTS.md")), false);
-  assert.equal(existsSync(context.paths.currentLink), false);
+  assert.equal(existsSync(context.paths.launcherFile), false);
   assert.deepEqual(lines(context.hostLog), []);
   const verified = new UpdateRepository(context.paths.databaseFile);
   t.after(() => verified.close());
@@ -972,7 +974,7 @@ test("running internal update-run id is rejected before config or host construct
   );
 });
 
-test("terminal and missing internal update-run ids exit without config, memory, link, or host mutations", async (t) => {
+test("terminal and missing internal update-run ids exit without config, memory, launcher, or host mutations", async (t) => {
   const context = setup(t);
   const terminalId = "77777777-7777-4777-8777-777777777777";
   const missingId = "88888888-8888-4888-8888-888888888888";
@@ -1016,7 +1018,7 @@ test("terminal and missing internal update-run ids exit without config, memory, 
   assert.equal(existsSync(context.paths.agentRunsDirectory), false);
   assert.equal(existsSync(join(context.home, "SOUL.md")), false);
   assert.equal(existsSync(join(context.home, "AGENTS.md")), false);
-  assert.equal(existsSync(context.paths.currentLink), false);
+  assert.equal(existsSync(context.paths.launcherFile), false);
   assert.deepEqual(lines(context.hostLog), []);
   const verified = new UpdateRepository(context.paths.databaseFile);
   t.after(() => verified.close());

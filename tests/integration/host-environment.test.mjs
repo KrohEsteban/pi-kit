@@ -369,8 +369,7 @@ test("systemd and detached update dispatch subprocesses strip engine secrets", {
   mkdirSync(join(fixture.home, ".config", "systemd", "user"), { recursive: true });
   writeFileSync(fixture.paths.serviceFile, "[Unit]\nDescription=host environment fixture\n");
   const runner = new SystemProcessRunner();
-  const compose = new ComposeManager(process.cwd(), fixture.paths, runner);
-  const manager = new SystemdManager(process.cwd(), fixture.paths, runner, compose);
+  const manager = new SystemdManager(process.cwd(), fixture.paths, runner);
 
   assert.equal(await manager.updateDispatchAvailable(), true);
   assert.equal(await manager.engineActive(), true);

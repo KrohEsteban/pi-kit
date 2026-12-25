@@ -11,7 +11,7 @@ function setup(t) {
   const state = join(root, "state");
   const bin = join(root, "bin");
   const log = join(root, "commands.log");
-  const currentAtRestart = join(root, "current-at-restart");
+  const launcherAtRestart = join(root, "launcher-at-restart");
   mkdirSync(bin, { recursive: true });
   writeFileSync(log, "");
   writeFileSync(join(bin, "docker"), [
@@ -31,14 +31,14 @@ function setup(t) {
     "  *\"is-active\"*) if [ \"${FAKE_ENGINE_ACTIVE:-1}\" = \"1\" ]; then echo \"active\"; exit 0; else echo \"inactive\"; exit 3; fi ;;",
     "esac",
     "if [ \"$1\" = \"--user\" ] && [ \"$2\" = \"restart\" ]; then",
-    "  readlink \"$PI_KIT_HOME/current\" > \"$FAKE_CURRENT_AT_RESTART\"",
+    "  if [ -f \"$HOME/.local/bin/pi-kit\" ]; then cp \"$HOME/.local/bin/pi-kit\" \"$FAKE_LAUNCHER_AT_RESTART\"; fi",
     "fi",
     "exit 0",
     "",
   ].join("\n"));
   chmodSync(join(bin, "systemctl"), 0o755);
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  return { root, state, bin, log, currentAtRestart };
+  return { root, state, bin, log, launcherAtRestart };
 }
 
 function runCli(context, args, extraEnv = {}) {
@@ -49,7 +49,7 @@ function runCli(context, args, extraEnv = {}) {
       PI_KIT_HOME: context.state,
       PATH: `${context.bin}:${process.env.PATH}`,
       FAKE_LIFECYCLE_LOG: context.log,
-      FAKE_CURRENT_AT_RESTART: context.currentAtRestart,
+      FAKE_LAUNCHER_AT_RESTART: context.launcherAtRestart,
       ...extraEnv,
     },
     encoding: "utf8",
@@ -190,18 +190,22 @@ test("start fails with an actionable error when systemd user units are unavailab
   assert.deepEqual(logLines(context), ["systemctl --user daemon-reload"]);
 });
 
-test("restart refreshes the current link before restarting the engine", { timeout: 30_000 }, (t) => {
+test("restart refreshes the launcher before restarting the engine", { timeout: 30_000 }, (t) => {
   const context = setup(t);
   const initial = runCli(context, ["start"]);
   assert.equal(initial.status, 0, initial.stderr || initial.stdout);
   const stalePackage = join(context.root, "stale-package");
   mkdirSync(stalePackage, { recursive: true });
-  rmSync(join(context.state, "current"), { recursive: true, force: true });
+  const launcher = join(context.root, ".local", "bin", "pi-kit");
+  writeFileSync(launcher, `#!/bin/sh\nexec node '${join(stalePackage, "bin", "pi-kit.mjs")}'\n`, { mode: 0o755 });
   symlinkSync(stalePackage, join(context.state, "current"), "dir");
   writeFileSync(context.log, "");
 
   const result = runCli(context, ["restart"]);
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.equal(readFileSync(context.currentAtRestart, "utf8").trim(), process.cwd());
-  assert.equal(readlinkSync(join(context.state, "current")), process.cwd());
+  const launcherAtRestart = readFileSync(context.launcherAtRestart, "utf8");
+  assert.ok(launcherAtRestart.includes(resolve("bin", "pi-kit.mjs")));
+  assert.ok(!launcherAtRestart.includes(stalePackage));
+  assert.ok(readFileSync(launcher, "utf8").includes(resolve("bin", "pi-kit.mjs")));
+  assert.equal(readlinkSync(join(context.state, "current")), stalePackage);
 });

@@ -119,7 +119,7 @@ function seedTerminalOperation(context, {
     status: "succeeded",
     finishedAt,
     exitCode: 0,
-    summary: "Refreshed links",
+    summary: "Refreshed runtime config",
   });
   store.skipPendingSteps(operationId, finishedAt, "Skipped after cancellation");
   store.finishOperation(operationId, { status, errorCode, errorMessage, finishedAt });
@@ -314,7 +314,7 @@ test("deliverOutcomes inserts one durable chat notice, emits one SSE notice, and
   assert.equal(notice.operationId, operation.operation.id);
   assert.equal(notice.title, "Host update succeeded");
   assert.equal(notice.level, "info");
-  assert.match(notice.body, /refresh-links: succeeded - Refreshed links/);
+  assert.match(notice.body, /refresh-links: succeeded - Refreshed runtime config/);
   assert.deepEqual(context.broadcasts, [{
     type: "notice",
     chatId: "chat-1",

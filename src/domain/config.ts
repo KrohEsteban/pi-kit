@@ -46,7 +46,6 @@ export interface RuntimePaths {
   memoryDirectory: string;
   archiveDirectory: string;
   databaseFile: string;
-  currentLink: string;
   serviceFile: string;
   launcherFile: string;
   runDirectory: string;

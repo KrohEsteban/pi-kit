@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { AppError } from "../../../dist/domain/errors.js";
-import { ComposeManager } from "../../../dist/infrastructure/compose-manager.js";
 import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 import { SystemdManager } from "../../../dist/infrastructure/systemd-manager.js";
 
@@ -26,8 +25,7 @@ function fixture(t, env = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-systemd-update-"));
   const paths = resolveRuntimePaths({ PI_KIT_HOME: join(root, "state"), HOME: root });
   const runner = new FakeRunner();
-  const compose = new ComposeManager(process.cwd(), paths, runner);
-  const manager = new SystemdManager(process.cwd(), paths, runner, compose, env);
+  const manager = new SystemdManager(process.cwd(), paths, runner, env);
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return { root, paths, runner, manager };
 }
@@ -162,7 +160,7 @@ function installService(paths) {
   writeFileSync(paths.serviceFile, "[Unit]\n");
 }
 
-test("restartEngineOnly restarts without refreshing links while restartEngine keeps the external refresh behavior", async (t) => {
+test("restartEngineOnly restarts without refreshing runtime config or the launcher while restartEngine keeps the external refresh behavior", async (t) => {
   const restartOnly = fixture(t);
   installService(restartOnly.paths);
   restartOnly.runner.result = { code: 0, stdout: "active\n", stderr: "" };
@@ -174,7 +172,7 @@ test("restartEngineOnly restarts without refreshing links while restartEngine ke
       ["systemctl", ["--user", "restart", "pi-kit-engine.service"]],
     ],
   );
-  assert.equal(existsSync(restartOnly.paths.currentLink), false);
+  assert.equal(existsSync(join(restartOnly.paths.home, "current")), false);
   assert.equal(existsSync(restartOnly.paths.configFile), false);
   assert.equal(existsSync(restartOnly.paths.envFile), false);
   assert.equal(existsSync(restartOnly.paths.launcherFile), false);
@@ -190,7 +188,9 @@ test("restartEngineOnly restarts without refreshing links while restartEngine ke
       ["systemctl", ["--user", "restart", "pi-kit-engine.service"]],
     ],
   );
-  assert.equal(readlinkSync(full.paths.currentLink), process.cwd());
+  const launcher = readFileSync(full.paths.launcherFile, "utf8");
+  assert.ok(launcher.includes(resolve(process.cwd(), "bin", "pi-kit.mjs")));
+  assert.equal(existsSync(join(full.paths.home, "current")), false);
   assert.equal(existsSync(full.paths.configFile), true);
   assert.equal(existsSync(full.paths.envFile), true);
   assert.equal(existsSync(full.paths.launcherFile), true);

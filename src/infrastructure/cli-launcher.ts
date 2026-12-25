@@ -1,19 +1,22 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
+
+const CLI_ENTRYPOINT = "bin/pi-kit.mjs";
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function renderLauncher(nodeExecutable: string): string {
+function renderLauncher(packageRoot: string, nodeExecutable: string): string {
+  const entrypoint = resolve(packageRoot, CLI_ENTRYPOINT);
   return [
     "#!/bin/sh",
     "set -eu",
     "home=\"${PI_KIT_HOME:-$HOME/.pi-kit}\"",
-    "current=\"$home/current\"",
-    "if [ ! -e \"$current\" ]; then",
-    "  echo \"pi-kit: missing $current; run /pi-kit start or pi-kit service install first\" >&2",
+    `entrypoint=${shellQuote(entrypoint)}`,
+    "if [ ! -e \"$entrypoint\" ]; then",
+    "  echo \"pi-kit: missing $entrypoint (PI_KIT_HOME=$home); reinstall pi-kit or run /pi-kit start or pi-kit service install first\" >&2",
     "  exit 1",
     "fi",
     `node=${shellQuote(nodeExecutable)}`,
@@ -24,16 +27,17 @@ function renderLauncher(nodeExecutable: string): string {
     "  echo \"pi-kit: Node.js 24 or newer is required\" >&2",
     "  exit 1",
     "fi",
-    "exec \"$node\" \"$current/bin/pi-kit.mjs\" \"$@\"",
+    "exec \"$node\" \"$entrypoint\" \"$@\"",
     "",
   ].join("\n");
 }
 
 export function installCliLauncher(
   paths: RuntimePaths,
+  packageRoot: string,
   nodeExecutable: string,
 ): { path: string; changed: boolean } {
-  const content = renderLauncher(nodeExecutable);
+  const content = renderLauncher(packageRoot, nodeExecutable);
   if (existsSync(paths.launcherFile) && readFileSync(paths.launcherFile, "utf8") === content) {
     chmodSync(paths.launcherFile, 0o755);
     return { path: paths.launcherFile, changed: false };

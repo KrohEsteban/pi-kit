@@ -1822,7 +1822,8 @@ state in `~/.pi-kit` is separate and is not touched by `pi update`; the dirty-`p
 caveat is documented in the runbook.
 
 Restart never fetches package code or runs `pi update`. From an external terminal,
-`pi-kit restart [--tunnel]` synchronously refreshes links/launcher/shared instructions, restarts
+`pi-kit restart [--tunnel]` synchronously refreshes runtime config, the launcher (embedding the
+package entrypoint), and shared instructions, restarts
 the active engine unit, and runs Compose `up -d --build` (with the tunnel profile when requested).
 `--tunnel` is optional on lifecycle commands and is omitted on hosts without a tunnel or on a
 personal PC. From web chat or another engine-managed process, `/pi-kit restart [--tunnel]`
@@ -1911,7 +1912,8 @@ terminals never create update state for restart and are refused before any state
 The hidden `internal update-run` command runs a separate transient unit with the same OS user but
 no engine tokens. Only `scheduled` operations start (`running`/terminal rows are idempotent or
 rejected); each step records start/end/exit/summary and updates `current_step`. `restart` runs
-`refresh-links` (runtime config, `current` link, launcher, shared instructions), `compose-up`
+`refresh-links` (runtime config, launcher embedding the package entrypoint, shared
+instructions), `compose-up`
 (Docker Compose `up -d --build`, preserving tunnel profile when requested), `restart-engine`
 (requires an active unit and runs `systemctl --user restart pi-kit-engine.service`), then
 `verify` (bounded polling that always requires the active engine unit, engine `/healthz`, Compose
