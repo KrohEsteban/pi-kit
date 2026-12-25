@@ -435,6 +435,159 @@ test("delegated session files are created mode 0600 before child completion", { 
   assert.equal(outcome.status, "cancelled");
 });
 
+test("settled child that ignores stdin EOF completes after shutdown escalation", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const pidFile = join(context.root, "settled-shutdown.pid");
+  setEnv(t, "FAKE_ROLE_HANG_AFTER_SETTLE", "1");
+  setEnv(t, "FAKE_ROLE_PID_FILE", pidFile);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runId = "settled-shutdown-run";
+  const artifactDirectory = join(paths.agentRunsDirectory, runId);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner(), { terminateGraceMs: 100 });
+  const outcome = await runner.run(baseRequest(
+    runId,
+    "developer",
+    artifactDirectory,
+    context.project,
+  ));
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  await waitFor(() => !isAlive(pid), "settled stubborn child killed after grace");
+  assert.equal(outcome.status, "completed", outcome.error);
+  assert.equal(outcome.failureReason, null);
+  assert.equal(outcome.error, null);
+  assert.equal(outcome.exitCode, null);
+  assert.match(outcome.output, /implemented delegated feature/);
+  assert.equal(readFileSync(join(artifactDirectory, "output.md"), "utf8"), `${outcome.output}\n`);
+  const meta = JSON.parse(readFileSync(join(artifactDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.status, "completed");
+  assert.equal(meta.failureReason, null);
+  assert.equal(meta.error, null);
+  assert.equal(meta.exitCode, null);
+});
+
+test("settled child that ignores SIGTERM completes after SIGKILL escalation", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const pidFile = join(context.root, "settled-sigkill.pid");
+  setEnv(t, "FAKE_ROLE_HANG_AFTER_SETTLE", "1");
+  setEnv(t, "FAKE_ROLE_HANG_AFTER_SETTLE_IGNORE_SIGTERM", "1");
+  setEnv(t, "FAKE_ROLE_PID_FILE", pidFile);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runId = "settled-sigkill-run";
+  const artifactDirectory = join(paths.agentRunsDirectory, runId);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner(), { terminateGraceMs: 100 });
+  const outcome = await runner.run(baseRequest(
+    runId,
+    "developer",
+    artifactDirectory,
+    context.project,
+  ));
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  await waitFor(() => !isAlive(pid), "settled SIGKILL child killed after grace");
+  assert.equal(outcome.status, "completed", outcome.error);
+  assert.equal(outcome.failureReason, null);
+  assert.equal(outcome.error, null);
+  assert.equal(outcome.exitCode, null);
+  assert.match(outcome.output, /implemented delegated feature/);
+  const meta = JSON.parse(readFileSync(join(artifactDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.status, "completed");
+  assert.equal(meta.failureReason, null);
+  assert.equal(meta.error, null);
+  assert.equal(meta.exitCode, null);
+});
+
+test("settled stubborn child with empty required output fails empty_output", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  setEnv(t, "FAKE_ROLE_HANG_AFTER_SETTLE", "1");
+  setEnv(t, "FAKE_ROLE_OUTPUT", "");
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runId = "settled-empty-output-run";
+  const artifactDirectory = join(paths.agentRunsDirectory, runId);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner(), { terminateGraceMs: 100 });
+  const outcome = await runner.run(baseRequest(
+    runId,
+    "developer",
+    artifactDirectory,
+    context.project,
+  ));
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.failureReason, "empty_output");
+  assert.equal(outcome.exitCode, null);
+  assert.equal(outcome.output, "");
+  assert.equal(outcome.error, "developer test returned empty output");
+  assert.equal(readFileSync(join(artifactDirectory, "output.md"), "utf8"), "");
+  const meta = JSON.parse(readFileSync(join(artifactDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.status, "failed");
+  assert.equal(meta.failureReason, "empty_output");
+  assert.equal(meta.exitCode, null);
+  assert.equal(meta.error, "developer test returned empty output");
+});
+
+test("unsettled child killed by signal reports the signal without using assistant output", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const pidFile = join(context.root, "unsettled-signal.pid");
+  setEnv(t, "FAKE_ROLE_HANG", "1");
+  setEnv(t, "FAKE_ROLE_HANG_READY_FILE", pidFile);
+  setEnv(t, "FAKE_ROLE_PARTIAL_OUTPUT", "partial before signal");
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runId = "unsettled-signal-run";
+  const artifactDirectory = join(paths.agentRunsDirectory, runId);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner(), { terminateGraceMs: 100 });
+  const pending = runner.run(baseRequest(
+    runId,
+    "developer",
+    artifactDirectory,
+    context.project,
+  ));
+  await waitFor(() => existsSync(pidFile), "hanging child ready before signal");
+  process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+  const outcome = await pending;
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.failureReason, "exit");
+  assert.equal(outcome.exitCode, null);
+  assert.equal(outcome.stderr, "");
+  assert.equal(outcome.output, "partial before signal");
+  assert.equal(outcome.error, "child exited before agent_settled (signal SIGKILL)");
+  assert.notEqual(outcome.error, outcome.output);
+  const meta = JSON.parse(readFileSync(join(artifactDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.status, "failed");
+  assert.equal(meta.failureReason, "exit");
+  assert.equal(meta.exitCode, null);
+  assert.equal(meta.error, "child exited before agent_settled (signal SIGKILL)");
+});
+
+test("non-settled non-zero child exit reports the exit code without using assistant output as the error", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  setEnv(t, "FAKE_ROLE_OUTPUT", "assistant crash output");
+  setEnv(t, "FAKE_ROLE_EXIT_CODE", "7");
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runId = "crash-exit-run";
+  const artifactDirectory = join(paths.agentRunsDirectory, runId);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner());
+  const outcome = await runner.run(baseRequest(
+    runId,
+    "developer",
+    artifactDirectory,
+    context.project,
+  ));
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.failureReason, "exit");
+  assert.equal(outcome.exitCode, 7);
+  assert.equal(outcome.output, "assistant crash output");
+  assert.equal(outcome.error, "exit 7");
+  assert.notEqual(outcome.error, outcome.output);
+  assert.equal(readFileSync(join(artifactDirectory, "output.md"), "utf8"), "assistant crash output\n");
+  const meta = JSON.parse(readFileSync(join(artifactDirectory, "meta.json"), "utf8"));
+  assert.equal(meta.status, "failed");
+  assert.equal(meta.failureReason, "exit");
+  assert.equal(meta.exitCode, 7);
+  assert.equal(meta.error, "exit 7");
+});
+
 test("isolated Pi child falls back to direct spawn when systemd-run dispatch fails", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);
   const systemdRunLog = join(context.root, "systemd-run.log");

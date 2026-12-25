@@ -653,7 +653,12 @@ streaming runner (`pi --mode rpc --session-dir <sessions>/delegated/<role> --ses
 --no-context-files --no-extensions` for developer/reviewer, and `--no-session` for Dream, with the
 role prompt and tool allowlist, prompt sent on stdin), waits for `agent_settled`, auto-cancels
 extension UI dialogs, tracks activity from valid RPC records, and terminates the POSIX child
-process group with SIGTERM then SIGKILL on cancellation, timeout, or shutdown. It streams concise
+process group with SIGTERM then SIGKILL on cancellation, timeout, or shutdown. A child that reports
+`agent_settled` and ignores stdin EOF is terminated by the post-settlement shutdown timer and still
+reported `completed` when required output is present (empty required output still fails as
+`empty_output`), recording the exit status as-is (`exitCode: null` when signal-terminated, otherwise
+the numeric exit code); non-escalated genuine non-zero exits or unexpected signal terminations stay
+failed and never reuse assistant output as the error text. It streams concise
 progress as chat tool updates at start/end milestones and every
 `delegation_progress_interval_seconds` (default 180; fractional seconds are accepted) without
 writing progress to `memory/history.jsonl`; enforces timeouts and cancellation; rejects concurrent

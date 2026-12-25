@@ -73,7 +73,9 @@ const roleName = rolePath.endsWith("developer.md")
 
 const hangEnabled = process.env.FAKE_ROLE_HANG === "1"
   || (roleName === "developer" && process.env.FAKE_DELEGATE_HANG === "1");
-const keepAliveOnStdinEnd = hangEnabled && process.env.FAKE_ROLE_HANG_KEEPALIVE === "1";
+const hangAfterSettleEnabled = process.env.FAKE_ROLE_HANG_AFTER_SETTLE === "1";
+const keepAliveOnStdinEnd = (hangEnabled && process.env.FAKE_ROLE_HANG_KEEPALIVE === "1")
+  || hangAfterSettleEnabled;
 
 if (process.env.FAKE_ROLE_PID_FILE) {
   writeFileSync(process.env.FAKE_ROLE_PID_FILE, String(process.pid));
@@ -87,6 +89,12 @@ if (hangEnabled) {
     appendFileSync(process.env.FAKE_DELEGATE_PID_LOG, `${process.pid}\n`);
   }
   process.on("SIGTERM", () => {});
+  setInterval(() => {}, 1000);
+}
+if (hangAfterSettleEnabled) {
+  if (process.env.FAKE_ROLE_HANG_AFTER_SETTLE_IGNORE_SIGTERM === "1") {
+    process.on("SIGTERM", () => {});
+  }
   setInterval(() => {}, 1000);
 }
 
