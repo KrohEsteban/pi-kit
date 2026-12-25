@@ -34,7 +34,7 @@ import {
   MIN_MEMORY_CONTEXT_CHARS,
 } from "../application/memory-service.js";
 import { resolveSupervisionConfig } from "../application/pi-child.js";
-import { parseEnvValues, writeEnvFileAtomic } from "./env-file.js";
+import { parseEnvValues, updateEnvFileAtomic, writeEnvFileAtomic } from "./env-file.js";
 import { MemoryStore } from "./memory-store.js";
 
 const DEFAULT_ENGINE_PORT = 8787;
@@ -263,7 +263,11 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
     if (key === "PI_KIT_WEB_TOKEN" && envFileExists) continue;
     values.set(key, fallback);
   }
-  writeEnvFileAtomic(paths.envFile, values);
+  if (envFileExists) {
+    updateEnvFileAtomic(paths.envFile, values);
+  } else {
+    writeEnvFileAtomic(paths.envFile, values);
+  }
 }
 
 export function readSearxngBaseUrl(paths: RuntimePaths, env: NodeJS.ProcessEnv = process.env): string {
