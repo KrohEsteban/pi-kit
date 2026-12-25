@@ -44,7 +44,7 @@ import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { PackageUpdateRunner, describeActivatedCli } from "../infrastructure/package-update-runner.js";
 import { SystemUpdateReadinessProbe } from "../infrastructure/update-probe.js";
 import { existsSync } from "node:fs";
-import { readEnvValues, writeEnvFileAtomic } from "../infrastructure/env-file.js";
+import { readEnvValues, updateEnvFileAtomic } from "../infrastructure/env-file.js";
 import { WebSessionRepository } from "../infrastructure/web-session-repository.js";
 
 export function createMemoryService(): MemoryService {
@@ -131,7 +131,7 @@ export function createOperations(env: NodeJS.ProcessEnv = process.env): Operatio
     envFile: paths.envFile,
     store: {
       readEnv: () => (existsSync(paths.envFile) ? readEnvValues(paths.envFile) : null),
-      writeEnv: (values) => writeEnvFileAtomic(paths.envFile, values),
+      writeEnv: (values) => updateEnvFileAtomic(paths.envFile, values),
     },
     sessions: {
       revokeAll: () => {

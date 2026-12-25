@@ -2063,8 +2063,9 @@ sessions revoked) when invoked from web chat, chat bash, or any process inside t
 `pi-kit-engine.service` cgroup (`PI_KIT_ENGINE_PID`, `/proc/self/cgroup` path component
 `pi-kit-engine.service`, or engine-record ancestry). The refusal message points the operator to an
 external host terminal or a terminal Pi session outside the engine cgroup. From a supported
-caller, the command atomically rewrites `~/.pi-kit/.env` with mode 600, preserves unrelated keys
-(`CLOUDFLARED_TOKEN`, ports, custom settings), generates new 64-character hex values for
+caller, the command atomically updates `~/.pi-kit/.env` with mode 600, preserving comments, blank
+lines, non-standard lines, and unrelated keys (`CLOUDFLARED_TOKEN`, ports, custom settings) while
+updating managed keys in place, generates new 64-character hex values for
 `PI_KIT_ENGINE_TOKEN`, `PI_KIT_WEB_TOKEN`, and `SEARXNG_SECRET`, revokes every web session and
 login-throttle attempt (the current web session becomes invalid and redirects to `/login`),
 restarts the active `pi-kit-engine.service` unit, and recreates the `web` and `searxng` containers

@@ -174,6 +174,49 @@ test("rotate-secrets rotates three keys atomically, revokes sessions, and restar
   assertNoSecrets(`${result.stdout}\n${result.stderr}`, newSecrets);
 });
 
+test("rotate-secrets preserves comments, blank lines, and non-standard keys while rotating secrets", { timeout: 30_000 }, (t) => {
+  const context = setup(t);
+  const original = [
+    "# operator note",
+    "",
+    `PI_KIT_ENGINE_TOKEN=${OLD_SECRETS.PI_KIT_ENGINE_TOKEN}`,
+    "lowercase_key=preserved",
+    `PI_KIT_WEB_TOKEN=${OLD_SECRETS.PI_KIT_WEB_TOKEN}`,
+    `CUSTOM_KEY=${CUSTOM_VALUE}`,
+    "not a valid line",
+    `SEARXNG_SECRET=${OLD_SECRETS.SEARXNG_SECRET}`,
+    `CLOUDFLARED_TOKEN=${UNRELATED_SECRET}`,
+    "",
+  ].join("\n");
+  writeFileSync(context.paths.envFile, original, { mode: 0o600 });
+
+  const result = runCli(context);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const content = readFileSync(context.paths.envFile, "utf8");
+  const lines = content.split("\n");
+  assert.equal(lines[0], "# operator note");
+  assert.equal(lines[1], "");
+  assert.equal(lines[3], "lowercase_key=preserved");
+  assert.equal(lines[5], `CUSTOM_KEY=${CUSTOM_VALUE}`);
+  assert.equal(lines[6], "not a valid line");
+  assert.equal(lines[8], `CLOUDFLARED_TOKEN=${UNRELATED_SECRET}`);
+  const next = readEnvValues(context.paths.envFile);
+  const newSecrets = Object.keys(OLD_SECRETS).map((key) => next.get(key));
+  for (const [index, key] of Object.keys(OLD_SECRETS).entries()) {
+    assert.notEqual(next.get(key), OLD_SECRETS[key], key);
+    assert.match(next.get(key), /^[a-f0-9]{64}$/, key);
+    assert.ok(newSecrets[index]);
+  }
+  assert.equal(lines[2], `PI_KIT_ENGINE_TOKEN=${next.get("PI_KIT_ENGINE_TOKEN")}`);
+  assert.equal(lines[4], `PI_KIT_WEB_TOKEN=${next.get("PI_KIT_WEB_TOKEN")}`);
+  assert.equal(lines[7], `SEARXNG_SECRET=${next.get("SEARXNG_SECRET")}`);
+  assert.equal(next.get("CUSTOM_KEY"), CUSTOM_VALUE);
+  assert.equal(next.get("CLOUDFLARED_TOKEN"), UNRELATED_SECRET);
+  assert.equal(statSync(context.paths.envFile).mode & 0o777, 0o600);
+  assert.equal(content.endsWith("\n"), true);
+  assertNoSecrets(`${result.stdout}\n${result.stderr}`, newSecrets);
+});
+
 test("rotate-secrets reports an inactive engine with a manual restart warning", { timeout: 30_000 }, (t) => {
   const context = setup(t);
   const result = runCli(context, { FAKE_ENGINE_ACTIVE: "0" });

@@ -710,7 +710,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 
 | Path | Contents |
 | --- | --- |
-| `.env` | Generated tokens and service settings, mode 600; `PI_KIT_WEB_TOKEN` is read by the engine only, with optional `PI_KIT_WEB_SECURE_COOKIES` and `PI_KIT_WEB_TRUST_PROXY` flags |
+| `.env` | Generated tokens and service settings, mode 600; runtime updates preserve operator comments, blank lines, non-standard keys, and unrelated keys while updating managed keys in place; `PI_KIT_WEB_TOKEN` is read by the engine only, with optional `PI_KIT_WEB_SECURE_COOKIES` and `PI_KIT_WEB_TRUST_PROXY` flags |
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
 | `delegation/bases.json` | Durable per-task base commit records under `PI_KIT_HOME/delegation/bases.json`: schema version 1 `{version, entries}`, bounded to 256 entries and 262144 bytes, mode 600 in a mode 700 directory; stores hashed `contextKey`/`taskFingerprint` values and no raw task, directory, or chat id |
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
@@ -748,8 +748,9 @@ a terminal Pi session outside the `pi-kit-engine.service` cgroup) only from an e
 terminal or terminal Pi session outside the engine cgroup. Callers inside `pi-kit-engine.service`
 (web chat, chat bash, or a process classified by `PI_KIT_ENGINE_PID`, cgroup path, or engine
 ancestry) are refused before reading `.env` with typed `secret_rotation_requires_host_terminal`
-(`409`), no secrets changed, and no sessions revoked. Rotation rewrites `~/.pi-kit/.env`
-atomically with mode 600 while preserving unrelated keys, revokes all web sessions and login
+(`409`), no secrets changed, and no sessions revoked. Rotation updates `~/.pi-kit/.env`
+atomically with mode 600 while preserving comments, blank lines, non-standard lines, and unrelated
+keys, revokes all web sessions and login
 attempts (the current web session becomes invalid and redirects to `/login`), restarts the active
 engine unit (warning when the unit is inactive), and recreates the `web` and `searxng` containers
 with `up -d --force-recreate --no-deps`. Results contain only key names and counts; secret values

@@ -83,6 +83,57 @@ test("preserves existing tokens on repeated initialization", (t) => {
   assert.equal(readFileSync(paths.envFile, "utf8"), original);
 });
 
+test("preserves operator comments, blank lines, non-standard keys, and unrelated keys", (t) => {
+  const paths = temporaryHome(t);
+  const engineToken = "a".repeat(64);
+  writeFileSync(paths.envFile, [
+    "# operator note",
+    "",
+    `PI_KIT_ENGINE_TOKEN=${engineToken}`,
+    "PI_KIT_WEB_TOKEN=web-token",
+    "lowercase_key=preserved",
+    "CUSTOM_OPERATOR_KEY=keep-me-too",
+    "",
+  ].join("\n"), { mode: 0o644 });
+
+  ensureRuntimeConfig(paths);
+
+  const env = readFileSync(paths.envFile, "utf8");
+  const lines = env.split("\n");
+  assert.equal(lines[0], "# operator note");
+  assert.equal(lines[1], "");
+  assert.equal(lines[2], `PI_KIT_ENGINE_TOKEN=${engineToken}`);
+  assert.equal(lines[3], "PI_KIT_WEB_TOKEN=web-token");
+  assert.equal(lines[4], "lowercase_key=preserved");
+  assert.equal(lines[5], "CUSTOM_OPERATOR_KEY=keep-me-too");
+  assert.match(env, /^PI_KIT_ENGINE_BIND=10\.102\.0\.1$/m);
+  assert.match(env, /^PI_KIT_WEB_PORT=7777$/m);
+  assert.match(env, /^SEARXNG_SECRET=[a-f0-9]{64}$/m);
+  assert.equal(statSync(paths.envFile).mode & 0o777, 0o600);
+
+  ensureRuntimeConfig(paths);
+  assert.equal(readFileSync(paths.envFile, "utf8"), env);
+});
+
+test("does not silently heal a missing web token in an existing env file", (t) => {
+  const paths = temporaryHome(t);
+  writeFileSync(paths.envFile, [
+    "# keep me",
+    `PI_KIT_ENGINE_TOKEN=${"a".repeat(64)}`,
+    "lowercase_key=preserved",
+    "",
+  ].join("\n"));
+
+  assert.throws(
+    () => loadEngineSettings(paths),
+    (error) => error.code === "invalid_web_token" && /PI_KIT_WEB_TOKEN/.test(error.message),
+  );
+  const env = readFileSync(paths.envFile, "utf8");
+  assert.doesNotMatch(env, /^PI_KIT_WEB_TOKEN=/m);
+  assert.match(env, /^# keep me$/m);
+  assert.match(env, /^lowercase_key=preserved$/m);
+});
+
 test("resolves the SearXNG base URL from env or runtime env file", (t) => {
   const paths = temporaryHome(t);
   ensureRuntimeConfig(paths);

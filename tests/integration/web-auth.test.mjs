@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { SecretRotationService } from "../../dist/application/secret-rotation-service.js";
-import { readEnvValues, writeEnvFileAtomic } from "../../dist/infrastructure/env-file.js";
+import { readEnvValues, updateEnvFileAtomic } from "../../dist/infrastructure/env-file.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
 import { WebSessionRepository } from "../../dist/infrastructure/web-session-repository.js";
 
@@ -225,7 +225,7 @@ test("engine issues, validates, throttles, persists, and revokes web sessions", 
     envFile: context.paths.envFile,
     store: {
       readEnv: () => readEnvValues(context.paths.envFile),
-      writeEnv: (values) => writeEnvFileAtomic(context.paths.envFile, values),
+      writeEnv: (values) => updateEnvFileAtomic(context.paths.envFile, values),
     },
     sessions: {
       revokeAll: () => {

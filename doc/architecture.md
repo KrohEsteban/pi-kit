@@ -109,8 +109,9 @@ this order: refuse before reading `~/.pi-kit/.env` when the caller is inside the
 `run/engine.json` ancestry through the shared `engine-scope` detector) with typed
 `409 secret_rotation_requires_host_terminal` and no secret or session mutation; then read
 `~/.pi-kit/.env` (fail with `runtime_config_missing` when absent), generate fresh
-distinct values while preserving unrelated keys, atomically write the file with mode 600 through an
-exclusive same-directory temp file + fsync + rename, revoke all sessions and login attempts,
+distinct values, atomically update the file with mode 600 through an exclusive same-directory temp
+file + fsync + rename (`updateEnvFileAtomic` preserves comments, blank lines, non-matching keys, and
+line order; managed keys update in place and missing managed keys append), revoke all sessions and login attempts,
 restart an active engine unit (inactive units produce a warning), and recreate `web`/`searxng`
 with `compose up -d --force-recreate --no-deps`. Results contain only key names, counts, restart
 metadata, and an optional warning; secret values are never printed or returned. Rotation revokes
