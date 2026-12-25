@@ -124,6 +124,39 @@ test("agent path guard blocks traversal, symlink escapes, and protected runtime 
   assert.equal(resolveGuardedPath("escape-dir/evil.txt", workspace), join(outside, "evil.txt"));
 });
 
+test("agent path guard fails closed when symlink expansion exceeds the budget", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-agent-path-guard-symlinks-"));
+  const workspace = join(root, "workspace");
+  const outside = join(root, "outside");
+  mkdirSync(join(workspace, "sub"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, "end"), "outside\n");
+  writeFileSync(join(workspace, "sub", "file.txt"), "inside\n");
+  symlinkSync("sub/file.txt", join(workspace, "relative-inside"));
+  symlinkSync("../outside/end", join(workspace, "relative-outside"));
+  symlinkSync(join(outside, "end"), join(workspace, "link0"));
+  for (let index = 1; index <= 41; index += 1) {
+    symlinkSync(`link${index - 1}`, join(workspace, `link${index}`));
+  }
+  symlinkSync("link41", join(workspace, "entry"));
+  symlinkSync("loop-b", join(workspace, "loop-a"));
+  symlinkSync("loop-a", join(workspace, "loop-b"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  assert.equal(validateAgentWrite("relative-inside", workspace).blocked, false);
+  assert.equal(validateAgentWrite("relative-outside", workspace).blocked, true);
+  assert.equal(resolveGuardedPath("relative-inside", workspace), join(workspace, "sub", "file.txt"));
+  assert.equal(resolveGuardedPath("relative-outside", workspace), join(outside, "end"));
+
+  for (const blockedPath of ["entry", "link41", "loop-a", "loop-b"]) {
+    assert.equal(resolveGuardedPath(blockedPath, workspace), null, `${blockedPath} must not resolve`);
+    const verdict = validateAgentWrite(blockedPath, workspace);
+    assert.equal(verdict.blocked, true, `${blockedPath} should be blocked`);
+    assert.match(verdict.reason, /developer guard/);
+    assert.match(verdict.reason, /symlink expansion depth/);
+  }
+});
+
 test("bash guard blocks delivery for developer and only allows read-only git for reviewer", () => {
   const developerBlocked = [
     "git commit -m x",

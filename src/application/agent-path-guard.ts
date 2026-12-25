@@ -4,10 +4,6 @@ import { resolve, sep } from "node:path";
 
 const MAX_SYMLINKS = 40;
 
-/**
- * Resolves an absolute or workspace-relative path by walking every component and expanding
- * symlinks, including dangling links, without normalizing ".." before symlink expansion.
- */
 function normalizeToolPath(inputPath: string): string {
   let normalized = inputPath.startsWith("@") ? inputPath.slice(1) : inputPath;
   if (normalized === "~") normalized = homedir();
@@ -15,7 +11,12 @@ function normalizeToolPath(inputPath: string): string {
   return normalized;
 }
 
-export function resolveGuardedPath(inputPath: string, workspace: string): string {
+/**
+ * Resolves an absolute or workspace-relative path by walking every component and expanding
+ * symlinks, including dangling links, without normalizing ".." before symlink expansion.
+ * Returns null when symlink expansion exceeds the budget so callers fail closed.
+ */
+export function resolveGuardedPath(inputPath: string, workspace: string): string | null {
   const normalizedInput = normalizeToolPath(inputPath);
   const workspaceRoot = resolve(workspace);
   const combined = normalizedInput.startsWith("/")
@@ -41,7 +42,7 @@ export function resolveGuardedPath(inputPath: string, workspace: string): string
     }
     if (stat.isSymbolicLink()) {
       symlinkCount += 1;
-      if (symlinkCount > MAX_SYMLINKS) return next;
+      if (symlinkCount > MAX_SYMLINKS) return null;
       let linkTarget: string;
       try {
         linkTarget = readlinkSync(next);
@@ -75,8 +76,20 @@ export function validateAgentWrite(
   }
   const root = resolveGuardedPath(".", workspace);
   const target = resolveGuardedPath(inputPath, workspace);
+  if (root === null || target === null) {
+    return {
+      blocked: true,
+      reason: `Blocked by the pi-kit developer guard: path resolution exceeds the maximum symlink expansion depth (${MAX_SYMLINKS})`,
+    };
+  }
   for (const protectedRoot of protectedRoots) {
     const resolvedProtected = resolveGuardedPath(".", protectedRoot);
+    if (resolvedProtected === null) {
+      return {
+        blocked: true,
+        reason: `Blocked by the pi-kit developer guard: protected runtime directory resolution exceeds the maximum symlink expansion depth (${MAX_SYMLINKS})`,
+      };
+    }
     if (target === resolvedProtected || target.startsWith(`${resolvedProtected}${sep}`)) {
       return {
         blocked: true,
