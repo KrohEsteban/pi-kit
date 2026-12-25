@@ -439,3 +439,17 @@ comando
 escribir
 nums
 Paleta
+argv0
+classdata
+execdir
+ionice
+okdir
+setsid
+stdbuf
+xargs
+env0
+chdir
+rescans
+ctty
+pgid
+procs
