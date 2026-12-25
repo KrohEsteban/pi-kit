@@ -1142,7 +1142,12 @@ resume. The prompt
 travels as a `prompt` RPC command on stdin, completion waits for `agent_settled` (not the first
 `agent_end`), extension UI dialogs (`select`, `confirm`, `input`, `editor`) are auto-cancelled so a
 headless child cannot block, stdout is framed strictly on LF/CR with `StringDecoder`, and the child
-process group is terminated with SIGTERM then SIGKILL on cancel, timeout, or shutdown on POSIX.
+process group is terminated with SIGTERM then SIGKILL on cancel, timeout, or shutdown on POSIX. A
+child that reports `agent_settled` and ignores stdin EOF is terminated by the post-settlement
+shutdown timer and still classified `completed` when required output is present (empty required
+output still fails as `empty_output`), recording the exit status as-is (`exitCode: null` when
+signal-terminated, otherwise its numeric exit code); non-escalated genuine non-zero exits or
+unexpected signal terminations remain failed and never reuse assistant output as the error string.
 The runner updates child activity only for valid RPC records, emits concise progress at start/end
 milestones and every `delegation_progress_interval_seconds` (default 180, fractional seconds
 allowed) of a running invocation, and maps progress to NDJSON records `{type:"progress", message}`
@@ -1375,7 +1380,8 @@ retention are unchanged.
 
 The extension registers a `tool_call` guard in Dream mode that blocks `write` and `edit` unless
 the symlink-resolved target is `memory/MEMORY.md` or inside `memory/wiki/`; `memory/staging/` is
-not writable by Dream. The cursor is updated only after Pi exits with code 0. On success, consumed staging
+not writable by Dream. The cursor is updated only after a completed run (exit code 0, or an
+`agent_settled` child terminated by the runner's post-settlement shutdown escalation). On success, consumed staging
 proposals are archived under `memory/archive/staging-<timestamp>/`, the derived `slice.jsonl` is
 removed, and `prompt.md`, `output.md`, `report.md` plus `meta.json` remain. A failed run leaves
 pending history and staging proposals untouched and keeps `slice.jsonl`, any partial

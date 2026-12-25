@@ -382,7 +382,9 @@ export class PiDelegationRuntime {
       } else if (outcome.failureReason === "post_run") {
         message = outcome.error ?? `${label} failed`;
       } else {
-        const failure = outcome.error ?? (outcome.stderr.trim() || outcome.output || `exit ${outcome.exitCode ?? -1}`);
+        const failure = outcome.error
+          ?? (outcome.stderr.trim()
+            || (outcome.exitCode !== null ? `exit ${outcome.exitCode}` : "child exited without an exit code"));
         message = `${label} failed: ${failure}`;
       }
       throw new AppError("delegation_failed", message, 500);

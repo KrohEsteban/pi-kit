@@ -846,7 +846,12 @@ Delegation uses the target project directory passed to the tool; `projects.json`
 subsystem are removed. Delegated runs use the shared RPC child runner (`pi --mode rpc`, prompts on
 stdin, completion on `agent_settled`, auto-cancelled extension UI dialogs) and are logged under
 `PI_KIT_HOME/agent-runs/<id>/` with atomic mode-600 `prompt.md`, `output.md`, and `meta.json` in a
-mode-700 directory. Developer/reviewer never commit, push, or open PRs, and only one delegated run
+mode-700 directory. A child that reports `agent_settled` and ignores stdin EOF is terminated after
+the settle grace period and still reported `completed` when required output is present (empty
+required output still fails as `empty_output`), recording the exit status as-is (`exitCode: null`
+when signal-terminated, otherwise its numeric exit code); non-escalated genuine non-zero exits or
+unexpected signal terminations stay failed without reusing assistant output as the error text.
+Developer/reviewer never commit, push, or open PRs, and only one delegated run
 per directory can be active. The engine cancels the active delegated child process group on
 cancel/client disconnect/engine shutdown and enforces the role timeout from `roles/roles.json`
 (30 minutes for developer/reviewer, 15 minutes for Dream) with SIGTERM then SIGKILL escalation;

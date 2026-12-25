@@ -421,9 +421,11 @@ export class RpcPiChildRunner implements PiChildRunner {
       let lastActivityMs = Date.now();
       let lastEmittedAt: number | null = null;
       let settled = false;
+      let settleShutdownEscalated = false;
       let spawnError: string | null = null;
       let rpcError: string | null = null;
       let exitCode: number | null = null;
+      let exitSignal: NodeJS.Signals | null = null;
       let done = false;
       let terminationCause: SupervisionTerminationCause | null = null;
       let terminationDetail: string | null = null;
@@ -804,19 +806,31 @@ export class RpcPiChildRunner implements PiChildRunner {
         } else if (!settled) {
           status = "failed";
           failureReason = "exit";
-          error = exitCode !== null && exitCode !== 0
-            ? (stderr.trim() || output || `exit ${exitCode}`)
-            : (stderr.trim() || "child exited before agent_settled");
-        } else if (exitCode !== 0) {
+          if (exitCode !== null && exitCode !== 0) {
+            error = stderr.trim() || `exit ${exitCode}`;
+          } else if (exitSignal !== null) {
+            error = stderr.trim() || `child exited before agent_settled (signal ${exitSignal})`;
+          } else {
+            error = stderr.trim() || "child exited before agent_settled";
+          }
+        } else if (settleShutdownEscalated || exitCode === 0) {
+          if (request.requireOutput === true && output === "") {
+            status = "failed";
+            failureReason = "empty_output";
+            error = `${request.label} returned empty output`;
+          } else {
+            status = "completed";
+          }
+        } else if (exitCode !== null && exitCode !== 0) {
           status = "failed";
           failureReason = "exit";
-          error = stderr.trim() || output || `exit ${exitCode ?? -1}`;
-        } else if (request.requireOutput === true && output === "") {
-          status = "failed";
-          failureReason = "empty_output";
-          error = `${request.label} returned empty output`;
+          error = stderr.trim() || `exit ${exitCode}`;
         } else {
-          status = "completed";
+          status = "failed";
+          failureReason = "exit";
+          error = stderr.trim() || (exitSignal !== null
+            ? `child terminated by signal ${exitSignal}`
+            : "child exited without an exit code");
         }
 
         const shouldWriteOutput = failureReason !== "spawn"
@@ -933,7 +947,11 @@ export class RpcPiChildRunner implements PiChildRunner {
             }
             if (settleShutdownTimer === undefined) {
               settleShutdownTimer = setTimeout(() => {
-                if (!done) terminateGroup();
+                if (done) return;
+                if (child !== null && child.exitCode === null && child.signalCode === null) {
+                  settleShutdownEscalated = true;
+                }
+                terminateGroup();
               }, graceMs);
               settleShutdownTimer.unref?.();
             }
@@ -1044,10 +1062,11 @@ export class RpcPiChildRunner implements PiChildRunner {
           spawnError = errorMessage(error);
           void finalizeOutcome();
         });
-        spawnedChild.once("close", (code) => {
+        spawnedChild.once("close", (code, signal) => {
           if (spawnedChild !== child || done) return;
           if (failDispatch()) return;
           exitCode = code;
+          exitSignal = signal;
           const remaining = decoder.end();
           if (remaining.length > 0) stdoutBuffer += remaining;
           if (stdoutBuffer.trim().length > 0) processLine(stdoutBuffer);
