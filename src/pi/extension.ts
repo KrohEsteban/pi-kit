@@ -41,7 +41,7 @@ import {
   readSearxngBaseUrl,
   resolveRuntimePaths,
 } from "../infrastructure/runtime-config.js";
-import { parseCommandArgs } from "../presentation/command-args.js";
+import { getPiKitArgumentCompletions, parseCommandArgs } from "../presentation/command-args.js";
 import {
   createJobService,
   createMemoryService,
@@ -490,6 +490,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   const harness = captureHarnessConfig();
   pi.registerCommand("pi-kit", {
     description: "Operate the pi-kit engine and Docker services, including detached /pi-kit restart and /pi-kit update transactions (--tunnel optional); rotate-secrets is supported only from an external host terminal or terminal Pi session outside pi-kit-engine.service",
+    getArgumentCompletions: getPiKitArgumentCompletions,
     handler: async (args, ctx) => {
       try {
         let invocation;

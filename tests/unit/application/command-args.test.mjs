@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseCommandArgs } from "../../../dist/presentation/command-args.js";
+import { getPiKitArgumentCompletions, parseCommandArgs } from "../../../dist/presentation/command-args.js";
 
 const BASE = {
   subcommand: undefined,
@@ -177,4 +177,119 @@ test("rejects unexpected positionals, missing subcommands, and extra subcommand 
   ]) {
     expectUsageError(argv, "invalid_command_usage", [argv[0]]);
   }
+});
+
+test("completes /pi-kit top-level subcommands, nested arguments, and flags by prefix", () => {
+  const topLevel = getPiKitArgumentCompletions("");
+  assert.deepEqual(
+    topLevel?.map((item) => item.label),
+    [
+      "start",
+      "stop",
+      "restart",
+      "update",
+      "status",
+      "doctor",
+      "memory",
+      "dream",
+      "compact",
+      "backup",
+      "rotate-secrets",
+      "service",
+    ],
+  );
+  for (const item of topLevel) {
+    assert.equal(item.value, `${item.label} `);
+    assert.ok(item.description.length > 0, `${item.label} needs a short description`);
+  }
+
+  assert.deepEqual(
+    getPiKitArgumentCompletions("s")?.map((item) => item.label),
+    ["start", "stop", "status", "service"],
+  );
+  assert.deepEqual(
+    getPiKitArgumentCompletions("d")?.map((item) => item.label),
+    ["doctor", "dream"],
+  );
+  assert.deepEqual(
+    getPiKitArgumentCompletions("up")?.map((item) => item.label),
+    ["update"],
+  );
+
+  assert.deepEqual(getPiKitArgumentCompletions("memory "), [{
+    value: "memory status",
+    label: "status",
+    description: "Report memory files, context budgets, history, and Dream state",
+  }]);
+  assert.deepEqual(getPiKitArgumentCompletions("memory st"), [{
+    value: "memory status",
+    label: "status",
+    description: "Report memory files, context budgets, history, and Dream state",
+  }]);
+  assert.deepEqual(getPiKitArgumentCompletions("service "), [{
+    value: "service install",
+    label: "install",
+    description: "Install and enable the pi-kit systemd user units",
+  }]);
+  assert.deepEqual(getPiKitArgumentCompletions("service in"), [{
+    value: "service install",
+    label: "install",
+    description: "Install and enable the pi-kit systemd user units",
+  }]);
+  assert.deepEqual(getPiKitArgumentCompletions("dream "), [{
+    value: "dream --recover-lock",
+    label: "--recover-lock",
+    description: "Clear a stale or unverifiable Dream lock without running Dream",
+  }]);
+  assert.deepEqual(getPiKitArgumentCompletions("dream --r"), [{
+    value: "dream --recover-lock",
+    label: "--recover-lock",
+    description: "Clear a stale or unverifiable Dream lock without running Dream",
+  }]);
+  for (const command of ["start", "restart", "update"]) {
+    assert.deepEqual(getPiKitArgumentCompletions(`${command} `), [{
+      value: `${command} --tunnel`,
+      label: "--tunnel",
+      description: "Include the Cloudflare Tunnel Compose profile",
+    }]);
+    assert.deepEqual(getPiKitArgumentCompletions(`${command} --`), [{
+      value: `${command} --tunnel`,
+      label: "--tunnel",
+      description: "Include the Cloudflare Tunnel Compose profile",
+    }]);
+  }
+});
+
+test("returns null for free-form, unknown, completed, and non-matching /pi-kit arguments", () => {
+  for (const prefix of [
+    "unknown",
+    "unknown ",
+    "x",
+    "backup ",
+    "backup /tmp/state.tar.gz",
+    "start --recover-lock",
+    "start --tunnel ",
+    "start --tunnel --",
+    "start --tunnel --tu",
+    "start --tunnel --tunnel ",
+    "start --tunnel --tunnel --",
+    "dream --recover-lock ",
+    "dream --recover-lock --",
+    "memory status ",
+    "memory unknown",
+    "memory status extra",
+    "service install ",
+    "service unknown",
+    "stop ",
+    "status ",
+    "doctor ",
+    "compact ",
+    "rotate-secrets ",
+  ]) {
+    assert.equal(getPiKitArgumentCompletions(prefix), null, JSON.stringify(prefix));
+  }
+  assert.deepEqual(
+    getPiKitArgumentCompletions("memory status").map((item) => item.value),
+    ["memory status"],
+  );
 });
