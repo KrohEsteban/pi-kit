@@ -413,7 +413,7 @@ in [Dream locking and recovery](#dream-locking-and-recovery). Dream consumes pen
 `memory/staging/` proposals, runs the shared RPC child runner, writes its unified run artifacts
 under `PI_KIT_HOME/agent-runs/<runId>/` (`prompt.md`, `output.md`, `report.md`, `meta.json`, plus
 temporary `slice.jsonl` when history is pending), and updates `memory/MEMORY.md` and `memory/wiki/`;
-protected identity files and `memory/staging/` are blocked by a tool guard. On success the derived
+protected identity files, `memory/staging/`, and symlink escapes outside `memory/MEMORY.md`/`memory/wiki/` are blocked by a tool guard. On success the derived
 slice is removed, consumed proposals are archived under `memory/archive/staging-<timestamp>/`, and
 `prompt.md`, `output.md`, `report.md` plus `meta.json` stay for audit; on failure the cursor and
 staging proposals stay unchanged and the slice/partial output/report/meta remain for retry. `memory/staging/` contains only

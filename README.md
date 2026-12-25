@@ -1015,7 +1015,7 @@ the shared RPC streaming runner with `roles/dream.md` and writes unified run art
 `PI_KIT_HOME/agent-runs/<runId>/`: `slice.jsonl` (the pending history input, removed on success),
 `prompt.md`, `output.md`, `report.md` (the Dream output report), and `meta.json` (status, cursor
 range, counts, error). A mechanical guard blocks writes outside `memory/MEMORY.md` and
-`memory/wiki/`. The cursor advances only when the Dream process settles successfully; consumed
+`memory/wiki/`, including through symlinks resolved outside those targets. The cursor advances only when the Dream process settles successfully; consumed
 proposals are archived under `memory/archive/staging-<timestamp>/`, the derived slice is removed
 after success, and a failed run keeps the slice and partial `output.md`/`report.md` for retry.
 `memory/staging/` contains only pending memory proposals; `memory status` lists those staging
