@@ -416,7 +416,7 @@ export class UpdateTransaction {
     }
     if (step === "refresh-links") {
       await this.#host.refreshLinks(signal);
-      return "Refreshed links, launcher, and shared instructions";
+      return "Refreshed runtime config, launcher, and shared instructions";
     }
     if (step === "compose-up") {
       await this.#host.composeUp(tunnel, signal);

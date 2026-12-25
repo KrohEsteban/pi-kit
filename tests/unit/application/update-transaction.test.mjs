@@ -202,6 +202,7 @@ test("update transaction executes steps in order and persists bounded succeeded 
   assert.ok(steps.every((step) => step.status === "succeeded"));
   assert.ok(steps.every((step) => step.startedAt !== null && step.finishedAt !== null));
   assert.ok(steps.every((step) => step.exitCode === 0));
+  assert.match(steps[0].summary, /^Refreshed runtime config, launcher, and shared instructions \(\d+\.\d+s\)$/);
   assert.ok(steps.every((step) => step.summary.length > 0 && step.summary.length <= 500));
 });
 

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ProcessRunner } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
@@ -16,8 +16,7 @@ export class ComposeManager {
 
   public async start(tunnel = false, signal?: AbortSignal): Promise<{ started: boolean; tunnel: boolean }> {
     ensureRuntimeConfig(this.paths);
-    this.linkCurrentPackage();
-    installCliLauncher(this.paths, process.execPath);
+    installCliLauncher(this.paths, this.packageRoot, process.execPath);
     installSharedAgentsInstructions(this.packageRoot, this.paths);
     const args = this.composeArgs(tunnel ? ["--profile", "tunnel"] : []);
     args.push("up", "-d", "--build");
@@ -59,18 +58,6 @@ export class ComposeManager {
       throw new AppError("compose_recreate_failed", result.stderr.trim() || result.stdout.trim() || "Docker Compose failed", 500);
     }
     return { recreated: [...names] };
-  }
-
-  public linkCurrentPackage(): void {
-    if (existsSync(this.paths.currentLink)) {
-      const stat = lstatSync(this.paths.currentLink);
-      if (!stat.isSymbolicLink()) {
-        throw new AppError("invalid_current_link", `${this.paths.currentLink} exists and is not a symbolic link`, 500);
-      }
-      if (readlinkSync(this.paths.currentLink) === this.packageRoot) return;
-      rmSync(this.paths.currentLink);
-    }
-    symlinkSync(this.packageRoot, this.paths.currentLink, "dir");
   }
 
   private composeArgs(prefix: string[]): string[] {

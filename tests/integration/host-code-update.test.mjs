@@ -8,7 +8,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -742,7 +741,7 @@ function createRealUpdateTransaction(context) {
   const runner = new SystemProcessRunner();
   const packageRoot = context.packageRoot;
   const compose = new ComposeManager(packageRoot, context.paths, runner);
-  const systemd = new SystemdManager(packageRoot, context.paths, runner, compose);
+  const systemd = new SystemdManager(packageRoot, context.paths, runner);
   const settings = loadEngineSettings(context.paths, context.env);
   const probe = new SystemUpdateReadinessProbe(packageRoot, context.paths, settings, runner);
   const store = new UpdateRepository(context.paths.databaseFile);
@@ -1109,7 +1108,7 @@ test("detached /pi-kit update --tunnel updates the package, restores only the lo
   assert.match(notices[0].body, /package-update: succeeded/);
   assert.match(notices[0].body, /reconcile-lockfile: succeeded/);
   assert.match(notices[0].body, new RegExp(`reload-cli: succeeded.*${UPDATE_RUNNER_MARKER}`));
-  assert.match(notices[0].body, /refresh-links: succeeded/);
+  assert.match(notices[0].body, /refresh-links: succeeded - Refreshed runtime config, launcher, and shared instructions/);
   assert.match(notices[0].body, /compose-up: succeeded/);
   assert.match(notices[0].body, /start-engine: succeeded/);
   assert.match(notices[0].body, /verify: succeeded/);
@@ -1749,7 +1748,7 @@ test("update preflight refuses inactive units or a missing systemd-run before re
     assert.ok(events[0].args.includes("is-active"));
     assert.ok(!events.some((event) => event.kind === "systemd-run"));
     assert.equal(existsSync(context.paths.databaseFile), false);
-    assert.equal(existsSync(context.paths.currentLink), false);
+    assert.equal(existsSync(context.paths.launcherFile), false);
   });
 
   await t.test("missing systemd-run dispatcher", async (t) => {
@@ -1765,7 +1764,7 @@ test("update preflight refuses inactive units or a missing systemd-run before re
     const events = readEvents(context);
     assert.deepEqual(events.map((event) => event.kind), ["systemctl"]);
     assert.equal(existsSync(context.paths.databaseFile), false);
-    assert.equal(existsSync(context.paths.currentLink), false);
+    assert.equal(existsSync(context.paths.launcherFile), false);
   });
 });
 
@@ -2111,7 +2110,7 @@ test("external terminal pi-kit update is refused without mutation while external
   assert.match(error.message, /pi-kit restart \[--tunnel\]/);
   assert.deepEqual(readEvents(context), []);
   assert.equal(existsSync(context.paths.databaseFile), false);
-  assert.equal(existsSync(context.paths.currentLink), false);
+  assert.equal(existsSync(context.paths.launcherFile), false);
   assert.equal(readFileSync(context.stateFile, "utf8").trim(), "active");
 
   const restarted = runExternalPackageCli(context, ["restart", "--tunnel"]);
@@ -2142,5 +2141,7 @@ test("external terminal pi-kit update is refused without mutation while external
   assert.equal(published[0].ref, "/operations");
   assert.match(published[0].body, /Engine: restarted/);
   assert.match(published[0].body, /Compose: started with tunnel/);
-  assert.equal(readlinkSync(context.paths.currentLink), context.packageRoot);
+  const launcher = readFileSync(context.paths.launcherFile, "utf8");
+  assert.ok(launcher.includes(join(context.packageRoot, "bin", "pi-kit.mjs")));
+  assert.equal(existsSync(join(context.home, "current")), false);
 });

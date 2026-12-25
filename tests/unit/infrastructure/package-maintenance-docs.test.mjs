@@ -441,7 +441,7 @@ test("architecture distinguishes package code updates from restart transactions 
   assert.match(updates, /never run `pi update` from web\s+chat or an engine-managed process/);
   assert.match(updates, /Runtime\s+state in `~\/\.pi-kit` is separate/);
   assert.match(updates, /Restart never fetches package code or runs `pi update`/);
-  assert.match(updates, /synchronously refreshes links\/launcher\/shared instructions/);
+  assert.match(updates, /synchronously refreshes runtime config, the launcher \(embedding the\s+package entrypoint\), and shared instructions/);
   assert.match(updates, /Compose `up -d --build`/);
   assert.match(updates, /detached in-chat update\s+transaction/);
   assert.match(updates, /#128/);

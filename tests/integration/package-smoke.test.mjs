@@ -132,7 +132,7 @@ test("bin/pi-kit.mjs is executable and runs from a checkout", () => {
   }
 });
 
-test("start installs a PATH-reachable launcher that follows the current link", () => {
+test("start installs a PATH-reachable launcher that embeds the package root", () => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-launcher-test-"));
   const state = join(root, "state");
   const fakeBin = join(root, "bin");
@@ -141,6 +141,8 @@ test("start installs a PATH-reachable launcher that follows the current link", (
   chmodSync(join(fakeBin, "docker"), 0o755);
   writeFileSync(join(fakeBin, "systemctl"), "#!/bin/sh\nexit 0\n");
   chmodSync(join(fakeBin, "systemctl"), 0o755);
+  const cwd = join(root, "elsewhere");
+  mkdirSync(cwd, { recursive: true });
   const env = {
     ...process.env,
     HOME: root,
@@ -156,24 +158,27 @@ test("start installs a PATH-reachable launcher that follows the current link", (
     const launcher = join(root, ".local", "bin", "pi-kit");
     assert.ok((statSync(launcher).mode & 0o111) !== 0);
     const launcherContent = readFileSync(launcher, "utf8");
-    assert.ok(!launcherContent.includes(state), "launcher follows the current link instead of embedding the state path");
-    assert.match(launcherContent, /\$current\/bin\/pi-kit\.mjs/);
+    assert.ok(launcherContent.includes(resolve("bin", "pi-kit.mjs")));
+    assert.ok(!launcherContent.includes(state), "launcher embeds the package root instead of runtime state");
+    assert.doesNotMatch(launcherContent, /\$current|\$home\/current/);
+    assert.equal(existsSync(join(state, "current")), false);
 
-    const status = spawnSync("/bin/sh", ["-c", "pi-kit status"], { env, encoding: "utf8" });
+    const status = spawnSync("/bin/sh", ["-c", "pi-kit status"], { env, cwd, encoding: "utf8" });
     assert.equal(status.status, 0, status.stderr || status.stdout);
     assert.equal(JSON.parse(status.stdout).installed, true);
 
-    const upgraded = join(root, "upgraded");
-    mkdirSync(join(upgraded, "bin"), { recursive: true });
-    writeFileSync(
-      join(upgraded, "bin", "pi-kit.mjs"),
-      "process.stdout.write(JSON.stringify({ upgraded: true }));\n",
-    );
+    const stale = join(root, "stale");
+    mkdirSync(join(stale, "bin"), { recursive: true });
+    writeFileSync(join(stale, "bin", "pi-kit.mjs"), "process.stdout.write(JSON.stringify({ stale: true }));\n");
+    symlinkSync(stale, join(state, "current"), "dir");
+    const withStale = spawnSync("/bin/sh", ["-c", "pi-kit status"], { env, cwd, encoding: "utf8" });
+    assert.equal(withStale.status, 0, withStale.stderr || withStale.stdout);
+    assert.equal(JSON.parse(withStale.stdout).installed, true, "a stale current symlink must not redirect the launcher");
+
     rmSync(join(state, "current"), { recursive: true, force: true });
-    symlinkSync(upgraded, join(state, "current"), "dir");
-    const followed = spawnSync("/bin/sh", ["-c", "pi-kit status"], { env, encoding: "utf8" });
-    assert.equal(followed.status, 0, followed.stderr);
-    assert.deepEqual(JSON.parse(followed.stdout), { upgraded: true });
+    const withoutCurrent = spawnSync("/bin/sh", ["-c", "pi-kit status"], { env, cwd, encoding: "utf8" });
+    assert.equal(withoutCurrent.status, 0, withoutCurrent.stderr || withoutCurrent.stdout);
+    assert.equal(JSON.parse(withoutCurrent.stdout).installed, true, "a missing current symlink must not break the launcher");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

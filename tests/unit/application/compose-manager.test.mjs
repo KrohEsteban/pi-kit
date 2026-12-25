@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readlinkSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { ComposeManager } from "../../../dist/infrastructure/compose-manager.js";
 import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
@@ -25,7 +25,8 @@ test("start uses the packaged Compose file and no source copy", async (t) => {
   assert.match(command, /docker compose --project-name pi-kit/);
   assert.match(command, /--profile tunnel/);
   assert.match(command, /up -d --build/);
-  assert.equal(readlinkSync(paths.currentLink), process.cwd());
+  assert.equal(existsSync(join(paths.home, "current")), false);
+  assert.ok(readFileSync(paths.launcherFile, "utf8").includes(resolve(process.cwd(), "bin", "pi-kit.mjs")));
   assert.equal(existsSync(join(paths.home, "web")), false);
   assert.equal(statSync(paths.launcherFile).mode & 0o777, 0o755);
 });

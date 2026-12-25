@@ -62,7 +62,7 @@ function steps(overrides = {}) {
       startedAt: BASE_TIME,
       finishedAt: "2026-12-14T12:00:01.000Z",
       exitCode: 0,
-      summary: "Refreshed links",
+      summary: "Refreshed runtime config",
       ...overrides,
     },
   ];
@@ -98,7 +98,7 @@ test("maps terminal host update statuses to bounded notifications with dedupe ke
     assert.match(record.body, new RegExp(`Status: ${status}`));
     assert.match(record.body, new RegExp(`Operation: ${OPERATION_ID}`));
     assert.match(record.body, /Kind: restart/);
-    assert.match(record.body, /refresh-links: succeeded - Refreshed links/);
+    assert.match(record.body, /refresh-links: succeeded - Refreshed runtime config/);
     if (status !== "succeeded") assert.match(record.body, /update_failed/);
   }
 });

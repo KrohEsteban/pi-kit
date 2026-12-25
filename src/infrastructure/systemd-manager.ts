@@ -14,7 +14,6 @@ import {
 } from "../domain/update.js";
 import { installSharedAgentsInstructions } from "./agent-instructions.js";
 import { installCliLauncher } from "./cli-launcher.js";
-import type { ComposeManager } from "./compose-manager.js";
 import { ensureRuntimeConfig } from "./runtime-config.js";
 
 export class SystemdManager {
@@ -22,14 +21,12 @@ export class SystemdManager {
     private readonly packageRoot: string,
     private readonly paths: RuntimePaths,
     private readonly runner: ProcessRunner,
-    private readonly compose: ComposeManager,
     private readonly env: NodeJS.ProcessEnv = process.env,
   ) {}
 
   public async install(): Promise<{ installed: boolean; service: string; timer: string }> {
     ensureRuntimeConfig(this.paths);
-    this.compose.linkCurrentPackage();
-    installCliLauncher(this.paths, process.execPath);
+    installCliLauncher(this.paths, this.packageRoot, process.execPath);
     installSharedAgentsInstructions(this.packageRoot, this.paths);
     const entrypoint = resolve(this.packageRoot, "bin", "pi-kit.mjs");
     if (!existsSync(entrypoint)) {
@@ -41,7 +38,6 @@ export class SystemdManager {
       "{{NODE_EXECUTABLE}}": process.execPath,
       "{{NODE_BIN_DIR}}": dirname(process.execPath),
       "{{LOCAL_BIN_DIR}}": dirname(this.paths.launcherFile),
-      "{{PI_KIT_CURRENT_LINK}}": this.paths.currentLink,
       "{{PI_KIT_LAUNCHER}}": this.paths.launcherFile,
     };
     const render = (name: string): string => {
@@ -72,8 +68,7 @@ export class SystemdManager {
 
   public refreshLinks(): void {
     ensureRuntimeConfig(this.paths);
-    this.compose.linkCurrentPackage();
-    installCliLauncher(this.paths, process.execPath);
+    installCliLauncher(this.paths, this.packageRoot, process.execPath);
     installSharedAgentsInstructions(this.packageRoot, this.paths);
   }
 

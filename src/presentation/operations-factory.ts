@@ -101,7 +101,7 @@ export function createOperations(env: NodeJS.ProcessEnv = process.env): Operatio
   const paths = resolveRuntimePaths(env);
   const runner = new SystemProcessRunner();
   const compose = new ComposeManager(packageRoot, paths, runner);
-  const systemd = new SystemdManager(packageRoot, paths, runner, compose);
+  const systemd = new SystemdManager(packageRoot, paths, runner);
   const doctor = new DoctorService(packageRoot, paths, runner);
   const store = new MemoryStore();
   const memory = new MemoryService(store, paths, {
@@ -262,7 +262,7 @@ export async function runInternalUpdateTransaction(
     const packageRoot = findPackageRoot();
     const runner = new SystemProcessRunner();
     const compose = new ComposeManager(packageRoot, paths, runner);
-    const systemd = new SystemdManager(packageRoot, paths, runner, compose);
+    const systemd = new SystemdManager(packageRoot, paths, runner);
     const settings = loadEngineSettings(paths);
     const probe = new SystemUpdateReadinessProbe(packageRoot, paths, settings, runner);
     const liveness = new SystemProcessLiveness();
@@ -304,7 +304,7 @@ export async function runInternalUpdateActivation(
     const packageRoot = findPackageRoot();
     const runner = new SystemProcessRunner();
     const compose = new ComposeManager(packageRoot, paths, runner);
-    const systemd = new SystemdManager(packageRoot, paths, runner, compose);
+    const systemd = new SystemdManager(packageRoot, paths, runner);
     const settings = loadEngineSettings(paths);
     const probe = new SystemUpdateReadinessProbe(packageRoot, paths, settings, runner);
     const packageUpdate = new PackageUpdateRunner(packageRoot, paths, runner);

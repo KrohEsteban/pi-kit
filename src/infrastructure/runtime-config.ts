@@ -73,7 +73,6 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
     memoryDirectory: join(home, "memory"),
     archiveDirectory: join(home, "archive"),
     databaseFile: join(home, "tasks", "pi-kit.sqlite"),
-    currentLink: join(home, "current"),
     serviceFile: join(userHome, ".config", "systemd", "user", "pi-kit-engine.service"),
     launcherFile: join(userHome, ".local", "bin", "pi-kit"),
     runDirectory: join(home, "run"),

@@ -36,7 +36,6 @@ import {
 import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { ChatArtifacts } from "../infrastructure/chat-artifacts.js";
 import { PromptAttachmentStore } from "../infrastructure/prompt-attachment-store.js";
-import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { JobRepository } from "../infrastructure/job-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { NotificationRepository } from "../infrastructure/notification-repository.js";
@@ -203,8 +202,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   webAuth.startCleanup();
   const locks = new DirectoryLocks();
   const processRunner = new SystemProcessRunner();
-  const composeManager = new ComposeManager(packageRoot, paths, processRunner);
-  const systemdManager = new SystemdManager(packageRoot, paths, processRunner, composeManager);
+  const systemdManager = new SystemdManager(packageRoot, paths, processRunner);
   const updateRepository = new UpdateRepository(paths.databaseFile);
   const childRunner = new RpcPiChildRunner(processRunner);
   const backupService = new BackupService(paths, processRunner, undefined, undefined, notifications);

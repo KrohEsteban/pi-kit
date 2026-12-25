@@ -1787,8 +1787,8 @@ The durable operation has `kind = update` and eight ordered steps in `~/.pi-kit/
    `update_activate_failed` (internal state/ownership guards use `update_operation_not_found`,
    `update_operation_running`, `update_operation_kind_mismatch`, `update_operation_state_invalid`,
    `update_operation_owner_mismatch`, or `update_step_unknown`).
-5. `refresh-links` refreshes runtime config, the `current` link, the launcher, and shared
-   instructions; failures use `update_refresh_failed`.
+5. `refresh-links` refreshes runtime config, the launcher (embedding the package entrypoint), and
+   shared instructions; failures use `update_refresh_failed`.
 6. `compose-up` runs `docker compose up -d --build` from the updated package, including the tunnel
    profile only when requested; failures use `compose_start_failed`.
 7. `start-engine` starts `pi-kit-engine.service`; missing unit or start errors use
@@ -1882,8 +1882,8 @@ If the engine unit is inactive or missing, the external restart skips the engine
 returns an actionable `warning` in the JSON output plus a warning notification instead of
 auto-starting the unit; it never silently recovers a stopped engine.
 
-From an external terminal it runs synchronously: it refreshes runtime config, the
-`~/.pi-kit/current` symlink, the launcher, and shared instructions; restarts the active
+From an external terminal it runs synchronously: it refreshes runtime config, the launcher
+(embedding the package entrypoint), and shared instructions; restarts the active
 `pi-kit-engine.service` unit when its unit is installed and active; then starts the Compose
 services from the current package with `up -d --build`, including the tunnel profile when
 requested. When the unit is inactive or missing, the returned `warning` and warning notification
@@ -1910,7 +1910,8 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
   (dispatched via `systemd-run --user --collect --service-type=exec`, including optional
   `--setenv` forwarding for `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` when present in
   deterministic order), in this order:
-  `refresh-links` (runtime config, `current` link, launcher, shared instructions), `compose-up`
+  `refresh-links` (runtime config, launcher embedding the package entrypoint, shared
+  instructions), `compose-up`
   (`docker compose up -d --build` plus the tunnel profile when requested), `restart-engine`
   (`systemctl --user restart pi-kit-engine.service`), and `verify` (bounded polling that always
   requires the active engine unit, engine `/healthz`, Compose reporting the `web` service running,
@@ -1924,8 +1925,9 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
   if the unit becomes inactive mid-flight (for example an operator stops it while `compose-up`
   runs), the step fails with `systemd_restart_failed` and the operation is marked failed rather
   than skipping the restart and claiming success. A verification failure or timeout fails with
-  `update_verify_failed` and bounded, sanitized reasons. There is no automatic rollback of links,
-  images, or config after a failure; inspect the steps and fix the reported cause before retrying.
+  `update_verify_failed` and bounded, sanitized reasons. There is no automatic rollback of runtime
+  config, the launcher, shared instructions, or images after a failure; inspect the steps and fix
+  the reported cause before retrying.
 - The operation and its four steps are durable rows in `~/.pi-kit/tasks/pi-kit.sqlite`
   (`update_operations` and `update_steps`, schema v8; restart rows are `kind = restart`). Inspect
   them with `sqlite3` or via the optional `update-operation` check in `pi-kit doctor` (which
@@ -2009,9 +2011,12 @@ outcomes arrive later as durable chat notices; both share `409 update_in_progres
 host terminal is recommended for manual rollback/recovery after an update, and bare `pi update`
 must never run from chat.
 
-`~/.pi-kit/current` is a symbolic link to the installed package used by the `pi-kit` launcher
-and the systemd units, so CLI commands and services follow the installed version without copying
-source files.
+The `pi-kit` launcher at `~/.local/bin/pi-kit` embeds the absolute installed package entrypoint
+(`<packageRoot>/bin/pi-kit.mjs`) and the Node.js binary detected at install time, so CLI commands
+and systemd units execute the installed package without copying source files or requiring a
+symlink. `start`, `service install`, `restart`, and the update `refresh-links` step regenerate the
+launcher when the package root changes. A leftover `~/.pi-kit/current` symlink from older
+installations is harmless and ignored.
 
 ## Releases
 
