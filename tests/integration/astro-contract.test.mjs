@@ -70,22 +70,52 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(fileInputMarkup, /type="file"/);
   assert.match(fileInputMarkup, /\bmultiple\b/);
   assert.doesNotMatch(fileInputMarkup, /\baccept=/);
-  assert.match(page, /id="slash-menu"/);
-  const slashMenuMarkup = /<div id="slash-menu"[^>]*>/.exec(page)?.[0] ?? "";
-  assert.ok(slashMenuMarkup.length > 0, "slash listbox markup is present");
-  assert.match(slashMenuMarkup, /role="listbox"/);
-  assert.match(slashMenuMarkup, /aria-label=\{translate\(locale, "chat\.commands"\)\}/);
-  assert.match(slashMenuMarkup, /\bhidden\b/);
+  assert.doesNotMatch(page, /id="slash-menu"/);
+  const paletteButtonMarkup = /<button[^>]*id="command-palette-open"[^>]*>/.exec(page)?.[0] ?? "";
+  assert.ok(paletteButtonMarkup.length > 0, "composer palette button markup is present");
+  assert.match(paletteButtonMarkup, /type="button"/);
+  assert.match(paletteButtonMarkup, /title=\{translate\(locale, "chat\.commands"\)\}/);
+  assert.match(paletteButtonMarkup, /aria-label=\{translate\(locale, "chat\.commands"\)\}/);
+  assert.match(paletteButtonMarkup, /aria-haspopup="dialog"/);
+  assert.match(paletteButtonMarkup, /aria-controls="command-palette"/);
+  assert.match(paletteButtonMarkup, /aria-expanded="false"/);
+  const paletteOverlayMarkup = /<div id="command-palette-overlay"[^>]*>/.exec(page)?.[0] ?? "";
+  assert.ok(paletteOverlayMarkup.length > 0, "palette overlay markup is present");
+  assert.match(paletteOverlayMarkup, /\bhidden\b/);
+  const paletteDialogMarkup = /<div id="command-palette"[^>]*>/.exec(page)?.[0] ?? "";
+  assert.ok(paletteDialogMarkup.length > 0, "palette dialog markup is present");
+  assert.match(paletteDialogMarkup, /role="dialog"/);
+  assert.match(paletteDialogMarkup, /aria-modal="true"/);
+  assert.match(paletteDialogMarkup, /aria-label=\{translate\(locale, "chat\.palette_label"\)\}/);
+  const paletteInputMarkup = /<input[\s\S]*?id="command-palette-input"[\s\S]*?\/>/.exec(page)?.[0] ?? "";
+  assert.ok(paletteInputMarkup.length > 0, "palette combobox markup is present");
+  assert.match(paletteInputMarkup, /role="combobox"/);
+  assert.match(paletteInputMarkup, /aria-expanded="false"/);
+  assert.match(paletteInputMarkup, /aria-controls="command-palette-results"/);
+  assert.match(paletteInputMarkup, /aria-autocomplete="list"/);
+  assert.match(paletteInputMarkup, /aria-label=\{translate\(locale, "chat\.palette_search_label"\)\}/);
+  assert.match(paletteInputMarkup, /chat\.palette_search_placeholder/);
+  const paletteResultsMarkup = /<div id="command-palette-results"[^>]*>/.exec(page)?.[0] ?? "";
+  assert.ok(paletteResultsMarkup.length > 0, "palette listbox markup is present");
+  assert.match(paletteResultsMarkup, /role="listbox"/);
+  assert.match(paletteResultsMarkup, /aria-label=\{translate\(locale, "chat\.palette_label"\)\}/);
+  assert.match(page, /id="command-palette-close"[^>]*type="button"[^>]*title=\{translate\(locale, "chat\.palette_close"\)\}/);
+  assert.match(page, /id="command-palette-foot"[^>]*>\{translate\(locale, "chat\.palette_foot"\)\}<\/p>/);
   const promptInputMarkup = /<textarea[\s\S]*?id="prompt-input"[\s\S]*?<\/textarea>/.exec(page)?.[0] ?? "";
   assert.ok(promptInputMarkup.length > 0, "composer textarea markup is present");
-  assert.match(promptInputMarkup, /aria-controls="slash-menu"/);
-  assert.match(promptInputMarkup, /aria-haspopup="listbox"/);
+  assert.match(promptInputMarkup, /aria-controls="command-palette"/);
+  assert.match(promptInputMarkup, /aria-haspopup="dialog"/);
   assert.match(promptInputMarkup, /aria-expanded="false"/);
-  assert.match(promptInputMarkup, /aria-autocomplete="list"/);
   assert.doesNotMatch(promptInputMarkup, /role="combobox"/);
   assert.match(page, /send-button/);
   assert.match(page, /stop-button/);
   assert.match(page, /attach-button/);
+  assert.match(page, /command-button/);
+  const paletteButtonIndex = page.indexOf('id="command-palette-open"');
+  const promptInputIndex = page.indexOf('id="prompt-input"');
+  const sendButtonIndex = page.indexOf('id="send-prompt"');
+  assert.ok(paletteButtonIndex >= 0 && paletteButtonIndex < promptInputIndex, "palette button precedes the prompt textarea in tab order");
+  assert.ok(promptInputIndex < sendButtonIndex, "send button follows the prompt textarea in tab order");
   assert.match(script, /attachments/);
   assert.match(script, /attachment-input/);
   assert.match(script, /extractClipboardFiles/);
@@ -103,16 +133,95 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(css, /overflow-x: auto/);
   assert.match(script, /\/commands/);
   assert.match(script, /slash-item/);
-  assert.match(script, /const SLASH_OPTION_ID_PREFIX = `\$\{slashMenu\.id\}-option-`;/);
-  assert.match(script, /item\.setAttribute\("id", `\$\{SLASH_OPTION_ID_PREFIX\}\$\{index\}`\);/);
-  assert.match(script, /function syncSlashMenuAria\(\): void \{[\s\S]*option\.setAttribute\("aria-selected", String\(selected\)\);[\s\S]*if \(activeOption === undefined\) \{[\s\S]*promptInput\.setAttribute\("aria-expanded", "false"\);[\s\S]*promptInput\.removeAttribute\("aria-activedescendant"\);[\s\S]*promptInput\.setAttribute\("aria-expanded", "true"\);[\s\S]*promptInput\.setAttribute\("aria-activedescendant", activeOption\.id\);/);
-  assert.match(script, /function hideSlashMenu\(\): void \{[\s\S]*slashMenu\.replaceChildren\(\);[\s\S]*slashOptionElements = \[\];[\s\S]*syncSlashMenuAria\(\);/);
-  assert.match(script, /function updateSlashMenu\(\): void \{[\s\S]*if \(currentChatId === null\) \{\s*hideSlashMenu\(\);\s*return;\s*\}[\s\S]*const chatId = currentChatId;/);
-  assert.match(script, /function chooseSlashCommand\(command: PiCommand\): void \{\s*if \(currentChatId === null\) \{\s*hideSlashMenu\(\);\s*return;\s*\}/);
+  assert.match(script, /command-palette-overlay/);
+  assert.match(script, /commandPaletteOpenButton\.addEventListener\("click", \(\) => \{ openCommandPalette\("\/"\); \}\);/);
+  assert.match(script, /function openCommandPalette\(initialQuery = "", options: \{ fromComposerSlash\?: boolean \} = \{\}\): void \{/);
+  assert.match(script, /function closeCommandPalette\(options: \{ restoreFocus\?: boolean \} = \{\}\): void \{/);
+  assert.match(script, /function renderPalette\(\): void \{/);
+  assert.match(script, /function syncPaletteAria\(scroll = false\): void \{[\s\S]*option\.setAttribute\("aria-selected", String\(selected\)\);[\s\S]*paletteInput\.setAttribute\("aria-activedescendant", active\.id\);[\s\S]*\}/);
+  assert.match(script, /const PALETTE_OPTION_ID_PREFIX = "command-palette-option-";/);
+  assert.match(script, /item\.setAttribute\("id", `\$\{PALETTE_OPTION_ID_PREFIX\}\$\{index\}`\);/);
+  assert.match(script, /function trapPaletteFocus\(event: KeyboardEvent\): void \{/);
+  assert.match(script, /const focusables: HTMLElement\[\] = \[paletteInput, paletteCloseButton\];/);
+  assert.match(script, /lower === "k"/);
+  assert.match(script, /event\.ctrlKey === true \|\| event\.metaKey === true/);
+  assert.match(script, /promptInput\.value === "\/"/);
+  assert.match(script, /PI_KIT_PALETTE_COMMANDS/);
+  assert.match(script, /CLIENT_SLASH_ACTIONS/);
+  assert.match(script, /"\/pi-kit status"/);
+  assert.match(script, /"\/pi-kit doctor"/);
+  assert.match(script, /"\/pi-kit memory status"/);
+  assert.match(script, /"\/pi-kit compact"/);
+  assert.match(script, /"\/pi-kit dream"/);
+  assert.match(script, /"\/pi-kit backup"/);
+  assert.match(script, /"\/pi-kit start"/);
+  assert.match(script, /"\/pi-kit stop"/);
+  assert.match(script, /"\/pi-kit restart"/);
+  assert.match(script, /"\/pi-kit update"/);
+  assert.doesNotMatch(script, /rotate-secrets|service install/);
+  assert.match(script, /function requestPaletteSessionSearch\(/);
+  assert.match(script, /const PALETTE_SEARCH_DEBOUNCE_MS = 200;/);
+  assert.match(script, /const PALETTE_SEARCH_PAGE_LIMIT = 100;/);
+  assert.match(script, /params\.set\("q", query\)/);
+  assert.match(script, /params\.set\("limit", String\(PALETTE_SEARCH_PAGE_LIMIT\)\)/);
+  assert.match(script, /data\.nextCursor/);
+  assert.match(script, /function setPaletteBackgroundHidden\(hidden: boolean\): void \{/);
+  assert.match(script, /function openRenameChatDialog\(chatId: string\): void \{/);
+  assert.match(script, /function submitRenameChatDialog\(\): Promise<void> \{/);
+  assert.doesNotMatch(script, /const commandPaletteDialog/);
+  assert.doesNotMatch(script, /commandPaletteDialog/);
+  assert.match(script, /function nextComposerTextForPaletteInsert\(current: string, text: string\): string \{/);
+  assert.match(script, /function syncLocaleReturnToInput\(\): void \{/);
+  assert.match(script, /function submitPalettePrompt\(/);
+  assert.match(script, /preserveComposer: true/);
+  assert.match(script, /function submitLocaleSwitch\(\): void \{/);
+  assert.match(script, /function clearActiveComposerDraft\(\): void \{/);
+  assert.match(script, /navigateFromPalette\("\/notifications"\)/);
+  assert.match(script, /navigateFromPalette\("\/operations"\)/);
+  assert.match(script, /submitPalettePrompt\("\/pi-kit compact"\)/);
+  assert.match(script, /isClientSlashAction\(token\)/);
   assert.doesNotMatch(script, /ensureCommandsSession|moveLandingDraftIntoActiveChat/);
+  assert.match(css, /\.command-palette-overlay \{/);
+  assert.match(css, /\.command-palette \{/);
+  assert.match(css, /\.palette-group-label \{/);
+  assert.doesNotMatch(css, /\.slash-menu \{/);
+  assert.match(css, /@media \(max-width: 767px\) \{[\s\S]*\.command-palette-overlay \{ align-items: stretch; padding: 0; \}[\s\S]*\.command-palette \{[^}]*width: 100%;[^}]*height: 100%;/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*\.command-palette \{ animation: none; \}/);
+  for (const key of [
+    "chat.palette_label",
+    "chat.palette_actions",
+    "chat.palette_sessions",
+    "chat.palette_send",
+    "chat.palette_search_label",
+    "chat.palette_search_placeholder",
+    "chat.palette_close",
+    "chat.palette_foot",
+    "chat.palette_no_matches",
+    "chat.palette_clear_draft",
+    "chat.palette_change_language",
+    "chat.palette_focus_composer",
+    "chat.palette_last_message",
+    "chat.palette_open_notifications",
+    "chat.palette_open_operations",
+    "chat.palette_compact",
+    "chat.cmd_pi_kit_status",
+    "chat.cmd_pi_kit_dream",
+  ]) {
+    assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
+    assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
+  }
   assert.match(readFileSync(resolve("web/pages/api/sessions/[id]/commands.ts"), "utf8"), /isAuthenticated/);
   assert.match(page, /id="session-error"/);
   assert.match(page, /role="alert"/);
+  assert.match(page, /<dialog id="rename-chat-dialog"[^>]*aria-labelledby="rename-chat-title"/);
+  assert.match(page, /<form id="rename-chat-form"/);
+  assert.match(page, /id="rename-chat-input"/);
+  assert.match(page, /id="rename-chat-cancel"/);
+  const renameDialogMarkup = /<dialog id="rename-chat-dialog"[\s\S]*?<\/dialog>/.exec(page)?.[0] ?? "";
+  assert.ok(renameDialogMarkup.length > 0, "rename chat dialog markup is present");
+  assert.doesNotMatch(renameDialogMarkup, /extension-ui-/, "rename chat dialog does not reuse extension UI selectors");
+  assert.match(renameDialogMarkup, /class="chat-rename-dialog"/);
+  assert.match(renameDialogMarkup, /class="chat-rename-submit"/);
   assert.match(page, /<dialog id="extension-ui-dialog"/);
   assert.match(page, /aria-labelledby="extension-ui-title"/);
   assert.match(script, /showModal/);
@@ -518,7 +627,8 @@ test("live transcript filtering, mobile tables, composer focus, and jump-latest 
   assert.match(script, /\(pointer: coarse\)/);
   assert.match(script, /matchesMediaQuery/);
   assert.match(script, /prefersMobileEnter/);
-  assert.match(script, /if \(event\.isComposing === true \|\| event\.keyCode === 229\) return;[\s\S]*const menuOpen = !slashMenu\.hidden/);
+  assert.match(script, /promptInput\.addEventListener\("keydown",[\s\S]*if \(event\.isComposing === true \|\| event\.keyCode === 229\) return;/);
+  assert.match(script, /paletteInput\.addEventListener\("keydown",[\s\S]*if \(event\.isComposing === true \|\| event\.keyCode === 229\) return;/);
   assert.match(script, /navigator\.maxTouchPoints/);
   assert.match(script, /hasUnseenContent = false;\s*updateJumpLatestState\(\);\s*scrollToBottom\(\);/s);
   assert.doesNotMatch(script, /innerHTML/);
@@ -609,7 +719,10 @@ test("locale switch forms, shared client script, and BFF preserve safe return pa
   assert.match(script, /form\.submit\(\)/);
   assert.match(script, /addEventListener\("submit"/);
   assert.match(script, /addEventListener\("pageshow"/);
+  assert.match(script, /addEventListener\("popstate", resyncForms\)/);
   assert.match(script, /dataset\.submitting/);
+  assert.match(readFileSync(resolve("web/scripts/chat.ts"), "utf8"), /syncLocaleReturnToInput\(\)/);
+  assert.match(readFileSync(resolve("web/scripts/chat.ts"), "utf8"), /addEventListener\("popstate"/);
 
   assert.match(route, /safeReturnTo\(form\.get\("return_to"\)\)/);
   assert.match(route, /"cache-control":\s*"no-store"/);

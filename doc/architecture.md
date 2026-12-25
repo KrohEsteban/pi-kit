@@ -258,23 +258,49 @@ state across status/output/thinking updates, pretty-print parseable JSON argumen
 600-character cap) with 2000-character output wrapping, include localized labels/status/duration
 and a bottom-right close button that closes the card and restores focus to its summary. Catalog
 parity adds `chat.jump_latest`, `chat.tool_label`, `chat.tool_args`, `chat.activity_close`, and
-`chat.close_activity`. The `/` palette loads
-`GET /v1/sessions/:id/commands` lazily on the first slash input for a chat instead of on
-selection; commands are cached per chat, in-flight requests deduplicate, failures are not cached
-so they retry, and resync/delete invalidate the cache. On the landing with no selected chat the
-palette stays hidden and slash input requests no commands and creates no chat (Option A below). It renders every matching extension,
-prompt, or skill command without a 12-item cap, sorted deterministically by rank and locale with a
-source badge; the list scrolls internally within `max-height: min(320px, 50dvh)` (320px fallback,
-`overflow-y: auto`, `overflow-x: hidden`, `overscroll-behavior: contain`). The native multi-line
-textarea keeps its textbox role (no `role="combobox"`) and points at the `role="listbox"` menu via
-`aria-controls`, `aria-haspopup="listbox"`, and `aria-autocomplete="list"`; every option gets a
-stable deterministic `slash-menu-option-<index>` id, exactly one active option carries
-`aria-selected="true"`, and open state synchronizes `aria-expanded` with `aria-activedescendant`
-(or removes it) across render, filter, clamp, arrow wrap, selection, Escape, no-match, command
-failure, chat switch/delete/resync, and prompt submission. Keyboard/touch selection keeps focus in
-the textarea (`tabindex="-1"` options, `scrollIntoView({ block: "nearest" })` when supported, index
-clamped on filter). Enter/Tab/click/tap fill `/name` followed by a space without submitting; Escape
-only hides; TUI built-in commands are out of scope.
+`chat.close_activity`. The composer command palette (`#command-palette`) opens
+from the composer `/` button, Ctrl/⌘K, or typing `/`; typing `/` keeps the composer draft
+and opens query `/`, while Escape/close restores the draft and focus; palette insertion
+preserves an existing draft when opened over text via Ctrl/⌘K or the `/` button
+(replacing only a bare/trailing slash token or appending), direct-execute entries return
+focus to the composer, and slash mode offers a Send message entry when no command matches
+so slash-prefixed prompts send through `/prompt` while preserving the active-chat draft (landing selection still uses single-flight creation). It loads
+`GET /v1/sessions/:id/commands` lazily on first palette open for a chat instead of on
+selection, caches per chat, deduplicates in-flight requests, retries failures, and
+invalidates on resync/delete, ignoring stale responses/failures after chat switch,
+delete, resync, or landing reset. On the landing with no selected chat, any trigger
+(typing `/`, the `/` button, or Ctrl/⌘K) opens locally with client slash actions,
+Actions, and Sessions (loaded sessions plus New conversation), requests no commands, and
+creates no chat or session row (Option A below). It uses a `role="dialog"`/`aria-modal`
+overlay with the generic localized `chat.palette_label` dialog/listbox label covering
+commands, sessions, and actions, marks `#sidebar`/`#chat-panel` `inert`/`aria-hidden`
+while open, mirrors `aria-controls`/`aria-expanded` on the composer `/` button, and
+provides a combobox search input (`aria-controls="command-palette-results"`,
+`aria-expanded`, `aria-autocomplete="list"`, `aria-activedescendant`), grouped
+`role="listbox"` results with unique `command-palette-option-<index>` ids and one
+`aria-selected` option, focus trap/return, close/Escape/overlay dismissal, reduced-motion
+support, ES/EN catalogs, and a full-screen mobile sheet with 44px targets. Commands
+render all matching extension, prompt, and skill entries without a cap plus the
+explicit `/pi-kit` subcommand catalog with argument hints and local client slash
+actions `/nuevo`, `/idioma`, `/limpiar`; the active-chat list scrolls inside bounded
+results (`overflow-y: auto`, `overflow-x: hidden`, `overscroll-behavior: contain`).
+Enter/click/tap inserts `/name` plus a space without submitting for Pi commands; `/pi-kit status`,
+`/pi-kit doctor`, `/pi-kit memory status`, and `/pi-kit compact` execute through the
+optimistic prompt path while preserving the composer draft; lifecycle/flagged catalog
+entries insert `/pi-kit …` with a trailing space for confirmation and host-only `rotate-secrets` /
+`service install` stay hidden. Actions cover new conversation, clear draft/attachments
+(invalidating in-flight/queued attachment ingestion by bumping the draft generation,
+clearing reservations/queue, ignoring old-generation reads, and clearing `aria-busy`),
+locale switch (refreshing the hidden `return_to` to the current URL on pushState/replaceState/
+popstate), focus composer, jump to last message, `/notifications`, `/operations`, and
+compact context; Sessions cover debounced `GET /api/sessions?q=` with `limit=100` and
+`nextCursor` page following (bounded, no silent truncation beyond 30) and explicit
+server-vs-local fallback semantics (server results win while available; locally loaded
+sessions stay usable while pending/on failure), selection with #205 draft isolation, new
+conversation, and rename (prefilled native dialog PATCHing the title even when the
+sidebar filter hides the current chat or it is outside the loaded page) / delete current
+via existing endpoints. The IME guard (`isComposing` or `keyCode === 229`) runs before all
+palette and Enter handling; TUI built-in commands remain out of scope.
 
 Web routing keeps the canonical deep link `/?chat=<id>` (compatible with notification and job
 links), preserving unrelated query parameters and hash when writing. `chatIdFromLocation` reads
@@ -303,26 +329,31 @@ invalid/incomplete response, refresh failure, or selection failure) performs one
 `GET /api/sessions` resync for all shared callers (calling `markConnectionLost()` if that resync
 also fails) and rethrows the original error, with an identity-checked guard release so a later
 retry can create a chat. Submit failures preserve the composer draft and pending attachments,
-report `#composer-error`, and do not clear the busy state of a newer selection; slash input on
-the landing creates no chat, requests no commands, keeps the palette hidden, and preserves its
-draft until submit. No optimistic new-chat row (#213) is implemented.
+report `#composer-error`, and do not clear the busy state of a newer selection; opening the
+palette or typing `/` on the landing creates no chat, requests no commands, and preserves
+the composer draft (the typed slash is not written into the draft) until submit. No optimistic
+new-chat row (#213) is implemented.
 
 ### Landing `/` command discovery decision (issue #203)
 
-**Option A is chosen:** defer chat creation and hide the slash palette on the landing
-(`currentChatId === null`) until a chat exists. Typing `/`, deleting it, or pressing Escape on the
-landing performs no `POST /api/sessions`, sets no `?chat=` URL or history entry, requests no
-commands, and creates no empty sidebar row; the palette stays hidden and `chooseSlashCommand` is a
-no-op there. Submitting on the landing still goes through the shared `createChatInFlight`
-single-flight and prompt POST, creating exactly one chat and sending exactly one prompt. Command
-loading runs only for a selected chat, so failed loads retry on the next input,
-back/forward/reset to the landing hides and clears the palette, stale command responses or
-failures from a previous chat are ignored by chat-id/generation guards, and mobile drawer and
-new-chat focus behavior is unchanged. Per-chat draft isolation (#205) is preserved because slash
-input no longer moves the landing draft, and uncertain prompt probing (#214) is untouched.
-**Option B** (a global, non-persisted command-discovery API) is explicitly not chosen and needs a
-separate design issue if the product later requires commands on the landing. **Option C**
-(keep-auto-create) is not chosen because exploratory slash input must not persist empty chats.
+**Option A is chosen:** defer chat creation and keep command discovery chat-scoped on the
+landing (`currentChatId === null`). Typing `/`, the `/` button, and Ctrl/⌘K all open the
+same local palette overlay with client slash actions, Actions, and Sessions (loaded
+sessions list/search plus New conversation); deleting the slash, pressing Escape, or
+navigating back/forward to the landing performs no `POST /api/sessions`, sets no `?chat=`
+URL or history entry, requests no commands, and creates no empty sidebar row. Creating a
+chat happens only on an explicit New conversation or `/nuevo` action; submitting on the
+landing still goes through the shared `createChatInFlight` single-flight and prompt POST,
+creating exactly one chat and sending exactly one prompt. Command loading runs only for a
+selected chat, so failed loads retry on the next palette input, back/forward/reset to the
+landing closes and clears the palette, stale command responses or failures from a previous
+chat are ignored by chat-id/generation guards, and mobile drawer and new-chat focus
+behavior is unchanged. Per-chat draft isolation (#205) is preserved because palette/slash
+handling keeps drafts isolated by chat key and uncertain prompt probing (#214) is
+untouched. **Option B** (a global, non-persisted command-discovery API) is explicitly not
+chosen and needs a separate design issue if the product later requires commands on the
+landing. **Option C** (keep-auto-create) is not chosen because exploratory slash input
+must not persist empty chats.
 
 Existing-chat prompt submission is optimistic in `web/scripts/chat.ts`. On submit it snapshots the
 draft, attachments, and height, renders a `.message-pending` user bubble synchronously with
@@ -473,26 +504,44 @@ control or `#prompt-input`, carry localized `chat.remove_label` title/aria label
 thumbnails, `Blob`s, or object URLs. The composer file input remains `multiple` without an `accept`
 filter.
 
-The composer's `/` palette calls `GET /v1/sessions/:id/commands`, which proxies Pi's own
-`get_commands` RPC response. Extension, prompt, and skill commands therefore appear without a
-hand-maintained list; the web client requests them lazily on the first `/` input per chat, caches
-them per chat, deduplicates in-flight requests, retries failures, and invalidates on resync/delete
-so selecting a chat does not fetch commands or spawn Pi. On the landing with no selected chat the
-palette remains hidden and makes no commands request, no session POST, and no URL/history change
-(issue #203 Option A). All matching commands render without a
-cap, with source badges, in a bounded internal-scroll list; keyboard navigation and touch
-selection stay DOM-only, and Enter/Tab/click/tap insert `/name` followed by a space without
-submitting. The composer textarea remains a native textbox associated with the `#slash-menu`
-listbox via `aria-controls`/`aria-haspopup`/`aria-autocomplete`, with `aria-expanded` and
-`aria-activedescendant` synchronized to the unique active option id whenever the menu opens, moves,
-filters, or closes. The IME guard (`isComposing` or `keyCode === 229`) runs before all slash-menu and Enter
-handling, so composition keys are never intercepted whether the menu is open or closed. When
-composition is not active, slash-menu handling runs before prompt submission: while the menu is
-open, Arrow/Enter/Tab/Escape consume the key without submitting. When the menu is closed, mobile and
-coarse-pointer environments (with `innerWidth < 768` fallback and `navigator.maxTouchPoints > 0`
-only when width is unknown) leave Enter to insert a newline and auto-grow the textarea, while desktop
-Enter submits and Shift+Enter inserts a newline. Sending it uses the normal prompt route, so Pi expands skills and prompt templates
-itself; TUI built-in commands are out of scope. Extension notifications are
+The composer command palette (`#command-palette`) calls
+`GET /v1/sessions/:id/commands`, which proxies Pi's own `get_commands` RPC response.
+Extension, prompt, and skill commands therefore appear without a hand-maintained list;
+the web client requests them lazily on the first palette open per chat, caches them per
+chat, deduplicates in-flight requests, retries failures, and invalidates on resync/delete
+so selecting a chat does not fetch commands or spawn Pi. On the landing with no selected
+chat, all palette triggers open locally with client slash actions, Actions, and Sessions
+(loaded sessions list/search plus New conversation), and make no commands request, no
+session POST, no `?chat=`, and no URL/history change (issue #203 Option A). All matching
+commands render without a cap, with source badges, plus the explicit `/pi-kit`
+subcommand catalog with argument hints and local client slash actions; `/pi-kit status`,
+`/pi-kit doctor`, `/pi-kit memory status`, and `/pi-kit compact` execute through the
+optimistic prompt path while preserving the composer draft, while lifecycle/flagged
+entries insert `/pi-kit …` with a trailing space for confirmation and host-only
+`rotate-secrets`/`service install` stay hidden. Enter/Tab/click/tap inserts `/name` plus a
+space without submitting for Pi commands, while slash mode offers Send message when no
+command matches so slash-prefixed prompts send through the normal route; inserting over an
+existing draft preserves it (replace only a bare/trailing slash token or append), and
+direct execution returns focus to the composer. Local `/nuevo`, `/idioma`, and `/limpiar`
+also intercept plain composer submit when not shadowed by a loaded Pi command. The palette
+combobox input (`role="combobox"`, `aria-controls="command-palette-results"`,
+`aria-expanded`, `aria-autocomplete="list"`, `aria-activedescendant`) controls a grouped
+`role="listbox"` with the generic localized `chat.palette_label` label, unique
+`command-palette-option-<index>` ids and one `aria-selected` option; Tab/Shift+Tab trap
+focus between search and close, Escape or overlay click closes and returns focus to the
+opener, the rest of the page is `inert`/`aria-hidden` while open, the composer `/` button
+mirrors `aria-controls`/`aria-expanded`, and a full-screen mobile sheet uses 44px targets
+and reduced-motion support. The IME guard (`isComposing` or `keyCode === 229`) runs before
+all palette and Enter handling, so composition keys are never intercepted whether the
+palette is open or closed. When composition is not active, palette handling runs before
+prompt submission: while the palette is open, Arrow/Home/End/Enter/Escape navigate,
+execute, or close options without submitting; typing `/` in the composer opens the palette
+without destroying the draft and Escape restores draft and focus. When the palette is
+closed, mobile and coarse-pointer environments (with `innerWidth < 768` fallback and
+`navigator.maxTouchPoints > 0` only when width is unknown) leave Enter to insert a newline
+and auto-grow the textarea, while desktop Enter submits and Shift+Enter inserts a newline.
+Sending uses the normal prompt route, so Pi expands skills and prompt templates itself;
+TUI built-in commands are out of scope. Extension notifications are
 streamed as `notice` SSE events and rendered inline. Interactive extension dialogs (`select`,
 `confirm`, `input`, `editor`) are delivered to the browser over an authenticated per-chat SSE stream
 (`GET /api/sessions/:id/ui-events` → engine `GET /v1/sessions/:id/ui-events`) and answered with
@@ -747,7 +796,7 @@ from `drawerOpen`: opening saves focus, sets `data-open="true"`, removes the sid
 `aria-hidden`, shows the backdrop, marks `#chat-panel` `inert`, updates the toggle's
 `aria-expanded`/localized label, and focuses `#sidebar-close`. Tab/Shift+Tab wrap within the
 sidebar's visible focusable controls; Escape closes the drawer only while open, when not already
-default-prevented, and while the extension UI dialog is closed, preserving slash-menu and dialog
+default-prevented, and while the extension UI dialog is closed, preserving palette and dialog
 Escape behavior. Close-button, backdrop, and Escape close the drawer and restore focus; a successful
 mobile chat selection also closes the drawer and restores focus to `#sidebar-toggle` (a new-chat
 creation then focus the prompt), and viewport changes synchronize the states using

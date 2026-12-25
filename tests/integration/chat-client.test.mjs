@@ -53,6 +53,11 @@ class FakeClassList {
 }
 
 function matchesSelector(element, selector) {
+  const attributeMatch = /^([a-z0-9]*)\[name="([^"]+)"\]$/.exec(selector);
+  if (attributeMatch !== null) {
+    const [, tag, name] = attributeMatch;
+    return (tag === "" || element.tagName === tag) && element.getAttribute("name") === name;
+  }
   const match = /^([a-z0-9]*)((?:\.[A-Za-z0-9_-]+)*)$/.exec(selector);
   if (match === null) throw new Error(`Unsupported selector: ${selector}`);
   const [, tag, classes] = match;
@@ -301,20 +306,20 @@ const SLASH_COMMANDS = [
   })),
 ];
 
-function slashActiveOption(menu, input) {
+function paletteActiveOption(results, input) {
   const activeId = input.getAttribute("aria-activedescendant");
   if (activeId === null) return null;
-  return menu.querySelectorAll(".slash-item").find((option) => option.getAttribute("id") === activeId) ?? null;
+  return results.querySelectorAll(".slash-item").find((option) => option.getAttribute("id") === activeId) ?? null;
 }
 
-function assertSlashMenuOpenAria(input, menu, expectedIndex, message) {
-  const options = menu.querySelectorAll(".slash-item");
-  assert.equal(menu.hidden, false, `${message}: menu is visible`);
+function assertPaletteOpenAria(input, overlay, results, expectedIndex, message) {
+  const options = results.querySelectorAll(".slash-item");
+  assert.equal(overlay.hidden, false, `${message}: palette is visible`);
   assert.equal(input.getAttribute("aria-expanded"), "true", `${message}: expanded`);
   const ids = options.map((option) => option.getAttribute("id"));
   assert.ok(
-    ids.every((id) => typeof id === "string" && id.startsWith(`${menu.id}-option-`)),
-    `${message}: option ids derive from listbox id`,
+    ids.every((id) => typeof id === "string" && id.startsWith("command-palette-option-")),
+    `${message}: option ids derive from the palette namespace`,
   );
   assert.equal(new Set(ids).size, ids.length, `${message}: option ids are unique`);
   assert.equal(
@@ -328,13 +333,40 @@ function assertSlashMenuOpenAria(input, menu, expectedIndex, message) {
     options[expectedIndex].getAttribute("id"),
     `${message}: activedescendant matches selected option`,
   );
-  assert.equal(slashActiveOption(menu, input), options[expectedIndex], `${message}: activedescendant resolves`);
+  assert.equal(paletteActiveOption(results, input), options[expectedIndex], `${message}: activedescendant resolves`);
 }
 
-function assertSlashMenuClosedAria(input, menu, message) {
-  assert.equal(menu.hidden, true, `${message}: menu is hidden`);
+function assertPaletteClosedAria(input, overlay, results, message) {
+  assert.equal(overlay.hidden, true, `${message}: palette is hidden`);
   assert.equal(input.getAttribute("aria-expanded"), "false", `${message}: collapsed`);
   assert.equal(input.getAttribute("aria-activedescendant"), null, `${message}: no stale activedescendant`);
+  assert.equal(results.querySelectorAll(".slash-item").length, 0, `${message}: options cleared`);
+}
+
+function paletteOf(chat) {
+  return {
+    overlay: chat.elements["command-palette-overlay"],
+    dialog: chat.elements["command-palette"],
+    input: chat.elements["command-palette-input"],
+    close: chat.elements["command-palette-close"],
+    results: chat.elements["command-palette-results"],
+    foot: chat.elements["command-palette-foot"],
+    openButton: chat.elements["command-palette-open"],
+  };
+}
+
+function paletteOptions(chat) {
+  return paletteOf(chat).results.querySelectorAll(".slash-item");
+}
+
+function optionByLabel(chat, label) {
+  return paletteOptions(chat).find((option) => option.querySelector(".slash-name")?.textContent === label) ?? null;
+}
+
+function openPaletteWithSlash(chat, value = "/") {
+  const prompt = chat.elements["prompt-input"];
+  prompt.value = value;
+  prompt.dispatchEvent("input");
 }
 
 const ELEMENT_TAGS = {
@@ -353,7 +385,20 @@ const ELEMENT_TAGS = {
   "send-prompt": "button",
   "file-input": "input",
   attachments: "div",
-  "slash-menu": "div",
+  "locale-form": "form",
+  "locale-switch": "select",
+  "command-palette-open": "button",
+  "command-palette-overlay": "div",
+  "command-palette": "div",
+  "command-palette-input": "input",
+  "command-palette-close": "button",
+  "command-palette-results": "div",
+  "command-palette-foot": "p",
+  "rename-chat-dialog": "dialog",
+  "rename-chat-form": "form",
+  "rename-chat-input": "input",
+  "rename-chat-error": "p",
+  "rename-chat-cancel": "button",
   "composer-error": "p",
   "connection-error": "p",
   "load-older": "button",
@@ -422,13 +467,37 @@ async function mountChat(t, options = {}) {
   elements["session-error"].setAttribute("role", "alert");
   elements["session-error"].classList.add("form-error");
   elements.attachments.hidden = true;
-  elements["prompt-input"].setAttribute("aria-controls", "slash-menu");
-  elements["prompt-input"].setAttribute("aria-haspopup", "listbox");
+  elements["prompt-input"].setAttribute("aria-controls", "command-palette");
+  elements["prompt-input"].setAttribute("aria-haspopup", "dialog");
   elements["prompt-input"].setAttribute("aria-expanded", "false");
-  elements["prompt-input"].setAttribute("aria-autocomplete", "list");
-  elements["slash-menu"].hidden = true;
-  elements["slash-menu"].setAttribute("role", "listbox");
-  elements["slash-menu"].setAttribute("aria-label", options.locale === "es" ? "Comandos" : "Commands");
+  elements["command-palette-open"].type = "button";
+  elements["command-palette-open"].setAttribute("aria-label", options.locale === "es" ? "Comandos" : "Commands");
+  elements["command-palette-open"].setAttribute("aria-controls", "command-palette");
+  elements["command-palette-open"].setAttribute("aria-expanded", "false");
+  elements["command-palette-overlay"].hidden = true;
+  elements["command-palette"].setAttribute("role", "dialog");
+  elements["command-palette"].setAttribute("aria-modal", "true");
+  elements["command-palette"].setAttribute("aria-label", options.locale === "es" ? "Paleta de comandos: comandos, sesiones y acciones" : "Command palette: commands, sessions, and actions");
+  elements["command-palette-input"].setAttribute("role", "combobox");
+  elements["command-palette-input"].setAttribute("aria-expanded", "false");
+  elements["command-palette-input"].setAttribute("aria-controls", "command-palette-results");
+  elements["command-palette-input"].setAttribute("aria-autocomplete", "list");
+  elements["command-palette-input"].setAttribute("aria-label", options.locale === "es" ? "Buscar sesiones, comandos o acciones" : "Search sessions, commands or actions");
+  elements["command-palette-close"].type = "button";
+  elements["command-palette-close"].setAttribute("aria-label", options.locale === "es" ? "Cerrar" : "Close");
+  elements["command-palette-results"].setAttribute("role", "listbox");
+  elements["command-palette-results"].setAttribute("aria-label", options.locale === "es" ? "Paleta de comandos: comandos, sesiones y acciones" : "Command palette: commands, sessions, and actions");
+  elements["locale-switch"].value = options.locale === "es" ? "es" : "en";
+  const localeReturnInput = new FakeElement("input");
+  localeReturnInput.type = "hidden";
+  localeReturnInput.setAttribute("name", "return_to");
+  localeReturnInput.value = options.localeReturnTo ?? "/";
+  elements["locale-form"].append(localeReturnInput);
+  elements["rename-chat-dialog"].setAttribute("aria-labelledby", "rename-chat-title");
+  elements["rename-chat-input"].type = "text";
+  elements["rename-chat-error"].hidden = true;
+  elements["rename-chat-error"].setAttribute("role", "alert");
+  elements["rename-chat-cancel"].type = "button";
   elements["extension-ui-dialog"].setAttribute("aria-labelledby", "extension-ui-title");
 
   const documentListeners = new Map();
@@ -709,10 +778,9 @@ test("stale chat selection responses are ignored", { timeout: 20_000 }, async (t
   assert.ok(!chat.elements.messages.textContent.includes("from A"));
   assert.equal(chat.elements["cancel-run"].hidden, true);
 
-  chat.elements["prompt-input"].value = "/";
-  chat.elements["prompt-input"].dispatchEvent("input");
+  openPaletteWithSlash(chat);
   await flush();
-  const palette = chat.elements["slash-menu"].textContent;
+  const palette = paletteOf(chat).results.textContent;
   assert.ok(palette.includes("cmd-b"));
   assert.ok(!palette.includes("cmd-a"));
 });
@@ -3150,7 +3218,7 @@ test("rename and delete refresh the first page while preserving the active filte
   assert.ok(chat.elements["session-list"].textContent.includes("No matching conversations"));
 });
 
-test("commands load lazily on slash input with per-chat caching, in-flight dedupe, and retry after failure", { timeout: 20_000 }, async (t) => {
+test("commands load lazily when the palette opens with per-chat caching, in-flight dedupe, and retry after failure", { timeout: 20_000 }, async (t) => {
   const sessions = [
     { id: "chat-a", title: "Chat A", busy: false },
     { id: "chat-b", title: "Chat B", busy: false },
@@ -3182,46 +3250,48 @@ test("commands load lazily on slash input with per-chat caching, in-flight dedup
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
   assert.equal(chatACommandsCalls, 0, "selecting a chat must not request commands");
+  const palette = paletteOf(chat);
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "initial palette");
 
-  const lazyInput = chat.elements["prompt-input"];
-  const lazyMenu = chat.elements["slash-menu"];
-  assertSlashMenuClosedAria(lazyInput, lazyMenu, "initial slash menu");
-  lazyInput.value = "/";
-  lazyInput.dispatchEvent("input");
+  const input = chat.elements["prompt-input"];
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(chatACommandsCalls, 1, "typing slash triggers the first lazy commands request");
-  assertSlashMenuClosedAria(lazyInput, lazyMenu, "failed commands");
+  assert.equal(palette.overlay.hidden, false, "the palette opens on slash input");
+  assert.equal(palette.input.value, "/", "the palette receives the slash query");
+  assert.equal(input.value, "", "the composer draft clears the slash safely");
+  assert.equal(chat.document.activeElement, palette.input, "palette search receives focus");
+  assert.ok(!palette.results.textContent.includes("cmd-a"), "failed commands do not render");
 
-  lazyInput.dispatchEvent("input");
+  palette.input.value = "/";
+  palette.input.dispatchEvent("input");
   await flush();
   assert.equal(chatACommandsCalls, 2, "commands failures are not cached and retry is allowed");
-  assert.ok(lazyMenu.textContent.includes("cmd-a"));
-  assertSlashMenuOpenAria(lazyInput, lazyMenu, 0, "retried commands");
+  assert.ok(palette.results.textContent.includes("cmd-a"));
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "retried commands");
 
   chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
   await flush();
   assert.equal(chatBCommandsCalls, 0, "switching chats must not eagerly fetch commands");
-  assertSlashMenuClosedAria(lazyInput, lazyMenu, "chat switch");
-  lazyInput.value = "/";
-  lazyInput.dispatchEvent("input");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "chat switch");
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(chatBCommandsCalls, 1);
-  assert.ok(lazyMenu.textContent.includes("cmd-b"));
-  assert.ok(!lazyMenu.textContent.includes("cmd-a"));
-  assertSlashMenuOpenAria(lazyInput, lazyMenu, 0, "chat B commands");
+  assert.ok(palette.results.textContent.includes("cmd-b"));
+  assert.ok(!palette.results.textContent.includes("cmd-a"));
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "chat B commands");
 
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
-  lazyInput.value = "/";
-  lazyInput.dispatchEvent("input");
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(chatACommandsCalls, 2, "cached commands are reused per chat");
-  assert.ok(lazyMenu.textContent.includes("cmd-a"));
-  assertSlashMenuOpenAria(lazyInput, lazyMenu, 0, "cached chat A commands");
+  assert.ok(palette.results.textContent.includes("cmd-a"));
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "cached chat A commands");
   assert.equal(chatBCommandsCalls, 1);
 });
 
-test("slash palette renders all 14 commands with source badges, ranking, filtering, clamping, and cache reuse", { timeout: 20_000 }, async (t) => {
+test("command palette renders grouped Pi commands, pi-kit catalog, client actions, session and action groups with filtering and ranking", { timeout: 20_000 }, async (t) => {
   const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
   let commandCalls = 0;
   const chat = await mountChat(t, {
@@ -3235,90 +3305,99 @@ test("slash palette renders all 14 commands with source badges, ranking, filteri
         commandCalls += 1;
         return jsonResponse({ commands: SLASH_COMMANDS });
       }
+      if (path.startsWith("/api/sessions?q=")) {
+        return jsonResponse({ sessions: [{ id: "chat-search", title: "Search Result", busy: false }], nextCursor: null });
+      }
       return undefined;
     },
   });
-  const input = chat.elements["prompt-input"];
-  const menu = chat.elements["slash-menu"];
-  const optionElements = () => menu.querySelectorAll(".slash-item");
+  const palette = paletteOf(chat);
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
   assert.equal(commandCalls, 0, "selecting a chat does not request commands");
 
-  input.value = "/";
-  input.dispatchEvent("input");
+  chat.dispatchDocumentEvent("keydown", { key: "k", ctrlKey: true });
   await flush();
-  assert.equal(commandCalls, 1);
-  assert.equal(menu.hidden, false);
-  const options = optionElements();
-  assert.equal(options.length, 14, "all matching commands render without a 12-item cap");
-  assert.deepEqual(options.map((option) => option.tagName), Array(14).fill("button"));
-  assert.ok(options.every((option) => option.type === "button" && option.getAttribute("role") === "option"));
-  assert.ok(options.every((option) => option.getAttribute("tabindex") === "-1" && option.tabIndex === -1));
-  assert.deepEqual(
-    options.map((option) => option.querySelector(".slash-name").textContent),
-    ["/pi-kit", "/pi-kit-status", ...SLASH_SKILL_NAMES.map((name) => `/skill:${name}`)],
-  );
-  assert.ok(options.some((option) => option.textContent.includes("/skill:pi-kit-maintenance")));
+  assert.equal(commandCalls, 1, "Ctrl+K opens the palette and loads commands lazily");
+  assert.equal(palette.overlay.hidden, false);
+  assert.equal(palette.input.value, "");
+  const groups = palette.results.querySelectorAll(".palette-group-label").map((node) => node.textContent);
+  assert.ok(groups.includes("Sessions"));
+  assert.ok(groups.includes("Commands"));
+  assert.ok(groups.includes("Actions"));
+  assert.ok(palette.results.textContent.includes("Chat A"));
+  assert.ok(palette.results.textContent.includes("New chat"));
+  assert.ok(palette.results.textContent.includes("Clear draft and attachments"));
+  assert.ok(palette.results.textContent.includes("Open notifications"));
+  assert.ok(palette.results.textContent.includes("Open operations"));
+  assert.ok(palette.results.textContent.includes("Compact context"));
+  const options = paletteOptions(chat);
+  const labels = options.map((option) => option.querySelector(".slash-name").textContent);
+  for (const label of [
+    "/pi-kit", "/pi-kit-status", "/skill:testing",
+    "/pi-kit status", "/pi-kit doctor", "/pi-kit memory status", "/pi-kit compact",
+    "/pi-kit dream", "/pi-kit backup", "/pi-kit start", "/pi-kit stop",
+    "/pi-kit restart", "/pi-kit update", "/nuevo", "/idioma", "/limpiar",
+  ]) {
+    assert.ok(labels.includes(label), `palette should list ${label}`);
+  }
+  assert.ok(!labels.includes("/pi-kit rotate-secrets"), "host-only rotate-secrets stays hidden");
+  assert.ok(!labels.includes("/pi-kit service install"), "host-oriented service install stays hidden");
+  const optionText = palette.results.textContent;
+  assert.match(optionText, /\[--recover-lock\]/);
+  assert.match(optionText, /\[path\]/);
+  assert.match(optionText, /\[--tunnel\]/);
   const sourceCounts = options.reduce((counts, option) => {
     const source = option.querySelector(".slash-source").textContent;
     counts[source] = (counts[source] ?? 0) + 1;
     return counts;
   }, {});
-  assert.deepEqual(sourceCounts, { extension: 1, prompt: 1, skill: 12 });
-  assert.equal(options[0].dataset.selected, "true");
-  assert.equal(options[0].getAttribute("aria-selected"), "true");
-  assert.ok(options.slice(1).every((option) => option.getAttribute("aria-selected") === "false"));
-  assert.equal(menu.scrollTop, 0);
-  assertSlashMenuOpenAria(input, menu, 0, "initial 14-option palette");
+  assert.equal(sourceCounts.extension, 1);
+  assert.equal(sourceCounts.prompt, 1);
+  assert.equal(sourceCounts.skill, 12);
+  assert.equal(sourceCounts["pi-kit"], 10);
+  assert.equal(sourceCounts.web, 3);
 
-  input.dispatchEvent("keydown", { key: "ArrowUp" });
-  assert.equal(optionElements()[13].getAttribute("aria-selected"), "true");
-  assertSlashMenuOpenAria(input, menu, 13, "wrapped-up palette");
-  menu.scrollTop = 80;
-  input.value = "/skill:";
-  input.dispatchEvent("input");
+  palette.input.value = "/skill:";
+  palette.input.dispatchEvent("input");
   await flush();
-  assert.equal(menu.hidden, false);
-  assert.equal(menu.scrollTop, 0, "changing the option list resets menu scroll");
-  assert.equal(optionElements().length, 12);
-  assert.ok(optionElements().every((option) => option.querySelector(".slash-source").textContent === "skill"));
-  assert.equal(optionElements()[11].getAttribute("aria-selected"), "true", "selection index clamps to the filtered list");
-  assertSlashMenuOpenAria(input, menu, 11, "filtered and clamped palette");
+  const skillOptions = paletteOptions(chat);
+  assert.equal(skillOptions.length, 12);
+  assert.ok(skillOptions.every((option) => option.querySelector(".slash-source").textContent === "skill"));
 
-  input.value = "/nomatch";
-  input.dispatchEvent("input");
+  palette.input.value = "/testing";
+  palette.input.dispatchEvent("input");
   await flush();
-  assertSlashMenuClosedAria(input, menu, "no-match palette");
-  assert.equal(optionElements().length, 0);
-
-  input.value = "/testing";
-  input.dispatchEvent("input");
-  await flush();
-  assert.equal(menu.hidden, false);
   assert.deepEqual(
-    optionElements().map((option) => option.querySelector(".slash-name").textContent),
+    paletteOptions(chat).map((option) => option.querySelector(".slash-name").textContent),
     ["/skill:testing", "/skill:quality-gates"],
     "bare skill-name match ranks before description matches",
   );
-  assertSlashMenuOpenAria(input, menu, 0, "ranked palette");
 
-  input.value = "/";
-  input.dispatchEvent("input");
+  palette.input.value = "/";
+  palette.input.dispatchEvent("input");
   await flush();
-  assert.equal(optionElements().length, 14);
-  assert.equal(commandCalls, 1, "reopening the palette reuses cached commands");
-  assertSlashMenuOpenAria(input, menu, 0, "reopened palette");
-  input.dispatchEvent("keydown", { key: "Escape" });
-  assertSlashMenuClosedAria(input, menu, "Escape dismissal");
-  input.dispatchEvent("input");
+  assert.equal(paletteOptions(chat).length, 27, "14 Pi commands + 10 pi-kit catalog + 3 client slash actions");
+  assert.equal(commandCalls, 1, "reopening or filtering reuses cached commands");
+
+  palette.input.value = "plain prompt";
+  palette.input.dispatchEvent("input");
+  await delay(120);
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.path.startsWith("/api/sessions?")).length,
+    0,
+    "palette session search is debounced",
+  );
+  await delay(140);
   await flush();
-  assert.equal(optionElements().length, 14);
-  assertSlashMenuOpenAria(input, menu, 0, "menu reopened from cached commands");
-  assert.equal(commandCalls, 1, "cached commands do not trigger another request");
+  assert.ok(palette.results.textContent.includes("Send message to current chat"));
+  assert.ok(palette.results.textContent.includes("plain prompt"));
+  assert.ok(palette.results.textContent.includes("Search Result"), "server /api/sessions search results feed the Sessions group");
+  assert.equal(chat.fetchCalls.filter((call) => call.path.startsWith("/api/sessions?")).length, 1, "plain search uses debounced /api/sessions search");
+  assert.equal(commandCalls, 1);
 });
 
-test("slash palette supports keyboard selection, Enter/Tab fill, Escape, last option click, and missing scrollIntoView", { timeout: 20_000 }, async (t) => {
+test("command palette supports button/Ctrl+K/slash triggers, filtering, keyboard navigation, Escape/overlay/close, focus trap and return, and missing scrollIntoView", { timeout: 20_000 }, async (t) => {
   const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
   const chat = await mountChat(t, {
     sessions,
@@ -3333,108 +3412,81 @@ test("slash palette supports keyboard selection, Enter/Tab fill, Escape, last op
       return undefined;
     },
   });
+  const palette = paletteOf(chat);
   const input = chat.elements["prompt-input"];
-  const menu = chat.elements["slash-menu"];
-  const optionElements = () => menu.querySelectorAll(".slash-item");
   const promptRequests = () => chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length;
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
-  input.value = "/";
-  input.dispatchEvent("input");
-  await flush();
+
   input.focus();
-  const options = optionElements();
-  assert.equal(options.length, 14);
-  assertSlashMenuOpenAria(input, menu, 0, "keyboard initial palette");
-
-  const down = input.dispatchEvent("keydown", { key: "ArrowDown" });
-  assert.equal(down.defaultPrevented, true);
-  assert.equal(optionElements()[0], options[0], "selection updates option attributes in place");
-  assert.equal(optionElements()[1].dataset.selected, "true");
-  assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
-  assert.equal(optionElements()[0].getAttribute("aria-selected"), "false");
-  assertSlashMenuOpenAria(input, menu, 1, "ArrowDown selection");
-  assert.deepEqual(optionElements()[1].scrollIntoViewCalls.at(-1), { block: "nearest" });
-  assert.equal(optionElements()[0].scrollIntoViewCalls.length, 0);
-  assert.equal(chat.document.activeElement, input);
-  assert.equal(optionElements()[1].focusCount, 0);
-
-  input.dispatchEvent("keydown", { key: "ArrowUp" });
-  assert.equal(optionElements()[0].getAttribute("aria-selected"), "true");
-  assertSlashMenuOpenAria(input, menu, 0, "ArrowUp selection");
-  input.dispatchEvent("keydown", { key: "ArrowUp" });
-  assert.equal(optionElements()[13].getAttribute("aria-selected"), "true");
-  assertSlashMenuOpenAria(input, menu, 13, "ArrowUp wrap selection");
-  assert.deepEqual(optionElements()[13].scrollIntoViewCalls.at(-1), { block: "nearest" });
-  input.dispatchEvent("keydown", { key: "ArrowDown" });
-  assert.equal(optionElements()[0].getAttribute("aria-selected"), "true");
-  assertSlashMenuOpenAria(input, menu, 0, "ArrowDown wrap selection");
-  input.dispatchEvent("keydown", { key: "ArrowDown" });
-  assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
-  assertSlashMenuOpenAria(input, menu, 1, "ArrowDown after wrap selection");
-
-  const focusBeforeEnter = input.focusCount;
-  const enter = input.dispatchEvent("keydown", { key: "Enter" });
-  assert.equal(enter.defaultPrevented, true);
-  assert.equal(input.value, "/pi-kit-status ");
-  assertSlashMenuClosedAria(input, menu, "Enter choose");
-  assert.equal(menu.children.length, 0);
-  assert.ok(input.focusCount > focusBeforeEnter);
-  assert.equal(promptRequests(), 0, "Enter selecting a command never submits the prompt");
-
-  input.value = "/";
-  input.dispatchEvent("input");
+  const opened = chat.dispatchDocumentEvent("keydown", { key: "K", metaKey: true });
+  assert.equal(opened.defaultPrevented, true);
   await flush();
-  assertSlashMenuOpenAria(input, menu, 0, "reopened before Tab");
-  input.dispatchEvent("keydown", { key: "ArrowDown" });
-  assertSlashMenuOpenAria(input, menu, 1, "ArrowDown before Tab");
-  const tab = input.dispatchEvent("keydown", { key: "Tab" });
+  assert.equal(palette.overlay.hidden, false);
+  assert.equal(palette.input.value, "");
+  assert.equal(chat.document.activeElement, palette.input);
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "Ctrl+K palette");
+
+  const shiftTab = chat.dispatchDocumentEvent("keydown", { key: "Tab", shiftKey: true });
+  assert.equal(shiftTab.defaultPrevented, true);
+  assert.equal(chat.document.activeElement, palette.close, "Shift+Tab wraps from palette input to the close button");
+  const tab = chat.dispatchDocumentEvent("keydown", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
-  assert.equal(input.value, "/pi-kit-status ");
-  assertSlashMenuClosedAria(input, menu, "Tab choose");
-  assert.equal(promptRequests(), 0, "Tab selecting a command never submits the prompt");
+  assert.equal(chat.document.activeElement, palette.input, "Tab wraps from close button back to palette input");
 
-  input.value = "/";
-  input.dispatchEvent("input");
-  await flush();
-  assertSlashMenuOpenAria(input, menu, 0, "reopened before Escape");
-  const escape = input.dispatchEvent("keydown", { key: "Escape" });
+  const escape = chat.dispatchDocumentEvent("keydown", { key: "Escape" });
   assert.equal(escape.defaultPrevented, true);
-  assertSlashMenuClosedAria(input, menu, "Escape dismissal");
-  assert.equal(menu.children.length, 0);
-  assert.equal(input.value, "/");
-  assert.equal(promptRequests(), 0, "Escape only hides the palette");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "document Escape");
+  assert.equal(chat.document.activeElement, input, "closing returns focus to the opener");
 
-  input.dispatchEvent("input");
+  palette.openButton.focus();
+  palette.openButton.click();
   await flush();
-  assertSlashMenuOpenAria(input, menu, 0, "reopened before click");
-  const last = optionElements()[13];
-  const mouseDown = last.dispatchEvent("mousedown");
-  assert.equal(mouseDown.defaultPrevented, true);
-  const focusBeforeClick = input.focusCount;
-  last.click();
-  assert.equal(input.value, "/skill:testing ");
-  assertSlashMenuClosedAria(input, menu, "click choose");
-  assert.ok(input.focusCount > focusBeforeClick);
-  assert.equal(promptRequests(), 0, "clicking a command fills the composer without submitting");
+  assert.equal(palette.overlay.hidden, false);
+  assert.equal(palette.input.value, "/", "the composer slash button opens command mode");
+  assert.equal(chat.document.activeElement, palette.input);
+  palette.close.click();
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "close button");
+  assert.equal(chat.document.activeElement, palette.openButton, "close button returns focus to the slash button");
 
-  input.value = "/";
-  input.dispatchEvent("input");
+  palette.openButton.click();
   await flush();
-  assertSlashMenuOpenAria(input, menu, 0, "reopened without scrollIntoView");
-  for (const option of optionElements()) option.scrollIntoView = undefined;
-  input.dispatchEvent("keydown", { key: "ArrowDown" });
-  assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
-  assertSlashMenuOpenAria(input, menu, 1, "ArrowDown without scrollIntoView");
-  input.dispatchEvent("keydown", { key: "ArrowUp" });
-  assert.equal(optionElements()[0].getAttribute("aria-selected"), "true");
-  assertSlashMenuOpenAria(input, menu, 0, "ArrowUp without scrollIntoView");
-  assert.equal(promptRequests(), 0);
+  palette.overlay.dispatchEvent("click", { target: palette.overlay });
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "overlay click");
+  assert.equal(chat.document.activeElement, palette.openButton);
+
+  input.focus();
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.equal(input.value, "");
+  assert.equal(palette.input.value, "/");
+  assert.equal(palette.overlay.hidden, false);
+  const down = palette.input.dispatchEvent("keydown", { key: "ArrowDown" });
+  assert.equal(down.defaultPrevented, true);
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 1, "ArrowDown navigation");
+  palette.input.dispatchEvent("keydown", { key: "End" });
+  const last = paletteOptions(chat).at(-1);
+  assert.equal(last.getAttribute("aria-selected"), "true");
+  palette.input.dispatchEvent("keydown", { key: "Home" });
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "Home navigation");
+  for (const option of paletteOptions(chat)) option.scrollIntoView = undefined;
+  palette.input.dispatchEvent("keydown", { key: "ArrowDown" });
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 1, "ArrowDown without scrollIntoView");
+  palette.input.value = "/pi-kit-status";
+  palette.input.dispatchEvent("input");
+  await flush();
+  const statusOption = optionByLabel(chat, "/pi-kit-status");
+  assert.ok(statusOption);
+  statusOption.click();
+  assert.equal(input.value, "/pi-kit-status ");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "click insert");
+  assert.equal(chat.document.activeElement, input);
+  assert.equal(promptRequests(), 0, "inserting a command fills the composer without submitting");
 });
 
-test("slash palette clears ARIA state when the composer submits", { timeout: 20_000 }, async (t) => {
+test("command palette insert vs execute semantics preserve drafts, insert lifecycle commands, and send safe /pi-kit subcommands directly", { timeout: 20_000 }, async (t) => {
   const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
-  let promptBody;
+  const promptBodies = [];
   const chat = await mountChat(t, {
     sessions,
     locale: "en",
@@ -3446,193 +3498,358 @@ test("slash palette clears ARIA state when the composer submits", { timeout: 20_
         return jsonResponse({ commands: SLASH_COMMANDS });
       }
       if (path === "/api/sessions/chat-a/prompt") {
-        promptBody = JSON.parse(init.body);
-        return jsonResponse({ accepted: true });
+        promptBodies.push(JSON.parse(init.body));
+        return jsonResponse({ accepted: true, disposition: "handled" });
       }
       return undefined;
     },
   });
+  const palette = paletteOf(chat);
   const input = chat.elements["prompt-input"];
-  const menu = chat.elements["slash-menu"];
+  const promptRequests = () => chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length;
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
-  input.value = "/pi-kit";
-  input.dispatchEvent("input");
-  await flush();
-  assertSlashMenuOpenAria(input, menu, 0, "open palette before submit");
 
+  input.value = "my draft";
+  input.dispatchEvent("input");
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "/pi-kit start";
+  palette.input.dispatchEvent("input");
+  await flush();
+  const startOption = optionByLabel(chat, "/pi-kit start");
+  assert.ok(startOption);
+  startOption.click();
+  assert.equal(input.value, "my draft /pi-kit start ", "palette insert preserves an existing composer draft");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "insert lifecycle command");
+  assert.equal(promptRequests(), 0);
+  input.value = "/pi-kit start --tunnel";
+  input.dispatchEvent("input");
   chat.elements["prompt-form"].requestSubmit();
   await flush();
-  assertSlashMenuClosedAria(input, menu, "prompt submit");
-  assert.equal(promptBody.text, "/pi-kit");
+  assert.equal(promptBodies.length, 1);
+  assert.equal(promptBodies[0].text, "/pi-kit start --tunnel");
+
+  input.value = "keep draft";
+  input.dispatchEvent("input");
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "/pi-kit dream";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "/pi-kit dream").click();
+  assert.equal(input.value, "keep draft /pi-kit dream ");
+  assert.equal(promptRequests(), 1, "dream only inserts until the operator submits flags");
+
+  input.value = "keep draft";
+  input.dispatchEvent("input");
+  for (const command of ["/pi-kit status", "/pi-kit doctor", "/pi-kit memory status", "/pi-kit compact"]) {
+    palette.openButton.click();
+    await flush();
+    palette.input.value = command;
+    palette.input.dispatchEvent("input");
+    await flush();
+    const option = optionByLabel(chat, command);
+    assert.ok(option, `catalog entry ${command}`);
+    option.click();
+    await flush();
+    assertPaletteClosedAria(palette.input, palette.overlay, palette.results, `execute ${command}`);
+    assert.equal(chat.document.activeElement, input, `${command} returns focus to the composer`);
+  }
+  await flush();
+  assert.deepEqual(
+    promptBodies.slice(1).map((body) => body.text),
+    ["/pi-kit status", "/pi-kit doctor", "/pi-kit memory status", "/pi-kit compact"],
+  );
+  assert.equal(input.value, "keep draft", "direct palette commands preserve the composer draft");
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "hello via palette";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Send message to current chat").click();
+  await flush();
+  assert.equal(promptBodies.at(-1).text, "hello via palette");
+  assert.equal(input.value, "keep draft", "send-message entry preserves the composer draft");
+  assert.equal(chat.document.activeElement, input, "send-message returns focus to the composer");
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "/pi-kit-status";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "/pi-kit-status").click();
+  assert.equal(input.value, "keep draft /pi-kit-status ", "loaded Pi commands insert text preserving the draft");
+  assert.equal(promptBodies.length, 6, "inserting a Pi command never sends a prompt");
 });
 
-test("stale command responses are ignored after chat switch and delete", { timeout: 20_000 }, async (t) => {
-  const sessions = [
-    { id: "chat-a", title: "Chat A", busy: false },
-    { id: "chat-b", title: "Chat B", busy: false },
-  ];
-  let releaseA;
-  let releaseB;
-  const gateA = new Promise((resolvePromise) => { releaseA = resolvePromise; });
-  const gateB = new Promise((resolvePromise) => { releaseB = resolvePromise; });
-  let callsA = 0;
-  let callsB = 0;
+test("command palette actions clear drafts, switch locale, focus, scroll, navigate, compact, and manage sessions", { timeout: 20_000 }, async (t) => {
+  const chatA = { id: "chat-a", title: "Chat A", busy: false };
+  const chatB = { id: "chat-b", title: "Chat B", busy: false };
+  const chatNew = { id: "chat-new", title: "New chat", busy: false };
+  let sessions = [chatA, chatB];
+  const promptBodies = [];
+  const deleteCalls = [];
   const chat = await mountChat(t, {
     sessions,
     locale: "en",
-    fetch: async (path, init) => {
-      if (path === "/api/sessions/chat-a?limit=30") {
-        return jsonResponse({ summary: sessions[0], messages: [] });
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        sessions = [chatNew, ...sessions];
+        return jsonResponse({ session: chatNew });
       }
-      if (path === "/api/sessions/chat-b?limit=30") {
-        return jsonResponse({ summary: sessions[1], messages: [] });
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: chatA, messages: [{ id: "m1", role: "assistant", text: "hello" }] });
+      if (path === "/api/sessions/chat-b?limit=30") return jsonResponse({ summary: chatB, messages: [] });
+      if (path === "/api/sessions/chat-new?limit=30") return jsonResponse({ summary: chatNew, messages: [] });
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path.endsWith("/prompt")) {
+        promptBodies.push(JSON.parse(init.body));
+        return jsonResponse({ accepted: true, disposition: "handled" });
       }
-      if (path === "/api/sessions/chat-a/commands") {
-        callsA += 1;
-        await gateA;
-        return jsonResponse({ commands: [{ name: "stale-a", description: "Stale A", source: "extension" }] });
-      }
-      if (path === "/api/sessions/chat-b/commands") {
-        callsB += 1;
-        await gateB;
-        return jsonResponse({ commands: [{ name: "stale-b", description: "Stale B", source: "extension" }] });
-      }
-      if (path === "/api/sessions/chat-b" && init.method === "DELETE") {
+      if (path === "/api/sessions/chat-b" && method === "DELETE") {
+        deleteCalls.push(path);
+        sessions = sessions.filter((session) => session.id !== "chat-b");
         return jsonResponse({ deleted: true, id: "chat-b" });
       }
       return undefined;
     },
   });
+  const palette = paletteOf(chat);
   const input = chat.elements["prompt-input"];
-  const menu = chat.elements["slash-menu"];
-  const sessionButtons = () => chat.elements["session-list"].querySelectorAll(".session-item");
-  sessionButtons().find((button) => button.textContent === "Chat A").click();
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
-  input.value = "/";
-  input.dispatchEvent("input");
-  await flush();
-  assert.equal(callsA, 1);
 
-  sessionButtons().find((button) => button.textContent === "Chat B").click();
-  await flush();
-  assert.equal(callsB, 0, "switching chats does not eagerly request commands");
-  assertSlashMenuClosedAria(input, menu, "stale response chat switch");
-  input.value = "/";
+  input.value = "clear me";
   input.dispatchEvent("input");
+  chat.elements["file-input"].files = [new File(["x"], "clear.txt", { type: "text/plain" })];
+  chat.elements["file-input"].dispatchEvent("change");
   await flush();
-  assert.equal(callsB, 1);
-  releaseA();
+  assert.equal(chat.elements.attachments.children.length, 1);
+  palette.openButton.click();
   await flush();
-  assertSlashMenuClosedAria(input, menu, "switched-away response");
-  assert.ok(!menu.textContent.includes("stale-a"));
-  assert.equal(callsA, 1);
-  assert.equal(callsB, 1);
+  palette.input.value = "clear draft";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Clear draft and attachments").click();
+  assert.equal(input.value, "");
+  assert.equal(chat.elements.attachments.children.length, 0);
 
-  const rowB = chat.elements["session-list"].querySelectorAll(".session-row")
-    .find((row) => row.dataset.sessionId === "chat-b");
-  assert.ok(rowB);
-  rowB.querySelector(".session-delete").click();
+  const localeBefore = chat.elements["locale-switch"].value;
+  palette.openButton.click();
   await flush();
-  assertSlashMenuClosedAria(input, menu, "chat delete");
-  releaseB();
+  palette.input.value = "change language";
+  palette.input.dispatchEvent("input");
   await flush();
-  assertSlashMenuClosedAria(input, menu, "deleted chat response");
-  assert.ok(!menu.textContent.includes("stale-b"));
+  optionByLabel(chat, "Change language").click();
+  assert.notEqual(chat.elements["locale-switch"].value, localeBefore);
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "language action");
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "focus composer";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Focus composer").click();
+  assert.equal(chat.document.activeElement, input);
+
+  chat.elements.messages.scrollHeight = 500;
+  chat.elements.messages.scrollTop = 0;
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "last message";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Go to last message").click();
+  assert.equal(chat.elements.messages.scrollTop, 500);
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "notifications";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Open notifications").click();
+  assert.match(chat.locationStub.href, /\/notifications$/);
+  chat.locationStub.href = "http://localhost/";
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "operations";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Open operations").click();
+  assert.match(chat.locationStub.href, /\/operations$/);
+  chat.locationStub.href = "http://localhost/";
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "compact context";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Compact context").click();
+  await flush();
+  assert.equal(promptBodies.at(-1).text, "/pi-kit compact");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "compact action");
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "Chat B";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Chat B").click();
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-b");
+  assert.equal(chat.fetchCalls.filter((call) => call.method === "POST" && call.path === "/api/sessions").length, 0);
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "rename";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Rename current conversation").click();
+  assert.equal(chat.elements["rename-chat-dialog"].open, true, "palette rename opens the rename dialog");
+  assert.equal(chat.elements["rename-chat-input"].value, "Chat B", "rename dialog is prefilled with the current title");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "palette rename closes palette");
+  const blockedCtrlK = chat.dispatchDocumentEvent("keydown", { key: "k", ctrlKey: true });
+  const blockedMetaK = chat.dispatchDocumentEvent("keydown", { key: "k", metaKey: true });
+  await flush();
+  assert.equal(blockedCtrlK.defaultPrevented, false, "Ctrl+K is suppressed while the rename dialog is open");
+  assert.equal(blockedMetaK.defaultPrevented, false, "Cmd+K is suppressed while the rename dialog is open");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "rename dialog blocks palette shortcuts");
+  assert.equal(chat.elements["rename-chat-dialog"].open, true);
+  chat.elements["rename-chat-cancel"].click();
+  assert.equal(chat.elements["rename-chat-dialog"].open, false);
+  assert.equal(chat.document.activeElement, input);
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "delete";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Delete current conversation").click();
+  await flush();
+  assert.equal(deleteCalls.length, 1);
+  assert.equal(chat.confirmCalls.length, 1);
   assert.equal(chat.elements["chat-title"].textContent, "New chat");
-  assert.equal(callsA, 1);
-  assert.equal(callsB, 1);
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "New chat";
+  palette.input.dispatchEvent("input");
+  await flush();
+  const newChatOption = optionByLabel(chat, "New chat");
+  assert.ok(newChatOption);
+  newChatOption.click();
+  await flush();
+  assert.equal(chat.fetchCalls.filter((call) => call.method === "POST" && call.path === "/api/sessions").length, 1);
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-new");
+  assert.equal(promptBodies.some((body) => body.text === "New chat"), false);
 });
 
-test("stale command failures after chat switch and landing reset are ignored", { timeout: 20_000 }, async (t) => {
-  const sessions = [
-    { id: "chat-a", title: "Chat A", busy: false },
-    { id: "chat-b", title: "Chat B", busy: false },
-  ];
-  const firstFailure = deferred();
-  const secondFailure = deferred();
-  let callsA = 0;
+test("palette delete maps 409 chat_busy to the localized alert and keeps the chat", { timeout: 20_000 }, async (t) => {
+  const session = { id: "chat-a", title: "Chat A", busy: true };
+  let deleteCalls = 0;
   const chat = await mountChat(t, {
-    sessions,
+    sessions: [session],
     locale: "en",
-    fetch: async (path) => {
-      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
-      if (path === "/api/sessions/chat-a?limit=30") {
-        return jsonResponse({ summary: sessions[0], messages: [] });
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: session, messages: [] });
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a" && method === "DELETE") {
+        deleteCalls += 1;
+        return jsonResponse({ code: "chat_busy", message: "busy" }, false, 409);
       }
-      if (path === "/api/sessions/chat-b?limit=30") {
-        return jsonResponse({ summary: sessions[1], messages: [] });
+      return undefined;
+    },
+  });
+  const palette = paletteOf(chat);
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "delete";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Delete current conversation").click();
+  await flush();
+  assert.equal(deleteCalls, 1);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat A");
+  assert.equal(chat.elements["session-error"].hidden, false);
+  assert.equal(chat.elements["session-error"].textContent, "Stop the active run before deleting this chat.");
+});
+
+test("client slash actions submit locally unless a loaded Pi command owns the name", { timeout: 20_000 }, async (t) => {
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  let created = false;
+  let createPosts = 0;
+  const promptBodies = [];
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions" && method === "POST") {
+        createPosts += 1;
+        created = true;
+        return jsonResponse({ session });
       }
-      if (path === "/api/sessions/chat-a/commands") {
-        callsA += 1;
-        if (callsA === 1) {
-          await firstFailure.promise;
-          return jsonResponse({ code: "internal_error", message: "boom" }, false, 500);
-        }
-        if (callsA === 2) {
-          await secondFailure.promise;
-          return jsonResponse({ code: "internal_error", message: "boom" }, false, 500);
-        }
-        return jsonResponse({ commands: [{ name: "cmd-a", description: "A", source: "extension" }] });
+      if (path === "/api/sessions") return jsonResponse({ sessions: created ? [session] : [] });
+      if (path === "/api/sessions/chat-new?limit=30") return jsonResponse({ summary: session, messages: [] });
+      if (path === "/api/sessions/chat-new/commands") {
+        return jsonResponse({ commands: [{ name: "nuevo", description: "Pi nuevo", source: "extension" }] });
       }
-      if (path === "/api/sessions/chat-b/commands") {
-        return jsonResponse({ commands: [{ name: "cmd-b", description: "B", source: "extension" }] });
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptBodies.push(JSON.parse(init.body));
+        return jsonResponse({ accepted: true, disposition: "handled" });
       }
       return undefined;
     },
   });
   const input = chat.elements["prompt-input"];
-  const menu = chat.elements["slash-menu"];
-  const sessionButtons = () => chat.elements["session-list"].querySelectorAll(".session-item");
-  sessionButtons().find((button) => button.textContent === "Chat A").click();
+  input.value = "/nuevo";
+  chat.elements["prompt-form"].requestSubmit();
   await flush();
-  input.value = "/";
-  input.dispatchEvent("input");
-  await flush();
-  assert.equal(callsA, 1);
+  assert.equal(createPosts, 1, "/nuevo creates a conversation explicitly without a prompt");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-new");
+  assert.equal(promptBodies.length, 0);
+  assert.equal(input.value, "");
 
-  sessionButtons().find((button) => button.textContent === "Chat B").click();
+  chat.elements["file-input"].files = [new File(["x"], "x.txt", { type: "text/plain" })];
+  chat.elements["file-input"].dispatchEvent("change");
   await flush();
-  input.value = "/";
-  input.dispatchEvent("input");
+  assert.equal(chat.elements.attachments.children.length, 1);
+  input.value = "/limpiar";
+  chat.elements["prompt-form"].requestSubmit();
   await flush();
-  assert.ok(menu.textContent.includes("cmd-b"));
-  assertSlashMenuOpenAria(input, menu, 0, "chat B palette before stale failure");
+  assert.equal(input.value, "");
+  assert.equal(chat.elements.attachments.children.length, 0);
+  assert.equal(promptBodies.length, 0);
 
-  firstFailure.resolve();
-  await flush();
-  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
-  assert.ok(menu.textContent.includes("cmd-b"));
-  assert.ok(!menu.textContent.includes("cmd-a"));
-  assertSlashMenuOpenAria(input, menu, 0, "chat B palette after stale failure");
+  input.value = "/idioma";
+  chat.elements["prompt-form"].requestSubmit();
+  assert.equal(chat.elements["locale-switch"].value, "es");
+  assert.equal(promptBodies.length, 0);
 
-  sessionButtons().find((button) => button.textContent === "Chat A").click();
+  const palette = paletteOf(chat);
+  palette.openButton.click();
   await flush();
-  input.value = "/";
-  input.dispatchEvent("input");
+  const loadedNuevo = optionByLabel(chat, "/nuevo");
+  assert.ok(loadedNuevo, "loaded Pi command still renders");
+  assert.equal(loadedNuevo.querySelector(".slash-source").textContent, "extension");
+  assert.equal(
+    paletteOptions(chat).filter((option) => option.querySelector(".slash-name").textContent === "/nuevo").length,
+    1,
+    "conflicting client action is not duplicated",
+  );
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
+  input.value = "/nuevo";
+  chat.elements["prompt-form"].requestSubmit();
   await flush();
-  assert.equal(callsA, 2);
-  assertSlashMenuClosedAria(input, menu, "chat A loading before reset");
-  chat.locationStub.href = "http://localhost/";
-  chat.dispatchWindowEvent("popstate");
-  await flush();
-  assert.equal(chat.elements["chat-title"].textContent, "New chat");
-  assertSlashMenuClosedAria(input, menu, "landing reset");
-
-  secondFailure.resolve();
-  await flush();
-  assert.equal(chat.elements["chat-title"].textContent, "New chat");
-  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), null);
-  assertSlashMenuClosedAria(input, menu, "landing after stale failure");
-  assert.equal(chat.fetchCalls.filter((call) => call.method === "POST" && call.path === "/api/sessions").length, 0);
-
-  sessionButtons().find((button) => button.textContent === "Chat A").click();
-  await flush();
-  input.dispatchEvent("input");
-  await flush();
-  assert.equal(callsA, 3, "failures are not cached and retry after returning");
-  assert.ok(menu.textContent.includes("cmd-a"));
-  assertSlashMenuOpenAria(input, menu, 0, "chat A retry after stale failure");
+  assert.equal(promptBodies.length, 1, "loaded Pi command still submits through the prompt route");
+  assert.equal(promptBodies[0].text, "/nuevo");
 });
 
 test("structured paginated history renders thinking, tools, compaction, and falls back to legacy messages", { timeout: 20_000 }, async (t) => {
@@ -4098,11 +4315,11 @@ test("stale command responses are ignored after invalidation and resync", { time
       return undefined;
     },
   });
+  const palette = paletteOf(chat);
 
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
-  chat.elements["prompt-input"].value = "/";
-  chat.elements["prompt-input"].dispatchEvent("input");
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(commandsCalls, 1);
 
@@ -4110,21 +4327,22 @@ test("stale command responses are ignored after invalidation and resync", { time
   events.fail();
   events.emit({ type: "ready" });
   await flush();
-  assert.equal(chat.elements["slash-menu"].hidden, true, "resync invalidates the in-flight commands request");
+  assert.equal(palette.overlay.hidden, true, "resync invalidates the in-flight commands request and closes the palette");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "resync closure");
   releaseFirst();
   await flush();
   assert.equal(commandsCalls, 1, "a stale command response must not trigger a duplicate request");
-  assert.equal(chat.elements["slash-menu"].hidden, true, "a stale command response must not populate the palette");
-  assert.ok(!chat.elements["slash-menu"].textContent.includes("stale-cmd"));
+  assert.ok(!palette.results.textContent.includes("stale-cmd"));
+  assert.equal(palette.overlay.hidden, true, "a stale command response must not populate the palette");
 
-  chat.elements["prompt-input"].dispatchEvent("input");
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(commandsCalls, 2);
-  assert.ok(chat.elements["slash-menu"].textContent.includes("fresh-cmd"));
-  assert.ok(!chat.elements["slash-menu"].textContent.includes("stale-cmd"));
+  assert.ok(palette.results.textContent.includes("fresh-cmd"));
+  assert.ok(!palette.results.textContent.includes("stale-cmd"));
 });
 
-test("failed reconnect resync hides the open slash menu and clears its ARIA state immediately", { timeout: 20_000 }, async (t) => {
+test("failed reconnect resync closes the open palette and clears its ARIA state immediately", { timeout: 20_000 }, async (t) => {
   let snapshotFails = false;
   const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
   const chat = await mountChat(t, {
@@ -4144,14 +4362,13 @@ test("failed reconnect resync hides the open slash menu and clears its ARIA stat
       return undefined;
     },
   });
-  const input = chat.elements["prompt-input"];
-  const menu = chat.elements["slash-menu"];
+  const palette = paletteOf(chat);
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
-  input.value = "/";
-  input.dispatchEvent("input");
+  openPaletteWithSlash(chat);
   await flush();
-  assertSlashMenuOpenAria(input, menu, 0, "open slash menu before resync");
+  assert.ok(palette.results.textContent.includes("review"));
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "open palette before resync");
 
   snapshotFails = true;
   const events = chat.eventSources.find((source) => source.url === "/api/events");
@@ -4159,8 +4376,7 @@ test("failed reconnect resync hides the open slash menu and clears its ARIA stat
   events.fail();
   events.emit({ type: "ready" });
   await flush();
-  assertSlashMenuClosedAria(input, menu, "resync snapshot failure");
-  assert.equal(menu.querySelectorAll(".slash-item").length, 0, "resync snapshot failure removes stale options");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "resync snapshot failure");
 });
 
 test("live tool events update structured history tool cards instead of duplicating them", { timeout: 20_000 }, async (t) => {
@@ -5287,7 +5503,7 @@ test("mobile Enter inserts a newline without submitting, grows the textarea, and
     },
   });
   const input = chat.elements["prompt-input"];
-  const menu = chat.elements["slash-menu"];
+  const palette = paletteOf(chat);
   const promptRequests = () => chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length;
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
@@ -5306,12 +5522,13 @@ test("mobile Enter inserts a newline without submitting, grows the textarea, and
   input.value = "/";
   input.dispatchEvent("input");
   await flush();
-  assert.equal(menu.hidden, false);
-  const slashEnter = input.dispatchEvent("keydown", { key: "Enter" });
-  assert.equal(slashEnter.defaultPrevented, true, "mobile slash-menu Enter still selects a command");
+  assert.equal(palette.overlay.hidden, false);
+  assert.equal(input.value, "line one\nline two", "typing slash preserves the composer draft");
+  const slashEnter = palette.input.dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(slashEnter.defaultPrevented, true, "mobile palette Enter still selects a command");
   assert.equal(input.value, "/pi-kit ");
-  assert.equal(menu.hidden, true);
-  assert.equal(promptRequests(), 0, "mobile slash-menu Enter must not submit");
+  assert.equal(palette.overlay.hidden, true);
+  assert.equal(promptRequests(), 0, "mobile palette Enter must not submit");
 
   input.value = "send this";
   assert.equal(chat.elements["send-prompt"].hidden, false);
@@ -5355,7 +5572,7 @@ test("desktop Enter submits while Shift+Enter and IME composition do not", { tim
   assert.equal(bodies[0].text, "desktop draft");
 });
 
-test("IME composition takes precedence over open slash-menu handling while closed-menu composition is ignored", { timeout: 20_000 }, async (t) => {
+test("IME composition takes precedence over palette handling while closed-composer composition is ignored", { timeout: 20_000 }, async (t) => {
   const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
   const chat = await mountChat(t, {
     sessions,
@@ -5371,21 +5588,21 @@ test("IME composition takes precedence over open slash-menu handling while close
     },
   });
   const input = chat.elements["prompt-input"];
-  const menu = chat.elements["slash-menu"];
-  const optionElements = () => menu.querySelectorAll(".slash-item");
+  const palette = paletteOf(chat);
   const promptRequests = () => chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length;
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush();
 
-  input.value = "/";
-  input.dispatchEvent("input");
+  openPaletteWithSlash(chat);
   await flush();
-  assert.equal(menu.hidden, false);
-  const initialOptions = optionElements();
-  assert.equal(initialOptions.length, 14);
+  assert.equal(palette.overlay.hidden, false);
+  assert.equal(input.value, "");
+  assert.equal(palette.input.value, "/");
+  const initialOptions = paletteOptions(chat);
+  assert.equal(initialOptions.length, 27);
   assert.equal(initialOptions[0].getAttribute("aria-selected"), "true");
-  assertSlashMenuOpenAria(input, menu, 0, "IME initial palette");
-  const initialActiveId = input.getAttribute("aria-activedescendant");
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "IME initial palette");
+  const initialActiveId = palette.input.getAttribute("aria-activedescendant");
 
   for (const [label, event] of [
     ["composing ArrowDown", { key: "ArrowDown", isComposing: true }],
@@ -5395,42 +5612,45 @@ test("IME composition takes precedence over open slash-menu handling while close
     ["composing Enter", { key: "Enter", isComposing: true }],
     ["keyCode 229 Enter", { key: "Enter", keyCode: 229 }],
   ]) {
-    const result = input.dispatchEvent("keydown", event);
+    const result = palette.input.dispatchEvent("keydown", event);
     assert.equal(result.defaultPrevented, false, `${label} is left to the IME`);
-    assert.equal(input.value, "/", `${label} does not insert a command`);
-    assert.equal(menu.hidden, false, `${label} does not hide the menu`);
-    assert.equal(menu.children.length, 14, `${label} keeps the menu open`);
-    assert.equal(optionElements()[0].getAttribute("aria-selected"), "true", `${label} does not move selection`);
-    assert.equal(input.getAttribute("aria-activedescendant"), initialActiveId, `${label} keeps the active descendant`);
+    assert.equal(palette.input.value, "/", `${label} does not insert a command`);
+    assert.equal(palette.overlay.hidden, false, `${label} does not hide the palette`);
+    assert.equal(paletteOptions(chat).length, 27, `${label} keeps the palette open`);
+    assert.equal(paletteOptions(chat)[0].getAttribute("aria-selected"), "true", `${label} does not move selection`);
+    assert.equal(palette.input.getAttribute("aria-activedescendant"), initialActiveId, `${label} keeps the active descendant`);
   }
-  assert.equal(promptRequests(), 0, "composing slash-menu keys must not submit");
+  assert.equal(promptRequests(), 0, "composing palette keys must not submit");
+  const docComposing = chat.dispatchDocumentEvent("keydown", { key: "Enter", isComposing: true });
+  assert.equal(docComposing.defaultPrevented, false, "document composition events are ignored");
+  assert.equal(palette.overlay.hidden, false);
+  assert.equal(paletteOptions(chat)[0].getAttribute("aria-selected"), "true");
 
-  const arrow = input.dispatchEvent("keydown", { key: "ArrowDown" });
-  assert.equal(arrow.defaultPrevented, true, "non-composing ArrowDown still navigates the menu");
-  assert.equal(optionElements()[1].getAttribute("aria-selected"), "true");
-  assertSlashMenuOpenAria(input, menu, 1, "non-composing ArrowDown");
-  const plainEscape = input.dispatchEvent("keydown", { key: "Escape" });
-  assert.equal(plainEscape.defaultPrevented, true, "non-composing Escape still hides the menu");
-  assertSlashMenuClosedAria(input, menu, "non-composing Escape");
+  const arrow = palette.input.dispatchEvent("keydown", { key: "ArrowDown" });
+  assert.equal(arrow.defaultPrevented, true, "non-composing ArrowDown still navigates the palette");
+  assert.equal(paletteOptions(chat)[1].getAttribute("aria-selected"), "true");
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 1, "non-composing ArrowDown");
+  const plainEscape = palette.input.dispatchEvent("keydown", { key: "Escape" });
+  assert.equal(plainEscape.defaultPrevented, true, "non-composing Escape still closes the palette");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "non-composing Escape");
 
-  input.value = "/";
-  input.dispatchEvent("input");
+  openPaletteWithSlash(chat);
   await flush();
-  assert.equal(menu.hidden, false);
-  assertSlashMenuOpenAria(input, menu, 0, "reopened after Escape");
-  const enter = input.dispatchEvent("keydown", { key: "Enter" });
-  assert.equal(enter.defaultPrevented, true, "non-composing Enter still selects an open slash option");
+  assert.equal(palette.overlay.hidden, false);
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "reopened after Escape");
+  const enter = palette.input.dispatchEvent("keydown", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, true, "non-composing Enter still selects an open palette option");
   assert.equal(input.value, "/pi-kit ");
-  assertSlashMenuClosedAria(input, menu, "non-composing Enter choose");
-  assert.equal(promptRequests(), 0, "open slash-menu selection must not submit");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "non-composing Enter choose");
+  assert.equal(promptRequests(), 0, "palette selection must not submit");
 
   input.value = "composition draft";
   const closedComposing = input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
-  assert.equal(closedComposing.defaultPrevented, false, "closed-menu composing Enter is ignored");
+  assert.equal(closedComposing.defaultPrevented, false, "closed-composer composing Enter is ignored");
   const closedKeyCode = input.dispatchEvent("keydown", { key: "Enter", keyCode: 229 });
-  assert.equal(closedKeyCode.defaultPrevented, false, "closed-menu keyCode 229 Enter is ignored");
+  assert.equal(closedKeyCode.defaultPrevented, false, "closed-composer keyCode 229 Enter is ignored");
   const closedEnter = input.dispatchEvent("keydown", { key: "Enter" });
-  assert.equal(closedEnter.defaultPrevented, true, "closed-menu plain Enter submits");
+  assert.equal(closedEnter.defaultPrevented, true, "closed-composer plain Enter submits");
   await flush();
   assert.equal(promptRequests(), 1);
 });
@@ -5604,7 +5824,7 @@ test("double clicking new chat creates and selects one chat with one focus", { t
   assert.equal(chat.elements["messages"].querySelector(".message-error"), null);
 });
 
-test("slash on landing keeps the palette hidden and creates no chat until submit", { timeout: 20_000 }, async (t) => {
+test("slash on landing opens a local palette and creates no chat until submit", { timeout: 20_000 }, async (t) => {
   const session = { id: "chat-new", title: "New chat", busy: false };
   let created = false;
   let createPosts = 0;
@@ -5641,33 +5861,35 @@ test("slash on landing keeps the palette hidden and creates no chat until submit
   });
 
   const input = chat.elements["prompt-input"];
-  const menu = chat.elements["slash-menu"];
+  const palette = paletteOf(chat);
   const sessionRows = () => chat.elements["session-list"].querySelectorAll(".session-row");
-  input.value = "/";
-  input.dispatchEvent("input");
+  input.focus();
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(createPosts, 0, "slash on landing makes no POST /api/sessions");
   assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/commands")).length, 0);
   assert.equal(chat.historyCalls.length, 0, "slash on landing writes no chat URL");
   assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), null);
   assert.equal(sessionRows().length, 0, "slash on landing adds no sidebar row");
-  assertSlashMenuClosedAria(input, menu, "landing slash");
-  assert.equal(input.value, "/", "the landing slash draft is preserved");
+  assert.equal(palette.overlay.hidden, false, "the palette opens locally on the landing");
+  assert.equal(palette.input.value, "/", "typing slash opens command mode");
+  assert.equal(input.value, "", "the composer slash is cleared safely");
+  assert.equal(chat.document.activeElement, palette.input);
+  const landingLabels = paletteOptions(chat).map((option) => option.querySelector(".slash-name").textContent);
+  for (const label of ["/idioma", "/limpiar", "/nuevo", "New chat", "Change language", "Open notifications"]) {
+    assert.ok(landingLabels.includes(label), `landing palette should include ${label}`);
+  }
+  const landingGroups = palette.results.querySelectorAll(".palette-group-label").map((node) => node.textContent);
+  assert.ok(landingGroups.includes("Sessions"));
+  assert.ok(landingGroups.includes("Commands"));
+  assert.ok(landingGroups.includes("Actions"));
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "landing slash palette");
 
-  input.value = "";
-  input.dispatchEvent("input");
-  await flush();
-  assert.equal(createPosts, 0, "deleting the slash leaves no persisted artifact");
-  assert.equal(sessionRows().length, 0);
-
-  input.value = "/";
-  input.dispatchEvent("input");
-  const escape = input.dispatchEvent("keydown", { key: "Escape" });
-  assert.equal(escape.defaultPrevented, false, "landing Escape does not consume a hidden palette");
-  await flush();
+  const escape = palette.input.dispatchEvent("keydown", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "landing Escape");
+  assert.equal(chat.document.activeElement, input);
   assert.equal(createPosts, 0, "Escape on the landing creates no chat");
-  assertSlashMenuClosedAria(input, menu, "landing Escape");
-  assert.equal(input.value, "/");
 
   input.value = "submit after slash";
   input.dispatchEvent("input");
@@ -5680,15 +5902,16 @@ test("slash on landing keeps the palette hidden and creates no chat until submit
   assert.deepEqual(promptBodies[0], { text: "submit after slash", attachments: [] });
   assert.equal(sessionRows().length, 1);
   assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-new");
-  assertSlashMenuClosedAria(input, menu, "post-submit landing palette");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "post-submit landing palette");
   assert.equal(input.value, "");
 
-  input.value = "/";
-  input.dispatchEvent("input");
+  input.focus();
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(commandsCalls, 1, "commands load only after a chat exists");
-  assert.equal(menu.hidden, false);
-  assert.ok(menu.textContent.includes("/pi-kit"));
+  assert.equal(palette.overlay.hidden, false);
+  assert.ok(palette.results.textContent.includes("/pi-kit"));
+  assert.ok(palette.results.textContent.includes("/pi-kit status"));
 });
 
 test("slash on landing, New chat, and submit share one single-flight creation", { timeout: 20_000 }, async (t) => {
@@ -5730,10 +5953,12 @@ test("slash on landing, New chat, and submit share one single-flight creation", 
   });
 
   const input = chat.elements["prompt-input"];
-  input.value = "/";
-  input.dispatchEvent("input");
+  const palette = paletteOf(chat);
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(createPosts, 0, "slash input on landing starts no creation");
+  assert.equal(palette.overlay.hidden, false);
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
   chat.elements["new-chat"].click();
   await flush();
   assert.equal(createPosts, 1, "New chat starts the single creation");
@@ -5759,12 +5984,11 @@ test("slash on landing, New chat, and submit share one single-flight creation", 
   assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-new");
   assert.equal(commandsCalls, 0, "creation alone does not load commands");
 
-  input.value = "/";
-  input.dispatchEvent("input");
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(commandsCalls, 1, "commands load once after the chat exists");
-  assert.equal(chat.elements["slash-menu"].hidden, false);
-  assert.ok(chat.elements["slash-menu"].textContent.includes("pi-kit"));
+  assert.equal(palette.overlay.hidden, false);
+  assert.ok(palette.results.textContent.includes("pi-kit"));
 });
 
 test("failed creation resyncs once, preserves draft and attachments, and retries", { timeout: 20_000 }, async (t) => {
@@ -5884,11 +6108,12 @@ test("invalid creation response on landing submit preserves the draft and retrie
   });
 
   const input = chat.elements["prompt-input"];
-  input.value = "/";
-  input.dispatchEvent("input");
+  const palette = paletteOf(chat);
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(createPosts, 0, "slash input alone does not create a chat");
-  assert.equal(chat.elements["slash-menu"].hidden, true);
+  assert.equal(palette.overlay.hidden, false);
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
 
   const listGetsBefore = chat.fetchCalls.filter((call) => (
     call.method === "GET" && call.path === "/api/sessions"
@@ -5906,7 +6131,7 @@ test("invalid creation response on landing submit preserves the draft and retrie
   assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/commands")).length, 0);
   assert.equal(commandsCalls, 0);
   assert.equal(input.value, "invalid draft");
-  assert.equal(chat.elements["slash-menu"].hidden, true);
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "creation failure palette");
   const error = chat.elements["composer-error"];
   assert.equal(error.hidden, false, "creation failure surfaces an accessible error");
   assert.equal(error.getAttribute("role"), "alert");
@@ -5925,12 +6150,11 @@ test("invalid creation response on landing submit preserves the draft and retrie
   assert.equal(input.value, "");
   assert.equal(error.hidden, true);
 
-  input.value = "/";
-  input.dispatchEvent("input");
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(commandsCalls, 1);
-  assert.equal(chat.elements["slash-menu"].hidden, false);
-  assert.ok(chat.elements["slash-menu"].textContent.includes("pi-kit"));
+  assert.equal(palette.overlay.hidden, false);
+  assert.ok(palette.results.textContent.includes("pi-kit"));
 });
 
 test("callers sharing a failed creation trigger only one resync and then retry", { timeout: 20_000 }, async (t) => {
@@ -5992,7 +6216,7 @@ test("callers sharing a failed creation trigger only one resync and then retry",
   assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 1);
 });
 
-test("slash on landing with existing chats creates no session and keeps drafts isolated across navigation", { timeout: 20_000 }, async (t) => {
+test("slash on landing with existing chats opens the local palette without creating a session and keeps drafts isolated", { timeout: 20_000 }, async (t) => {
   const chatA = { id: "chat-a", title: "Chat A", busy: true };
   let createPosts = 0;
   let commandsCalls = 0;
@@ -6019,42 +6243,55 @@ test("slash on landing with existing chats creates no session and keeps drafts i
       return undefined;
     },
   });
-
   const input = chat.elements["prompt-input"];
-  const menu = chat.elements["slash-menu"];
+  const palette = paletteOf(chat);
   const sessionRows = () => chat.elements["session-list"].querySelectorAll(".session-row");
-  input.value = "/";
-  input.dispatchEvent("input");
+  input.focus();
+  openPaletteWithSlash(chat);
   await flush();
   assert.equal(createPosts, 0, "slash on landing creates no session even with existing chats");
   assert.equal(commandsCalls, 0);
   assert.equal(sessionRows().length, 1, "no extra sidebar row is created");
-  assertSlashMenuClosedAria(input, menu, "landing slash with existing chats");
+  assert.equal(palette.overlay.hidden, false);
+  assert.equal(palette.input.value, "/");
+  assert.equal(input.value, "");
+  assert.ok(palette.results.textContent.includes("/nuevo"));
+  assert.ok(palette.results.textContent.includes("Chat A"), "landing palette includes loaded sessions");
+  assert.ok(palette.results.textContent.includes("Change language"), "landing palette includes Actions");
+  assert.ok(palette.results.textContent.includes("New chat"), "landing palette includes New conversation");
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "landing slash with existing chats");
   assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), null);
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
 
   chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
   await flush(20);
   assert.equal(chat.elements["chat-title"].textContent, "Chat A");
   assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-a");
   assert.equal(input.value, "", "the landing slash draft does not leak into another chat");
-  assert.equal(chat.elements["slash-menu"].hidden, true);
+  assert.equal(palette.overlay.hidden, true);
   assert.equal(commandsCalls, 0);
 
   chat.locationStub.href = "http://localhost/";
   chat.dispatchWindowEvent("popstate");
   await flush();
   assert.equal(chat.elements["chat-title"].textContent, "New chat");
-  assert.equal(input.value, "/", "the landing slash draft restores on back navigation");
-  assertSlashMenuClosedAria(input, menu, "restored landing slash draft");
+  assert.equal(input.value, "", "the cleared landing slash draft stays empty on back navigation");
   assert.equal(createPosts, 0);
 
-  input.value = "/skill";
-  input.dispatchEvent("input");
+  openPaletteWithSlash(chat);
   await flush();
-  assert.equal(createPosts, 0, "editing the landing slash draft still creates no session");
+  assert.equal(palette.overlay.hidden, false, "typing slash on landing opens the local palette");
+  palette.input.value = "/skill";
+  palette.input.dispatchEvent("input");
+  await flush();
+  assert.equal(createPosts, 0);
   assert.equal(commandsCalls, 0);
-  assertSlashMenuClosedAria(input, menu, "edited landing slash draft");
+  assert.ok(!palette.results.textContent.includes("/skill:"), "landing slash mode never lists chat-scoped Pi commands");
+  assert.ok(optionByLabel(chat, "Send message to current chat"), "unmatched slash query still offers Send message");
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
 
+  input.value = "landing draft";
+  input.dispatchEvent("input");
   chat.locationStub.href = "http://localhost/?chat=chat-a";
   chat.dispatchWindowEvent("popstate");
   await flush();
@@ -6065,7 +6302,7 @@ test("slash on landing with existing chats creates no session and keeps drafts i
   chat.dispatchWindowEvent("popstate");
   await flush();
   assert.equal(chat.elements["chat-title"].textContent, "New chat");
-  assert.equal(input.value, "/skill", "the landing draft restores after forward/back navigation");
+  assert.equal(input.value, "landing draft", "the landing draft restores after forward/back navigation");
   assert.equal(createPosts, 0);
   assert.equal(sessionRows().length, 1);
 });
@@ -9212,14 +9449,15 @@ test("landing submit waits for in-flight and queued attachment ingestion before 
   assert.equal(chat.elements.attachments.children.length, 0);
 
   const input = chat.elements["prompt-input"];
-  input.value = "/";
-  input.dispatchEvent("input");
+  const palette = paletteOf(chat);
+  openPaletteWithSlash(chat);
   await flush(30);
   assert.equal(createPosts, 0, "slash input during attachment ingestion creates no chat");
   assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), null);
   assert.equal(chat.elements["session-list"].querySelectorAll(".session-row").length, 0);
-  assert.equal(chat.elements["slash-menu"].hidden, true);
+  assert.equal(palette.overlay.hidden, false, "the landing palette opens locally without touching attachments");
   assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "true");
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
 
   input.value = "with attachments";
   input.dispatchEvent("input");
@@ -9503,4 +9741,576 @@ test("a late selectChat snapshot for a deleted chat never replaces the current s
   assert.ok(chat.elements.messages.textContent.includes("A history"));
   assert.ok(!chat.elements.messages.textContent.includes("B history"));
   assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-a");
+});
+
+test("landing palette triggers share the local composition without creating chats or loading commands", { timeout: 20_000 }, async (t) => {
+  let posts = 0;
+  let commandRequests = 0;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions" && (init.method ?? "GET") === "POST") {
+        posts += 1;
+        return jsonResponse({ session: { id: "chat-new", title: "New chat", busy: false } });
+      }
+      if (path.endsWith("/commands")) commandRequests += 1;
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const palette = paletteOf(chat);
+  const assertLandingComposition = (label) => {
+    assert.equal(palette.overlay.hidden, false, `${label}: palette opens`);
+    const labels = paletteOptions(chat).map((option) => option.querySelector(".slash-name").textContent);
+    for (const expected of ["/idioma", "/limpiar", "/nuevo", "New chat", "Change language", "Open notifications"]) {
+      assert.ok(labels.includes(expected), `${label}: includes ${expected}`);
+    }
+    const groups = palette.results.querySelectorAll(".palette-group-label").map((node) => node.textContent);
+    assert.deepEqual(groups, ["Sessions", "Commands", "Actions"], `${label}: grouped sections`);
+    assert.equal(palette.input.getAttribute("aria-label"), "Search sessions, commands or actions");
+    assert.equal(palette.results.getAttribute("aria-label"), "Command palette: commands, sessions, and actions");
+    assert.equal(palette.dialog.getAttribute("aria-label"), "Command palette: commands, sessions, and actions");
+    assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, label);
+  };
+
+  input.focus();
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assertLandingComposition("typing slash");
+  assert.equal(posts, 0);
+  assert.equal(commandRequests, 0);
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
+
+  palette.openButton.focus();
+  palette.openButton.click();
+  await flush();
+  assertLandingComposition("slash button");
+  assert.equal(palette.input.value, "/");
+  palette.close.click();
+
+  input.focus();
+  chat.dispatchDocumentEvent("keydown", { key: "k", ctrlKey: true });
+  await flush();
+  assertLandingComposition("Ctrl+K");
+  assert.equal(palette.input.value, "");
+  assert.equal(posts, 0, "no POST /api/sessions on any landing palette trigger");
+  assert.equal(commandRequests, 0, "no command request on the landing");
+  assert.equal(chat.historyCalls.length, 0);
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
+});
+
+test("typing slash preserves the composer draft, Escape restores focus, and slash-prefixed prompts send normally", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const promptBodies = [];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path, init) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: sessions[0], messages: [] });
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptBodies.push(JSON.parse(init.body));
+        return jsonResponse({ accepted: true, disposition: "started" });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const palette = paletteOf(chat);
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  input.focus();
+  input.value = "keep draft";
+  input.dispatchEvent("input");
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  assert.equal(palette.overlay.hidden, false);
+  assert.equal(palette.input.value, "/");
+  assert.equal(input.value, "keep draft", "typing slash does not destroy the saved draft");
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
+  assert.equal(palette.overlay.hidden, true);
+  assert.equal(input.value, "keep draft");
+  assert.equal(chat.document.activeElement, input);
+
+  input.value = "/";
+  input.dispatchEvent("input");
+  await flush();
+  palette.input.value = "/etc/hosts explanation";
+  palette.input.dispatchEvent("input");
+  await flush();
+  const sendOption = optionByLabel(chat, "Send message to current chat");
+  assert.ok(sendOption, "slash mode with no matching command offers Send message");
+  sendOption.click();
+  await flush();
+  assert.equal(palette.overlay.hidden, true);
+  assert.equal(promptBodies.length, 1);
+  assert.equal(promptBodies[0].text, "/etc/hosts explanation");
+  assert.equal(input.value, "keep draft", "sending a slash-prefixed prompt preserves the composer draft");
+  assert.equal(chat.document.activeElement, input);
+});
+
+test("palette clear draft invalidates in-flight and queued attachment ingestion", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: sessions[0], messages: [] });
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  const palette = paletteOf(chat);
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  input.value = "draft to clear";
+  input.dispatchEvent("input");
+  const slow = makeAttachmentFile("slow.txt", {
+    arrayBuffer: async () => {
+      await gate.promise;
+      return new ArrayBuffer(1);
+    },
+  });
+  chat.elements["file-input"].files = [slow];
+  chat.elements["file-input"].dispatchEvent("change");
+  chat.elements["file-input"].files = [makeAttachmentFile("queued.txt")];
+  chat.elements["file-input"].dispatchEvent("change");
+  await flush();
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "true");
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "clear draft";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Clear draft and attachments").click();
+  assert.equal(input.value, "");
+  assert.equal(chat.elements.attachments.children.length, 0);
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false");
+
+  gate.resolve();
+  await flush(40);
+  assert.equal(chat.elements.attachments.children.length, 0, "late attachment read cannot re-add chips");
+  assert.equal(chat.elements.attachments.getAttribute("aria-busy"), "false", "late batch cannot keep busy state");
+  assert.equal(chat.elements["composer-error"].hidden, true);
+});
+
+test("palette rename works when the sidebar filter hides the current chat or the chat is outside the loaded page", { timeout: 20_000 }, async (t) => {
+  const chatA = { id: "chat-a", title: "Alpha A", busy: false };
+  const chatB = { id: "chat-b", title: "Chat B", busy: false };
+  let chatBTitle = chatB.title;
+  const patchBodies = [];
+  const chat = await mountChat(t, {
+    sessions: [chatA],
+    locale: "en",
+    location: "http://localhost/?chat=chat-b",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions") return jsonResponse({ sessions: [chatA], nextCursor: null });
+      if (path === "/api/sessions?q=alpha") return jsonResponse({ sessions: [chatA], nextCursor: null });
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: chatA, messages: [] });
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ summary: { id: "chat-b", title: chatBTitle, busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-b" && method === "PATCH") {
+        const body = JSON.parse(init.body);
+        patchBodies.push(body);
+        chatBTitle = body.title;
+        return jsonResponse({ session: { id: "chat-b", title: body.title, busy: false } });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  const filter = chat.elements["session-filter"];
+  filter.value = "alpha";
+  filter.dispatchEvent("input");
+  await delay(300);
+  await flush(20);
+  assert.equal(sessionRows(chat).length, 1);
+  assert.ok(!sessionRows(chat).some((row) => row.dataset.sessionId === "chat-b"), "current chat is hidden by the filter");
+
+  const palette = paletteOf(chat);
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "rename";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Rename current conversation").click();
+  assert.equal(chat.elements["rename-chat-dialog"].open, true);
+  assert.equal(chat.elements["rename-chat-input"].value, "Chat B");
+  chat.elements["rename-chat-input"].value = "Renamed B";
+  chat.elements["rename-chat-form"].requestSubmit();
+  await flush(20);
+  assert.deepEqual(patchBodies, [{ title: "Renamed B" }]);
+  assert.equal(chat.elements["chat-title"].textContent, "Renamed B");
+  assert.equal(chat.elements["rename-chat-dialog"].open, false);
+  assert.equal(chat.document.activeElement, chat.elements["prompt-input"]);
+  assert.ok(!sessionRows(chat).some((row) => row.dataset.sessionId === "chat-b"), "filtered sidebar stays filtered");
+});
+
+test("palette rename surfaces sidebar refresh failure instead of hiding it in the closed dialog", { timeout: 20_000 }, async (t) => {
+  const chatB = { id: "chat-b", title: "Chat B", busy: false };
+  let patchCalls = 0;
+  let failSessions = false;
+  const chat = await mountChat(t, {
+    sessions: [chatB],
+    locale: "en",
+    location: "http://localhost/?chat=chat-b",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions") {
+        if (failSessions) return jsonResponse({ code: "internal_error", message: "Refresh failed" }, false, 500);
+        return jsonResponse({ sessions: [chatB], nextCursor: null });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") return jsonResponse({ summary: chatB, messages: [] });
+      if (path === "/api/sessions/chat-b" && method === "PATCH") {
+        patchCalls += 1;
+        return jsonResponse({ session: { id: "chat-b", title: JSON.parse(init.body).title, busy: false } });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  await flush();
+  failSessions = true;
+  const palette = paletteOf(chat);
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "rename";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Rename current conversation").click();
+  assert.equal(chat.elements["rename-chat-dialog"].open, true);
+  chat.elements["rename-chat-input"].value = "Renamed B";
+  chat.elements["rename-chat-form"].requestSubmit();
+  await flush(20);
+  assert.equal(patchCalls, 1);
+  assert.equal(chat.elements["chat-title"].textContent, "Renamed B");
+  assert.equal(chat.elements["rename-chat-dialog"].open, false);
+  assert.equal(chat.elements["rename-chat-error"].hidden, true, "closed dialog keeps no error text");
+  assert.equal(chat.elements["rename-chat-error"].textContent, "");
+  const refreshError = chat.elements.messages.querySelector(".form-error");
+  assert.ok(refreshError !== null, "refresh failure is visible in the chat area");
+  assert.equal(refreshError.getAttribute("role"), "alert");
+  assert.equal(refreshError.textContent, "Refresh failed");
+});
+
+test("palette session search paginates nextCursor results and falls back to local sessions on failure", { timeout: 20_000 }, async (t) => {
+  const local = { id: "chat-local", title: "Fail Local", busy: false };
+  const pageOne = { id: "chat-p1", title: "Page One", busy: false };
+  const pageTwo = { id: "chat-p2", title: "Page Two", busy: false };
+  const searchPaths = [];
+  const chat = await mountChat(t, {
+    sessions: [local],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-local?limit=30") return jsonResponse({ summary: local, messages: [] });
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path.startsWith("/api/sessions?")) {
+        searchPaths.push(path);
+        const url = new URL(`http://localhost${path}`);
+        if (url.searchParams.get("q") === "fail") {
+          return jsonResponse({ code: "internal_error", message: "boom" }, false, 500);
+        }
+        if (url.searchParams.get("cursor") === "page-2") {
+          return jsonResponse({ sessions: [pageTwo], nextCursor: null });
+        }
+        return jsonResponse({ sessions: [pageOne], nextCursor: "page-2" });
+      }
+      return undefined;
+    },
+  });
+  const palette = paletteOf(chat);
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "page";
+  palette.input.dispatchEvent("input");
+  await delay(250);
+  await flush(20);
+  assert.ok(searchPaths.includes("/api/sessions?q=page&limit=100"), "first page requests bounded limit");
+  assert.ok(searchPaths.includes("/api/sessions?q=page&limit=100&cursor=page-2"), "follows nextCursor pagination");
+  const labels = paletteOptions(chat).map((option) => option.querySelector(".slash-name").textContent);
+  assert.ok(labels.includes("Page One"));
+  assert.ok(labels.includes("Page Two"));
+
+  palette.input.value = "fail";
+  palette.input.dispatchEvent("input");
+  await delay(250);
+  await flush(20);
+  const fallbackLabels = paletteOptions(chat).map((option) => option.querySelector(".slash-name").textContent);
+  assert.ok(fallbackLabels.includes("Fail Local"), "search failures keep the locally loaded session list usable");
+});
+
+test("palette modal marks the background inert, mirrors aria-expanded on the slash button, and restores state", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: sessions[0], messages: [] });
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  const palette = paletteOf(chat);
+  const sidebar = chat.elements.sidebar;
+  const panel = chat.elements["chat-panel"];
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(palette.openButton.getAttribute("aria-expanded"), "false");
+  assert.equal(sidebar.inert, false);
+  assert.equal(panel.inert, false);
+
+  palette.openButton.click();
+  await flush();
+  assert.equal(palette.openButton.getAttribute("aria-expanded"), "true");
+  assert.equal(sidebar.inert, true);
+  assert.equal(sidebar.getAttribute("inert"), "");
+  assert.equal(sidebar.getAttribute("aria-hidden"), "true");
+  assert.equal(panel.inert, true);
+  assert.equal(panel.getAttribute("inert"), "");
+  assert.equal(panel.getAttribute("aria-hidden"), "true");
+
+  palette.close.click();
+  assert.equal(palette.openButton.getAttribute("aria-expanded"), "false");
+  assert.equal(sidebar.inert, false);
+  assert.equal(sidebar.hasAttribute("inert"), false);
+  assert.equal(sidebar.hasAttribute("aria-hidden"), false);
+  assert.equal(panel.inert, false);
+  assert.equal(panel.hasAttribute("inert"), false);
+  assert.equal(panel.hasAttribute("aria-hidden"), false);
+});
+
+test("locale return_to tracks client-side navigation and palette locale switching", { timeout: 20_000 }, async (t) => {
+  const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: sessions[0], messages: [] });
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  const returnInput = chat.elements["locale-form"].querySelector('input[name="return_to"]');
+  assert.ok(returnInput);
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(returnInput.value, "/?chat=chat-a", "pushState refreshes return_to");
+
+  const palette = paletteOf(chat);
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "change language";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Change language").click();
+  assert.equal(chat.elements["locale-switch"].value, "es");
+  assert.equal(returnInput.value, "/?chat=chat-a", "palette locale switch posts the current URL");
+
+  chat.locationStub.href = "http://localhost/?screen=1&chat=chat-a#thread";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(returnInput.value, "/?screen=1&chat=chat-a#thread", "popstate refreshes return_to");
+});
+
+test("stale command responses are ignored after chat switch and delete", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const gateA = deferred();
+  const gateB = deferred();
+  let callsA = 0;
+  let callsB = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: sessions[0], messages: [] });
+      if (path === "/api/sessions/chat-b?limit=30") return jsonResponse({ summary: sessions[1], messages: [] });
+      if (path === "/api/sessions/chat-a/commands") {
+        callsA += 1;
+        await gateA.promise;
+        return jsonResponse({ commands: [{ name: "stale-a", description: "Stale A", source: "extension" }] });
+      }
+      if (path === "/api/sessions/chat-b/commands") {
+        callsB += 1;
+        await gateB.promise;
+        return jsonResponse({ commands: [{ name: "stale-b", description: "Stale B", source: "extension" }] });
+      }
+      if (path === "/api/sessions/chat-b" && (init.method ?? "GET") === "DELETE") {
+        return jsonResponse({ deleted: true, id: "chat-b" });
+      }
+      return undefined;
+    },
+  });
+  const palette = paletteOf(chat);
+  const buttons = () => chat.elements["session-list"].querySelectorAll(".session-item");
+  buttons().find((button) => button.textContent === "Chat A").click();
+  await flush();
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.equal(callsA, 1);
+
+  buttons().find((button) => button.textContent === "Chat B").click();
+  await flush();
+  assert.equal(callsB, 0, "switching chats does not eagerly request commands");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "stale response chat switch");
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.equal(callsB, 1);
+  gateA.resolve();
+  await flush();
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "switched-away response ignored");
+  assert.ok(!palette.results.textContent.includes("stale-a"));
+  assert.equal(callsA, 1);
+  assert.equal(callsB, 1);
+
+  const rowB = chat.elements["session-list"].querySelectorAll(".session-row")
+    .find((row) => row.dataset.sessionId === "chat-b");
+  assert.ok(rowB);
+  rowB.querySelector(".session-delete").click();
+  await flush();
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "chat delete");
+  gateB.resolve();
+  await flush(60);
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "deleted chat response ignored");
+  assert.ok(!palette.results.textContent.includes("stale-b"));
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+});
+
+test("stale command failures after chat switch and landing reset are ignored", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const firstFailure = deferred();
+  const secondFailure = deferred();
+  let callsA = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: sessions[0], messages: [] });
+      if (path === "/api/sessions/chat-b?limit=30") return jsonResponse({ summary: sessions[1], messages: [] });
+      if (path === "/api/sessions/chat-a/commands") {
+        callsA += 1;
+        if (callsA === 1) {
+          await firstFailure.promise;
+          return jsonResponse({ code: "internal_error", message: "boom" }, false, 500);
+        }
+        if (callsA === 2) {
+          await secondFailure.promise;
+          return jsonResponse({ code: "internal_error", message: "boom" }, false, 500);
+        }
+        return jsonResponse({ commands: [{ name: "cmd-a", description: "A", source: "extension" }] });
+      }
+      if (path === "/api/sessions/chat-b/commands") {
+        return jsonResponse({ commands: [{ name: "cmd-b", description: "B", source: "extension" }] });
+      }
+      return undefined;
+    },
+  });
+  const palette = paletteOf(chat);
+  const buttons = () => chat.elements["session-list"].querySelectorAll(".session-item");
+  buttons().find((button) => button.textContent === "Chat A").click();
+  await flush();
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.equal(callsA, 1);
+
+  buttons().find((button) => button.textContent === "Chat B").click();
+  await flush();
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.ok(palette.results.textContent.includes("cmd-b"));
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "chat B palette before stale failure");
+
+  firstFailure.resolve();
+  await flush();
+  assert.ok(palette.results.textContent.includes("cmd-b"));
+  assert.ok(!palette.results.textContent.includes("cmd-a"));
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "chat B palette after stale failure");
+
+  buttons().find((button) => button.textContent === "Chat A").click();
+  await flush();
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.equal(callsA, 2);
+  assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "chat A loading before reset");
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "landing reset");
+
+  secondFailure.resolve();
+  await flush(60);
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), null);
+  assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "landing after stale failure");
+  assert.equal(chat.fetchCalls.filter((call) => call.method === "POST" && call.path === "/api/sessions").length, 0);
+
+  buttons().find((button) => button.textContent === "Chat A").click();
+  await flush();
+  openPaletteWithSlash(chat);
+  await flush(30);
+  assert.equal(callsA, 3, "failures are not cached and retry after returning");
+  assert.ok(palette.results.textContent.includes("cmd-a"));
+});
+
+test("slash-prefixed prompt on the landing sends through single-flight creation without creating on open", { timeout: 20_000 }, async (t) => {
+  const session = { id: "chat-new", title: "New chat", busy: false };
+  let created = false;
+  let createPosts = 0;
+  const promptBodies = [];
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions" && (init.method ?? "GET") === "POST") {
+        createPosts += 1;
+        created = true;
+        return jsonResponse({ session });
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions: created ? [session] : [] });
+      if (path === "/api/sessions/chat-new?limit=30") return jsonResponse({ summary: session, messages: [] });
+      if (path === "/api/sessions/chat-new/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-new/prompt") {
+        promptBodies.push(JSON.parse(init.body));
+        return jsonResponse({ accepted: true });
+      }
+      return undefined;
+    },
+  });
+  const palette = paletteOf(chat);
+  openPaletteWithSlash(chat);
+  await flush();
+  palette.input.value = "/etc/hosts explanation";
+  palette.input.dispatchEvent("input");
+  await flush();
+  assert.equal(createPosts, 0, "opening and typing slash mode creates no chat");
+  const sendOption = optionByLabel(chat, "Send message to current chat");
+  assert.ok(sendOption);
+  sendOption.click();
+  await flush(40);
+  assert.equal(createPosts, 1, "selecting Send message creates exactly one chat");
+  assert.equal(promptBodies.length, 1);
+  assert.equal(promptBodies[0].text, "/etc/hosts explanation");
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-new");
 });

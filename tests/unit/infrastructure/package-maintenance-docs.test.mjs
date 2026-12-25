@@ -1109,7 +1109,7 @@ test("docs and changelog document Option A landing slash behavior (issue #203)",
       "README.md Option A decision record",
       block(
         readme,
-        "On the landing with no selected chat the palette stays hidden (issue #203",
+        "On the landing with no selected chat, any palette trigger (typing `/`, the `/` button, or Ctrl/⌘K) opens locally with client slash actions, Actions, and Sessions (loaded sessions list/search plus New conversation) (issue #203 Option A)",
         "IME contracts are unchanged.",
       ),
     ],
@@ -1118,15 +1118,15 @@ test("docs and changelog document Option A landing slash behavior (issue #203)",
       block(
         architecture,
         "### Landing `/` command discovery decision (issue #203)",
-        "must not persist empty chats.",
+        "chats.",
       ),
     ],
     [
       "doc/runbook.md Option A decision record",
       block(
         runbook,
-        "On the landing with no selected chat the palette stays hidden",
-        "were not chosen).",
+        "landing with no selected chat, any palette trigger (typing `/`, the `/` button, or Ctrl/⌘K) opens",
+        "chosen).",
       ),
     ],
   ]) {
@@ -1134,8 +1134,11 @@ test("docs and changelog document Option A landing slash behavior (issue #203)",
     assert.match(record, /Option B/i, label);
     assert.match(record, /keep-auto-create|Option C/i, label);
     assert.match(record, /zero\s+`POST \/api\/sessions`|no\s+`POST \/api\/sessions`/i, label);
-    assert.match(record, /palette stays hidden|palette remains hidden|hide the palette/i, label);
+    assert.match(record, /opens\s+locally|local palette|palette overlay/i, label);
+    assert.match(record, /sets? no `\?chat=`|no `\?chat=`|creates? no chat|no chat/i, label);
     assert.match(record, /back\/forward|back-and-forward/i, label);
+    assert.match(record, /client slash actions, Actions, and Sessions|client slash actions\s*\+\s*Actions|actions\/client slash actions|client slash actions plus Actions/i, label);
+    assert.match(record, /typing `\/`, the `\/` button, and Ctrl\/⌘K|any palette trigger/i, label);
   }
   const unreleased = section(changelog, "## [Unreleased]");
   assert.match(unreleased, /\(issue #203\)/);
@@ -1352,7 +1355,9 @@ test("command and capability coverage audit is linked and enumerates Pi, pi-kit,
   assert.match(commandsAudit, /CLI-only `job`, `prune`, and `serve`/);
 
   assert.match(commandsAudit, /`#slash-menu`/);
-  assert.match(commandsAudit, /hidden on the landing/);
+  assert.match(commandsAudit, /`#command-palette`/);
+  assert.match(commandsAudit, /opens locally/);
+  assert.match(commandsAudit, /`\/pi-kit status`/);
   assert.match(commandsAudit, /`\/operations`/);
   assert.match(commandsAudit, /`\/notifications`/);
   assert.match(commandsAudit, /`\/login`/);
@@ -1418,4 +1423,76 @@ test("command and capability coverage audit is linked and enumerates Pi, pi-kit,
   assert.match(entry, /coverage table/);
   assert.match(entry, /fifteen packaged skills/);
   assert.match(entry, /no web UI, runtime API, schema, dependency, or lockfile changes beyond the terminal completion registration/);
+});
+
+test("command palette docs, coverage audit, catalogs, and changelog are pinned (issue #261)", () => {
+  for (const [label, source] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+  ]) {
+    assert.match(source, /#command-palette/, label);
+    assert.match(source, /command-palette-option-<index>|unique .*option ids|unique `command-palette-option-<index>` ids/i, label);
+    assert.match(source, /Ctrl[+/]⌘K/, label);
+    assert.match(source, /`\/pi-kit status`/, label);
+    assert.match(source, /`\/pi-kit dream`/, label);
+    assert.match(source, /`\/nuevo`/, label);
+    assert.match(source, /`\/idioma`/, label);
+    assert.match(source, /`\/limpiar`/, label);
+    assert.match(source, /full-screen mobile sheet|full-screen 44px mobile sheet/, label);
+    assert.match(source, /chat\.palette_label/, label);
+    assert.match(source, /inert.*aria-hidden|absent.*`inert`/i, label);
+    assert.match(source, /aria-expanded/, label);
+    assert.match(source, /without destroying the (?:composer )?draft|preserves the composer draft/i, label);
+    assert.match(source, /slash-prefixed prompts|slash mode offers Send message/i, label);
+    assert.match(source, /bare\/trailing slash\s+token|replace(?:s|d)? only a bare\/trailing slash\s+token/i, label);
+    assert.match(source, /return(?:s)? focus to the composer/i, label);
+    assert.match(source, /limit=100/, label);
+    assert.match(source, /nextCursor/, label);
+    assert.match(source, /bounded.*pagination|pagination.*bounded|bounded `nextCursor`|bounded.*page following|nextCursor.*bounded/i, label);
+    assert.match(source, /server-vs-local fallback|server results win|locally loaded sessions stay usable|locally loaded sessions remain usable/i, label);
+    assert.match(source, /rename.*dialog|prefilled native dialog|prefilled dialog/i, label);
+    assert.match(source, /sidebar filter hides|outside the loaded page/i, label);
+    assert.match(source, /generation.*reservations|draft generation/i, label);
+    assert.match(source, /return_to/, label);
+    assert.match(source, /stale command|stale responses/i, label);
+    assert.match(source, /client slash actions, Actions, and Sessions|client slash actions \+ Actions \+ Sessions/i, label);
+  }
+  assert.match(commandsAudit, /Composer command palette \(`#command-palette`/);
+  assert.match(commandsAudit, /explicit `\/pi-kit` subcommand catalog/);
+  assert.match(commandsAudit, /rotate-secrets.*hidden|hides it/);
+  assert.match(commandsAudit, /service install.*hidden|hides it/);
+  assert.match(commandsAudit, /generic `chat\.palette_label`/);
+  assert.match(commandsAudit, /draft-preserving slash input/);
+  assert.match(commandsAudit, /debounced\/paginated `\/api\/sessions\?q=`/);
+  assert.match(commandsAudit, /rename dialog independent/);
+  assert.match(commandsAudit, /in-flight.*ingestion invalidation|ingestion invalidation/);
+  assert.match(commandsAudit, /current-URL\s*`return_to`/);
+  assert.match(commandsAudit, /identical composition on all landing triggers/);
+  const unreleased = section(changelog, "## [Unreleased]");
+  const entry = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #261)"));
+  assert.ok(entry, "CHANGELOG must include an issue #261 entry");
+  assert.match(entry, /#command-palette/);
+  assert.match(entry, /command-palette-option/);
+  assert.match(entry, /#203 Option A/);
+  assert.match(entry, /\/pi-kit status/);
+  assert.match(entry, /\/nuevo/);
+  assert.match(entry, /no backend\/API\/schema\/dependency\/lockfile changes/i);
+  assert.match(entry, /chat\.palette_label/);
+  assert.match(entry, /inert`\/`aria-hidden/);
+  assert.match(entry, /without destroying the composer draft/);
+  assert.match(entry, /\/etc\/hosts explanation/);
+  assert.match(entry, /slash mode offers Send message/);
+  assert.match(entry, /bare\/trailing slash token/);
+  assert.match(entry, /direct-execute entries return focus to the composer/);
+  assert.match(entry, /limit=100/);
+  assert.match(entry, /nextCursor/);
+  assert.match(entry, /server-vs-local fallback/);
+  assert.match(entry, /rename via a prefilled native dialog/);
+  assert.match(entry, /sidebar filter hides/);
+  assert.match(entry, /draft generation/);
+  assert.match(entry, /client-side navigation\/popstate/);
+  assert.match(entry, /landing.*same client slash actions \+ Actions \+ Sessions composition/i);
 });

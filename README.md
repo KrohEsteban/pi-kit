@@ -91,31 +91,15 @@ localized warning if the browser disconnects; extension notifications remain inl
 events. An authenticated
 `/operations` page exposes memory status including context totals and per-section truncation/omission diagnostics plus the Dream trigger, doctor checks, and backup
 creation; Dream and backup run asynchronously with progress over the existing SSE stream and
-durable completion notifications. Type `/` to
-open the live command palette: all matching Pi extension, prompt, and skill commands are discovered
-lazily from the engine on first `/` input per chat, cached in memory with in-flight deduplication
-and retry after failure, and not hardcoded in the web client; selecting a chat does not fetch
-commands or spawn Pi. On the landing with no selected chat the palette stays hidden (issue #203
-Option A): typing `/`, deleting it, pressing Escape, or navigating back/forward to the landing makes zero
-`POST /api/sessions`, writes no
-`?chat=` history entry, and creates no sidebar row, because commands are chat-scoped and no global
-command-discovery API is provided. The palette lists every match without a fixed cap inside a bounded scrollable
-menu (`max-height: min(320px, 50dvh)` with contained overscroll). The native multi-line textarea
-keeps its textbox semantics and is associated with `#slash-menu` through `aria-controls`,
-`aria-haspopup="listbox"`, and `aria-autocomplete="list"`; while the menu is open it sets
-`aria-expanded="true"` and `aria-activedescendant` to the unique `slash-menu-option-<index>` id of
-the single `aria-selected` option, and clears both when the menu closes (no match, command failure,
-chat switch/delete/resync, submit, choose, or Escape). Focus stays in the textarea while
-ArrowUp/ArrowDown wrap the active option with `scrollIntoView`, and Enter/Tab/click/tap fill
-`/name` followed by a space without submitting; Escape only hides it. TUI built-in commands are out
-of scope: only commands returned by Pi's `get_commands` are shown.
+durable completion notifications. The composer `/` button, Ctrl/⌘K, or typing `/` in the composer opens the modal command palette (`#command-palette`, `role="dialog"`, `aria-modal="true"`, generic localized `chat.palette_label` dialog/listbox label covering commands, sessions, and actions), an accessible combobox search input (`aria-controls="command-palette-results"`, `aria-expanded`, `aria-autocomplete="list"`, `aria-activedescendant`) over a grouped `role="listbox"` with unique `command-palette-option-<index>` ids and one `aria-selected` option, footer shortcut help, close button, Escape/overlay click dismissal, Tab focus trap, focus return to the opener, ES/EN catalogs, reduced-motion support, and a full-screen mobile sheet with 44px targets. While the palette is open the rest of the page (`#sidebar` and `#chat-panel`) is marked `inert`/`aria-hidden`, and the composer `/` button mirrors `aria-controls`/`aria-expanded`. Typing `/` opens command mode with query `/` without destroying the composer draft; closing or pressing Escape restores the draft and returns focus to the composer. Palette insertion preserves an existing composer draft when opened via Ctrl/⌘K or the `/` button over text by replacing only a bare/trailing slash token or appending, and direct-execute palette entries return focus to the composer after closing. Slash mode includes a Send message entry when no command matches, so slash-prefixed prompts such as `/etc/hosts explanation` send through the normal `/prompt` route while preserving the active-chat draft (landing selection still uses single-flight creation). On the landing with no selected chat, any palette trigger (typing `/`, the `/` button, or Ctrl/⌘K) opens locally with client slash actions, Actions, and Sessions (loaded sessions list/search plus New conversation) (issue #203 Option A): opening the palette or typing `/`, deleting it, pressing Escape, or navigating back/forward to the landing makes zero `POST /api/sessions`, writes no `?chat=` history entry, creates no sidebar row, and requests no chat-scoped commands, because commands are chat-scoped and no global command-discovery API is provided; creating a conversation happens only on an explicit New conversation or `/nuevo` choice, and submitting a landing prompt still goes through single-flight creation. Pi extension, prompt, and skill commands load lazily via `GET /api/sessions/:id/commands` on first palette open per chat, are cached in memory with in-flight deduplication and retry after failure, are not hardcoded in the web client, stale responses/failures after chat switch, delete, resync, or landing reset are ignored, and selecting a chat still does not fetch commands or spawn Pi. The Commands group lists every matching Pi command without a fixed cap with source badges (Enter/Tab/click/tap inserts `/name` plus a space without submitting), the explicit `/pi-kit` subcommand catalog with argument hints, and local client slash actions `/nuevo`, `/idioma`, `/limpiar`. Safe no-arg `/pi-kit status`, `/pi-kit doctor`, `/pi-kit memory status`, and `/pi-kit compact` entries execute through the existing optimistic prompt path while preserving the composer draft; `/pi-kit dream`, `/pi-kit backup`, `/pi-kit start`, `/pi-kit stop`, `/pi-kit restart`, and `/pi-kit update` insert `/pi-kit …` with a trailing space for operator confirmation/flags; host-only `rotate-secrets` and `service install` stay hidden. Client slash actions also run on composer submit when the text is a plain local action not shadowed by a loaded Pi command. The Actions group creates a conversation, clears the draft and attachments (invalidating in-flight/queued attachment ingestion by bumping the draft generation, clearing reservations/queue, ignoring old-generation reads, and clearing `aria-busy`), switches locale through the existing locale form/API with the hidden `return_to` refreshed to the current URL after client-side navigation/popstate, focuses the composer, jumps to the last message, opens `/notifications` or `/operations`, and compacts context via `/pi-kit compact`; the Sessions group debounces `GET /api/sessions?q=` with `limit=100`, follows `nextCursor` pages (bounded) instead of silently truncating at 30, documents server-vs-local fallback (locally loaded sessions remain usable while search is pending or fails), switches chats while respecting per-chat drafts, starts a new conversation, and renames or deletes the current chat through existing endpoints and busy/`409 chat_busy` handling — rename opens a prefilled native dialog that PATCHes the title even when the sidebar filter hides the current chat or it is outside the loaded page. TUI built-in commands remain out of scope: only commands returned by Pi's `get_commands`, the explicit `/pi-kit` catalog, and local client actions are shown.
 Chat creation is single-flight across prompt submission on the landing and **New chat**: concurrent
 triggers share one `POST /api/sessions`, one session-list refresh, and
 one selection/focus. An explicit chat selection made during creation wins and leaves the newly
 created chat unselected without moving the draft or opening the palette. Failed creation attempts
 refresh the session list once, release the guard for retry, keep the composer draft and attachments
-(including a slash draft) in place, and show an accessible error. Slash input on the landing creates
-no chat or session; submitting on the landing still creates exactly one chat and sends one prompt,
+in place, and show an accessible error. Opening the palette or typing `/` on the landing creates
+no chat or session and all landing triggers share the same local client slash actions + Actions +
+Sessions composition; submitting on the landing still creates exactly one chat and sends one prompt,
 while commands become available only after a chat exists (Option A; the global non-persisted
 discovery API Option B and keep-auto-create Option C are not chosen), and the composer, mobile, and
 IME contracts are unchanged.
@@ -183,17 +167,14 @@ Safe-area variables feed the shell padding: the composer honours
 only pads top/horizontal safe areas (fixed bottom), and standalone mobile layout raises
 `--safe-bottom` only for the chat shell so the sidebar and composer fall back to a 48px bottom
 inset when `env()` is zero while the `.75rem`/`1rem` composer insets stay as the `max()` floor;
-square 44px mobile / 36px desktop attach/send/stop controls align to the textarea.
+square 44px mobile / 36px desktop attach, palette, send, and stop controls align to the textarea.
 Mobile touch targets, login locale select/button alignment, and full-width
 notifications/operations controls keep pages free of horizontal document overflow from 320px upward;
 wide operations tables scroll inside their wrapper, and Markdown tables scroll inside `.table-wrap` with
 touch momentum, 8rem minimum columns, break-word wrapping, and an 18rem cap on header and body cells
 so tables stay readable without overflowing the page at 320/390/768/1280. Composer focus keeps the normal border, background, and
 caret and removes only the composer textarea outline; other buttons, selects, inputs, textareas,
-and the attach control keep their focus rings. While the slash menu is open, Arrow/Enter/Tab/Escape
-select or hide options without submitting, but IME composition (`isComposing` or `keyCode === 229`)
-always takes precedence over slash-menu handling and Enter submission, both with the menu open and
-closed. On mobile or coarse-pointer devices Enter inserts a newline and grows the textarea while the
+and the attach and palette controls keep their focus rings. Inside the command palette, Arrow/Home/End/Enter/Escape move, execute, or close options while Tab/Shift+Tab stay trapped between the search input and close button, and focus returns to the opener; IME composition (`isComposing` or `keyCode === 229`) always takes precedence over palette handling and Enter submission, both with the palette open and closed. On mobile or coarse-pointer devices Enter inserts a newline and grows the textarea while the
 send button still submits; on desktop Enter sends and Shift+Enter inserts a newline. The **Jump to latest message** control renders in flow below the messages
 (no absolute overlay) above the composer, clears unseen state before scrolling to the bottom, and
 restores prompt focus when it disappears. The composer input is visually hidden rather than

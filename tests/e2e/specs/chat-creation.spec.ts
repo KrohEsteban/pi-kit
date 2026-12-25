@@ -102,7 +102,7 @@ test("double submit on the landing creates one chat and sends one prompt", async
   await page.unroute(SESSIONS_PATH);
 });
 
-test("slash input on the landing waits for submit and creates one chat with the palette working after", async ({ page, app }) => {
+test("slash input on the landing opens a local palette and waits for submit while commands load after chat creation", async ({ page, app }) => {
   await signIn(page, app);
   const gate = deferred();
   let posts = 0;
@@ -124,23 +124,37 @@ test("slash input on the landing waits for submit and creates one chat with the 
   });
 
   const input = page.locator("#prompt-input");
-  const menu = page.locator("#slash-menu");
+  const overlay = page.locator("#command-palette-overlay");
+  const search = page.locator("#command-palette-input");
+  const results = page.locator("#command-palette-results");
   await input.fill("/");
   await expect.poll(async () => ({
     posts,
     commandRequests,
     chat: new URL(page.url()).searchParams.get("chat"),
-    menuHidden: await menu.isHidden(),
-    expanded: await input.getAttribute("aria-expanded"),
+    overlayHidden: await overlay.isHidden(),
+    inputValue: await input.inputValue(),
+    query: await search.inputValue(),
+    expanded: await search.getAttribute("aria-expanded"),
     rows: await page.locator("#session-list .session-row").count(),
   })).toEqual({
     posts: 0,
     commandRequests: 0,
     chat: null,
-    menuHidden: true,
-    expanded: "false",
+    overlayHidden: false,
+    inputValue: "",
+    query: "/",
+    expanded: "true",
     rows: 0,
   });
+  const landingLabels = await results.locator(".slash-name").allTextContents();
+  for (const label of ["/idioma", "/limpiar", "/nuevo", "New chat", "Change language", "Open notifications"]) {
+    expect(landingLabels).toContain(label);
+  }
+  await expect(results.locator(".palette-group-label")).toHaveText(["Sessions", "Commands", "Actions"]);
+  await page.keyboard.press("Escape");
+  await expect(overlay).toBeHidden();
+  await expect(input).toBeFocused();
 
   await input.fill("slash race prompt");
   await page.locator("#send-prompt").click();
@@ -158,9 +172,10 @@ test("slash input on the landing waits for submit and creates one chat with the 
   expect(commandRequests).toBe(0);
 
   await input.fill("/");
-  await expect(menu).toBeVisible();
-  await expect(menu.locator(".slash-item")).toHaveCount(14);
-  await expect(input).toHaveAttribute("aria-expanded", "true");
+  await expect(overlay).toBeVisible();
+  await expect(search).toHaveValue("/");
+  await expect(search).toHaveAttribute("aria-expanded", "true");
+  await expect(results.locator(".slash-item")).toHaveCount(27);
   expect(commandRequests).toBe(1);
   await page.unroute(SESSIONS_PATH);
 });
