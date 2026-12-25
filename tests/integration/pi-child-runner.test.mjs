@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -260,6 +260,152 @@ function isolationProbes() {
     readSelfCgroup: () => "0::/user.slice/user-1000.slice/user@1000.service/app.slice/pi-kit-engine.service\n",
   };
 }
+
+test("delegated child keeps the host umask for project files while session files stay 0600", { timeout: 30_000, concurrency: false }, async (t) => {
+  const context = fakePiFixture(t);
+  const modeFile = join(context.project, "mode-fixture.txt");
+  const defaultReference = join(context.root, "default-reference.txt");
+  const previousUmask = process.umask(0o022);
+  t.after(() => process.umask(previousUmask));
+  setEnv(t, "FAKE_ROLE_MODE_FILE", modeFile);
+  writeFileSync(defaultReference, "reference\n");
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const sessionDir = join(paths.sessionsDirectory, "delegated", "developer");
+  const sessionId = "f".repeat(64);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner());
+  const outcome = await runner.run(baseRequest(
+    "session-umask-run",
+    "developer",
+    join(paths.agentRunsDirectory, "session-umask-run"),
+    context.project,
+    { sessionDir, sessionId },
+  ));
+  assert.equal(outcome.status, "completed", outcome.error);
+  assert.equal(
+    statSync(modeFile).mode & 0o777,
+    0o640,
+    "mode-sensitive project fixture must keep the host umask",
+  );
+  assert.equal(
+    statSync(join(context.project, "delegated-feature.txt")).mode & 0o777,
+    statSync(defaultReference).mode & 0o777,
+    "default-mode project files must match the host process umask",
+  );
+  assert.equal(statSync(sessionDir).mode & 0o777, 0o700);
+  const matches = readdirSync(sessionDir).filter((name) => name.endsWith(`_${sessionId}.jsonl`));
+  assert.equal(matches.length, 1);
+  const sessionFile = join(sessionDir, matches[0]);
+  assert.equal(statSync(sessionFile).mode & 0o777, 0o600);
+  const header = JSON.parse(readFileSync(sessionFile, "utf8").split("\n")[0]);
+  assert.equal(header.type, "session");
+  assert.equal(header.version, 3);
+  assert.equal(header.id, sessionId);
+  assert.equal(header.cwd, resolve(context.project));
+});
+
+test("delegated session header uses the physical project cwd for symlinked paths", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const linkedProject = join(context.root, "project-link");
+  symlinkSync(context.project, linkedProject, "dir");
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const sessionDir = join(paths.sessionsDirectory, "delegated", "developer");
+  const sessionId = "d".repeat(64);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner());
+  const outcome = await runner.run(baseRequest(
+    "symlink-cwd-run",
+    "developer",
+    join(paths.agentRunsDirectory, "symlink-cwd-run"),
+    linkedProject,
+    { sessionDir, sessionId },
+  ));
+  assert.equal(outcome.status, "completed", outcome.error);
+  const matches = readdirSync(sessionDir).filter((name) => name.endsWith(`_${sessionId}.jsonl`));
+  assert.equal(matches.length, 1);
+  const header = JSON.parse(readFileSync(join(sessionDir, matches[0]), "utf8").split("\n")[0]);
+  assert.equal(header.cwd, realpathSync(context.project));
+});
+
+test("early-cancelled delegated run creates no session file", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const sessionDir = join(paths.sessionsDirectory, "delegated", "developer");
+  const sessionId = "c".repeat(64);
+  const controller = new AbortController();
+  controller.abort();
+  const runner = new RpcPiChildRunner(new SystemProcessRunner());
+  const outcome = await runner.run(baseRequest(
+    "early-cancel-run",
+    "developer",
+    join(paths.agentRunsDirectory, "early-cancel-run"),
+    context.project,
+    { sessionDir, sessionId, signal: controller.signal },
+  ));
+  assert.equal(outcome.status, "cancelled");
+  if (existsSync(sessionDir)) assert.deepEqual(readdirSync(sessionDir), []);
+});
+
+test("spawn-failing delegated run removes its pre-created session header", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const emptyBin = join(context.root, "empty-bin");
+  mkdirSync(emptyBin);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const sessionDir = join(paths.sessionsDirectory, "delegated", "developer");
+  const sessionId = "b".repeat(64);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner());
+  const outcome = await runner.run(baseRequest(
+    "spawn-failure-run",
+    "developer",
+    join(paths.agentRunsDirectory, "spawn-failure-run"),
+    context.project,
+    {
+      sessionDir,
+      sessionId,
+      baseEnv: { ...process.env, PATH: emptyBin },
+    },
+  ));
+  assert.equal(outcome.status, "failed");
+  assert.equal(outcome.failureReason, "spawn");
+  assert.equal(existsSync(sessionDir), true);
+  assert.deepEqual(readdirSync(sessionDir), [], "spawn failure must leave no header-only session file");
+});
+
+test("session header setup failure is not treated or retried as a spawn failure", { timeout: 30_000, skip: process.platform !== "linux" }, async (t) => {
+  const context = fakePiFixture(t);
+  const systemdRunLog = join(context.root, "systemd-run.log");
+  setEnv(t, "FAKE_SYSTEMD_RUN_LOG", systemdRunLog);
+  writeScript(join(context.bin, "systemd-run"), `#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_SYSTEMD_RUN_LOG"
+exit 1
+`);
+  let longSessionDir = context.root;
+  while (longSessionDir.length < 3980) {
+    const remaining = 3980 - longSessionDir.length;
+    longSessionDir = join(longSessionDir, "d".repeat(Math.min(200, remaining)));
+  }
+  longSessionDir = join(longSessionDir, "sessions");
+  mkdirSync(longSessionDir, { recursive: true });
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const runner = new RpcPiChildRunner(new SystemProcessRunner(), { isolation: isolationProbes() });
+  await assert.rejects(
+    () => runner.run(baseRequest(
+      "setup-failure-run",
+      "developer",
+      join(paths.agentRunsDirectory, "setup-failure-run"),
+      context.project,
+      { sessionDir: longSessionDir, sessionId: "a".repeat(64) },
+    )),
+    (error) => {
+      assert.equal(error.code, "ENAMETOOLONG");
+      return true;
+    },
+  );
+  assert.equal(existsSync(systemdRunLog), false, "session setup failure must not reach spawn");
+});
 
 test("delegated session files are created mode 0600 before child completion", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);

@@ -455,6 +455,9 @@ function emitPartial(text) {
 async function handleRolePrompt(command) {
   appendPromptLog({ role: roleName, message: command.message, images: 0 });
   appendSessionMessage(promptMessage(command));
+  if (process.env.FAKE_ROLE_MODE_FILE) {
+    writeFileSync(process.env.FAKE_ROLE_MODE_FILE, "mode fixture\n", { mode: 0o640 });
+  }
   response(command, { disposition: "started" });
   write({ type: "agent_start" });
 
