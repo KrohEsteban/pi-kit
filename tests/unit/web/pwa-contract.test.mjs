@@ -329,6 +329,7 @@ test("Astro CSP, static public assets, package files, and web Dockerfile cover t
   assert.match(config, /security:\s*\{\s*csp:\s*\{/s);
   assert.match(config, /manifest-src 'self'/);
   assert.match(config, /img-src 'self'/);
+  assert.match(config, /frame-src 'self'/);
 
   const manifest = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
   assert.ok(manifest.files.includes("web/"));

@@ -159,6 +159,7 @@ test("built Astro server serves the PWA shell unauthenticated and keeps app page
   const csp = loginResponse.headers.get("content-security-policy") ?? "";
   assert.match(csp, /manifest-src 'self'/);
   assert.match(csp, /img-src 'self'/);
+  assert.match(csp, /frame-src 'self'/);
   assert.equal(loginResponse.headers.get("set-cookie"), null);
   const html = await loginResponse.text();
   assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">/);

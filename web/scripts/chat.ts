@@ -186,6 +186,13 @@ interface SnapshotUserMessage {
   kind: "entry" | "message";
 }
 
+interface ArtifactEntry {
+  name: string;
+  size: number;
+  mtimeMs: number;
+  kind: string;
+}
+
 interface PromptProbeTrigger {
   pending: PendingPrompt;
 }
@@ -300,6 +307,15 @@ const chatPanel = requiredElement<HTMLElement>("#chat-panel");
 const logoutForm = requiredElement<HTMLFormElement>("#logout-form");
 const notificationBadge = document.querySelector<HTMLElement>("#notification-badge");
 const notificationBadgeLabel = document.querySelector<HTMLElement>("#notification-badge-label");
+const appShell = requiredElement<HTMLElement>("#app-shell");
+const artifactsToggle = requiredElement<HTMLButtonElement>("#artifacts-toggle");
+const artifactsPanel = requiredElement<HTMLElement>("#artifacts-panel");
+const artifactsBack = requiredElement<HTMLButtonElement>("#artifacts-back");
+const artifactsUploadInput = requiredElement<HTMLInputElement>("#artifact-upload-input");
+const artifactsStatus = requiredElement<HTMLElement>("#artifacts-status");
+const artifactsError = requiredElement<HTMLElement>("#artifacts-error");
+const artifactsList = requiredElement<HTMLElement>("#artifacts-list");
+const artifactPreview = requiredElement<HTMLElement>("#artifact-preview");
 
 const LIVE_RENDER_INTERVAL_MS = 50;
 const CONNECTION_GRACE_MS = 5_000;
@@ -321,6 +337,7 @@ const FILTER_DEBOUNCE_MS = 250;
 const PALETTE_SEARCH_DEBOUNCE_MS = 200;
 const PALETTE_SEARCH_PAGE_LIMIT = 100;
 const PALETTE_SEARCH_MAX_PAGES = 10;
+const ARTIFACT_POLL_INTERVAL_MS = 2_500;
 
 let currentChatId: string | null = null;
 let sessions: ChatSummary[] = [];
@@ -546,6 +563,16 @@ const extensionUiSeen = new Set<string>();
 let renderedNoticeIds = new Set<string>();
 let drawerOpen = false;
 let drawerReturnFocus: HTMLElement | null = null;
+let artifactsOpen = false;
+let artifactsChatId: string | null = null;
+let artifactsEntries: ArtifactEntry[] = [];
+let artifactsSelectedName: string | null = null;
+let artifactsRenderedPreviewName: string | null = null;
+let artifactsRenderedPreviewVersion = "";
+let artifactsListingSequence = 0;
+let artifactsPreviewSequence = 0;
+let artifactsPollTimer: ReturnType<typeof setInterval> | null = null;
+let artifactsUploadInFlight = false;
 
 function prefersMobileLayout(): boolean {
   if (typeof window === "undefined") return false;
@@ -788,6 +815,13 @@ function handleDocumentKeydown(event: KeyboardEvent): void {
     }
     return;
   }
+  if (artifactsOpen && event.key === "Escape") {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    setArtifactsPanelOpen(false);
+    focusElement(artifactsToggle);
+    return;
+  }
   if (!drawerOpen) return;
   if (event.key === "Escape") {
     if (event.defaultPrevented) return;
@@ -946,6 +980,441 @@ async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
     if (externalSignal !== undefined && externalSignal !== null && onExternalAbort !== undefined) {
       externalSignal.removeEventListener("abort", onExternalAbort);
     }
+  }
+}
+
+function artifactRelativeUrl(chatId: string, name: string): string {
+  return `/artifacts/${encodeURIComponent(chatId)}/${encodeURIComponent(name)}`;
+}
+
+function artifactDownloadUrl(chatId: string, name: string): string {
+  return `${artifactRelativeUrl(chatId, name)}?download=1`;
+}
+
+function artifactKindLabel(kind: string): string {
+  switch (kind) {
+    case "markdown":
+      return t("chat.files_kind_markdown");
+    case "html":
+      return t("chat.files_kind_html");
+    case "image":
+      return t("chat.files_kind_image");
+    case "text":
+      return t("chat.files_kind_text");
+    case "json":
+      return t("chat.files_kind_json");
+    case "csv":
+      return t("chat.files_kind_csv");
+    case "pdf":
+      return t("chat.files_kind_pdf");
+    default:
+      return t("chat.files_kind_other");
+  }
+}
+
+function formatArtifactSize(bytes: number): string {
+  const safe = Number.isFinite(bytes) && bytes >= 0 ? bytes : 0;
+  if (safe < 1024) return `${Math.round(safe)} B`;
+  const kib = safe / 1024;
+  if (kib < 1024) return `${kib >= 10 ? kib.toFixed(0) : kib.toFixed(1)} KiB`;
+  const mib = kib / 1024;
+  return `${mib >= 10 ? mib.toFixed(0) : mib.toFixed(1)} MiB`;
+}
+
+function setArtifactsStatus(message: string | null): void {
+  artifactsStatus.hidden = message === null || message.length === 0;
+  artifactsStatus.textContent = message ?? "";
+}
+
+function setArtifactsError(message: string | null): void {
+  artifactsError.hidden = message === null || message.length === 0;
+  artifactsError.textContent = message ?? "";
+}
+
+function updateArtifactsToggle(): void {
+  const hasChat = currentChatId !== null && artifactsChatId === currentChatId;
+  artifactsToggle.hidden = !hasChat;
+  artifactsToggle.textContent = formatMessage("chat.files_count", {
+    count: hasChat ? artifactsEntries.length : 0,
+  });
+}
+
+function stopArtifactsPolling(): void {
+  if (artifactsPollTimer === null) return;
+  clearInterval(artifactsPollTimer);
+  artifactsPollTimer = null;
+}
+
+function startArtifactsPolling(): void {
+  if (artifactsPollTimer !== null) return;
+  artifactsPollTimer = setInterval(() => {
+    if (!artifactsOpen || artifactsChatId === null || isDocumentHidden()) return;
+    void refreshArtifacts({ quiet: true });
+  }, ARTIFACT_POLL_INTERVAL_MS);
+}
+
+function setArtifactsPanelOpen(open: boolean): void {
+  if (open && artifactsChatId === null) return;
+  artifactsOpen = open;
+  appShell.dataset.artifactsOpen = String(open);
+  artifactsPanel.hidden = !open;
+  artifactsToggle.setAttribute("aria-expanded", String(open));
+  if (open) {
+    setArtifactsError(null);
+    startArtifactsPolling();
+    void refreshArtifacts();
+  } else {
+    stopArtifactsPolling();
+  }
+}
+
+function clearArtifactPreview(): void {
+  artifactsPreviewSequence += 1;
+  artifactsRenderedPreviewName = null;
+  artifactsRenderedPreviewVersion = "";
+  artifactPreview.replaceChildren();
+  const empty = document.createElement("p");
+  empty.className = "artifacts-empty-preview";
+  empty.textContent = t("chat.files_select");
+  artifactPreview.append(empty);
+}
+
+function artifactActionLink(label: string, href: string, className: string): HTMLAnchorElement {
+  const link = document.createElement("a");
+  link.className = `artifact-action ${className}`;
+  link.setAttribute("href", href);
+  link.textContent = label;
+  return link;
+}
+
+function selectArtifact(name: string): void {
+  if (artifactsChatId === null) return;
+  artifactsSelectedName = name;
+  renderArtifactsList();
+  const entry = artifactsEntries.find((item) => item.name === name);
+  if (entry === undefined) clearArtifactPreview();
+  else renderArtifactPreview(entry, true);
+}
+
+function renderArtifactsList(): void {
+  artifactsList.replaceChildren();
+  if (artifactsEntries.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "artifacts-empty";
+    empty.textContent = t("chat.files_empty");
+    artifactsList.append(empty);
+    return;
+  }
+  const chatId = artifactsChatId;
+  if (chatId === null) return;
+  for (const entry of artifactsEntries) {
+    const item = document.createElement("div");
+    item.className = "artifact-item";
+    item.dataset.name = entry.name;
+    item.dataset.selected = String(entry.name === artifactsSelectedName);
+    item.setAttribute("role", "listitem");
+
+    const select = document.createElement("button");
+    select.type = "button";
+    select.className = "artifact-select";
+    select.addEventListener("click", () => { selectArtifact(entry.name); });
+    const name = document.createElement("span");
+    name.className = "artifact-name";
+    name.textContent = entry.name;
+    const meta = document.createElement("span");
+    meta.className = "artifact-meta";
+    meta.textContent = `${formatArtifactSize(entry.size)} · ${artifactKindLabel(entry.kind)}`;
+    select.append(name, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "artifact-actions";
+    const open = artifactActionLink(t("chat.files_open"), artifactRelativeUrl(chatId, entry.name), "artifact-open");
+    open.setAttribute("target", "_blank");
+    open.setAttribute("rel", "noopener noreferrer");
+    const download = artifactActionLink(
+      t("chat.files_download"),
+      artifactDownloadUrl(chatId, entry.name),
+      "artifact-download",
+    );
+    download.setAttribute("download", entry.name);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "artifact-action artifact-delete";
+    remove.textContent = t("chat.files_delete");
+    remove.addEventListener("click", () => { void deleteArtifact(entry); });
+    actions.append(open, download, remove);
+    item.append(select, actions);
+    artifactsList.append(item);
+  }
+}
+
+async function loadArtifactTextPreview(
+  chatId: string,
+  entry: ArtifactEntry,
+  sequence: number,
+  url: string,
+  apply: (text: string) => void,
+  header: HTMLElement,
+): Promise<void> {
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(t("chat.files_preview_error"));
+    const text = await response.text();
+    if (
+      sequence !== artifactsPreviewSequence
+      || artifactsChatId !== chatId
+      || artifactsSelectedName !== entry.name
+    ) return;
+    apply(text);
+  } catch {
+    if (
+      sequence !== artifactsPreviewSequence
+      || artifactsChatId !== chatId
+      || artifactsSelectedName !== entry.name
+    ) return;
+    artifactPreview.replaceChildren(header);
+    const error = document.createElement("p");
+    error.className = "form-error artifacts-error";
+    error.setAttribute("role", "alert");
+    error.textContent = t("chat.files_preview_error");
+    artifactPreview.append(error);
+  }
+}
+
+function renderArtifactPreview(entry: ArtifactEntry, force = false): void {
+  const chatId = artifactsChatId;
+  if (chatId === null) return;
+  const version = `${entry.mtimeMs}-${entry.size}`;
+  if (
+    !force
+    && artifactsRenderedPreviewName === entry.name
+    && artifactsRenderedPreviewVersion === version
+  ) return;
+  artifactsRenderedPreviewName = entry.name;
+  artifactsRenderedPreviewVersion = version;
+  const sequence = ++artifactsPreviewSequence;
+  artifactPreview.replaceChildren();
+  artifactPreview.setAttribute("aria-label", formatMessage("chat.files_preview_label", { name: entry.name }));
+
+  const header = document.createElement("div");
+  header.className = "artifact-preview-header";
+  const title = document.createElement("h3");
+  title.className = "artifact-preview-title";
+  title.textContent = entry.name;
+  header.append(title);
+
+  const relativeUrl = artifactRelativeUrl(chatId, entry.name);
+  const versionedUrl = `${relativeUrl}?v=${encodeURIComponent(version)}`;
+  const downloadUrl = artifactDownloadUrl(chatId, entry.name);
+  const kind = entry.kind;
+
+  if (kind === "html") {
+    const actions = document.createElement("div");
+    actions.className = "artifact-preview-actions";
+    const open = artifactActionLink(t("chat.files_open"), relativeUrl, "artifact-open");
+    open.setAttribute("target", "_blank");
+    open.setAttribute("rel", "noopener noreferrer");
+    const download = artifactActionLink(t("chat.files_download"), downloadUrl, "artifact-download");
+    download.setAttribute("download", entry.name);
+    actions.append(open, download);
+    header.append(actions);
+    const frame = document.createElement("iframe");
+    frame.className = "artifact-preview-frame";
+    frame.setAttribute("sandbox", "allow-downloads");
+    frame.setAttribute("src", versionedUrl);
+    frame.setAttribute("title", formatMessage("chat.files_preview_label", { name: entry.name }));
+    artifactPreview.append(header, frame);
+    return;
+  }
+
+  if (kind === "image") {
+    const image = document.createElement("img");
+    image.className = "artifact-preview-image";
+    image.setAttribute("src", versionedUrl);
+    image.setAttribute("alt", entry.name);
+    artifactPreview.append(header, image);
+    return;
+  }
+
+  if (kind === "markdown" || kind === "text" || kind === "json" || kind === "csv") {
+    artifactPreview.append(header);
+    const loading = document.createElement("p");
+    loading.className = "artifacts-empty-preview";
+    loading.textContent = t("chat.files_loading");
+    artifactPreview.append(loading);
+    if (kind === "markdown") {
+      const target = document.createElement("div");
+      target.className = "artifact-preview-markdown markdown";
+      target.hidden = true;
+      artifactPreview.append(target);
+      void loadArtifactTextPreview(chatId, entry, sequence, versionedUrl, (text) => {
+        loading.remove();
+        target.hidden = false;
+        renderMarkdown(target, text);
+      }, header);
+    } else {
+      const pre = document.createElement("pre");
+      pre.className = "artifact-preview-pre";
+      pre.hidden = true;
+      artifactPreview.append(pre);
+      void loadArtifactTextPreview(chatId, entry, sequence, versionedUrl, (text) => {
+        loading.remove();
+        pre.hidden = false;
+        pre.textContent = text;
+      }, header);
+    }
+    return;
+  }
+
+  const card = document.createElement("div");
+  card.className = "artifact-binary-card";
+  const name = document.createElement("strong");
+  name.className = "artifact-name";
+  name.textContent = entry.name;
+  const meta = document.createElement("span");
+  meta.className = "artifact-meta";
+  meta.textContent = `${formatArtifactSize(entry.size)} · ${artifactKindLabel(kind)}`;
+  const download = artifactActionLink(t("chat.files_download"), downloadUrl, "artifact-download");
+  download.setAttribute("download", entry.name);
+  card.append(name, meta, download);
+  artifactPreview.append(header, card);
+}
+
+async function refreshArtifacts(options: { selectName?: string; quiet?: boolean } = {}): Promise<void> {
+  const chatId = artifactsChatId;
+  if (chatId === null) return;
+  const sequence = ++artifactsListingSequence;
+  try {
+    const data = await api<{ artifacts?: ArtifactEntry[] }>(`/api/artifacts/${encodeURIComponent(chatId)}`);
+    if (sequence !== artifactsListingSequence || artifactsChatId !== chatId) return;
+    const rawEntries = Array.isArray(data.artifacts) ? data.artifacts : [];
+    artifactsEntries = rawEntries.filter((entry): entry is ArtifactEntry => (
+      typeof entry === "object"
+      && entry !== null
+      && typeof entry.name === "string"
+      && typeof entry.size === "number"
+      && typeof entry.mtimeMs === "number"
+      && typeof entry.kind === "string"
+    ));
+    if (options.selectName !== undefined && artifactsEntries.some((entry) => entry.name === options.selectName)) {
+      artifactsSelectedName = options.selectName;
+    } else if (artifactsSelectedName !== null && !artifactsEntries.some((entry) => entry.name === artifactsSelectedName)) {
+      artifactsSelectedName = null;
+    }
+    updateArtifactsToggle();
+    renderArtifactsList();
+    const selected = artifactsSelectedName === null
+      ? undefined
+      : artifactsEntries.find((entry) => entry.name === artifactsSelectedName);
+    if (selected === undefined) clearArtifactPreview();
+    else renderArtifactPreview(selected);
+    if (artifactsOpen) setArtifactsError(null);
+  } catch {
+    if (sequence === artifactsListingSequence && artifactsChatId === chatId && artifactsOpen) {
+      setArtifactsError(t("chat.files_load_error"));
+    }
+  }
+}
+
+function syncArtifactsForChat(chatId: string | null): void {
+  artifactsChatId = chatId;
+  artifactsListingSequence += 1;
+  artifactsEntries = [];
+  artifactsSelectedName = null;
+  setArtifactsStatus(null);
+  setArtifactsError(null);
+  clearArtifactPreview();
+  if (chatId === null) {
+    if (artifactsOpen) setArtifactsPanelOpen(false);
+    updateArtifactsToggle();
+    renderArtifactsList();
+    return;
+  }
+  updateArtifactsToggle();
+  renderArtifactsList();
+  void refreshArtifacts();
+}
+
+function fileToBase64(file: { arrayBuffer(): Promise<ArrayBuffer> }): Promise<string> {
+  return file.arrayBuffer().then((buffer) => {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk));
+    }
+    return btoa(binary);
+  });
+}
+
+async function uploadArtifactFile(file: { name: string; type: string; arrayBuffer(): Promise<ArrayBuffer> }): Promise<void> {
+  const chatId = artifactsChatId;
+  if (chatId === null || artifactsUploadInFlight) return;
+  artifactsUploadInFlight = true;
+  setArtifactsError(null);
+  setArtifactsStatus(t("chat.files_uploading"));
+  try {
+    const data = await fileToBase64(file);
+    const payload = {
+      name: file.name,
+      mimeType: typeof file.type === "string" && file.type.length > 0 ? file.type : "application/octet-stream",
+      data,
+    };
+    const upload = (replace: boolean) => api<{ artifact: ArtifactEntry }>(
+      `/api/artifacts/${encodeURIComponent(chatId)}${replace ? "?replace=1" : ""}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+    try {
+      await upload(false);
+    } catch (error) {
+      const code = error instanceof Error ? (error as Error & { code?: string }).code : undefined;
+      const status = error instanceof Error ? (error as Error & { status?: number }).status : undefined;
+      if (code === "artifact_exists" || status === 409) {
+        const confirmed = typeof window !== "undefined"
+          && typeof window.confirm === "function"
+          && window.confirm(formatMessage("chat.files_conflict", { name: file.name }));
+        if (!confirmed) return;
+        await upload(true);
+      } else {
+        throw error;
+      }
+    }
+    if (artifactsChatId !== chatId) return;
+    await refreshArtifacts({ selectName: file.name, quiet: true });
+  } catch {
+    if (artifactsChatId === chatId) setArtifactsError(t("chat.files_upload_error"));
+  } finally {
+    artifactsUploadInFlight = false;
+    setArtifactsStatus(null);
+    artifactsUploadInput.value = "";
+  }
+}
+
+async function deleteArtifact(entry: ArtifactEntry): Promise<void> {
+  const chatId = artifactsChatId;
+  if (chatId === null) return;
+  const confirmed = typeof window !== "undefined"
+    && typeof window.confirm === "function"
+    && window.confirm(formatMessage("chat.files_delete_confirm", { name: entry.name }));
+  if (!confirmed) return;
+  setArtifactsError(null);
+  try {
+    await api<{ deleted: boolean; name: string }>(
+      `/api/artifacts/${encodeURIComponent(chatId)}/${encodeURIComponent(entry.name)}`,
+      { method: "DELETE" },
+    );
+    if (artifactsChatId !== chatId) return;
+    if (artifactsSelectedName === entry.name) {
+      artifactsSelectedName = null;
+      clearArtifactPreview();
+    }
+    await refreshArtifacts({ quiet: true });
+  } catch {
+    if (artifactsChatId === chatId) setArtifactsError(t("chat.files_delete_error"));
   }
 }
 
@@ -4969,6 +5438,7 @@ function resetSelectedChat(
   }
   for (const chatId of resetChatIds) clearPendingPromptsForChat(chatId);
   currentChatId = null;
+  syncArtifactsForChat(null);
   activeComposerKey = LANDING_COMPOSER_KEY;
   restoreActiveDraft(LANDING_COMPOSER_KEY);
   closeExtensionUiStream();
@@ -5061,6 +5531,7 @@ async function selectChat(
     saveActiveDraftFromComposer();
   }
   currentChatId = chatId;
+  syncArtifactsForChat(chatId);
   if (!sameChatSelection) {
     restoreActiveDraft(composerKey(chatId));
   }
@@ -5448,6 +5919,18 @@ jumpLatestButton.addEventListener("click", () => {
   if (hadFocus) focusElement(promptInput);
 });
 messages.addEventListener("scroll", handleMessagesScroll, { passive: true });
+artifactsToggle.addEventListener("click", () => {
+  setArtifactsPanelOpen(!artifactsOpen);
+});
+artifactsBack.addEventListener("click", () => {
+  setArtifactsPanelOpen(false);
+  focusElement(artifactsToggle);
+});
+artifactsUploadInput.addEventListener("change", () => {
+  const files = Array.from(artifactsUploadInput.files ?? []);
+  const file = files[0];
+  if (file !== undefined) void uploadArtifactFile(file);
+});
 cancelButton.addEventListener("click", () => {
   if (currentChatId === null) return;
   const chatId = currentChatId;
@@ -5662,11 +6145,13 @@ if (typeof document.addEventListener === "function") {
       return;
     }
     handleAppResume();
+    if (artifactsOpen) void refreshArtifacts({ quiet: true });
   });
 }
 syncViewportState();
 
 async function initialize(): Promise<void> {
+  syncArtifactsForChat(null);
   restoreActiveDraft(LANDING_COMPOSER_KEY);
   await loadSessions();
   const chatId = chatIdFromLocation();

@@ -19,6 +19,7 @@ export default defineConfig({
       directives: [
         "manifest-src 'self'",
         "img-src 'self'",
+        "frame-src 'self'",
       ],
     },
   },

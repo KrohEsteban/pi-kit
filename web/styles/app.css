@@ -499,3 +499,55 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
   .login-shell { padding: max(1.5rem, var(--safe-top)) max(1.5rem, var(--safe-right)) max(1.5rem, var(--safe-bottom)) max(1.5rem, var(--safe-left)); }
   .login-card { padding: 2rem; }
 }
+
+/* ── Chat artifacts panel ────────────────────────────────── */
+.chat-header-actions { display: flex; align-items: center; gap: .5rem; flex: 0 0 auto; min-width: 0; }
+.artifacts-toggle { min-height: 2.75rem; padding: .35rem .65rem; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: #ececec; font-size: .78rem; font-weight: 600; white-space: nowrap; }
+.artifacts-toggle:hover, .artifacts-toggle:focus-visible { background: var(--panel-hover); color: #fff; }
+.artifacts-toggle[aria-expanded="true"] { border-color: var(--accent-soft); color: #fff; }
+.artifacts-panel { position: fixed; inset: 0; z-index: 55; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); border-left: 1px solid var(--border); }
+.artifacts-panel-header { display: flex; align-items: center; gap: .55rem; flex: 0 0 auto; min-width: 0; padding: max(.65rem, var(--safe-top)) max(.85rem, var(--safe-right)) .65rem max(.85rem, var(--safe-left)); border-bottom: 1px solid var(--border); background: rgba(20, 20, 20, .92); }
+.artifacts-back { background: transparent; color: var(--muted); }
+.artifacts-title { flex: 1 1 auto; margin: 0; min-width: 0; font-size: .95rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifacts-upload { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; min-height: 2.75rem; padding: .4rem .7rem; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel-soft); color: #fff; font-size: .78rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.artifacts-upload:hover { background: var(--panel-hover); }
+.artifacts-upload:focus-within { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+.artifacts-status, .artifacts-error { flex: 0 0 auto; margin: .5rem .85rem 0; overflow-wrap: anywhere; }
+.artifacts-status { color: var(--muted); font-size: .78rem; }
+.artifacts-body { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+.artifacts-list { display: flex; flex: 0 0 auto; flex-direction: column; gap: .35rem; max-height: 42%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .65rem .85rem; border-bottom: 1px solid var(--border); }
+.artifact-item { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; min-width: 0; padding: .5rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--panel); }
+.artifact-item[data-selected="true"] { border-color: var(--accent-soft); background: var(--panel-soft); }
+.artifact-select { display: grid; flex: 1 1 10rem; gap: .15rem; min-width: 0; padding: .2rem .1rem; border: 0; background: transparent; color: #fff; text-align: left; }
+.artifact-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; font-weight: 600; }
+.artifact-meta { color: var(--muted); font-size: .7rem; overflow-wrap: anywhere; }
+.artifact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; min-width: 0; }
+.artifact-action { display: inline-flex; align-items: center; justify-content: center; min-height: 2.25rem; padding: .3rem .55rem; border: 1px solid var(--border); border-radius: .45rem; background: transparent; color: var(--muted); font-size: .72rem; text-decoration: none; }
+.artifact-action:hover, .artifact-action:focus-visible { background: var(--panel-hover); color: #fff; }
+.artifact-action.artifact-delete:hover, .artifact-action.artifact-delete:focus-visible { color: var(--danger); }
+.artifacts-empty, .artifacts-empty-preview { margin: 0; padding: .75rem; color: var(--muted); font-size: .82rem; text-align: center; overflow-wrap: anywhere; }
+.artifact-preview { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: .85rem; }
+.artifact-preview-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; min-width: 0; margin-bottom: .6rem; }
+.artifact-preview-title { margin: 0; min-width: 0; font-size: .86rem; font-weight: 650; overflow-wrap: anywhere; }
+.artifact-preview-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.artifact-preview-frame { width: 100%; min-height: 60vh; border: 1px solid var(--border); border-radius: .65rem; background: #fff; }
+.artifact-preview-image { display: block; max-width: 100%; height: auto; margin: 0 auto; border: 1px solid var(--border); border-radius: .55rem; background: #111; }
+.artifact-preview-pre { margin: 0; padding: .75rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .78rem; }
+.artifact-preview-markdown { padding: .75rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--panel); }
+.artifact-binary-card { display: grid; gap: .5rem; padding: .85rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--panel); min-width: 0; }
+
+@media (min-width: 768px) {
+  .chat-header-actions { gap: .6rem; }
+  .artifacts-toggle { min-height: 2.25rem; }
+  .artifacts-panel { inset: 0 0 0 auto; width: min(420px, 100vw); box-shadow: 0 24px 80px rgba(0, 0, 0, .45); }
+  .artifacts-panel-header { padding: .65rem .85rem; }
+  .artifacts-upload { min-height: 2.25rem; }
+}
+
+@media (min-width: 1024px) {
+  .app-shell[data-artifacts-open="true"] { grid-template-columns: 286px minmax(0, 1fr) minmax(360px, 460px); }
+  .app-shell[data-artifacts-open="true"] .artifacts-panel { position: static; inset: auto; width: auto; max-width: none; z-index: auto; height: 100%; box-shadow: none; }
+  .artifacts-back { display: none; }
+  .artifacts-list { max-height: 38%; }
+  .artifact-preview-frame { min-height: 0; height: 100%; }
+}

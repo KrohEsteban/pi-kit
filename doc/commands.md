@@ -286,8 +286,22 @@ Verified in `web/pages/index.astro`, `web/pages/notifications.astro`,
   locale select, and logout form. On mobile these live in the off-canvas
   drawer.
 - **Chat header:** sidebar toggle on mobile, chat title, busy/ready/compacting
-  status, and context-usage indicator (`tokens`, `contextWindow`, `percent`, with
-  warning state and explicit unknown after compaction).
+  status, context-usage indicator (`tokens`, `contextWindow`, `percent`, with
+  warning state and explicit unknown after compaction), and the `Files (N)`
+  artifacts chip toggling the chat artifact panel. The panel lists per-chat
+  files from the directory scan with Markdown/HTML-sandbox/image/text/JSON/CSV
+  previews or a Download-only unknown card, Upload with explicit replacement
+  confirmation on `409 artifact_exists`, confirmed Delete, and Open/Download
+  actions; open visible panels poll every 2.5s and refresh on visibility, use
+  `?v=<mtimeMs>-<size>` cache busting, render as a right sheet/full-screen
+  mobile sheet with Back, and use the third desktop grid column at `>=1024px`.
+  Authenticated BFF routes are `GET /artifacts/<chatId>/<name>` (including
+  `?download=1`, forwarding engine status and security headers) and
+  `GET`/`POST /api/artifacts/<chatId>` plus
+  `DELETE /api/artifacts/<chatId>/<name>` for list, upload/replace, and delete.
+  Chat Markdown accepts same-origin relative links such as
+  `/artifacts/<chatId>/<name>` while rejecting protocol-relative, backslash,
+  unsafe-scheme, and credential-bearing links.
   The notifications link and badge live in the sidebar, not the header.
   `InstallPrompt` renders just below `<header class="chat-header">` inside the
   chat panel, not inside the header.
@@ -413,6 +427,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | Pi keybindings | Pi terminal TUI | not applicable | not exposed | Out of web scope; web has its own composer/mobile shortcuts. |
 | Pi RPC/session APIs (tree/fork/clone/model/export) | Pi RPC | partial | not exposed | Engine wraps prompt/abort/commands/stats/UI subset; follow-up engine/BFF routes for each missing capability. |
 | Sidebar, header, drafts, attachments, stop/cancel, extension dialogs | pi-kit web | available | client action / page/button/link | Existing UI; not part of #261 command palette work. |
+| Chat artifacts panel (`Files (N)`, `#artifacts-panel`) | pi-kit web | available | page/button/link | Existing UI: list/preview/upload-conflict-replace/download/delete, Markdown/HTML sandbox/image/text/JSON/CSV/other previews, 2.5s visibility-aware refresh with cache busting, desktop third column/mobile sheet, authenticated `/artifacts` and `/api/artifacts` BFF routes, and relative Markdown links. |
 | `/operations` memory/Dream/doctor/backup | pi-kit web | available | page/button/link | Existing page; optional retention panel is a separate follow-up. |
 | `/notifications` inbox and sidebar badge | pi-kit web | available | page/button/link | Existing page and badge; commands can link to it. |
 | `/login` web auth | pi-kit web | available | page/button/link | Existing pi-kit web login; distinct from Pi provider `/login`. |

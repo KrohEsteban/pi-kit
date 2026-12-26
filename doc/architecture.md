@@ -1721,6 +1721,29 @@ relative `/artifacts/<chatId>/<name>`), and `list_artifacts({ chatId? })`, which
 `PI_KIT_CHAT_ID`; both are in `ORCHESTRATOR_TOOLS` and use the delegation channel. No absolute URL
 is built, no schema or dependency is added, and delegated role tool allowlists stay unchanged.
 
+The web BFF adds authenticated routes under the same cookie/session check: `GET /artifacts/<chatId>/<name>`
+(catch-all route preserving dotted names and `?download=1`) calls `engineFetch` directly and builds its own
+`Response` with the engine status and forwarded `Content-Type`, `Content-Disposition`, `X-Content-Type-Options: nosniff`,
+`Cache-Control: no-store`, and sandbox `Content-Security-Policy` headers (using fallback security headers when
+an engine error omits them rather than using `proxy`, which drops headers); `GET /api/artifacts/<chatId>`
+lists entries; `POST /api/artifacts/<chatId>` enforces `MAX_PROMPT_BODY_BYTES` and forwards base64 JSON
+uploads with explicit `?replace=1`; and `DELETE /api/artifacts/<chatId>/<name>` removes one file.
+
+`web/pages/index.astro` adds the `Files (N)` header chip and one `#artifacts-panel` implementation used as a
+full-screen mobile sheet (`<768px`) and a right-side sheet (`768px-1023px`), both keeping `#artifacts-back`
+visible, and at desktop width `>=1024px` with the panel open as the third `.app-shell` grid column
+`286px | minmax(0,1fr) | minmax(360px,460px)`; Escape closes an open panel from the keyboard and returns focus
+to the chip. `web/scripts/chat.ts` keeps the listing derived from the directory scan,
+renders Markdown via `renderMarkdown`, HTML in `<iframe sandbox="allow-downloads">` with Open/Download actions,
+images in `<img>`, text/JSON/CSV in escaped `<pre>`, and unknown kinds as a name/size card with Download only.
+Uploads confirm before `?replace=1` on `409 artifact_exists`, deletes confirm, and the open visible panel polls
+every 2.5s plus refreshes on `visibilitychange` to visible; changed selected files reload previews with
+`?v=<mtimeMs>-<size>` cache busting while iframe/image URLs and Markdown/text fetches stay same-origin relative.
+`astro.config.mjs` adds `frame-src 'self'` to the web CSP. `web/lib/markdown.ts` reuses
+`classifyNotificationRef` so chat links accept same-origin relative paths while rejecting protocol-relative,
+backslash-normalized, credential-bearing, and unsafe-scheme values; typed relative links render with the same
+safe anchor target/rel policy as external links. ES/EN catalogs cover all panel labels, actions, and errors.
+
 ## Retention and artifact pruning
 
 `src/application/retention-service.ts` owns opt-in retention for durable artifacts. The config

@@ -511,6 +511,9 @@ test("protection checks await engine-backed session validation and login errors 
     "web/pages/api/sessions/[id]/prompt.ts",
     "web/pages/api/sessions/[id]/ui-events.ts",
     "web/pages/api/sessions/[id]/ui-response.ts",
+    "web/pages/artifacts/[chatId]/[...name].ts",
+    "web/pages/api/artifacts/[chatId]/index.ts",
+    "web/pages/api/artifacts/[chatId]/[...name].ts",
   ]) {
     const source = readFileSync(resolve(route), "utf8");
     assert.match(source, /await isAuthenticated\(/, `${route} must await session validation`);
@@ -958,4 +961,53 @@ test("optimistic chat prompts, cancel guards, safe API/SSE parsing, tool validat
   assert.match(fakePi, /FAKE_PROMPT_DISPOSITION/);
   assert.match(fakePi, /FAKE_PROMPT_DELAY_MS/);
   assert.match(fakePi, /FAKE_PROMPT_FAILURE/);
+});
+
+test("chat artifacts routes, panel markup, relative links, and CSP iframe support are wired", () => {
+  const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
+  const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+  const markdown = readFileSync(resolve("web/lib/markdown.ts"), "utf8");
+  const config = readFileSync(resolve("astro.config.mjs"), "utf8");
+  const fileRoute = readFileSync(resolve("web/pages/artifacts/[chatId]/[...name].ts"), "utf8");
+  const indexRoute = readFileSync(resolve("web/pages/api/artifacts/[chatId]/index.ts"), "utf8");
+  const deleteRoute = readFileSync(resolve("web/pages/api/artifacts/[chatId]/[...name].ts"), "utf8");
+  for (const source of [fileRoute, indexRoute, deleteRoute]) {
+    assert.match(source, /await isAuthenticated/);
+  }
+  assert.match(fileRoute, /engineFetch/);
+  assert.doesNotMatch(fileRoute, /\bproxy\(/);
+  assert.match(fileRoute, /content-security-policy/);
+  assert.match(fileRoute, /x-content-type-options/);
+  assert.match(indexRoute, /MAX_PROMPT_BODY_BYTES/);
+  assert.match(indexRoute, /replace=1/);
+  assert.match(deleteRoute, /method: "DELETE"/);
+  assert.match(config, /frame-src 'self'/);
+  assert.match(markdown, /classifyNotificationRef/);
+  assert.match(markdown, /function safeHref/);
+  assert.match(page, /id="artifacts-toggle"/);
+  assert.match(page, /aria-controls="artifacts-panel"/);
+  assert.match(page, /id="artifacts-panel"/);
+  assert.match(page, /id="artifacts-back"/);
+  assert.match(page, /id="artifact-upload-input"[^>]*type="file"/);
+  assert.match(page, /id="artifacts-list"/);
+  assert.match(page, /id="artifact-preview"/);
+  assert.match(script, /ARTIFACT_POLL_INTERVAL_MS = 2_500/);
+  assert.match(script, /visibilitychange/);
+  assert.match(script, /sandbox", "allow-downloads"/);
+  assert.match(script, /artifactRelativeUrl/);
+  assert.match(script, /chat\.files_conflict/);
+  assert.match(script, /chat\.files_delete_confirm/);
+  assert.doesNotMatch(script, /innerHTML/);
+  assert.match(css, /grid-template-columns: 286px minmax\(0, 1fr\) minmax\(360px, 460px\)/);
+  assert.match(css, /\.artifacts-panel \{[^}]*position: fixed;/s);
+  const tabletStart = css.lastIndexOf("@media (min-width: 768px)");
+  const desktopStart = css.indexOf("@media (min-width: 1024px)");
+  assert.ok(tabletStart >= 0 && desktopStart > tabletStart);
+  assert.doesNotMatch(css.slice(tabletStart, desktopStart), /\.artifacts-back\s*\{\s*display:\s*none/);
+  assert.match(css.slice(desktopStart), /\.artifacts-back\s*\{\s*display:\s*none/);
+  assert.match(script, /artifactsOpen && event\.key === "Escape"/);
+  for (const key of Object.keys(catalogs.en).filter((key) => key.startsWith("chat.files"))) {
+    assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
+  }
 });
