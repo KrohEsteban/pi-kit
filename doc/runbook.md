@@ -1084,6 +1084,41 @@ queries. `web_fetch` reads an `http`/`https` page into readable text with a conf
 limit, follows bounded redirects safely, and blocks non-HTTP schemes, credentials, loopback,
 private, link-local, and cloud-metadata addresses on every hop.
 
+## Durable tasks
+
+Quality-build loop tasks are stored durably and independently of chats under
+`PI_KIT_HOME/tasks/<taskId>/` (`~/.pi-kit/tasks/<taskId>/` by default), never inside the target
+repository or chat-scoped artifacts. Each mode 0700 task directory contains atomic mode 600
+`task.json` (schema version 1: `id`, `title`, absolute `directory`, `origin`, `status`,
+`objective`, `acceptanceCriteria`, `scope`, `decisions`, `threatModel`, `verification`,
+`deliverable`, `links`, `parentTaskId`, `followups`, `briefSha256`, `createdAt`, `updatedAt`) and,
+once ready, `brief.md`. Task ids must be UUIDs; traversal and symlinks are rejected, and corrupt
+JSON or unknown schema versions fail with typed errors.
+
+Inspect a task with the orchestrator `task_get`/`task_list` tools or directly on the host:
+
+```bash
+cat ~/.pi-kit/tasks/<taskId>/task.json
+cat ~/.pi-kit/tasks/<taskId>/brief.md
+```
+
+A task starts in `draft`; brief-bearing fields are editable only while draft. Transitioning to
+`ready` (`task_update` with `status: "ready"`) validates required fields, renders the deterministic
+brief (Objective, Acceptance criteria numbered `AC-1`..., Scope In/Out, Decisions, optional Threat
+model, Verification, optional Deliverable; no timestamps/ids/status/origin/links), writes
+`brief.md`, and records `briefSha256`. After leaving draft, brief fields are frozen and edits fail
+with `task_brief_frozen`; only status, links, followups, parentTaskId, and timestamps remain
+mutable. Engine routes are `GET`/`POST /v1/tasks` and `GET`/`PATCH /v1/tasks/<id>`, authenticated
+with the engine bearer token, local operator credential, or chat delegation token.
+
+Tasks are not removed automatically and are not a retention or prune category: retention never
+touches `tasks/`, and tasks survive chat deletion and artifact retention. Clean tasks explicitly by
+setting status to `done` or `dropped` (`task_update`), and manually remove their directories when
+physical deletion is desired (`done`/`dropped` tasks remain available for inspection until then). Backups and
+restores include the whole `PI_KIT_HOME` tree, including every `tasks/<taskId>/task.json` and
+`brief.md`; the optional `task-store` doctor check verifies the tasks directory is readable and
+writable and reports corrupt `task.json` paths.
+
 ## Backup and restore
 
 ```bash
@@ -1098,7 +1133,8 @@ inside `PI_KIT_HOME` is rejected with `invalid_backup_path`. Explicit destinatio
 outside `PI_KIT_HOME`; relative destinations resolve against the engine or CLI working directory.
 Backups contain credentials and runtime secrets, including `.env` and the `run/` directory (local
 delegation credential, rotated on engine start), so store archives securely; `run/` stays in the
-archive as before.
+archive as before. The archive includes durable tasks under `tasks/<taskId>/` (`task.json` and
+`brief.md`) as part of the whole `PI_KIT_HOME`, and restoring an archive restores them unchanged.
 
 The archive is written to a hidden same-directory temporary file
 `.pi-kit-backup-<pid>-<random>.tmp` (created mode 600), set to mode 600, sized, and atomically
@@ -1286,7 +1322,9 @@ truncated or omitted injected memory context sections with their raw/budget/incl
 section or over-cap `memory/MEMORY.md`, while an over-cap `memory/wiki/index.md` is reported as a
 hygiene advisory without failing context health, the optional read-only `retention` check
 reporting sessions/agent-runs/uploads/artifacts/memory-history sizes/counts plus a dry-run of the configured
-policy without mutating files or the database, and the latest host update transaction
+policy without mutating files or the database, an optional `task-store` check that verifies the
+tasks directory is readable/writable and reports corrupt `task.json` paths, and the latest host
+update transaction
 (`update-operation`, optional; detail summarizes `status`, `id`, `kind`, `finished`, `error`,
 `previous` and `current` revisions, and per-step statuses, and `ok` is false for failed,
 interrupted, or cancelled). It exits non-zero when a

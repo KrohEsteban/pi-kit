@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ProcessRunner } from "./ports.js";
 import {
@@ -18,6 +18,7 @@ import { MAX_DOCTOR_UPDATE_DETAIL_CHARS, boundDiagnostic } from "../domain/updat
 import { errorMessage } from "../domain/errors.js";
 import { MemoryService } from "./memory-service.js";
 import { RetentionService } from "./retention-service.js";
+import { TaskStore } from "./task-store.js";
 
 interface CommandCheck {
   command: string;
@@ -86,6 +87,71 @@ function memoryContextCheck(paths: RuntimePaths): DoctorCheck {
       required: false,
       ok: false,
       detail: `could not compose memory context: ${errorMessage(error)}`,
+    };
+  }
+}
+
+function taskStoreCheck(paths: RuntimePaths): DoctorCheck {
+  const directory = paths.tasksDirectory;
+  let stats;
+  try {
+    stats = lstatSync(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return {
+        name: "task-store",
+        required: false,
+        ok: true,
+        detail: `no tasks recorded (${directory})`,
+      };
+    }
+    return {
+      name: "task-store",
+      required: false,
+      ok: false,
+      detail: `could not inspect task store directory ${directory}: ${errorMessage(error)}`,
+    };
+  }
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    return {
+      name: "task-store",
+      required: false,
+      ok: false,
+      detail: `task store directory is not a regular directory: ${directory}`,
+    };
+  }
+  if ((stats.mode & 0o400) === 0 || (stats.mode & 0o200) === 0 || (stats.mode & 0o100) === 0) {
+    return {
+      name: "task-store",
+      required: false,
+      ok: false,
+      detail: `task store directory is not readable/writable/searchable (execute permission required): ${directory}`,
+    };
+  }
+  try {
+    accessSync(directory, constants.R_OK | constants.W_OK | constants.X_OK);
+  } catch (error) {
+    return {
+      name: "task-store",
+      required: false,
+      ok: false,
+      detail: `task store directory is not readable/writable/searchable (execute permission required): ${directory}: ${errorMessage(error)}`,
+    };
+  }
+  try {
+    const tasks = new TaskStore(paths).list();
+    return {
+      name: "task-store",
+      required: false,
+      ok: true,
+      detail: `${tasks.length} task(s) in ${directory}`,
+    };
+  } catch (error) {
+    return {
+      name: "task-store",
+      required: false,
+      ok: false,
+      detail: `task store scan failed: ${errorMessage(error)}`,
     };
   }
 }
@@ -263,6 +329,7 @@ export class DoctorService {
       detail: packagedSkills.detail,
     });
     checks.push(memoryContextCheck(this.paths));
+    checks.push(taskStoreCheck(this.paths));
     checks.push(retentionCheck(this.paths, this.#retentionGuards));
     checks.push(this.updateOperationCheck());
     return checks;

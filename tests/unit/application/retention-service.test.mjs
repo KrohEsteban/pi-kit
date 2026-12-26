@@ -1271,3 +1271,23 @@ test("retention parses Pi-style delegated session filenames and skips active one
   );
   assert.equal(service.stats().sessions.files, 3);
 });
+
+test("retention never touches or counts durable task directories", (t) => {
+  const { root, paths } = fixture(t);
+  const taskId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const taskDirectory = join(paths.tasksDirectory, taskId);
+  const taskFile = join(taskDirectory, "task.json");
+  const briefFile = join(taskDirectory, "brief.md");
+  writeArtifact(taskFile, "{\"version\":1}\n");
+  writeArtifact(briefFile, "# Brief\n");
+  setTreeOld(taskDirectory, OLD);
+  const service = new RetentionService(paths, { now: () => NOW });
+  const result = service.run({ sessions: true, agentRuns: true, artifacts: true });
+  assert.deepEqual(result.totals, { items: 0, bytes: 0 });
+  assert.equal(existsSync(taskFile), true);
+  assert.equal(existsSync(briefFile), true);
+  assert.equal(readFileSync(taskFile, "utf8"), "{\"version\":1}\n");
+  assert.equal(readFileSync(briefFile, "utf8"), "# Brief\n");
+  assert.equal(existsSync(join(paths.archiveDirectory, "tasks")), false);
+  assert.ok(root !== "");
+});

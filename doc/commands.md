@@ -188,7 +188,8 @@ what the web wrapper currently calls, including `new_session`,
   `codemode` and `tool_search` (off by default), MCP tools when configured, and
   pi-kit's `memory_search`, `memory_propose`, `web_search`, `web_fetch`,
   `notifications_list`, `notify`, `cron`, `developer`, `reviewer`,
-  `write_artifact`, and `list_artifacts`.
+  `write_artifact`, `list_artifacts`, `task_create`, `task_list`, `task_get`,
+  and `task_update`.
 
 ### Pi CLI commands and flags
 
@@ -276,8 +277,14 @@ needs.
   read and record durable notifications; `cron` manages scheduled jobs;
   `write_artifact` and `list_artifacts` upsert/list per-chat artifacts through the
   engine with same-origin relative `/artifacts/<chatId>/<name>` URLs;
+  `task_create`, `task_list`, `task_get`, and `task_update` manage durable
+  chat-independent tasks under `PI_KIT_HOME/tasks/<taskId>/` through authenticated
+  engine routes `GET`/`POST /v1/tasks` and `GET`/`PATCH /v1/tasks/<id>` (draft
+  edits, ready validation with frozen deterministic `brief.md`/`briefSha256`, and
+  typed `task_brief_frozen`/`task_not_found`/`invalid_task_id` errors);
   `developer` and `reviewer` delegate bounded coding and read-only review runs.
-  Developer and reviewer tool allowlists stay narrower than the orchestrator's.
+  Developer and reviewer tool allowlists stay narrower than the orchestrator's
+  and do not include the task tools.
 - Prompt templates `/pi-kit-status` and `/pi-kit-batch` and all fifteen
   `/skill:<name>` commands.
 - Durable jobs are engine-owned with cron, interval, and one-shot schedules;
@@ -433,6 +440,8 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `web_search`, `web_fetch` | Extension tools | available | model tool call | Out of web scope as UI; agent research tools with local SearXNG/SSRF guards. |
 | `notifications_list`, `notify` | Extension tools | available | model tool call | Model-facing; operator UI is `/notifications`; no #261 command needed. |
 | `write_artifact`, `list_artifacts` | Extension tools | available | model tool call | Model-facing per-chat artifact helpers; engine artifact endpoints back the files and relative `/artifacts/<chatId>/<name>` URLs. |
+| `task_create`, `task_list`, `task_get`, `task_update` | Extension tools | available | model tool call | Model-facing durable task helpers under `PI_KIT_HOME/tasks/<taskId>/`; engine routes `GET`/`POST /v1/tasks` and `GET`/`PATCH /v1/tasks/<id>` support draft/ready freeze, links/followups/status updates, and typed errors. |
+| Engine task routes (`GET`/`POST /v1/tasks`, `GET`/`PATCH /v1/tasks/<id>`) | Engine HTTP API | available | model tool call / HTTP | Authenticated with engine bearer, local operator, or chat delegation token; schema version 1 `task.json` plus deterministic `brief.md`, mode 600 files in mode 700 task directories, sorted task listing, and no hard delete (`done`/`dropped` status). |
 | `cron` | Extension tool | available | model tool call | Model-facing job management; no jobs page yet (follow-up if needed). |
 | `developer`, `reviewer` | Extension tools | available | model tool call | Model-facing delegation; no manual web trigger. |
 | MCP tools | Pi MCP extension | partial | model tool call | Available only when host MCP servers are configured; management stays terminal (`pi mcp`). |
