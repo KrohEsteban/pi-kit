@@ -8,6 +8,10 @@ import { validateAgentWrite } from "../application/agent-path-guard.js";
 import { scrubHarnessEnvironment } from "../application/host-environment.js";
 import { analyzeBashCommand } from "../application/bash-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
+import {
+  validateMemoryFileEdit,
+  validateMemoryFileWrite,
+} from "../application/memory-write-guard.js";
 import { DEFAULT_WEB_FETCH_MAX_CHARS, MAX_WEB_FETCH_MAX_CHARS, fetchPage } from "../application/web-fetch.js";
 import { AppError } from "../domain/errors.js";
 import {
@@ -47,6 +51,7 @@ import { DEFAULT_LOCALE, translate, type Locale, type TranslationKey } from "../
 import {
   readConfiguredLocale,
   readDelegationCredential,
+  readMemoryContextSectionBudgets,
   readSearxngBaseUrl,
   resolveRuntimePaths,
 } from "../infrastructure/runtime-config.js";
@@ -453,6 +458,27 @@ function formatDelegationResult(result: DelegationResultRecord): string {
   return [...header, ...supervision, "", result.output].join("\n");
 }
 
+function blockedByMemoryGuard(
+  toolName: string,
+  input: unknown,
+  home: string,
+  sectionBudgets: ReturnType<typeof readMemoryContextSectionBudgets>,
+): { block: true; reason: string } | undefined {
+  if (toolName === "write") {
+    const record = input as { path?: unknown; content?: unknown };
+    if (typeof record.path !== "string") return undefined;
+    const verdict = validateMemoryFileWrite(record.path, record.content, home, sectionBudgets);
+    if (!verdict.blocked) return undefined;
+    return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit memory guard" };
+  }
+  if (toolName === "edit") {
+    const verdict = validateMemoryFileEdit(input, home, sectionBudgets);
+    if (!verdict.blocked) return undefined;
+    return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit memory guard" };
+  }
+  return undefined;
+}
+
 function registerGuard(
   pi: ExtensionAPI,
   profile: GuardProfile,
@@ -463,11 +489,41 @@ function registerGuard(
       if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
       const input = event.input as { path?: unknown };
       if (typeof input.path !== "string") return undefined;
-      if (isDreamWriteAllowed(input.path, resolveRuntimePaths().home)) return undefined;
-      return {
-        block: true,
-        reason: "Dream runs may only modify memory/MEMORY.md and memory/wiki/",
-      };
+      const paths = resolveRuntimePaths();
+      if (!isDreamWriteAllowed(input.path, paths.home)) {
+        return {
+          block: true,
+          reason: "Dream runs may only modify memory/MEMORY.md and memory/wiki/",
+        };
+      }
+      const sectionBudgets = readMemoryContextSectionBudgets(paths);
+      return blockedByMemoryGuard(event.toolName, event.input, paths.home, sectionBudgets);
+    });
+    return;
+  }
+
+  if (profile === "none") {
+    pi.on("tool_call", (event) => {
+      if (
+        event.toolName !== "write"
+        && event.toolName !== "edit"
+        && event.toolName !== "bash"
+      ) {
+        return undefined;
+      }
+      const paths = resolveRuntimePaths();
+      const sectionBudgets = readMemoryContextSectionBudgets(paths);
+      if (event.toolName === "bash") {
+        const input = event.input as { command?: unknown };
+        if (typeof input.command !== "string") return undefined;
+        const verdict = analyzeBashCommand(input.command, "orchestrator", {
+          home: paths.home,
+          sectionBudgets,
+        });
+        if (!verdict.blocked) return undefined;
+        return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit memory guard" };
+      }
+      return blockedByMemoryGuard(event.toolName, event.input, paths.home, sectionBudgets);
     });
     return;
   }
@@ -596,7 +652,8 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   });
 
   // Exactly one guard profile is selected per child (single-profile invariant, precedence
-  // developer > reviewer > dream); only that profile registers a tool_call handler.
+  // developer > reviewer > dream, with "none" being the orchestrator memory-cap guard); only
+  // that profile registers a tool_call handler.
   registerGuard(pi, harness.guardProfile, harness.delegationCwd);
 
   pi.registerTool({

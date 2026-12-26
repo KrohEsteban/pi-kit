@@ -34,10 +34,12 @@ decision; report final evidence and stop reason and never relax the goal or chec
 Delegated `developer` and `reviewer` runs receive no memory or identity context (`memory/context.md`)
 by design. Pass the relevant memory facts in the task or feedback yourself; project facts live in
 the repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`) and delegates read them
-themselves. Keep `memory/MEMORY.md` a short curated core (at most 5,000 characters) and
-`memory/wiki/index.md` a one-line-per-page index (at most 2,500 characters; detail in wiki pages).
+themselves. Keep `memory/MEMORY.md` a short curated core (at most 3,800 characters) and
+`memory/wiki/index.md` a one-line-per-page index (at most 160 characters; detail in wiki pages).
 The orchestrator receives a tiny pointer section instead of the wiki index; use `memory_search`
-for detail so the bounded memory context does not truncate them.
+for detail so the bounded memory context does not truncate them. Write-time guards reject
+`write`/`edit`/`bash` changes that would exceed the configured memory file caps; stage notes with
+`memory_propose` and put detail in wiki topic pages instead.
 
 Delegated `developer` and `reviewer` runs keep one Pi session per task and role, with a clean
 context per task, resumed within the same task. The session is keyed by role, chat id, resolved

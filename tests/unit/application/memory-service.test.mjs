@@ -148,6 +148,7 @@ test("wiki index is replaced by a pinned pointer section and reported against it
   const memoryStatus = status.indexes.find((index) => index.key === "memory");
   assert.equal(memoryStatus.path, "memory/MEMORY.md");
   assert.equal(memoryStatus.maxChars, MEMORY_FILE_MAX_CHARS);
+  assert.equal(memoryStatus.maxChars, 3800);
   assert.equal(memoryStatus.withinCap, true);
 });
 
@@ -174,7 +175,8 @@ test("status reports per-section sizes, budgets, flags, and composed total witho
   assert.equal(wiki.includedChars, WIKI_POINTER_TEXT.length);
   assert.equal(wiki.truncated, false, "pointer section must stay represented when MEMORY.md is oversized");
   const memoryIndex = status.indexes.find((index) => index.key === "memory");
-  assert.equal(memoryIndex.withinCap, true);
+  assert.equal(memoryIndex.maxChars, 3800);
+  assert.equal(memoryIndex.withinCap, false);
   assert.equal(status.indexes.find((index) => index.key === "wiki").withinCap, true);
   assert.doesNotMatch(JSON.stringify(status), /secret-memory-body/);
   service.refreshContext();
@@ -184,17 +186,17 @@ test("status reports per-section sizes, budgets, flags, and composed total witho
 test("reads and validates per-section memory budgets", (t) => {
   const { paths } = fixture(t);
   assert.deepEqual(readMemoryContextSectionBudgets(paths), {
-    identity: 800,
-    user: 600,
-    rules: 2500,
+    identity: 1000,
+    user: 1200,
+    rules: 1500,
     memory: 3800,
     wiki: 160,
   });
   writeFileSync(paths.configFile, JSON.stringify({ memory_context_section_chars: { identity: 100, wiki: 300 } }));
   assert.deepEqual(readMemoryContextSectionBudgets(paths), {
     identity: 100,
-    user: 600,
-    rules: 2500,
+    user: 1200,
+    rules: 1500,
     memory: 3800,
     wiki: 160,
   }, "legacy wiki budget is validated but ignored for the pinned pointer");
@@ -435,16 +437,55 @@ test("appends history and reports status without contents", (t) => {
   assert.equal(reopened.status().historyLines, 2);
 });
 
+test("index caps follow configured non-pinned section budgets", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-memory-cap-test-"));
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
+  ensureRuntimeConfig(paths);
+  const store = new MemoryStore();
+  const service = new MemoryService(store, paths, {
+    maxContextChars: 8000,
+    sectionBudgets: { memory: 120, wiki: 999 },
+  });
+  writeFileSync(join(paths.home, "memory", "MEMORY.md"), "m".repeat(121));
+  const status = service.status();
+  const memoryIndex = status.indexes.find((index) => index.key === "memory");
+  assert.equal(memoryIndex.maxChars, 120);
+  assert.equal(memoryIndex.withinCap, false);
+  assert.equal(status.context.sections.find((section) => section.key === "memory").budget, 120);
+  const wikiIndex = status.indexes.find((index) => index.key === "wiki");
+  assert.equal(wikiIndex.maxChars, 160, "legacy wiki override stays ignored for the pinned pointer");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+});
+
 test("reads and validates the configured memory budget", (t) => {
   const { paths } = fixture(t);
   assert.equal(readMemoryContextBudget(paths), 8000);
-  writeFileSync(paths.configFile, JSON.stringify({ version: 1, memory_context_max_chars: 1234 }));
-  assert.equal(readMemoryContextBudget(paths), 1234);
+  writeFileSync(paths.configFile, JSON.stringify({ version: 1, memory_context_max_chars: 7805 }));
+  assert.equal(readMemoryContextBudget(paths), 7805);
   writeFileSync(
     paths.configFile,
-    JSON.stringify({ version: 1, memory_context_max_chars: MIN_MEMORY_CONTEXT_CHARS }),
+    JSON.stringify({
+      version: 1,
+      memory_context_max_chars: 1000,
+      memory_context_section_chars: { identity: 1, user: 1, rules: 1, memory: 1 },
+    }),
   );
-  assert.equal(readMemoryContextBudget(paths), MIN_MEMORY_CONTEXT_CHARS);
+  assert.equal(readMemoryContextBudget(paths), 1000);
+  writeFileSync(
+    paths.configFile,
+    JSON.stringify({
+      version: 1,
+      memory_context_max_chars: 1000,
+      memory_context_section_chars: { identity: 1000, user: 1, rules: 1, memory: 1 },
+    }),
+  );
+  assert.throws(
+    () => readMemoryContextBudget(paths),
+    (error) => error.code === "invalid_memory_context_budget"
+      && /memory_context_max_chars/.test(error.message)
+      && /memory_context_section_chars/.test(error.message)
+      && /1308/.test(error.message),
+  );
   writeFileSync(
     paths.configFile,
     JSON.stringify({ version: 1, memory_context_max_chars: MIN_MEMORY_CONTEXT_CHARS - 1 }),

@@ -19,58 +19,45 @@ export const MEMORY_CONTEXT_SECTION_KEYS: readonly MemoryContextSectionKey[] = [
 ];
 
 export const MIN_MEMORY_CONTEXT_SECTION_CHARS = 1;
-
-export const MEMORY_FILE_MAX_CHARS = 5_000;
-export const WIKI_INDEX_MAX_CHARS = 2_500;
 export const WIKI_POINTER_TEXT =
   "Wiki: read memory/wiki/index.md or use memory_search for durable details.";
+
+export const DEFAULT_MEMORY_CONTEXT_SECTION_CHARS: MemoryContextSectionBudgets = {
+  identity: 1000,
+  user: 1200,
+  rules: 1500,
+  memory: 3800,
+  wiki: 160,
+};
+
+export const MEMORY_FILE_MAX_CHARS = DEFAULT_MEMORY_CONTEXT_SECTION_CHARS.memory;
+export const WIKI_INDEX_MAX_CHARS = DEFAULT_MEMORY_CONTEXT_SECTION_CHARS.wiki;
 
 export interface MemoryContextSectionSpec {
   key: MemoryContextSectionKey;
   title: string;
   path: string;
   pinned?: boolean;
-  indexMaxChars?: number;
 }
 
 export interface MemoryIndexSpec {
   key: "memory" | "wiki";
   path: string;
-  maxChars: number;
 }
 
 export const MEMORY_CONTEXT_SECTION_SPECS: readonly MemoryContextSectionSpec[] = [
   { key: "identity", title: "Identity (SOUL.md)", path: "SOUL.md" },
   { key: "user", title: "User profile (USER.md)", path: "USER.md" },
   { key: "rules", title: "Operating rules (AGENTS.md)", path: "AGENTS.md" },
-  {
-    key: "memory",
-    title: "Long-term memory (memory/MEMORY.md)",
-    path: "memory/MEMORY.md",
-    indexMaxChars: MEMORY_FILE_MAX_CHARS,
-  },
-  {
-    key: "wiki",
-    title: "Wiki (memory/wiki/index.md)",
-    path: "memory/wiki/index.md",
-    pinned: true,
-    indexMaxChars: WIKI_INDEX_MAX_CHARS,
-  },
+  { key: "memory", title: "Long-term memory (memory/MEMORY.md)", path: "memory/MEMORY.md" },
+  { key: "wiki", title: "Wiki (memory/wiki/index.md)", path: "memory/wiki/index.md", pinned: true },
 ];
 
 export const MEMORY_INDEX_SPECS: readonly MemoryIndexSpec[] = MEMORY_CONTEXT_SECTION_SPECS.flatMap((spec) => (
-  (spec.key === "memory" || spec.key === "wiki") && spec.indexMaxChars !== undefined
-    ? [{ key: spec.key, path: spec.path, maxChars: spec.indexMaxChars }]
+  spec.key === "memory" || spec.key === "wiki"
+    ? [{ key: spec.key, path: spec.path }]
     : []
 ));
-
-export const DEFAULT_MEMORY_CONTEXT_SECTION_CHARS: MemoryContextSectionBudgets = {
-  identity: 800,
-  user: 600,
-  rules: 2500,
-  memory: 3800,
-  wiki: 160,
-};
 
 export function resolveMemoryContextSectionBudgets(input: unknown): MemoryContextSectionBudgets {
   const resolved: MemoryContextSectionBudgets = { ...DEFAULT_MEMORY_CONTEXT_SECTION_CHARS };

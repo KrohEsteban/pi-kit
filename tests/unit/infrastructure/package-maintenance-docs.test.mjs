@@ -483,8 +483,8 @@ test("docs, Dream prompt, status, and changelog pin tiered memory, caps, pointer
     assert.match(flat, /memory\/wiki\/index\.md/, `${label} must name memory/wiki/index.md`);
     assert.match(flat, /short curated core/i, `${label} must document the curated memory core`);
     assert.match(flat, /one-line-per-page/i, `${label} must document the one-line-per-page wiki index`);
-    assert.match(flat, /at most 5,000 characters/i, `${label} must document the MEMORY.md character cap`);
-    assert.match(flat, /at most 2,500 characters/i, `${label} must document the wiki index character cap`);
+    assert.match(flat, /at most 3,800 characters/i, `${label} must document the MEMORY.md character cap`);
+    assert.match(flat, /at most 160 characters/i, `${label} must document the wiki index character cap`);
     assert.match(flat, /memory_search/, `${label} must point detail lookups to memory_search`);
   }
   assert.match(dream, /Never let either index grow unbounded/);
@@ -509,8 +509,8 @@ test("docs, Dream prompt, status, and changelog pin tiered memory, caps, pointer
   const workflowFlat = workflowContract.replace(/\s+/g, " ");
   assert.match(workflowContract, /issue #237/);
   assert.match(workflowFlat, /pointer section/i);
-  assert.match(workflowFlat, /at most 5,000 characters/i);
-  assert.match(workflowFlat, /at most 2,500 characters/i);
+  assert.match(workflowFlat, /at most 3,800 characters/i);
+  assert.match(workflowFlat, /at most 160 characters/i);
   assert.match(architecture, /delegation_memory_chars/);
   const operationsScript = readFileSync(resolve("web/scripts/operations.ts"), "utf8");
   assert.match(operationsScript, /status\.context\.chars/);
@@ -552,6 +552,26 @@ test("docs, Dream prompt, status, and changelog pin tiered memory, caps, pointer
   assert.match(unreleased, /5,000 characters/);
   assert.match(unreleased, /2,500 characters/);
   assert.match(unreleased, /tokenized ranking/);
+  const entry282 = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #282)"));
+  assert.ok(entry282, "CHANGELOG must include an issue #282 entry");
+  assert.match(entry282, /memory_context_section_chars/);
+  assert.match(entry282, /3,800 characters/);
+  assert.match(entry282, /160 characters/);
+  assert.match(entry282, /write-time/i);
+  assert.match(entry282, /incoherent/i);
+  assert.match(entry282, /bash/i);
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /identity 1000, user 1200, rules 1500, memory 3800, wiki 160/, `${label} must document aligned section defaults`);
+    assert.match(flat, /non-pinned section budgets|non-pinned budgets/i, `${label} must document config coherence`);
+    assert.match(flat, /write-time|write time/i, `${label} must document write-time enforcement`);
+  }
 });
 
 test("README, architecture, and runbook document memory-health notifications and dedupe rules (issue #248)", () => {

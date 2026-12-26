@@ -58,13 +58,13 @@ const SEED_FILES: Record<string, string> = {
   "memory/MEMORY.md": [
     "# Long-term memory",
     "",
-    "Keep this file a short curated core (target at most 5,000 characters). Link durable details in `memory/wiki/`; use `memory_search` for detail.",
+    "Keep this file a short curated core (at most 3,800 characters). Link durable details in `memory/wiki/`; use `memory_search` for detail.",
     "",
   ].join("\n"),
   "memory/wiki/index.md": [
     "# Wiki index",
     "",
-    "Keep this index one line per page (target at most 2,500 characters); put detail in topic pages.",
+    "Keep this index one line per page (at most 160 characters); put detail in topic pages.",
     "",
     "- No pages yet.",
     "",

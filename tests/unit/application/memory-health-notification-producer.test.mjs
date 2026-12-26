@@ -76,9 +76,9 @@ test("memory health producer maps unhealthy items to a bounded warning notificat
     overCapIndexes: [{
       key: "wiki",
       path: "memory/wiki/index.md",
-      rawBytes: 2_501,
-      rawChars: 2_501,
-      maxChars: 2_500,
+      rawBytes: 161,
+      rawChars: 161,
+      maxChars: 160,
       withinCap: false,
     }],
     dedupeKey: "memory:health:abc123",
@@ -89,7 +89,7 @@ test("memory health producer maps unhealthy items to a bounded warning notificat
   assert.equal(record.ref, MEMORY_HEALTH_NOTIFICATION_REF);
   assert.equal(record.ref, "/operations");
   assert.match(record.body, /Section memory: truncated 3800\/4000 chars \(budget 3800\)/);
-  assert.match(record.body, /memory\/wiki\/index\.md: 2501\/2500 chars over cap/);
+  assert.match(record.body, /memory\/wiki\/index\.md: 161\/160 chars over cap/);
   assert.match(record.body, /Context: 7000\/8000 chars/);
   assert.equal(publisher.published[0].dedupeKey, "memory:health:abc123");
 });
@@ -131,7 +131,7 @@ test("memory health producer bounds many and long unhealthy items", () => {
 test("memory health monitor names real truncated sections and over-cap indexes once per signature", (t) => {
   const { paths, memory } = fixture(t);
   writeFileSync(join(paths.home, "memory", "MEMORY.md"), "m".repeat(4_000));
-  writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "w".repeat(2_501));
+  writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "w".repeat(161));
   const publisher = fakePublisher();
   const logs = [];
   const monitor = new MemoryHealthMonitor(memory, publisher, {
@@ -146,7 +146,7 @@ test("memory health monitor names real truncated sections and over-cap indexes o
   assert.equal(first.ref, "/operations");
   assert.equal(first.source, "memory");
   assert.match(first.body, /Section memory: truncated 3800\/4000 chars \(budget 3800\)/);
-  assert.match(first.body, /Index memory\/wiki\/index\.md: 2501\/2500 chars over cap/);
+  assert.match(first.body, /Index memory\/wiki\/index\.md: 161\/160 chars over cap/);
   assert.match(publisher.published[0].dedupeKey, /^memory:health:[0-9a-f]{24}:r[0-9a-f]{12}-1$/);
 
   assert.equal(monitor.check(), null, "same unhealthy signature is not republished");
@@ -193,11 +193,11 @@ test("memory health monitor notifies again after recovery and on changed signatu
   assert.match(changed.dedupeKey, /^memory:health:[0-9a-f]{24}:r[0-9a-f]{12}-4$/);
   assert.notEqual(changed.dedupeKey, initialKey);
 
-  writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "w".repeat(2_501));
+  writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "w".repeat(161));
   writeFileSync(memoryFile, "# Long-term memory\n\nshort core\n");
   const indexOnly = monitor.check();
   assert.equal(publisher.published.length, 4);
-  assert.match(indexOnly.body, /Index memory\/wiki\/index\.md: 2501\/2500 chars over cap/);
+  assert.match(indexOnly.body, /Index memory\/wiki\/index\.md: 161\/160 chars over cap/);
 });
 
 test("memory health monitor logs publish and evaluation failures without throwing", (t) => {
