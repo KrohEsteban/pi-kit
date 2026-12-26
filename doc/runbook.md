@@ -1421,7 +1421,14 @@ bubble. Composer state is kept per chat id plus the landing key (text, caret, he
 ingestion queue/busy state, error, and revision): switching or resetting saves the current draft and
 restores the destination draft, returning restores the original draft, and deleting a chat clears its
 draft, attachments, pending records, tracks, probes, and lock with no ghost in the landing or another
-chat. Only an actual composer edit in that chat invalidates its intact draft snapshot, so a switch
+chat. Draft text and auto-height also persist in namespaced browser `localStorage` key
+`pi_kit_composer_drafts_v1`, keyed per chat id plus `__landing__` and capped at `MAX_PROMPT_CHARS`,
+with no-throw fallback on blocked/quota storage: typing writes immediately, loads and history
+restore the active chat or landing draft including auto-height, the landing submit handoff moves
+`__landing__` to the created chat key, and successful sends, chat deletion, and logout (logout form
+submit plus login-page cleanup) clear persisted entries. Attachments are intentionally not
+persisted (non-serializable File/Blob objects plus quota/secret risk) and remain per-chat in memory
+across client-side switches only, dropping on full reload while text restores. Only an actual composer edit in that chat invalidates its intact draft snapshot, so a switch
 or same-chat resync does not break draft restoration after a delayed rejection. Late responses and
 rejections are bounded to their originating chat and restore the exact draft and attachments once
 only if untouched without mutating another chat's selected DOM, composer, error, or draft; reset and
