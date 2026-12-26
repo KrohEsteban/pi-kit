@@ -58,15 +58,15 @@ const SEED_FILES: Record<string, string> = {
   "memory/MEMORY.md": [
     "# Long-term memory",
     "",
-    "Keep this file a short curated core (at most 3,800 characters). Link durable details in `memory/wiki/`; use `memory_search` for detail.",
+    "## Preferences",
+    "",
+    "- Keep this file a short curated core (at most 3,800 characters); link durable details in `memory/wiki/` and use `memory_search` for detail.",
+    "",
+    "## Topics",
     "",
   ].join("\n"),
   "memory/wiki/index.md": [
     "# Wiki index",
-    "",
-    "Keep this index one line per page (at most 160 characters); put detail in topic pages.",
-    "",
-    "- No pages yet.",
     "",
   ].join("\n"),
 };
@@ -223,6 +223,15 @@ export class MemoryStore {
     const target = join(paths.memoryDirectory, "context.md");
     writeFileAtomic(target, content, 0o600);
     return target;
+  }
+
+  public writeText(paths: RuntimePaths, relativePath: string, content: string, mode = 0o600): void {
+    const root = resolve(paths.home);
+    const target = resolve(root, relativePath);
+    if (target !== root && !target.startsWith(`${root}${sep}`)) {
+      throw new AppError("invalid_memory_path", "Memory write must stay inside the runtime home", 400);
+    }
+    writeFileAtomic(target, content, mode);
   }
 
   public historyRecords(paths: RuntimePaths): MemoryHistoryRecord[] {

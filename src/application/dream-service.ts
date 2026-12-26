@@ -19,7 +19,13 @@ import {
   DreamFailureProducer,
   type DreamFailureCode,
 } from "./dream-notification-producer.js";
-import type { MemoryService } from "./memory-service.js";
+import type { MemoryService, MemoryCompactionResult, MemoryHealthSummary } from "./memory-service.js";
+import { MEMORY_FILE_MAX_CHARS, WIKI_INDEX_MAX_CHARS } from "./memory-service.js";
+import {
+  MemoryHealthNotificationProducer,
+  memoryHealthDedupeKey,
+  memoryHealthSignature,
+} from "./memory-health-notification-producer.js";
 import type { ProcessLiveness } from "./ports.js";
 import {
   resolveProgressIntervalMs,
@@ -91,6 +97,7 @@ export class DreamService {
   #closed = false;
   readonly #failureProducer = new DreamFailureProducer();
   readonly #completionProducer = new DreamCompletionProducer();
+  readonly #memoryHealthProducer = new MemoryHealthNotificationProducer();
 
   public constructor(
     private readonly memory: MemoryService,
@@ -201,13 +208,96 @@ export class DreamService {
     return this.#activeRunIds.has(runId);
   }
 
+  #healthSummary(): MemoryHealthSummary | null {
+    const readHealth = (this.memory as Partial<MemoryService>).healthSummary;
+    if (typeof readHealth !== "function") return null;
+    try {
+      return readHealth.call(this.memory);
+    } catch (error) {
+      console.error(JSON.stringify({
+        level: "error",
+        code: "memory_health_check_failed",
+        message: errorMessage(error),
+      }));
+      return null;
+    }
+  }
+
+  #memoryNeedsMaintenance(summary: MemoryHealthSummary | null): boolean {
+    if (summary === null) return false;
+    return !summary.healthy || summary.indexes.some((index) => !index.withinCap);
+  }
+
+  #overflowLines(summary: MemoryHealthSummary | null): string[] {
+    if (summary === null) return [];
+    return [
+      ...summary.unhealthySections.map((section) => (
+        `Section ${section.key} (${section.path}): ${section.omitted ? "omitted" : "truncated"} `
+        + `${section.includedChars}/${section.rawChars} chars (budget ${section.budget})`
+      )),
+      ...summary.indexes
+        .filter((index) => !index.withinCap)
+        .map((index) => `Index ${index.path}: ${index.rawChars}/${index.maxChars} chars over cap`),
+    ];
+  }
+
+  #publishEscalation(
+    runId: string,
+    summary: MemoryHealthSummary,
+    compaction: MemoryCompactionResult | null,
+  ): void {
+    if (this.#notifications === undefined) return;
+    const overCapIndexes = summary.overCapIndexes;
+    const advisoryIndexes = summary.indexes.filter(
+      (index) => index.key === "wiki" && !index.withinCap,
+    );
+    const signature = memoryHealthSignature({
+      unhealthySections: summary.unhealthySections,
+      overCapIndexes,
+    });
+    const baseKey = memoryHealthDedupeKey(signature.length > 0 ? signature : "dream-escalation");
+    const details: string[] = advisoryIndexes.map((index) => (
+      `Index ${index.path}: ${index.rawChars}/${index.maxChars} chars over cap (hygiene advisory).`
+    ));
+    if (compaction !== null) {
+      for (const file of compaction.files) {
+        if (file.status === "structure_mismatch") {
+          details.push(`Compaction skipped for ${file.path}: unrecognized memory index structure.`);
+        } else if (file.status === "escalated") {
+          details.push(
+            `Compaction escalated for ${file.path}: ${file.afterChars}/${file.maxChars} chars remain after archiving.`,
+          );
+        }
+      }
+    }
+    try {
+      this.#memoryHealthProducer.publishEscalation({
+        contextChars: summary.context.chars,
+        contextBudget: summary.context.budget,
+        sections: summary.unhealthySections,
+        overCapIndexes,
+        dedupeKey: `${baseKey}:dream-${runId}`,
+        details,
+        operatorOverBudget: compaction?.operatorOverBudget ?? [],
+        runId,
+      }, this.#notifications);
+    } catch (error) {
+      console.error(JSON.stringify({
+        level: "error",
+        code: "notification_publish_failed",
+        message: errorMessage(error),
+      }));
+    }
+  }
+
   public pendingCount(): number {
     const records = this.store.historyRecords(this.paths);
     const cursor = this.store.readDreamCursor(this.paths);
     if (cursor > records.length) {
       throw new AppError("invalid_dream_cursor", "Dream cursor is ahead of history", 500);
     }
-    return records.length - cursor + this.store.listStagingProposals(this.paths).length;
+    const maintenance = this.#memoryNeedsMaintenance(this.#healthSummary()) ? 1 : 0;
+    return records.length - cursor + this.store.listStagingProposals(this.paths).length + maintenance;
   }
 
   public async run(
@@ -239,7 +329,14 @@ export class DreamService {
       }
       const pending = records.slice(cursor);
       const proposals = this.store.listStagingProposals(this.paths);
-      if (pending.length === 0 && proposals.length === 0) {
+      const healthSummary = this.#healthSummary();
+      const maintenancePending = this.#memoryNeedsMaintenance(healthSummary);
+      const overflowLines = this.#overflowLines(healthSummary);
+      const memoryCap = healthSummary?.context.sections.find((section) => section.key === "memory")?.budget
+        ?? MEMORY_FILE_MAX_CHARS;
+      const wikiCap = healthSummary?.context.sections.find((section) => section.key === "wiki")?.budget
+        ?? WIKI_INDEX_MAX_CHARS;
+      if (pending.length === 0 && proposals.length === 0 && !maintenancePending) {
         const result: DreamResult = { ran: false, processed: 0, cursor };
         this.#publishCompletionOutcome(outcomeGuard, {
           runId,
@@ -274,6 +371,20 @@ export class DreamService {
       }
       if (proposals.length > 0) {
         instructions.push(`Review these staged memory proposals and consolidate or discard them: ${proposals.join(", ")}.`);
+      }
+      if (pending.length === 0 && proposals.length === 0 && maintenancePending) {
+        instructions.push("Run a memory maintenance pass because memory files are unhealthy or over cap.");
+      }
+      if (overflowLines.length > 0) {
+        instructions.push(`Current memory overflow: ${overflowLines.join("; ")}.`);
+        instructions.push(
+          "Must compact memory/MEMORY.md and memory/wiki/index.md so every index fits its effective configured cap "
+          + `(memory/MEMORY.md ${memoryCap} characters, memory/wiki/index.md ${wikiCap} characters); `
+          + "finish with every index within cap; engine blocks writes above cap.",
+          "Memory format contract: MEMORY.md starts with a '# Long-term memory' header, then '## Preferences', then "
+          + "'## Topics' with one dated '- [slug-YYYY-MM-DD](wiki/...)' line per topic (oldest last); wiki/index.md starts "
+          + "with '# Wiki index' and one dated '- [slug-YYYY-MM-DD](page.md)' line per page; keep at most one archive history pointer line.",
+        );
       }
       instructions.push(
         "Update memory/MEMORY.md and memory/wiki/ only; return a concise plain-text report of what you added, updated, and discarded (the engine stores your final output as report.md).",
@@ -323,8 +434,29 @@ export class DreamService {
           }
         },
         now: this.#now,
-        postRun: () => {
+        postRun: async () => {
+          const compactMemory = (this.memory as Partial<MemoryService>).compactMemory;
+          let compaction: MemoryCompactionResult | null = null;
+          if (typeof compactMemory === "function") {
+            try {
+              compaction = compactMemory.call(this.memory, { respectLease: false });
+            } catch (error) {
+              console.error(JSON.stringify({
+                level: "error",
+                code: "memory_compaction_failed",
+                message: errorMessage(error),
+                runId,
+              }));
+            }
+          }
           this.memory.refreshContext();
+          const summary = this.#healthSummary();
+          if (
+            summary !== null
+            && (!summary.healthy || summary.indexes.some((index) => !index.withinCap))
+          ) {
+            this.#publishEscalation(runId, summary, compaction);
+          }
           if (pending.length > 0) {
             this.store.writeDreamCursor(this.paths, newCursor);
             meta.cursorAfter = newCursor;

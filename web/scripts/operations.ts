@@ -169,7 +169,9 @@ function renderMemoryStatus(status: MemoryStatusResponse): void {
         cap: formatNumber(index.maxChars),
         status: t(index.withinCap
           ? "operations.memory.index_cap_status_ok"
-          : "operations.memory.index_cap_status_over"),
+          : index.key === "wiki"
+            ? "operations.memory.index_cap_status_advisory"
+            : "operations.memory.index_cap_status_over"),
       },
     ))));
   }

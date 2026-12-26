@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -164,6 +164,20 @@ test("chat context refreshes on profile edits and after profile changes restart 
   assert.ok(userTexts.includes("edit-2"));
   assert.ok(userTexts.includes("edit-wiki"));
   assert.equal(final.summary.title, "first");
+
+  const memoryFile = join(context.home, "memory", "MEMORY.md");
+  const topics = Array.from({ length: 120 }, (_, index) => {
+    const day = String((index % 28) + 1).padStart(2, "0");
+    return `- [topic-${String(index).padStart(2, "0")}-2026-01-${day}](wiki/topic-${index}.md) — detail ${index}`;
+  });
+  writeFileSync(memoryFile, `# Long-term memory\n\nCore.\n\n## Preferences\n\n- pref\n\n## Topics\n\n${topics.join("\n")}\n`);
+  expectedAssistants += 1;
+  await promptAndWait("edit-overcap", expectedAssistants);
+  await waitFor(() => readFileSync(memoryFile, "utf8").length <= 3800, "refresh-path memory compaction");
+  assert.equal((readFileSync(memoryFile, "utf8").match(/archive-index-\d{4}-\d{2}-\d{2}\.md\)/g) ?? []).length, 1);
+  const archive = readdirSync(join(context.home, "memory", "wiki")).find((name) => name.startsWith("archive-index-"));
+  assert.ok(archive, "refresh-triggered compactor writes an archive index");
+  assert.match(readFileSync(join(context.home, "memory", "context.md"), "utf8"), /<memory_context>/);
 
   await eventReader.cancel();
   await readingEvents;

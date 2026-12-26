@@ -39,7 +39,14 @@ themselves. Keep `memory/MEMORY.md` a short curated core (at most 3,800 characte
 The orchestrator receives a tiny pointer section instead of the wiki index; use `memory_search`
 for detail so the bounded memory context does not truncate them. Write-time guards reject
 `write`/`edit`/`bash` changes that would exceed the configured memory file caps; stage notes with
-`memory_propose` and put detail in wiki topic pages instead.
+`memory_propose` and put detail in wiki topic pages instead. Keep the deterministic compactor's
+format contract: `memory/MEMORY.md` has a `# Long-term memory` header, `## Preferences`, then
+`## Topics` with one dated `- [slug-YYYY-MM-DD](wiki/page.md)` link line per topic (oldest last),
+and `memory/wiki/index.md` has a `# Wiki index` header with one dated
+`- [slug-YYYY-MM-DD](page.md)` line per page (oldest last); the engine auto-archives the oldest
+entries verbatim into `memory/wiki/archive-index-<YYYY-MM-DD>.md` and leaves a single history
+pointer line per index. If an index loses that structure the compactor skips it and lets a Dream
+maintenance run handle it; operator-owned `SOUL.md`/`USER.md`/`AGENTS.md` are never rewritten.
 
 Delegated `developer` and `reviewer` runs keep one Pi session per task and role, with a clean
 context per task, resumed within the same task. The session is keyed by role, chat id, resolved

@@ -91,7 +91,11 @@ function fixture(t, options = {}) {
   const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
   ensureRuntimeConfig(paths);
   const store = new MemoryStore();
-  const memory = new MemoryService(store, paths, { maxContextChars: 8000, now: NOW });
+  const memory = new MemoryService(store, paths, {
+    maxContextChars: 8000,
+    now: NOW,
+    ...(options.sectionBudgets === undefined ? {} : { sectionBudgets: options.sectionBudgets }),
+  });
   const runner = new FakeChildRunner();
   const dream = new DreamService(memory, store, paths, runner, process.cwd(), {
     timeoutMs: 15 * 60_000,
@@ -1068,4 +1072,149 @@ test("logs Dream child lease callback failures without failing the run", async (
   assert.equal(result.ran, true);
   assert.ok(logs.some((line) => line.includes("dream_lock_child_record_failed")));
   assert.ok(logs.some((line) => line.includes("lease write failed")));
+});
+
+function validMemoryIndex(topicCount) {
+  const topics = Array.from({ length: topicCount }, (_, index) => {
+    const day = String((index % 28) + 1).padStart(2, "0");
+    return `- [topic-${String(index).padStart(2, "0")}-2026-01-${day}](wiki/topic-${index}.md) — detail ${index}`;
+  });
+  return `# Long-term memory\n\nCore.\n\n## Preferences\n\n- preference\n\n## Topics\n\n${topics.join("\n")}\n`;
+}
+
+test("pendingCount and Dream skip condition trigger a maintenance run for over-cap memory and compact afterward", async (t) => {
+  const { paths, memory, runner, dream } = fixture(t);
+  const memoryFile = join(paths.memoryDirectory, "MEMORY.md");
+  writeFileSync(memoryFile, validMemoryIndex(100));
+  assert.equal(dream.pendingCount(), 1, "over-cap memory counts as pending Dream maintenance");
+  const result = await dream.run();
+  assert.deepEqual(result, { ran: true, processed: 0, cursor: 0, output: "dream summary" });
+  assert.equal(runner.calls.length, 1);
+  assert.match(runner.calls[0].prompt, /Run a memory maintenance pass/);
+  assert.match(runner.calls[0].prompt, /Current memory overflow:/);
+  assert.match(runner.calls[0].prompt, /Must compact memory\/MEMORY\.md/);
+  assert.match(runner.calls[0].prompt, /finish with every index within cap; engine blocks writes above cap/);
+  assert.ok(readFileSync(memoryFile, "utf8").length <= 3800, "post-run compactor brought MEMORY.md within cap");
+  assert.ok(existsSync(join(paths.memoryDirectory, "wiki", "archive-index-2026-12-14.md")));
+  assert.equal(dream.pendingCount(), 0);
+  assert.equal(readDreamLock(paths), null, "lease is released after maintenance");
+});
+
+test("Dream prompt reports effective configured caps instead of defaults", async (t) => {
+  const { paths, runner, dream } = fixture(t, { sectionBudgets: { memory: 1_000 } });
+  const memoryFile = join(paths.memoryDirectory, "MEMORY.md");
+  writeFileSync(memoryFile, validMemoryIndex(30));
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  assert.match(runner.calls[0].prompt, /memory\/MEMORY\.md 1000 characters/);
+  assert.match(runner.calls[0].prompt, /memory\/wiki\/index\.md 160 characters/);
+  assert.doesNotMatch(runner.calls[0].prompt, /memory\/MEMORY\.md 3800 characters/);
+  assert.match(runner.calls[0].prompt, /Index memory\/MEMORY\.md: \d+\/1000 chars over cap/);
+});
+
+test("pendingCount includes over-cap wiki index and Dream triggers maintenance for it", async (t) => {
+  const { paths, memory, runner, dream } = fixture(t);
+  const entries = Array.from({ length: 12 }, (_, index) => {
+    const day = String((index % 28) + 1).padStart(2, "0");
+    return `- [page-${String(index).padStart(2, "0")}-2026-01-${day}](page-${index}.md) — p${index}`;
+  });
+  writeFileSync(join(paths.memoryDirectory, "wiki", "index.md"), `# Wiki index\n\n${entries.join("\n")}\n`);
+  assert.equal(memory.healthSummary().healthy, true, "wiki index over cap is hygiene advisory, not context unhealthy");
+  assert.equal(dream.pendingCount(), 1);
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  assert.equal(runner.calls.length, 1);
+  assert.match(runner.calls[0].prompt, /Index memory\/wiki\/index\.md: \d+\/160 chars over cap/);
+  assert.ok(readFileSync(join(paths.memoryDirectory, "wiki", "index.md"), "utf8").length <= 160);
+});
+
+test("Dream publishes one escalation notification when memory remains unhealthy after its run", async (t) => {
+  const published = [];
+  const notifications = {
+    publish(input) {
+      published.push(input);
+      return {
+        ...input,
+        id: `note-${published.length}`,
+        createdAt: NOW().toISOString(),
+        ref: input.ref ?? null,
+        readAt: null,
+      };
+    },
+  };
+  const { paths, memory, dream } = fixture(t, { notifications });
+  const memoryFile = join(paths.memoryDirectory, "MEMORY.md");
+  const malformed = "unstructured memory ".repeat(300);
+  writeFileSync(memoryFile, malformed);
+  assert.equal(dream.pendingCount(), 1);
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  const memoryNotifications = published.filter((item) => item.source === "memory");
+  assert.equal(memoryNotifications.length, 1, "exactly one escalation notification per Dream run");
+  assert.equal(memoryNotifications[0].level, "warning");
+  assert.equal(memoryNotifications[0].ref, "/operations");
+  assert.match(memoryNotifications[0].body, /Escalation:/);
+  assert.match(memoryNotifications[0].body, /Compaction skipped for memory\/MEMORY\.md/);
+  assert.match(memoryNotifications[0].dedupeKey, /^memory:health:[0-9a-f]{24}:dream-/);
+  assert.equal(readFileSync(memoryFile, "utf8"), malformed, "malformed structure is not guessed or truncated");
+});
+
+test("Dream wiki-only over-cap structure mismatch publishes a skipped maintenance warning, not context unhealthy", async (t) => {
+  const published = [];
+  const notifications = {
+    publish(input) {
+      published.push(input);
+      return {
+        ...input,
+        id: `note-${published.length}`,
+        createdAt: NOW().toISOString(),
+        ref: input.ref ?? null,
+        readAt: null,
+      };
+    },
+  };
+  const { paths, memory, dream } = fixture(t, { notifications });
+  const indexFile = join(paths.memoryDirectory, "wiki", "index.md");
+  const malformed = `# Wiki index\n\n${"- malformed wiki entry\n".repeat(10)}`;
+  writeFileSync(indexFile, malformed);
+  assert.equal(memory.healthSummary().healthy, true, "wiki index over cap is a hygiene advisory");
+  assert.equal(dream.pendingCount(), 1);
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  const memoryNotifications = published.filter((item) => item.source === "memory");
+  assert.equal(memoryNotifications.length, 1);
+  assert.equal(memoryNotifications[0].title, "Memory compaction skipped");
+  assert.match(memoryNotifications[0].body, /Index memory\/wiki\/index\.md: \d+\/160 chars over cap \(hygiene advisory\)/);
+  assert.match(memoryNotifications[0].body, /Compaction skipped for memory\/wiki\/index\.md/);
+  assert.equal(readFileSync(indexFile, "utf8"), malformed);
+});
+
+test("Dream wiki-only over-cap escalation publishes an escalated maintenance warning, not context unhealthy", async (t) => {
+  const published = [];
+  const notifications = {
+    publish(input) {
+      published.push(input);
+      return {
+        ...input,
+        id: `note-${published.length}`,
+        createdAt: NOW().toISOString(),
+        ref: input.ref ?? null,
+        readAt: null,
+      };
+    },
+  };
+  const { paths, memory, dream } = fixture(t, { notifications });
+  const indexFile = join(paths.memoryDirectory, "wiki", "index.md");
+  const content = `# Wiki index\n\n${"note ".repeat(60)}\n`;
+  writeFileSync(indexFile, content);
+  assert.equal(memory.healthSummary().healthy, true, "wiki index over cap is a hygiene advisory");
+  assert.equal(dream.pendingCount(), 1);
+  const result = await dream.run();
+  assert.equal(result.ran, true);
+  const memoryNotifications = published.filter((item) => item.source === "memory");
+  assert.equal(memoryNotifications.length, 1);
+  assert.equal(memoryNotifications[0].title, "Memory compaction escalated");
+  assert.match(memoryNotifications[0].body, /Index memory\/wiki\/index\.md: \d+\/160 chars over cap \(hygiene advisory\)/);
+  assert.match(memoryNotifications[0].body, /Compaction escalated for memory\/wiki\/index\.md/);
+  assert.equal(readFileSync(indexFile, "utf8"), content);
 });

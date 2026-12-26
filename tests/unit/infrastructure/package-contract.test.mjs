@@ -9,7 +9,10 @@ const packageRoot = process.cwd();
 
 function parseReadmeRelativeLinks(markdown) {
   const links = [];
-  for (const match of markdown.matchAll(/\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g)) {
+  const prose = markdown
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/`[^`\n]*`/g, "");
+  for (const match of prose.matchAll(/\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g)) {
     const raw = match[1];
     if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(raw)) continue;
     const target = raw.split(/[?#]/, 1)[0].replace(/^\.\//, "");

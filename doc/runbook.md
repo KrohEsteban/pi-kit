@@ -380,33 +380,55 @@ key stays accepted and validated but
 is ignored because the retired wiki index is no longer resident; the pointer section stays within
 its small fixed budget. Each section carries its own `[truncated]` or `[omitted]` marker instead of
 dropping later sections, and `pi-kit doctor` warns with an optional `memory-context` check when any
-section is truncated or omitted or either index exceeds its configured cap, so you can prune the
-memory files even when the total budget still fits. The memory health monitor remains the backstop
-for out-of-band writers. The engine checks the same unhealthy rule at startup, on the
-daily retention maintenance pass, and on debounced memory-context refreshes (at most one check
-every 5 seconds, with bursts coalesced into one trailing check) and publishes a bounded `warning`
+injected section is truncated or omitted or `memory/MEMORY.md` exceeds its configured cap; a
+`memory/wiki/index.md` over its cap is reported there as a hygiene advisory without failing context
+health. The memory health monitor remains the backstop for out-of-band writers and runs the
+deterministic compactor before evaluating health. The engine checks context health (injected
+sections plus the `memory/MEMORY.md` cap) at startup, on the daily retention maintenance pass, and
+on debounced memory-context refreshes (at most one check every 5 seconds, with bursts coalesced
+into one trailing check). Before evaluating it, the monitor compacts over-cap indexes: valid
+`memory/MEMORY.md` files move the oldest `## Topics` dated `- [slug-YYYY-MM-DD](wiki/...)` entries
+verbatim from the tail into `memory/wiki/archive-index-<YYYY-MM-DD>.md` (created/appended with a
+heading, atomic mode 600) and leave a single history pointer line; `memory/wiki/index.md` over cap
+uses the same archive rule. Compaction is idempotent (no-op when healthy, never duplicates a
+pointer or archive line), validates the header/`## Preferences`/`## Topics` one-link-line-per-topic
+structure and skips unrecognized files without guessing (publishing one notification and letting
+Dream handle them), and never blind-truncates: if still over cap after archiving (for example
+oversized Preferences), it stops and escalates. Memory mutations serialize with Dream through the
+existing cross-process `dream_locks` lease and skip while a Dream run is active; the compactor also
+runs after a successful Dream run. SOUL.md, USER.md, and AGENTS.md are operator-owned and are never
+rewritten; if over budget they produce one advisory. Unhealthy context publishes a bounded `warning`
 notification with source `memory` and `ref: /operations` naming the unhealthy sections
-(included/raw/budget chars) and over-cap indexes (raw/max chars). The monitor persists its last
-observed state (`healthy` or `unhealthy:<signature>`) atomically with mode 600 in
-`PI_KIT_HOME/run/memory-health.json` together with a random epoch and monotonic transition counter;
-repeated checks and engine restarts while the persisted state is unchanged publish nothing and send
-no duplicate notification. Every changed unhealthy transition, including recovery followed by
-recurrence, a changed signature, or a returning signature across restarts, publishes under the
-unique key `memory:health:<24-hex signature hash>:r<epoch>-<transition>` so old rows with the same
-signature do not suppress it and the SQLite unique dedupe key only guards concurrent duplicate
-transition attempts. Missing, corrupt, or unreadable state is treated as unknown fail-safe (an
-unhealthy check publishes and rewrites it). Publish, evaluation, and state read/write failures log
-`notification_publish_failed`/`memory_health_check_failed`/`memory_health_state_read_failed`/
-`memory_health_state_write_failed` and never block startup or refresh; if a state write fails after
-publish, in-memory state still advances so the running engine does not repeat the warning, while a
-later restart may publish once from stale persisted state. The warning appears in `/notifications`
-and links to the memory panel on `/operations`.
+(included/raw/budget chars) and over-cap paths (raw/max chars). Causes are deduped by cause class
+(path plus truncated/omitted/over-cap, never exact char counts), so size drift while already over
+cap does not re-notify, and a 60-second cooldown spans edit transitions. Recovery publishes a
+`Memory context healthy` resolution info notification in `/notifications`. The monitor persists
+version 2 state (`healthy` or `unhealthy:<cause-class signature>`, epoch,
+transition, last notified state, last-notified timestamp) atomically with mode 600 in
+`PI_KIT_HOME/run/memory-health.json`; repeated checks and restarts with the same cause publish
+nothing. Every new or recurring incident uses `memory:health:<24-hex cause-class hash>:r<epoch>-<transition>`
+so old rows with the same cause class do not suppress recurrence and the SQLite unique dedupe key
+only guards concurrent duplicate transition attempts. Legacy version 1 `unhealthy:` state is
+migrated in place without emitting an extra post-upgrade warning. Missing, corrupt, or unreadable
+state is treated as unknown fail-safe (an unhealthy check publishes and rewrites it). Publish,
+evaluation, compaction, and state read/write failures log
+`notification_publish_failed`/`memory_health_check_failed`/`memory_compaction_failed`/
+`memory_health_state_read_failed`/`memory_health_state_write_failed` and never block startup or
+refresh; if a state write fails after publish, in-memory state still advances so the running engine
+does not repeat the warning, while a later restart may publish once from stale persisted state. The
+warning and resolution appear in `/notifications` and link to the memory panel on `/operations`
+(where a wiki index over cap is shown as a hygiene advisory).
 Keep `memory/MEMORY.md` a short curated core (at most
 3,800 characters) and `memory/wiki/index.md` a one-line-per-page index (at most 160
 characters; detail lives in wiki pages and is reached with `memory_search`); move or trim overflow
-into wiki pages and mark superseded content instead of deleting it. Dream keeps both indexes within
-the configured caps, and over-cap `write`/`edit` changes to guarded files are blocked at tool-call
-time (with orchestrator bash writes to guarded paths blocked as well). `memory_search` ranks case-insensitive tokenized matches over profile files and
+into wiki pages and mark superseded content instead of deleting it. Preserve the format contract:
+`memory/MEMORY.md` has a `# Long-term memory` header, `## Preferences`, then `## Topics` with one
+`- [slug-YYYY-MM-DD](wiki/page.md)` link line per topic (oldest last); `memory/wiki/index.md` has
+a `# Wiki index` header and one `- [slug-YYYY-MM-DD](page.md)` line per page (oldest last), with at
+most one archive history pointer line per index. Dream keeps both indexes within the configured
+caps, finishes with every index within cap, and over-cap `write`/`edit` changes to guarded files are
+blocked at tool-call time by the engine (with orchestrator bash writes to guarded paths blocked as
+well). `memory_search` ranks case-insensitive tokenized matches over profile files and
 `memory/wiki/*.md`: all query tokens rank before any-token fallback, heading/title/path matches
 score higher, ties break deterministically by path and line, and snippets stay bounded.
 Delegated `developer` and `reviewer` runs receive no memory or identity context by
@@ -429,7 +451,7 @@ in [Dream locking and recovery](#dream-locking-and-recovery). Dream consumes pen
 `memory/staging/` proposals, runs the shared RPC child runner, writes its unified run artifacts
 under `PI_KIT_HOME/agent-runs/<runId>/` (`prompt.md`, `output.md`, `report.md`, `meta.json`, plus
 temporary `slice.jsonl` when history is pending), and updates `memory/MEMORY.md` and `memory/wiki/`;
-protected identity files, `memory/staging/`, and symlink escapes outside `memory/MEMORY.md`/`memory/wiki/` are blocked by a tool guard, and writes or edits that would push `memory/MEMORY.md` or `memory/wiki/index.md` past their configured caps are blocked too. On success the derived
+protected identity files, `memory/staging/`, and symlink escapes outside `memory/MEMORY.md`/`memory/wiki/` are blocked by a tool guard, and writes or edits that would push `memory/MEMORY.md` or `memory/wiki/index.md` past their configured caps are blocked too. Pending history/proposals plus unhealthy or over-cap memory count as pending work, so the two-hour timer triggers a maintenance Dream run; the prompt includes the current overflow lines and a must-compact instruction, and after a successful run the engine verifies health, runs the deterministic compactor, and publishes one escalation notification if memory is still over cap. On success the derived
 slice is removed, consumed proposals are archived under `memory/archive/staging-<timestamp>/`, and
 `prompt.md`, `output.md`, `report.md` plus `meta.json` stay for audit; on failure the cursor and
 staging proposals stay unchanged and the slice/partial output/report/meta remain for retry. `memory/staging/` contains only
@@ -639,7 +661,7 @@ rows never appear in Pi session transcripts.
 | Engine-managed host update transaction (`/pi-kit restart`, `/pi-kit update`, in-engine CLI restart/update, reconciliation/cancel) | `update` | `Host update succeeded`/`failed`/`interrupted`/`cancelled` with status, operation id, `Kind: restart\|update`, and step diagnostics; `ref: /?chat=<chatId>` while the chat exists, else `/operations` | `update:<operationId>:outcome` |
 | External-terminal `pi-kit restart` | `update` | Succeeded/failed with invocation and engine/compose or error detail; `ref: /operations` | `update:external:<invocationId>:outcome` |
 | Scheduled job run | `job` | One row per executed or recovered run (`Job succeeded: <name>` info or `Job failed: <name>` error, summary/error and catch-up policy); `ref: /?chat=<chatId>` | `job:<runId>:outcome` |
-| Memory health check (startup, daily retention pass, debounced memory-context refresh) | `memory` | One `Memory context unhealthy` warning naming truncated/omitted sections (included/raw/budget chars) and over-cap indexes (raw/max chars); `ref: /operations` | Last observed state persisted in `PI_KIT_HOME/run/memory-health.json` (mode 600); each changed unhealthy transition uses unique `memory:health:<24-hex signature hash>:r<epoch>-<transition>`, while the SQLite unique key only guards concurrent duplicate transition attempts |
+| Memory health check (startup, daily retention pass, debounced memory-context refresh) | `memory` | One `Memory context unhealthy` warning per cause class naming truncated/omitted sections (included/raw/budget chars) and over-cap paths (raw/max chars), plus `Memory context healthy` resolution info when recovered; `ref: /operations` | Causes are path plus truncated/omitted/over-cap (no exact char counts) with a 60-second cooldown; version 2 state persisted in `PI_KIT_HOME/run/memory-health.json` (mode 600); each new/recurring incident uses `memory:health:<24-hex cause-class hash>:r<epoch>-<transition>` while the SQLite unique key only guards concurrent duplicate transition attempts; legacy v1 `unhealthy:` state migrates without an extra warning |
 | Skipped/overlap job occurrences, Dream progress/stall warnings, and rejected single-flight triggers | — | No notification row | — |
 
 Publish failures log `notification_publish_failed` and preserve the original operation, job, or
@@ -1204,9 +1226,10 @@ orchestrator instructions (`orchestrator-instructions`), the local delegation cr
 [Package-lock check and recovery](#package-lock-check-and-recovery)), the optional non-blocking
 `packaged-skills` diagnostic for host skills shadowing packaged skills in Pi's default user auto
 roots (winner and package paths; read-only), the optional `memory-context` check that reports
-truncated or omitted memory context sections with their raw/budget/included chars and raw
-`MEMORY.md`/wiki index sizes against their caps so the operator can prune `memory/MEMORY.md` or
-`memory/wiki/index.md`, the optional read-only `retention` check
+truncated or omitted injected memory context sections with their raw/budget/included chars and raw
+`MEMORY.md`/wiki index sizes against their caps so the operator can prune an overflowing injected
+section or over-cap `memory/MEMORY.md`, while an over-cap `memory/wiki/index.md` is reported as a
+hygiene advisory without failing context health, the optional read-only `retention` check
 reporting sessions/agent-runs/uploads/artifacts/memory-history sizes/counts plus a dry-run of the configured
 policy without mutating files or the database, and the latest host update transaction
 (`update-operation`, optional; detail summarizes `status`, `id`, `kind`, `finished`, `error`,

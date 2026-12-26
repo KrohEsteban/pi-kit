@@ -14,6 +14,9 @@ import {
   WIKI_POINTER_TEXT,
 } from "../../../dist/application/memory-service.js";
 import { MemoryStore } from "../../../dist/infrastructure/memory-store.js";
+import { DreamLockRepository } from "../../../dist/infrastructure/dream-lock-repository.js";
+import { SystemProcessLiveness } from "../../../dist/infrastructure/process-liveness.js";
+import { DreamLockManager } from "../../../dist/application/dream-lock.js";
 import {
   ensureRuntimeConfig,
   readMemoryContextBudget,
@@ -527,4 +530,180 @@ test("reports the Dream cursor and rejects invalid cursor state", (t) => {
     () => service.status(),
     (error) => error.code === "invalid_dream_cursor",
   );
+});
+
+function memoryWithTopics(count) {
+  const topics = Array.from({ length: count }, (_, index) => {
+    const day = String((index % 28) + 1).padStart(2, "0");
+    return `- [topic-${String(index).padStart(2, "0")}-2026-01-${day}](wiki/topic-${index}.md) — detail ${index}`;
+  });
+  return `# Long-term memory\n\nCore.\n\n## Preferences\n\n- preference\n\n## Topics\n\n${topics.join("\n")}\n`;
+}
+
+test("deterministic compactor archives oldest MEMORY.md topics verbatim and is idempotent", (t) => {
+  const { paths, service } = fixture(t);
+  const memoryFile = join(paths.home, "memory", "MEMORY.md");
+  const original = memoryWithTopics(80);
+  writeFileSync(memoryFile, original);
+  const result = service.compactMemory();
+  assert.equal(result.status, "compacted");
+  assert.equal(result.changed, true);
+  assert.equal(result.locked, false);
+  const compacted = readFileSync(memoryFile, "utf8");
+  assert.ok(compacted.length <= 3800);
+  assert.match(compacted, /## Preferences/);
+  assert.match(compacted, /## Topics/);
+  assert.match(compacted, /- History: \[archive-index-2026-12-14\]\(wiki\/archive-index-2026-12-14\.md\)/);
+  assert.equal((compacted.match(/archive-index-2026-12-14\.md\)/g) ?? []).length, 1);
+  const archive = readFileSync(join(paths.home, "memory", "wiki", "archive-index-2026-12-14.md"), "utf8");
+  assert.match(archive, /^# Archive index 2026-12-14/);
+  assert.match(archive, /- \[topic-79-2026-01-24\]\(wiki\/topic-79\.md\) — detail 79/);
+  assert.ok(compacted.includes("- [topic-00-2026-01-01](wiki/topic-0.md) — detail 0"), "newest entries stay in MEMORY.md");
+  assert.ok(!archive.includes("topic-0-"), "only the oldest tail entries are archived");
+  assert.equal(statSync(memoryFile).mode & 0o777, 0o600);
+  assert.equal(statSync(join(paths.home, "memory", "wiki", "archive-index-2026-12-14.md")).mode & 0o777, 0o600);
+  const firstAfter = readFileSync(memoryFile, "utf8");
+  const second = service.compactMemory();
+  assert.equal(second.status, "healthy");
+  assert.equal(second.changed, false);
+  assert.equal(readFileSync(memoryFile, "utf8"), firstAfter);
+  assert.equal((readFileSync(memoryFile, "utf8").match(/archive-index-2026-12-14\.md\)/g) ?? []).length, 1);
+});
+
+test("deterministic compactor applies the archive rule to over-cap wiki/index.md", (t) => {
+  const { paths, service } = fixture(t);
+  const indexFile = join(paths.home, "memory", "wiki", "index.md");
+  const entries = Array.from({ length: 12 }, (_, index) => {
+    const day = String((index % 28) + 1).padStart(2, "0");
+    return `- [page-${String(index).padStart(2, "0")}-2026-01-${day}](page-${index}.md) — ${"detail ".repeat(12)}p${index}`;
+  });
+  writeFileSync(indexFile, `# Wiki index\n\n${entries.join("\n")}\n`);
+  const result = service.compactMemory();
+  assert.equal(result.status, "compacted");
+  const compacted = readFileSync(indexFile, "utf8");
+  assert.ok(compacted.length <= 160);
+  assert.equal(compacted, "# Wiki index\n- History: [archive-index-2026-12-14](archive-index-2026-12-14.md)\n");
+  const archive = readFileSync(join(paths.home, "memory", "wiki", "archive-index-2026-12-14.md"), "utf8");
+  assert.match(archive, /- \[page-11-2026-01-12\]\(page-11\.md\)/);
+  writeFileSync(indexFile, `${compacted}${entries.join("\n")}\n`);
+  const second = service.compactMemory();
+  assert.equal(second.status, "compacted");
+  assert.equal(readFileSync(indexFile, "utf8"), compacted, "repeated archive cycles keep no accumulating blank lines");
+});
+
+test("seeded MEMORY.md and wiki index compact once grown past their caps", (t) => {
+  const { paths, service } = fixture(t);
+  const memoryFile = join(paths.home, "memory", "MEMORY.md");
+  const indexFile = join(paths.home, "memory", "wiki", "index.md");
+  const seededMemory = readFileSync(memoryFile, "utf8");
+  assert.match(seededMemory, /^# Long-term memory/);
+  assert.match(seededMemory, /## Preferences/);
+  assert.match(seededMemory, /## Topics/);
+  const seededIndex = readFileSync(indexFile, "utf8");
+  assert.match(seededIndex, /^# Wiki index/);
+  const topics = Array.from({ length: 80 }, (_, index) => {
+    const day = String((index % 28) + 1).padStart(2, "0");
+    return `- [topic-${String(index).padStart(2, "0")}-2026-01-${day}](wiki/topic-${index}.md) — detail ${index}`;
+  });
+  writeFileSync(memoryFile, `${seededMemory}${topics.join("\n")}\n`);
+  const pages = Array.from({ length: 12 }, (_, index) => {
+    const day = String((index % 28) + 1).padStart(2, "0");
+    return `- [page-${String(index).padStart(2, "0")}-2026-01-${day}](page-${index}.md) — p${index}`;
+  });
+  writeFileSync(indexFile, `${seededIndex}${pages.join("\n")}\n`);
+  const result = service.compactMemory();
+  assert.equal(result.status, "compacted");
+  assert.deepEqual(result.files.map((file) => file.status), ["compacted", "compacted"]);
+  assert.ok(readFileSync(memoryFile, "utf8").length <= 3800);
+  assert.ok(readFileSync(indexFile, "utf8").length <= 160);
+});
+
+test("deterministic compactor skips unrecognized structure without modifying files", (t) => {
+  const { paths, service } = fixture(t);
+  const memoryFile = join(paths.home, "memory", "MEMORY.md");
+  writeFileSync(memoryFile, "unstructured memory ".repeat(300));
+  const before = readFileSync(memoryFile, "utf8");
+  const result = service.compactMemory();
+  assert.equal(result.status, "structure_mismatch");
+  assert.equal(result.structureMismatch, true);
+  assert.equal(result.changed, false);
+  assert.equal(readFileSync(memoryFile, "utf8"), before);
+  assert.equal(existsSync(join(paths.home, "memory", "wiki", "archive-index-2026-12-14.md")), false);
+});
+
+test("deterministic compactor requires the documented index headers", (t) => {
+  const { paths, service } = fixture(t);
+  const memoryFile = join(paths.home, "memory", "MEMORY.md");
+  const indexFile = join(paths.home, "memory", "wiki", "index.md");
+  const memory = memoryWithTopics(80).replace("# Long-term memory", "# Memory notes");
+  const entries = Array.from({ length: 12 }, (_, index) => {
+    const day = String((index % 28) + 1).padStart(2, "0");
+    return `- [page-${String(index).padStart(2, "0")}-2026-01-${day}](page-${index}.md) — p${index}`;
+  });
+  const index = `# Page index\n\n${entries.join("\n")}\n`;
+  writeFileSync(memoryFile, memory);
+  writeFileSync(indexFile, index);
+  const result = service.compactMemory();
+  assert.equal(result.status, "structure_mismatch");
+  assert.deepEqual(result.files.map((file) => file.status), ["structure_mismatch", "structure_mismatch"]);
+  assert.equal(readFileSync(memoryFile, "utf8"), memory);
+  assert.equal(readFileSync(indexFile, "utf8"), index);
+});
+
+test("deterministic compactor surfaces lock database failures instead of reporting an active Dream lease", (t) => {
+  const { paths, service } = fixture(t);
+  const memoryFile = join(paths.home, "memory", "MEMORY.md");
+  const original = memoryWithTopics(80);
+  writeFileSync(memoryFile, original);
+  writeFileSync(paths.databaseFile, "not a sqlite database");
+  assert.throws(() => service.compactMemory());
+  assert.equal(readFileSync(memoryFile, "utf8"), original);
+});
+
+test("deterministic compactor escalates without truncation when Preferences alone exceed cap", (t) => {
+  const { paths, service } = fixture(t);
+  const memoryFile = join(paths.home, "memory", "MEMORY.md");
+  const preferences = Array.from({ length: 120 }, (_, i) => `- pref ${i} ${"p".repeat(30)}`).join("\n");
+  const content = `# Long-term memory\n\n## Preferences\n\n${preferences}\n\n## Topics\n\n${Array.from({ length: 3 }, (_, i) => `- [topic-${i}-2026-01-0${i + 1}](wiki/topic-${i}.md)`).join("\n")}\n`;
+  writeFileSync(memoryFile, content);
+  const result = service.compactMemory();
+  assert.equal(result.status, "escalated");
+  assert.equal(result.escalated, true);
+  const after = readFileSync(memoryFile, "utf8");
+  assert.ok(after.includes(preferences), "Preferences must never be blind-truncated");
+  assert.ok(after.length > 3800);
+  assert.match(after, /## Topics/);
+});
+
+test("deterministic compactor never rewrites operator-owned identity files", (t) => {
+  const { paths, service } = fixture(t);
+  const files = ["SOUL.md", "USER.md", "AGENTS.md"];
+  for (const file of files) writeFileSync(join(paths.home, file), "o".repeat(2_000));
+  const before = files.map((file) => readFileSync(join(paths.home, file), "utf8"));
+  const result = service.compactMemory();
+  assert.deepEqual(result.operatorOverBudget, files);
+  assert.equal(result.changed, false);
+  assert.deepEqual(files.map((file) => readFileSync(join(paths.home, file), "utf8")), before);
+});
+
+test("deterministic compactor skips while a Dream lease is active", (t) => {
+  const { paths, service } = fixture(t);
+  const memoryFile = join(paths.home, "memory", "MEMORY.md");
+  const original = memoryWithTopics(80);
+  writeFileSync(memoryFile, original);
+  const repository = new DreamLockRepository(paths.databaseFile);
+  const manager = new DreamLockManager(repository, new SystemProcessLiveness());
+  const lease = manager.acquire("active-dream");
+  try {
+    const result = service.compactMemory();
+    assert.equal(result.status, "locked");
+    assert.equal(result.locked, true);
+    assert.equal(readFileSync(memoryFile, "utf8"), original);
+  } finally {
+    lease.release();
+    manager.close();
+  }
+  const after = service.compactMemory();
+  assert.equal(after.status, "compacted");
+  assert.ok(readFileSync(memoryFile, "utf8").length <= 3800);
 });

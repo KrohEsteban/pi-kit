@@ -574,7 +574,7 @@ test("docs, Dream prompt, status, and changelog pin tiered memory, caps, pointer
   }
 });
 
-test("README, architecture, and runbook document memory-health notifications and dedupe rules (issue #248)", () => {
+test("README, architecture, and runbook document memory-health notifications and cause-based dedupe rules (issues #248, #283)", () => {
   for (const [label, content] of [
     ["README.md", readme],
     ["doc/architecture.md", architecture],
@@ -587,10 +587,20 @@ test("README, architecture, and runbook document memory-health notifications and
     assert.match(flat, /run\/memory-health\.json/, `${label} must document the persisted monitor state file`);
     assert.match(flat, /mode 600/, `${label} must document the state file permissions`);
     assert.match(flat, /unknown fail-safe/i, `${label} must document corrupt/missing/unreadable state fail-safe behavior`);
-    assert.match(flat, /memory:health:<24-hex signature hash>:r<epoch>-<transition>/, `${label} must document the unique transition dedupe key`);
+    assert.match(flat, /memory:health:<24-hex cause-class hash>:r<epoch>-<transition>/, `${label} must document the cause-class transition dedupe key`);
     assert.match(flat, /ref: \/operations/, `${label} must document the memory notification reference`);
     assert.match(flat, /\/notifications/, `${label} must document inbox visibility`);
     assert.match(flat, /5 seconds|5-second/, `${label} must document the refresh throttle`);
+    assert.match(flat, /cause class/i, `${label} must document cause-class dedupe`);
+    assert.match(flat, /60-second cooldown|60-second/i, `${label} must document the notification cooldown`);
+    assert.match(flat, /resolution/i, `${label} must document the recovery resolution notification`);
+    assert.match(flat, /version 2|version 2 state/i, `${label} must document memory-health state version 2`);
+    assert.match(flat, /legacy version 1|legacy v1|version 1/i, `${label} must document state migration`);
+    assert.match(flat, /hygiene advisory/i, `${label} must document the wiki index hygiene advisory`);
+    assert.match(flat, /archive-index-<YYYY-MM-DD>\.md/, `${label} must document the archive path`);
+    assert.match(flat, /deterministic compactor|compactor/i, `${label} must document the deterministic compactor`);
+    assert.match(flat, /## Preferences/, `${label} must document the MEMORY.md format contract`);
+    assert.match(flat, /## Topics/, `${label} must document the MEMORY.md topics section`);
     assert.doesNotMatch(flat, /identical consecutive signatures are skipped in memory/, `${label} must not claim in-memory-only dedupe across restarts`);
     assert.doesNotMatch(flat, /restarts resolve the canonical key/, `${label} must not claim restarts resolve a canonical key`);
   }
@@ -603,11 +613,69 @@ test("README, architecture, and runbook document memory-health notifications and
     assert.match(flat, /notification_publish_failed/, `${label} must document fail-soft publish logging`);
     assert.match(flat, /memory_health_state_write_failed/, `${label} must document fail-soft state write logging`);
   }
+  for (const [label, content] of [
+    ["roles/dream.md", readFileSync(resolve("roles/dream.md"), "utf8")],
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /## Preferences/, `${label} must document the format contract`);
+    assert.match(flat, /## Topics/, `${label} must document the format contract`);
+    assert.match(flat, /archive-index-<YYYY-MM-DD>\.md/, `${label} must document the archive path`);
+    assert.match(flat, /# Long-term memory|# Wiki index/, `${label} must document index headers`);
+  }
+  const dream = readFileSync(resolve("roles/dream.md"), "utf8");
+  assert.match(dream, /Finish with every index within cap/);
+  assert.match(dream, /engine blocks writes above/is);
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/runbook.md", runbook],
+    ["doc/architecture.md", architecture],
+    ["roles/dream.md", dream],
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.doesNotMatch(flat, /\]\s+\((?:wiki\/|page\.md|wiki\/page\.md)/, `${label} must use contiguous ]( link syntax`);
+    assert.doesNotMatch(flat, /moves the oldest `## Preferences`\/`## Topics`/, `${label} must not claim Preferences entries are archived`);
+    assert.doesNotMatch(flat, /so the (?:open )?warning (?:is )?closed|so the open warning closes/i, `${label} must not claim the resolution closes the warning`);
+  }
+  assert.match(readme, /moves the oldest `## Topics` entry/);
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/runbook.md", runbook],
+    ["doc/architecture.md", architecture],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.doesNotMatch(flat, /when a section overflows its budget or an index exceeds its configured cap/i, `${label} must not claim wiki index overflow fails doctor memory-context`);
+    assert.doesNotMatch(flat, /prune `memory\/MEMORY\.md` or `memory\/wiki\/index\.md`/i, `${label} must distinguish over-cap MEMORY.md from wiki index advisory`);
+  }
   const unreleased = section(changelog, "## [Unreleased]");
   assert.match(unreleased, /\(issue #248\)/);
   assert.match(unreleased, /Memory context unhealthy/);
   assert.match(unreleased, /run\/memory-health\.json/);
-  assert.match(unreleased, /memory:health:<24-hex signature hash>:r<epoch>-<transition>/);
+  const entry283 = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #283)"));
+  assert.ok(entry283, "CHANGELOG must include an issue #283 entry");
+  for (const pattern of [
+    /auto-compact/i,
+    /deterministic/i,
+    /archive-index-<YYYY-MM-DD>\.md/,
+    /cause class/i,
+    /cooldown/i,
+    /resolution/i,
+    /no blind-truncat|never blind-truncat/i,
+    /operator-owned/i,
+    /idempotent/i,
+    /structure/i,
+    /wiki\/index\.md/,
+    /hygiene\/advisory|hygiene advisory/i,
+    /pendingCount/,
+    /state version 2/i,
+    /memory:health:<24-hex cause-class hash>:r<epoch>-<transition>/,
+    /no new dependencies, schema, or lockfile changes/i,
+  ]) {
+    assert.match(entry283, pattern, `issue #283 changelog must match ${pattern}`);
+  }
 });
 
 test("README, runbook, architecture, and maintenance skill agree on detached update and optional tunnel", () => {
