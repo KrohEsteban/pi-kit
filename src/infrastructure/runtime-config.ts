@@ -26,6 +26,7 @@ import {
 import { AppError } from "../domain/errors.js";
 import {
   DEFAULT_MEMORY_CONTEXT_SECTION_CHARS,
+  MEMORY_CONTEXT_SECTION_SPECS,
   resolveMemoryContextSectionBudgets,
   type MemoryContextSectionBudgets,
 } from "../domain/memory.js";
@@ -298,43 +299,59 @@ export function readConfiguredLocale(paths: RuntimePaths): Locale {
   return isLocale(value) ? value : DEFAULT_LOCALE;
 }
 
-export function readMemoryContextBudget(paths: RuntimePaths): number {
-  if (!existsSync(paths.configFile)) return DEFAULT_MEMORY_CONTEXT_CHARS;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
-  } catch {
-    throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+interface MemoryContextConfig {
+  maxChars: number;
+  sectionBudgets: MemoryContextSectionBudgets;
+}
+
+function readMemoryContextConfig(paths: RuntimePaths): MemoryContextConfig {
+  let config: Record<string, unknown> = {};
+  if (existsSync(paths.configFile)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
+    } catch {
+      throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new AppError("invalid_config", "config.json must contain an object", 500);
+    }
+    config = parsed as Record<string, unknown>;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new AppError("invalid_config", "config.json must contain an object", 500);
+  const rawMax = config.memory_context_max_chars;
+  let maxChars = DEFAULT_MEMORY_CONTEXT_CHARS;
+  if (rawMax !== undefined) {
+    if (typeof rawMax !== "number" || !Number.isInteger(rawMax) || rawMax < MIN_MEMORY_CONTEXT_CHARS) {
+      throw new AppError(
+        "invalid_memory_context_budget",
+        `memory_context_max_chars must be a positive integer of at least ${MIN_MEMORY_CONTEXT_CHARS}`,
+        500,
+      );
+    }
+    maxChars = rawMax;
   }
-  const value = (parsed as Record<string, unknown>).memory_context_max_chars;
-  if (value === undefined) return DEFAULT_MEMORY_CONTEXT_CHARS;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < MIN_MEMORY_CONTEXT_CHARS) {
+  const sectionBudgets = resolveMemoryContextSectionBudgets(config.memory_context_section_chars);
+  const nonPinnedTotal = MEMORY_CONTEXT_SECTION_SPECS.reduce(
+    (total, spec) => total + (spec.pinned === true ? 0 : sectionBudgets[spec.key]),
+    0,
+  );
+  const minimumTotal = nonPinnedTotal + MIN_MEMORY_CONTEXT_CHARS;
+  if (maxChars < minimumTotal) {
     throw new AppError(
       "invalid_memory_context_budget",
-      `memory_context_max_chars must be a positive integer of at least ${MIN_MEMORY_CONTEXT_CHARS}`,
+      `memory_context_max_chars (${maxChars}) is too small for memory_context_section_chars: non-pinned section budgets total ${nonPinnedTotal} and minimum context overhead is ${MIN_MEMORY_CONTEXT_CHARS}, so at least ${minimumTotal} is required. Raise memory_context_max_chars to at least ${minimumTotal} or lower/remove memory_context_section_chars overrides.`,
       500,
     );
   }
-  return value;
+  return { maxChars, sectionBudgets };
+}
+
+export function readMemoryContextBudget(paths: RuntimePaths): number {
+  return readMemoryContextConfig(paths).maxChars;
 }
 
 export function readMemoryContextSectionBudgets(paths: RuntimePaths): MemoryContextSectionBudgets {
-  if (!existsSync(paths.configFile)) return resolveMemoryContextSectionBudgets(undefined);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
-  } catch {
-    throw new AppError("invalid_config", "config.json is not valid JSON", 500);
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new AppError("invalid_config", "config.json must contain an object", 500);
-  }
-  return resolveMemoryContextSectionBudgets(
-    (parsed as Record<string, unknown>).memory_context_section_chars,
-  );
+  return readMemoryContextConfig(paths).sectionBudgets;
 }
 
 export function readChatLifecycleConfig(paths: RuntimePaths): ChatLifecycleConfig {
@@ -594,6 +611,7 @@ export function readRetentionConfig(paths: RuntimePaths): RetentionConfig {
 
 export function loadEngineSettings(paths: RuntimePaths, env: NodeJS.ProcessEnv = process.env): EngineSettings {
   ensureRuntimeConfig(paths);
+  readMemoryContextConfig(paths);
   const fileValues = parseEnv(readFileSync(paths.envFile, "utf8"));
   const value = (key: string): string => env[key] ?? fileValues.get(key) ?? "";
   const port = Number(value("PI_KIT_ENGINE_PORT") || DEFAULT_ENGINE_PORT);

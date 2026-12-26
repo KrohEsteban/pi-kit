@@ -68,6 +68,8 @@ test("extension registers memory tools and memory status", { timeout: 20_000 }, 
     "memory/wiki/index.md",
   ]);
   assert.ok(status.indexes.every((index) => typeof index.withinCap === "boolean" && typeof index.maxChars === "number"));
+  assert.equal(status.indexes.find((index) => index.key === "memory").maxChars, 3800);
+  assert.equal(status.indexes.find((index) => index.key === "wiki").maxChars, 160);
   assert.equal(status.context.budget, 8000);
   assert.ok(status.context.chars <= status.context.budget);
   assert.doesNotMatch(notified, /from extension/);

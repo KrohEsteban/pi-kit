@@ -387,13 +387,14 @@ export class MemoryService {
     return MEMORY_INDEX_SPECS.map((spec) => {
       const content = this.store.readText(this.paths, spec.path);
       const rawBytes = Buffer.byteLength(content, "utf8");
+      const maxChars = this.sectionBudgets[spec.key];
       return {
         key: spec.key,
         path: spec.path,
         rawChars: content.length,
         rawBytes,
-        maxChars: spec.maxChars,
-        withinCap: content.length <= spec.maxChars,
+        maxChars,
+        withinCap: content.length <= maxChars,
       };
     });
   }

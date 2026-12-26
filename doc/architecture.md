@@ -1248,25 +1248,39 @@ plain progress text without client changes; they never enter `memory/history.jso
 ## Memory foundation
 
 `PI_KIT_HOME` seeds `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md` (short curated core,
-target at most 5,000 characters), `memory/wiki/index.md` (one-line-per-page index, target at most
-2,500 characters), and `memory/history.jsonl` only when absent. Memory follows a tier model:
+at most 3,800 characters), `memory/wiki/index.md` (one-line-per-page index, at most 160
+characters), and `memory/history.jsonl` only when absent. Memory follows a tier model:
 instructions (`AGENTS.md`), a resident curated core (`SOUL.md`, `USER.md`, `AGENTS.md`, and a
 bounded slice of `memory/MEMORY.md`), and an on-demand wiki (`memory/wiki/`). The engine composes a
 bounded `<memory_context>` section from the four resident files plus a tiny pinned pointer section
 (`Wiki: read memory/wiki/index.md or use memory_search for durable details.`) instead of the wiki
 index (total budget: `memory_context_max_chars`, default 8000, minimum 305 so the wrapper, five
 headers, pinned pointer, and per-section markers always fit; per-section content budgets:
-`memory_context_section_chars`, defaults identity 800, user 600, rules 2500, memory 3800, wiki
+`memory_context_section_chars`, defaults identity 1000, user 1200, rules 1500, memory 3800, wiki
 160, each a positive integer of at least 1), writes it to `memory/context.md`, and passes it to
 chat RPC and Dream processes with `--append-system-prompt` (the only system-prompt append for the
-chat process). The legacy `wiki` key is accepted and validated for backward compatibility but
-ignored because the retired wiki index is no longer resident; the pointer section always stays
-within its small fixed budget. Each section is capped by its own budget and marked with
+chat process). Config load validates coherence: the non-pinned section budgets total 7500 by
+default, and adding the 305-character minimum overhead fits within the default 8000 total; if the
+non-pinned section budgets plus minimum overhead exceed `memory_context_max_chars`, config loading
+fails loudly with `invalid_memory_context_budget` naming the required minimum and the overrides to
+adjust instead of silently clamping. The legacy `wiki` key is accepted and validated for backward
+compatibility but ignored because the retired wiki index is no longer resident; the pointer section
+always stays within its small fixed budget. Each section is capped by its own budget and marked with
 `[truncated]`, or `[omitted]` when it receives zero budget, so later sections are never dropped
-silently, and the final file stays within `memory_context_max_chars`. `memory/MEMORY.md` stays a
-short curated core and `memory/wiki/index.md` a one-line-per-page index with detail in wiki topic
-pages reached through `memory_search`; Dream moves or trims overflow into wiki pages and marks
-superseded content instead of deleting it.
+silently, and the final file stays within `memory_context_max_chars`. File caps are the single
+source of truth: `SOUL.md`, `USER.md`, `AGENTS.md`, `memory/MEMORY.md`, and `memory/wiki/index.md`
+have caps equal to their section budgets (index caps derived from
+`MEMORY_CONTEXT_SECTION_SPECS` and configured budgets), so `MemoryStatus.indexes` reports the
+effective configured cap. `memory/MEMORY.md` stays a short curated core and `memory/wiki/index.md`
+a one-line-per-page index with detail in wiki topic pages reached through `memory_search`; Dream
+moves or trims overflow into wiki pages and marks superseded content instead of deleting it. Both
+Dream and the orchestrator enforce these caps at write time through the extension `tool_call`
+guard: `write` checks resulting content length, `edit` projects `current + sum(newText - oldText)`
+for Pi's `edits` array (and the legacy single `oldText`/`newText` form) and blocks only growth past
+the cap so shrinking edits stay allowed, and orchestrator `bash` commands that write guarded paths
+through redirections, `tee`, `sed -i`, or `cp`/`mv` destinations are blocked; relative paths resolve
+through `resolveGuardedPath`, `memory_propose` staging and `memory/wiki/*.md` topic pages stay
+unrestricted, and the memory health monitor/compactor remains the backstop for out-of-band writers.
 The context is refreshed at engine startup, after a successful Dream run before the cursor
 advances, and before each chat prompt when a source file changed; in that case the idle chat Pi
 process is restarted so the model receives the new context without an engine restart. `MemoryStatus`
@@ -1392,8 +1406,10 @@ remains `dream_failed`. `DreamResult`, cursor advance, staging archive, and part
 retention are unchanged.
 
 The extension registers a `tool_call` guard in Dream mode that blocks `write` and `edit` unless
-the symlink-resolved target is `memory/MEMORY.md` or inside `memory/wiki/`; `memory/staging/` is
-not writable by Dream. The cursor is updated only after a completed run (exit code 0, or an
+the symlink-resolved target is `memory/MEMORY.md` or inside `memory/wiki/`, and rejects
+`write`/`edit` changes that exceed the configured cap on `memory/MEMORY.md` or
+`memory/wiki/index.md`; `memory/staging/` is not writable by Dream and topic pages under
+`memory/wiki/` remain unrestricted. The cursor is updated only after a completed run (exit code 0, or an
 `agent_settled` child terminated by the runner's post-settlement shutdown escalation). On success, consumed staging
 proposals are archived under `memory/archive/staging-<timestamp>/`, the derived `slice.jsonl` is
 removed, and `prompt.md`, `output.md`, `report.md` plus `meta.json` remain. A failed run leaves
@@ -1867,8 +1883,8 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   mutating files or precedence; extra host-only skills are ignored, and project-local skills or
   custom settings roots remain covered by Pi's startup collision warning. The optional
   `memory-context` check composes the bounded memory context read-only and reports `ok: false`
-  with the truncated/omitted section summary when a section overflows its budget, so the operator
-  can prune the source. The optional read-only `retention` check reports sessions/agent-runs/
+  with the truncated/omitted section summary when a section overflows its budget or an index exceeds
+  its configured cap, so the operator can prune the source. The optional read-only `retention` check reports sessions/agent-runs/
   uploads/artifacts/memory-history sizes and counts plus a dry-run of the configured policy without mutating
   files or the database. Optional failure does not change required-only overall `ok` or CLI exit
   status.

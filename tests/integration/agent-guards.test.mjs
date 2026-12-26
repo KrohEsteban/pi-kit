@@ -7,6 +7,10 @@ import { createJiti } from "jiti";
 import { analyzeBashCommand } from "../../dist/application/bash-guard.js";
 import { resolveGuardedPath, validateAgentWrite } from "../../dist/application/agent-path-guard.js";
 import { isDreamWriteAllowed } from "../../dist/application/dream-guard.js";
+import {
+  validateMemoryFileEdit,
+  validateMemoryFileWrite,
+} from "../../dist/application/memory-write-guard.js";
 import { resolveSupervisionConfig } from "../../dist/application/pi-child.js";
 import { buildRoleRunRequest } from "../../dist/application/role-spec.js";
 import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
@@ -523,13 +527,92 @@ test("bash guard blocks delivery for developer and only allows read-only git for
   }
 });
 
+test("memory write guard follows symlinked guarded files and directories", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-memory-write-guard-symlinks-"));
+  const home = join(root, "home");
+  const realMemory = join(root, "real-memory");
+  mkdirSync(join(realMemory, "wiki"), { recursive: true });
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(realMemory, "MEMORY.md"), "m".repeat(3800));
+  symlinkSync(realMemory, join(home, "memory"), "dir");
+  writeFileSync(join(home, "other.md"), "s".repeat(10));
+  symlinkSync("other.md", join(home, "SOUL.md"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  assert.equal(
+    validateMemoryFileWrite("memory/MEMORY.md", "m".repeat(3800), home).blocked,
+    false,
+    "within-cap write through a symlinked guarded directory is allowed",
+  );
+  const dirWriteOver = validateMemoryFileWrite("memory/MEMORY.md", "m".repeat(3801), home);
+  assert.equal(dirWriteOver.blocked, true, "over-cap write through a symlinked guarded directory is blocked");
+  assert.match(dirWriteOver.reason, /cap 3800 chars/);
+  const dirEditGrowth = validateMemoryFileEdit({
+    path: "memory/MEMORY.md",
+    edits: [{ oldText: "m", newText: "mm" }],
+  }, home);
+  assert.equal(dirEditGrowth.blocked, true, "growing edit through a symlinked guarded directory is blocked");
+  assert.match(dirEditGrowth.reason, /3801 chars/);
+  assert.equal(
+    validateMemoryFileEdit({
+      path: "memory/MEMORY.md",
+      edits: [{ oldText: "m".repeat(100), newText: "m" }],
+    }, home).blocked,
+    false,
+    "shrinking edit through a symlinked guarded directory stays allowed",
+  );
+  const wikiIndexOver = validateMemoryFileWrite(
+    join(home, "memory", "wiki", "index.md"),
+    "i".repeat(161),
+    home,
+  );
+  assert.equal(wikiIndexOver.blocked, true, "wiki index through a symlinked directory is capped");
+  assert.match(wikiIndexOver.reason, /memory\/wiki\/index\.md/);
+
+  assert.equal(
+    validateMemoryFileWrite("SOUL.md", "s".repeat(1000), home).blocked,
+    false,
+    "within-cap write through a symlinked guarded file is allowed",
+  );
+  const fileWriteOver = validateMemoryFileWrite("SOUL.md", "s".repeat(1001), home);
+  assert.equal(fileWriteOver.blocked, true, "over-cap write through a symlinked guarded file is blocked");
+  assert.match(fileWriteOver.reason, /cap 1000 chars/);
+  writeFileSync(join(home, "other.md"), "s".repeat(1000));
+  const fileEditGrowth = validateMemoryFileEdit({
+    path: "SOUL.md",
+    edits: [{ oldText: "s", newText: "ss" }],
+  }, home);
+  assert.equal(fileEditGrowth.blocked, true, "growing edit through a symlinked guarded file is blocked");
+  assert.match(fileEditGrowth.reason, /current 1000 chars, cap 1000 chars/);
+  assert.equal(
+    validateMemoryFileEdit({ path: "SOUL.md", oldText: "s", newText: "ss" }, home).blocked,
+    true,
+    "legacy edit through a symlinked guarded file is blocked when growing",
+  );
+  assert.equal(
+    validateMemoryFileEdit({
+      path: "SOUL.md",
+      edits: [{ oldText: "s".repeat(10), newText: "s" }],
+    }, home).blocked,
+    false,
+    "shrinking edit through a symlinked guarded file stays allowed",
+  );
+
+  symlinkSync("loop-b", join(home, "loop-a"));
+  symlinkSync("loop-a", join(home, "loop-b"));
+  symlinkSync("loop-a", join(home, "USER.md"));
+  const looped = validateMemoryFileWrite("USER.md", "u", home);
+  assert.equal(looped.blocked, true, "symlinked guarded path resolution failure fails closed");
+  assert.match(looped.reason, /symlink expansion depth/);
+});
+
 test("extension selects role guards from definition guard profiles", { timeout: 20_000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-agent-guard-test-"));
   const workspace = join(root, "workspace");
   const home = join(root, "state");
   const outside = join(root, "outside");
   mkdirSync(join(workspace, "sub"), { recursive: true });
-  mkdirSync(home, { recursive: true });
+  mkdirSync(join(home, "memory", "wiki"), { recursive: true });
   mkdirSync(outside, { recursive: true });
   writeFileSync(join(home, ".env"), "PI_KIT_WEB_TOKEN=secret\n");
   symlinkSync(outside, join(workspace, "escape"), "dir");
@@ -592,7 +675,126 @@ test("extension selects role guards from definition guard profiles", { timeout: 
   };
 
   applyEnv({ PI_KIT_HOME: home });
-  assert.equal(register().has("tool_call"), false, "chat sessions must not register delegated guards");
+  const orchestratorToolCall = register().get("tool_call");
+  assert.ok(orchestratorToolCall, "orchestrator chat sessions register the memory-cap guard");
+  assert.equal(
+    orchestratorToolCall({ toolName: "write", input: { path: "notes.txt", content: "ordinary file" } }),
+    undefined,
+  );
+  assert.equal(
+    orchestratorToolCall({ toolName: "write", input: { path: "memory/wiki/topic.md", content: "t".repeat(5000) } }),
+    undefined,
+    "wiki topic pages are unrestricted",
+  );
+  for (const [guardedPath, cap] of [
+    ["SOUL.md", 1000],
+    ["USER.md", 1200],
+    ["AGENTS.md", 1500],
+    ["memory/MEMORY.md", 3800],
+    ["memory/wiki/index.md", 160],
+  ]) {
+    const allowed = orchestratorToolCall({
+      toolName: "write",
+      input: { path: guardedPath, content: "x".repeat(cap) },
+    });
+    assert.equal(allowed, undefined, `${guardedPath} at cap ${cap} must be allowed`);
+    const blocked = orchestratorToolCall({
+      toolName: "write",
+      input: { path: guardedPath, content: "x".repeat(cap + 1) },
+    });
+    assert.equal(blocked?.block, true, `${guardedPath} over cap ${cap} must be blocked`);
+    assert.match(blocked.reason, /memory guard/);
+    assert.match(blocked.reason, new RegExp(String(cap + 1)));
+    assert.match(blocked.reason, new RegExp(`cap ${cap} chars`));
+    assert.match(blocked.reason, /memory\/wiki\/<page>\.md/);
+    assert.match(blocked.reason, /superseded/);
+  }
+  writeFileSync(join(home, "memory", "MEMORY.md"), "a".repeat(3800));
+  const growingEdit = orchestratorToolCall({
+    toolName: "edit",
+    input: { path: "memory/MEMORY.md", edits: [{ oldText: "a", newText: "aa" }] },
+  });
+  assert.equal(growingEdit?.block, true, "edit growth past the cap must be blocked");
+  assert.match(growingEdit.reason, /3801 chars/);
+  assert.match(growingEdit.reason, /current 3800 chars, cap 3800 chars/);
+  const legacyGrowingEdit = orchestratorToolCall({
+    toolName: "edit",
+    input: { path: "memory/MEMORY.md", oldText: "a", newText: "aa" },
+  });
+  assert.equal(legacyGrowingEdit?.block, true, "legacy single oldText/newText edit must be checked");
+  writeFileSync(join(home, "memory", "MEMORY.md"), "a".repeat(3900));
+  assert.equal(
+    orchestratorToolCall({
+      toolName: "edit",
+      input: { path: "memory/MEMORY.md", edits: [{ oldText: "a".repeat(100), newText: "a" }] },
+    }),
+    undefined,
+    "shrinking edits stay allowed even while above cap",
+  );
+  for (const command of [
+    `echo hi > ${join(home, "memory", "MEMORY.md")}`,
+    `echo hi >> ${join(home, "SOUL.md")}`,
+    `cat x | tee -a ${join(home, "USER.md")}`,
+    `sed -i 's/a/b/' ${join(home, "AGENTS.md")}`,
+    `cp x ${join(home, "memory", "wiki", "index.md")}`,
+    `mv x ${join(home, "memory", "MEMORY.md")}`,
+    "echo hi > memory/MEMORY.md",
+    "echo hi >> SOUL.md",
+    "echo hi>memory/MEMORY.md",
+    "echo hi> memory/MEMORY.md",
+    "echo hi >& memory/MEMORY.md",
+    "echo hi &> memory/MEMORY.md",
+    "echo hi 2>memory/MEMORY.md",
+    "echo hi 2>> memory/MEMORY.md",
+    "echo hi 2>&1>memory/MEMORY.md",
+    "echo hi >|memory/MEMORY.md",
+    `cp /tmp/MEMORY.md ${join(home, "memory")}/`,
+    `cp /tmp/MEMORY.md ${join(home, "memory")}`,
+    `cp /tmp/index.md ${join(home, "memory", "wiki")}/`,
+    `mv -t ${join(home, "memory")} /tmp/MEMORY.md`,
+    `mv --target-directory=${join(home, "memory", "wiki")} /tmp/index.md`,
+    "cp /tmp/index.md $PI_KIT_HOME/memory/wiki/",
+    `cp /tmp/notes.md /tmp/MEMORY.md ${join(home, "memory")}/`,
+  ]) {
+    const blocked = orchestratorToolCall({ toolName: "bash", input: { command } });
+    assert.equal(blocked?.block, true, `orchestrator bash must block guarded write: ${command}`);
+    assert.match(blocked.reason, /memory guard/);
+  }
+  for (const command of [
+    `echo hi > ${join(home, "notes.txt")}`,
+    `echo hi > ${join(home, "memory", "wiki", "topic.md")}`,
+    `cp a ${join(home, "notes.txt")}`,
+    "echo hi>notes.txt",
+    "echo hi &> notes.txt",
+    `cp /tmp/notes.md ${join(home, "memory")}/`,
+    `cp /tmp/notes.md ${join(home, "memory", "wiki")}/`,
+    `mv -t ${join(home, "memory")} /tmp/notes.md`,
+    "echo hello",
+    "npm test",
+  ]) {
+    assert.equal(
+      orchestratorToolCall({ toolName: "bash", input: { command } }),
+      undefined,
+      `orchestrator bash must allow unguarded command: ${command}`,
+    );
+  }
+  writeFileSync(join(home, "config.json"), JSON.stringify({
+    version: 1,
+    memory_context_max_chars: 8000,
+    memory_context_section_chars: { memory: 50 },
+  }));
+  assert.equal(
+    orchestratorToolCall({ toolName: "write", input: { path: "memory/MEMORY.md", content: "m".repeat(50) } }),
+    undefined,
+  );
+  const configuredCap = orchestratorToolCall({
+    toolName: "write",
+    input: { path: "memory/MEMORY.md", content: "m".repeat(51) },
+  });
+  assert.equal(configuredCap?.block, true, "guard uses the configured section budget as the file cap");
+  assert.match(configuredCap.reason, /51 chars/);
+  assert.match(configuredCap.reason, /cap 50 chars/);
+  rmSync(join(home, "config.json"), { force: true });
 
   const developer = roleEnv("developer");
   assert.equal(developer.definition.label, "developer");
@@ -667,6 +869,32 @@ test("extension selects role guards from definition guard profiles", { timeout: 
   ]) {
     assert.equal(dreamToolCall({ toolName: "write", input: { path: allowed } }), undefined, `dream must allow ${allowed}`);
   }
+  assert.equal(
+    dreamToolCall({ toolName: "write", input: { path: "memory/wiki/topic.md", content: "t".repeat(5000) } }),
+    undefined,
+    "dream keeps wiki topic pages unrestricted",
+  );
+  const dreamOverCap = dreamToolCall({
+    toolName: "write",
+    input: { path: "memory/MEMORY.md", content: "m".repeat(3801) },
+  });
+  assert.equal(dreamOverCap?.block, true, "dream write over cap must be blocked");
+  assert.match(dreamOverCap.reason, /memory guard/);
+  writeFileSync(join(home, "memory", "MEMORY.md"), "m".repeat(3800));
+  const dreamGrowingEdit = dreamToolCall({
+    toolName: "edit",
+    input: { path: "memory/MEMORY.md", edits: [{ oldText: "m", newText: "mm" }] },
+  });
+  assert.equal(dreamGrowingEdit?.block, true, "dream edit growth over cap must be blocked");
+  writeFileSync(join(home, "memory", "MEMORY.md"), "m".repeat(3900));
+  assert.equal(
+    dreamToolCall({
+      toolName: "edit",
+      input: { path: "memory/MEMORY.md", edits: [{ oldText: "m".repeat(100), newText: "m" }] },
+    }),
+    undefined,
+    "dream shrinking edit stays allowed",
+  );
   assert.equal(dreamToolCall({ toolName: "edit", input: { path: "memory/wiki/topic.md" } }), undefined);
   for (const blocked of [
     "SOUL.md",

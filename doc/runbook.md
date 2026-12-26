@@ -361,13 +361,28 @@ pinned pointer, and per-section markers always fit); existing `config.json` valu
 range must be raised to at least 305 or removed to use the default because the pinned pointer
 section raised the floor, and values below 305 fail config validation with
 `memory_context_max_chars must be a positive integer of at least 305`. Adjust per-section content
-budgets with `memory_context_section_chars` (defaults: identity 800, user 600, rules 2500, memory 3800, wiki
-160; each a positive integer of at least 1). The legacy `wiki` key stays accepted and validated but
+budgets with `memory_context_section_chars` (defaults: identity 1000, user 1200, rules 1500, memory 3800, wiki
+160; each a positive integer of at least 1). Config load validates coherence: the non-pinned section
+budgets plus the 305-character minimum overhead must fit `memory_context_max_chars`, otherwise it
+fails loudly with `invalid_memory_context_budget`, reports the required minimum, and lists the
+section budgets to lower or remove instead of silently clamping. Migration for existing configs:
+earlier releases seeded identity 800, user 600, rules 2500, memory 3800, wiki 160; those non-pinned
+budgets total 7700 and need a total of at least 8005 with the 305-character overhead, so an old
+default or override combination is incoherent with the default 8000 and must be fixed by raising
+`memory_context_max_chars` to at least the reported minimum or by deleting/lowering the old
+`memory_context_section_chars` overrides (the aligned defaults total 7500 and fit within 8000).
+Each injected file cap equals its section budget (`SOUL.md`, `USER.md`, `AGENTS.md`,
+`memory/MEMORY.md`, and the 160-character `memory/wiki/index.md`), and the Dream/orchestrator
+`write`/`edit` guards plus the orchestrator bash guard enforce the configured caps at write time
+(blocking redirections, `tee`, `sed -i`, and `cp`/`mv` destinations to guarded paths) while
+`memory_propose` staging and `memory/wiki/*.md` topic pages stay unrestricted. The legacy `wiki`
+key stays accepted and validated but
 is ignored because the retired wiki index is no longer resident; the pointer section stays within
 its small fixed budget. Each section carries its own `[truncated]` or `[omitted]` marker instead of
 dropping later sections, and `pi-kit doctor` warns with an optional `memory-context` check when any
-section is truncated or omitted or either index exceeds its cap, so you can prune the memory files
-even when the total budget still fits. The engine checks the same unhealthy rule at startup, on the
+section is truncated or omitted or either index exceeds its configured cap, so you can prune the
+memory files even when the total budget still fits. The memory health monitor remains the backstop
+for out-of-band writers. The engine checks the same unhealthy rule at startup, on the
 daily retention maintenance pass, and on debounced memory-context refreshes (at most one check
 every 5 seconds, with bursts coalesced into one trailing check) and publishes a bounded `warning`
 notification with source `memory` and `ref: /operations` naming the unhealthy sections
@@ -386,11 +401,12 @@ unhealthy check publishes and rewrites it). Publish, evaluation, and state read/
 publish, in-memory state still advances so the running engine does not repeat the warning, while a
 later restart may publish once from stale persisted state. The warning appears in `/notifications`
 and links to the memory panel on `/operations`.
-Keep `memory/MEMORY.md` a short curated core (target at most
-5,000 characters) and `memory/wiki/index.md` a one-line-per-page index (target at most 2,500
+Keep `memory/MEMORY.md` a short curated core (at most
+3,800 characters) and `memory/wiki/index.md` a one-line-per-page index (at most 160
 characters; detail lives in wiki pages and is reached with `memory_search`); move or trim overflow
 into wiki pages and mark superseded content instead of deleting it. Dream keeps both indexes within
-the caps. `memory_search` ranks case-insensitive tokenized matches over profile files and
+the configured caps, and over-cap `write`/`edit` changes to guarded files are blocked at tool-call
+time (with orchestrator bash writes to guarded paths blocked as well). `memory_search` ranks case-insensitive tokenized matches over profile files and
 `memory/wiki/*.md`: all query tokens rank before any-token fallback, heading/title/path matches
 score higher, ties break deterministically by path and line, and snippets stay bounded.
 Delegated `developer` and `reviewer` runs receive no memory or identity context by
@@ -413,7 +429,7 @@ in [Dream locking and recovery](#dream-locking-and-recovery). Dream consumes pen
 `memory/staging/` proposals, runs the shared RPC child runner, writes its unified run artifacts
 under `PI_KIT_HOME/agent-runs/<runId>/` (`prompt.md`, `output.md`, `report.md`, `meta.json`, plus
 temporary `slice.jsonl` when history is pending), and updates `memory/MEMORY.md` and `memory/wiki/`;
-protected identity files, `memory/staging/`, and symlink escapes outside `memory/MEMORY.md`/`memory/wiki/` are blocked by a tool guard. On success the derived
+protected identity files, `memory/staging/`, and symlink escapes outside `memory/MEMORY.md`/`memory/wiki/` are blocked by a tool guard, and writes or edits that would push `memory/MEMORY.md` or `memory/wiki/index.md` past their configured caps are blocked too. On success the derived
 slice is removed, consumed proposals are archived under `memory/archive/staging-<timestamp>/`, and
 `prompt.md`, `output.md`, `report.md` plus `meta.json` stay for audit; on failure the cursor and
 staging proposals stay unchanged and the slice/partial output/report/meta remain for retry. `memory/staging/` contains only

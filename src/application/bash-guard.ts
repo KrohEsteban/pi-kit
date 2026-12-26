@@ -1,4 +1,19 @@
-export type BashGuardMode = "developer" | "reviewer";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import {
+  resolveMemoryContextSectionBudgets,
+  type MemoryContextSectionBudgets,
+} from "../domain/memory.js";
+import { resolveGuardedPath } from "./agent-path-guard.js";
+import { matchGuardedMemoryPath } from "./memory-write-guard.js";
+
+export type BashGuardMode = "developer" | "reviewer" | "orchestrator";
+
+export interface BashGuardContext {
+  home?: string;
+  sectionBudgets?: Partial<MemoryContextSectionBudgets>;
+}
 
 export interface BashGuardVerdict {
   blocked: boolean;
@@ -526,6 +541,49 @@ function tokenize(command: string): TokenizedCommand {
     if (character === "#" && !hasToken) {
       index += 1;
       while (index < command.length && command[index] !== "\n") index += 1;
+      continue;
+    }
+    if (character === ">" || character === "<") {
+      let descriptor = "";
+      if (hasToken && /^\d+$/.test(token)) {
+        descriptor = token;
+        token = "";
+        hasToken = false;
+      } else {
+        pushToken();
+      }
+      let operator = character;
+      index += 1;
+      const next = command[index] ?? "";
+      if (character === ">" && (next === ">" || next === "|" || next === "&")) {
+        operator += next;
+        index += 1;
+      } else if (character === "<") {
+        if (next === "<") {
+          operator += next;
+          index += 1;
+          const hereDocNext = command[index] ?? "";
+          if (hereDocNext === "-" || hereDocNext === "<") {
+            operator += hereDocNext;
+            index += 1;
+          }
+        } else if (next === "&" || next === ">") {
+          operator += next;
+          index += 1;
+        }
+      }
+      tokens.push(`${descriptor}${operator}`);
+      continue;
+    }
+    if (character === "&" && command[index + 1] === ">") {
+      pushToken();
+      let operator = "&>";
+      index += 2;
+      if (command[index] === ">") {
+        operator = "&>>";
+        index += 1;
+      }
+      tokens.push(operator);
       continue;
     }
     if (";\n|&()".includes(character)) {
@@ -1066,6 +1124,213 @@ function blocked(message: string): BashGuardVerdict {
   return { blocked: true, reason: message };
 }
 
+
+function normalizeShellPathToken(token: string, home: string): string {
+  const userHome = process.env.HOME ?? homedir();
+  if (token === "$PI_KIT_HOME") return home;
+  if (token.startsWith("$PI_KIT_HOME/")) return `${home}${token.slice("$PI_KIT_HOME".length)}`;
+  if (token === "${PI_KIT_HOME}" || token === "${PI_KIT_HOME}/") return home;
+  if (token.startsWith("${PI_KIT_HOME}/")) return `${home}${token.slice("${PI_KIT_HOME}".length)}`;
+  if (token === "$HOME") return userHome;
+  if (token.startsWith("$HOME/")) return `${userHome}${token.slice("$HOME".length)}`;
+  if (token === "${HOME}") return userHome;
+  if (token.startsWith("${HOME}/")) return `${userHome}${token.slice("${HOME}".length)}`;
+  return token;
+}
+
+function guardedBashWriteVerdict(
+  token: string,
+  context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+  source: string,
+): BashGuardVerdict | null {
+  if (token.length === 0 || token.startsWith("-")) return null;
+  const expanded = normalizeShellPathToken(token, context.home);
+  const match = matchGuardedMemoryPath(expanded, context.home, context.sectionBudgets);
+  if (match === null) return null;
+  return blocked(
+    `Blocked by the pi-kit memory guard: ${source} writes guarded memory file ${match.relativePath} (cap ${match.cap} chars); use write/edit so content length is checked, move detail to memory/wiki/<page>.md, and mark superseded content`,
+  );
+}
+
+function redirectionOperatorKind(token: string): "input" | "output" | null {
+  const operator = token.replace(/^(?:\d+|\{[^}]+\})/, "");
+  if (
+    operator === ">"
+    || operator === ">>"
+    || operator === ">|"
+    || operator === ">&"
+    || operator === "&>"
+    || operator === "&>>"
+  ) {
+    return "output";
+  }
+  if (
+    operator === "<"
+    || operator === "<&"
+    || operator === "<>"
+    || operator === "<<"
+    || operator === "<<-"
+    || operator === "<<<"
+  ) {
+    return "input";
+  }
+  return null;
+}
+
+function redirectionTargets(tokens: string[]): string[] {
+  const targets: string[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const kind = redirectionOperatorKind(tokens[index] ?? "");
+    if (kind === null) continue;
+    const target = tokens[index + 1];
+    if (target === undefined) continue;
+    if (redirectionOperatorKind(target) !== null) continue;
+    index += 1;
+    if (kind === "output") targets.push(target);
+  }
+  return targets;
+}
+
+interface CopyMoveOperands {
+  sources: string[];
+  destination?: string;
+  targetDirectory: boolean;
+}
+
+function parseCopyMoveOperands(args: string[]): CopyMoveOperands {
+  const operands: string[] = [];
+  let targetDirectory: string | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--") {
+      operands.push(...args.slice(index + 1));
+      break;
+    }
+    if (arg === "-t" || arg === "--target-directory") {
+      targetDirectory = args[index + 1];
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--target-directory=")) {
+      targetDirectory = arg.slice("--target-directory=".length);
+      continue;
+    }
+    if (arg.startsWith("-t") && arg.length > 2) {
+      targetDirectory = arg.slice(2);
+      continue;
+    }
+    if (arg.startsWith("-") && arg !== "-") continue;
+    operands.push(arg);
+  }
+  if (targetDirectory !== undefined) {
+    return { sources: operands, destination: targetDirectory, targetDirectory: true };
+  }
+  if (operands.length < 2) return { sources: operands, targetDirectory: false };
+  const destination = operands[operands.length - 1];
+  if (destination === undefined) return { sources: operands, targetDirectory: false };
+  return {
+    sources: operands.slice(0, -1),
+    destination,
+    targetDirectory: false,
+  };
+}
+
+function isDirectoryOperand(
+  token: string,
+  context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+): boolean {
+  if (token.endsWith("/")) return true;
+  const expanded = normalizeShellPathToken(token, context.home);
+  const resolved = resolveGuardedPath(expanded, context.home);
+  if (resolved === null) return false;
+  try {
+    return statSync(resolved).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function sourceBasename(token: string): string {
+  const trimmed = token.replace(/\/+$/, "");
+  if (trimmed.length === 0) return "";
+  return basename(trimmed);
+}
+
+function analyzeGuardedCommandWrite(
+  name: string,
+  args: string[],
+  context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+): BashGuardVerdict | null {
+  if (name === "tee") {
+    for (const arg of args) {
+      const verdict = guardedBashWriteVerdict(arg, context, "tee");
+      if (verdict !== null) return verdict;
+    }
+    return null;
+  }
+  if (name === "sed") {
+    const inPlace = args.some((arg) => (
+      arg === "--in-place"
+      || arg.startsWith("--in-place=")
+      || /^-[A-Za-z]*i/.test(arg)
+    ));
+    if (!inPlace) return null;
+    for (const arg of args) {
+      const verdict = guardedBashWriteVerdict(arg, context, "sed -i");
+      if (verdict !== null) return verdict;
+    }
+    return null;
+  }
+  if (name === "cp" || name === "mv") {
+    const { sources, destination, targetDirectory } = parseCopyMoveOperands(args);
+    if (destination === undefined) return null;
+    const direct = guardedBashWriteVerdict(destination, context, name);
+    if (direct !== null) return direct;
+    if (!targetDirectory && !isDirectoryOperand(destination, context)) return null;
+    for (const source of sources) {
+      const base = sourceBasename(source);
+      if (base.length === 0) continue;
+      const verdict = guardedBashWriteVerdict(join(destination, base), context, name);
+      if (verdict !== null) return verdict;
+    }
+    return null;
+  }
+  return null;
+}
+
+function analyzeOrchestratorSegment(
+  rawTokens: string[],
+  context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+): BashGuardVerdict | null {
+  for (const target of redirectionTargets(rawTokens)) {
+    const verdict = guardedBashWriteVerdict(target, context, "output redirection");
+    if (verdict !== null) return verdict;
+  }
+  for (const prefix of resolvePrefixes(rawTokens)) {
+    const tokens = prefix.tokens;
+    if (tokens.length === 0) continue;
+    const name = commandName(tokens[0] ?? "");
+    const args = tokens.slice(1);
+    if (SHELL_INTERPRETERS.has(name)) {
+      for (let index = 0; index < args.length; index += 1) {
+        const argument = args[index] ?? "";
+        if (argument === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(argument)) {
+          const nested = args[index + 1];
+          if (typeof nested === "string" && nested.trim() !== "") {
+            const nestedVerdict = analyzeBashCommand(nested, "orchestrator", context);
+            if (nestedVerdict.blocked) return nestedVerdict;
+          }
+          break;
+        }
+      }
+      continue;
+    }
+    const verdict = analyzeGuardedCommandWrite(name, args, context);
+    if (verdict !== null) return verdict;
+  }
+  return null;
+}
+
 function forbiddenGitGlobalOption(args: string[]): string | undefined {
   let index = 0;
   while (index < args.length) {
@@ -1207,12 +1472,27 @@ function analyzeSegment(rawTokens: string[], mode: BashGuardMode): BashGuardVerd
   return null;
 }
 
-export function analyzeBashCommand(command: string, mode: BashGuardMode): BashGuardVerdict {
+export function analyzeBashCommand(
+  command: string,
+  mode: BashGuardMode,
+  context: BashGuardContext = {},
+): BashGuardVerdict {
   const tokenized = tokenize(command);
   if (tokenized.error !== undefined) {
     return blocked(
       `Blocked by the pi-kit ${mode} guard: invalid shell syntax (${tokenized.error})`,
     );
+  }
+  if (mode === "orchestrator") {
+    const resolvedContext = {
+      home: context.home ?? resolve(process.env.PI_KIT_HOME ?? `${homedir()}/.pi-kit`),
+      sectionBudgets: resolveMemoryContextSectionBudgets(context.sectionBudgets),
+    };
+    for (const segment of tokenized.segments) {
+      const verdict = analyzeOrchestratorSegment(segment, resolvedContext);
+      if (verdict !== null) return verdict;
+    }
+    return { blocked: false };
   }
   for (const segment of tokenized.segments) {
     const verdict = analyzeSegment(segment, mode);

@@ -87,20 +87,20 @@ test("doctor reports memory-context truncation as an optional warning without ch
   assert.equal(report.ok, true, "optional memory-context failure does not change required-only ok");
 
   writeFileSync(join(paths.home, "memory", "MEMORY.md"), "# Long-term memory\n\nshort core\n");
-  writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "w".repeat(2_501));
+  writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "w".repeat(161));
   const oversized = (await doctor.check()).find((check) => check.name === "memory-context");
   assert.equal(oversized.required, false);
   assert.equal(oversized.ok, false);
   assert.match(oversized.detail, /prune memory sources/);
-  assert.match(oversized.detail, /memory\/wiki\/index\.md:2501\/2500 chars over cap/);
+  assert.match(oversized.detail, /memory\/wiki\/index\.md:161\/160 chars over cap/);
 
   writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "# Wiki index\n\n- one page\n");
   const clean = (await doctor.check()).find((check) => check.name === "memory-context");
   assert.equal(clean.required, false);
   assert.equal(clean.ok, true);
   assert.match(clean.detail, /all sections within budgets/);
-  assert.match(clean.detail, /memory\/MEMORY\.md \d+\/5000 chars/);
-  assert.match(clean.detail, /memory\/wiki\/index\.md \d+\/2500 chars/);
+  assert.match(clean.detail, /memory\/MEMORY\.md \d+\/3800 chars/);
+  assert.match(clean.detail, /memory\/wiki\/index\.md \d+\/160 chars/);
 });
 
 test("doctor memory-context ignores a corrupt Dream cursor and reports real context and index state", async (t) => {
@@ -119,8 +119,8 @@ test("doctor memory-context ignores a corrupt Dream cursor and reports real cont
   assert.equal(clean.required, false);
   assert.equal(clean.ok, true);
   assert.match(clean.detail, /all sections within budgets/);
-  assert.match(clean.detail, /memory\/MEMORY\.md \d+\/5000 chars/);
-  assert.match(clean.detail, /memory\/wiki\/index\.md \d+\/2500 chars/);
+  assert.match(clean.detail, /memory\/MEMORY\.md \d+\/3800 chars/);
+  assert.match(clean.detail, /memory\/wiki\/index\.md \d+\/160 chars/);
 });
 
 test("doctor reports packaged-skill shadowing as optional without changing overall ok", async (t) => {

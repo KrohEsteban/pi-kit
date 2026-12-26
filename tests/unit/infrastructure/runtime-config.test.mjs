@@ -13,6 +13,7 @@ import {
   readDelegationRuntimeConfig,
   readJobRunTimeoutMs,
   readMemoryContextBudget,
+  readMemoryContextSectionBudgets,
   readRetentionConfig,
   readSearxngBaseUrl,
   resolveRuntimePaths,
@@ -55,9 +56,9 @@ test("creates only runtime state and owner-only secrets", (t) => {
   const config = JSON.parse(readFileSync(paths.configFile, "utf8"));
   assert.equal(config.locale, "es");
   assert.deepEqual(config.memory_context_section_chars, {
-    identity: 800,
-    user: 600,
-    rules: 2500,
+    identity: 1000,
+    user: 1200,
+    rules: 1500,
     memory: 3800,
     wiki: 160,
   });
@@ -75,6 +76,45 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(paths.artifactsDirectory, join(paths.home, "artifacts"));
   assert.equal(paths.archiveDirectory, join(paths.home, "archive"));
   assert.equal("review_rework_rounds" in config, false, "retired review_rework_rounds is not seeded");
+});
+
+test("rejects incoherent memory context section budgets at config load", (t) => {
+  const paths = temporaryHome(t);
+  ensureRuntimeConfig(paths);
+  writeFileSync(paths.configFile, JSON.stringify({
+    version: 1,
+    memory_context_max_chars: 8000,
+    memory_context_section_chars: {
+      identity: 800,
+      user: 600,
+      rules: 2500,
+      memory: 3800,
+      wiki: 160,
+    },
+  }));
+  for (const read of [readMemoryContextBudget, readMemoryContextSectionBudgets, (value) => loadEngineSettings(value)]) {
+    assert.throws(
+      () => read(paths),
+      (error) => error.code === "invalid_memory_context_budget"
+        && /memory_context_max_chars \(8000\)/.test(error.message)
+        && /non-pinned section budgets total 7700/.test(error.message)
+        && /at least 8005/.test(error.message)
+        && /memory_context_section_chars/.test(error.message),
+    );
+  }
+  writeFileSync(paths.configFile, JSON.stringify({
+    version: 1,
+    memory_context_max_chars: 8000,
+    memory_context_section_chars: {
+      identity: 1000,
+      user: 1200,
+      rules: 1500,
+      memory: 3800,
+      wiki: 160,
+    },
+  }));
+  assert.equal(readMemoryContextBudget(paths), 8000);
+  assert.equal(readMemoryContextSectionBudgets(paths).rules, 1500);
 });
 
 test("preserves existing tokens on repeated initialization", (t) => {
