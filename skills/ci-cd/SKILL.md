@@ -89,24 +89,24 @@ Required on the default branch:
   that the branch contains the current base tip. Dependabot pull requests are
   exempt.
 - Pull request body shape follows the `create-pr` skill, including its
-  blocking/advisory finding loop and merge rules for pending items.
+  Findings review loop and merge rules for pending items.
 - Target branch: the repository's default branch.
 - The branch must be up to date with its base before merge; rebase, do not merge
   back the base.
 - Merge only after required checks are green on the same commit SHA that was
-  reviewed, the `create-pr` blocking-finding review loop is complete under the
+  reviewed, the `create-pr` Findings review loop is complete under the
   project/operator-configured soft review-round cap (escalating to the operator at
   the cap without cutting the flow mid-way), and the pull request is ready.
   The reviewer is the independent read-only gate and never merges. Default
   (operator-only) path: the orchestrator stops and asks the operator to review
   and merge, and only merges when the operator approves. With a repository/task
   merge-after-review opt-in, the orchestrator owns delivery and may squash-merge
-  once the reviewer returns APPROVE with no blocking in-scope findings and all
+  once the reviewer returns APPROVE with no remaining Findings and all
   required checks are green on the same commit SHA, without another operator
   confirmation round. Never automatically mark the pull request ready or merge
   outside those conditions. After merge, delete the branch (see the `create-pr`
-  post-merge cleanup). Do not chase zero comments: non-blocking findings are
-  grouped advisory notes and never promoted to blocking. The pull request already
+  post-merge cleanup). Findings are looped to zero; Notes are never looped,
+  never block ready or merge, and never escalate. The pull request already
   arrives as one commit, so the merge method does not change the shape of the
   history.
 

@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-codi
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { validateAgentWrite } from "../application/agent-path-guard.js";
+import type { ReviewDecision } from "../application/review.js";
 import { scrubHarnessEnvironment } from "../application/host-environment.js";
 import { analyzeBashCommand } from "../application/bash-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
@@ -305,18 +306,6 @@ function postToEngine(
   return engineRequest("POST", path, payload, signal, onProgress, config);
 }
 
-interface ReviewDecisionRecord {
-  verdict: string | null;
-  parseStatus: string;
-  verdictLine: string | null;
-  blocking: string[];
-  nonBlocking: string[];
-  outOfScope: string[];
-  action: string;
-  escalationReason: string | null;
-  question: string | null;
-}
-
 interface SupervisionRecord {
   kind: string;
   at: string;
@@ -334,7 +323,7 @@ interface DelegationResultRecord {
   baseSha: string | null;
   artifactDirectory: string;
   output: string;
-  review?: ReviewDecisionRecord | null;
+  review?: ReviewDecision | null;
   supervision?: SupervisionRecord[];
 }
 
@@ -444,11 +433,11 @@ function formatDelegationResult(result: DelegationResultRecord): string {
       "",
       "Structured review:",
       `- Verdict: ${review.verdict ?? review.parseStatus}`,
+      `- Scope: ${review.scope}`,
       `- Action: ${review.action}`,
       ...(review.escalationReason === null ? [] : [`- Escalation reason: ${review.escalationReason}`]),
-      ...formatFindings("Blocking findings", review.blocking),
-      ...formatFindings("Non-blocking findings", review.nonBlocking),
-      ...formatFindings("Out-of-scope findings", review.outOfScope),
+      ...formatFindings("Findings", review.findings),
+      ...formatFindings("Notes", review.notes),
       ...(review.question === null ? [] : ["", `Question for operator: ${review.question}`]),
       "",
       "Raw review:",
@@ -1093,7 +1082,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task, while a new task captures a fresh base commit from repository HEAD.",
         "If the developer declines because the task is too large, stop and ask the operator to split or clarify it; do not retry a partial task on your own.",
         "After the build finishes, show the result and wait for explicit operator confirmation; only then follow the create-pr skill to create a branch, commit the built working-tree changes, push, and open a draft pull request with gh pr create --draft.",
-        "Relay every reviewer finding/comment as a pull request comment, send blocking findings back to developer with feedback to fix in the working tree, update the pull request branch, and re-run reviewer until the structured review action is approved. The reviewer is the read-only review gate and never merges; you own the quality flow's review completion and delivery. Only after blocking findings are resolved, review.action is approved, and required checks are green on the same commit SHA, mark the pull request ready with gh pr ready; under a repository or task merge-after-review opt-in, squash-merge the pull request once the reviewer returns APPROVE with no blocking in-scope findings and all required checks are green on the same commit SHA without another operator confirmation round, otherwise stop and ask the operator to review and merge.",
+        "Relay reviewer Findings and Notes as a pull request comment: post every Finding with its evidence, send Findings back to developer with feedback (same `task` text, deltas in `feedback`) to fix in the working tree, amend the single PR commit and lease push, and re-run reviewer until the structured review action is approved with no remaining Findings. Notes are relayed in the pull request comment and final message but are never sent as required feedback, never trigger rework, never block ready or merge, and never escalate. The reviewer is the read-only review gate and never merges; you own the quality flow's review completion and delivery. Routine review bookkeeping and trivial scope decisions, including a reviewer `SCOPE: SPLIT` decision, are orchestrator decisions recorded in the pull request comment; on `SCOPE: SPLIT` you decide the split, create or queue issues or pull requests, keep `Part of`/`Closes` references, and continue without stopping for the operator. Only after review.action is approved with no remaining Findings and required checks are green on the same commit SHA, mark the pull request ready with gh pr ready; under a repository or task merge-after-review opt-in, squash-merge the pull request once the reviewer returns APPROVE with no remaining Findings and all required checks are green on the same commit SHA without another operator confirmation round, otherwise stop and ask the operator to review and merge.",
         "developer and reviewer never commit, push, post comments, or call gh; the orchestrator updates the branch with git commit --amend and git push --force-with-lease on the pull request's own branch only, never a shared/base branch or plain force.",
       ],
     },
@@ -1106,9 +1095,9 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         "After explicit operator confirmation opens the draft pull request, call reviewer read-only on its diff with the task and acceptance criteria.",
         "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task. Reviewer requires an explicit or persisted base for the task and returns delegation_base_required instead of assuming HEAD; reviewer remains a separate read-only process with its own per-task session (fresh per task, resumed within the same task, never shared with the developer session).",
         "The reviewer call performs exactly one clean-context read-only review when a task starts and resumes its own per-task reviewer session within the same task for continuations (keep the same `task` text and put deltas or findings in `feedback`), returning a structured review result; it never calls developer and never auto-reworks. You own the review loop and round count.",
-        "If review.action is request_changes, relay every reviewer finding/comment as a pull request comment, send every blocking finding back to developer with feedback to fix in the working tree, update the pull request branch, and call reviewer again; non-blocking advisory findings are grouped notes, are never promoted to blocking, and do not require chasing zero comments.",
-        "If the structured review action is escalate, stop and ask the operator the explicit review.question included in the result; never widen scope, retry, or deliver on your own.",
-        "Use git commit --amend and git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch> on the pull request's own branch only (never a shared/base branch or plain --force). The reviewer is the read-only review gate and never merges; you own the quality flow's review completion and delivery: mark the pull request ready with gh pr ready only after blocking findings are resolved, review.action is approved, and required checks are green on the same commit SHA; under a repository or task merge-after-review opt-in, squash-merge the pull request once the reviewer returns APPROVE with no blocking in-scope findings and all required checks are green on the same commit SHA without another operator confirmation round, otherwise stop and ask the operator to review and merge. developer and reviewer never commit, push, post comments, or call gh.",
+        "If review.action is request_changes, post Findings as a pull request comment, send every Finding with its evidence and reproduction back to developer with feedback (same `task` text, deltas in `feedback`) to fix in the working tree, amend the single PR commit and lease push, and call reviewer again until APPROVE with no remaining Findings. Notes are relayed in the pull request comment or final message, are never sent as required feedback, never trigger rework, never block ready or merge, never escalate, and are never looped; a Note that is a concrete root-cause defect of a real contradiction may be folded into the same small PR or tracked in a follow-up issue. Findings are looped to zero.",
+        "If the structured review action is escalate, stop and ask the operator the explicit review.question included in the result; escalate only for ambiguous or contradictory requirements with an explicit `QUESTION:`/`review.question`, a missing or invalid verdict after one format re-prompt to the reviewer in the same task, or the soft review-round cap handled by the orchestrator; never widen scope, retry, or deliver on your own. No question is created for format slips beyond the re-prompt, Notes, or scope splits. When the reviewer returns `SCOPE: SPLIT`, the orchestrator decides the split (creates issues or pull requests, queues them, keeps `Part of`/`Closes` references) and continues; it never stops for the operator. Routine review bookkeeping and trivial scope decisions are orchestrator decisions recorded in the pull request comment; operator escalation is reserved for ambiguous or contradictory requirements, irreversible or operator-only decisions, and the soft review-round cap.",
+        "Use git commit --amend and git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch> on the pull request's own branch only (never a shared/base branch or plain --force). The reviewer is the read-only review gate and never merges; you own the quality flow's review completion and delivery: mark the pull request ready with gh pr ready only after review.action is approved with no remaining Findings and required checks are green on the same commit SHA; under a repository or task merge-after-review opt-in, squash-merge the pull request once the reviewer returns APPROVE with no remaining Findings and all required checks are green on the same commit SHA without another operator confirmation round, otherwise stop and ask the operator to review and merge. developer and reviewer never commit, push, post comments, or call gh.",
       ],
     },
   };

@@ -132,8 +132,8 @@ Following `project-layout` and the other topics:
   project-local manual protection policy; implement the first thin end-to-end
   feature on a branch; ensure CI is green, then merge under the review/merge
   authority model: operator-only merge by default, or, when the repository or
-  task opts into merge-after-review, squash-merge after APPROVE with no blocking
-  in-scope findings and required checks green on the same commit SHA.
+  task opts into merge-after-review, squash-merge after APPROVE with no remaining
+  Findings and required checks green on the same commit SHA.
 - For a service deploy/restart/update, verify locally and follow the project's
   runbook lifecycle without opening a pull request unless the operator asks.
 - Document decisions and a short runbook in `doc/`, including the chosen flow.

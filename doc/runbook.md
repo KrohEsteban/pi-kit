@@ -779,42 +779,60 @@ After the draft PR is open, the orchestrator calls `reviewer` read-only on the f
 the task's base commit with the issue or request and its acceptance criteria, without implementer
 narrative. The reviewer prompt always shows `Base commit: <sha>` and reviews committed changes with
 `git diff <base>..HEAD` plus uncommitted changes with `git diff <base>` and `git status`; it never
-infers the base from HEAD. A blocking finding must demonstrate a concrete failure mechanism or
+infers the base from HEAD. Every Finding must demonstrate a concrete failure mechanism or
 scenario with a file/line reference, expected versus actual behavior, the violated acceptance
-criterion or task requirement, and a reproduction command when runtime proof is needed; because
+criterion or task requirement, and a reproduction or evidence when runtime proof is needed; because
 the reviewer is read-only, evidence may be a demonstrable code path from the diff or a reproduction
-command for the orchestrator/developer, while speculation without evidence is advisory or escalated
-when the reviewer cannot conclude.
+command for the orchestrator/developer. Any concrete failure mechanism must be a Finding, never a
+Note; speculation without evidence is a Note.
 The reviewer call performs one read-only review pass (resuming its own per-task reviewer session
 within the same task) and returns a structured review
 result; it does not call `developer` and never auto-reworks. The orchestrator owns the review loop
-and round count. `review.action` is `approved` (APPROVE without blocking findings),
-`request_changes` (REQUEST CHANGES with blocking findings), or `escalate` (`COMMENT`, missing or
-invalid verdict, out-of-scope findings, or verdict/finding disagreement); escalation returns an
-explicit `review.question` that the orchestrator asks the operator in chat and the orchestrator
-never widens scope, retries, or delivers on its own. Reviewer policy: blocking findings are bugs,
-security risks, unmet acceptance criteria, or failing checks, or the change's own stated purpose
-left incomplete on the surfaces it touches — for example, a guard or contract the change adds does
-not reject a variant of the case it exists to reject, stale wording of the model the change
-replaces remains in a file the change already modifies, or the change's own docs or changelog
-misdescribe what changed, including omitting coverage it adds — and must be resolved; a blocking
-finding must still include a `file:line` reference, expected versus actual behavior, the violated
-criterion, and reproduction or evidence when runtime proof is needed; non-blocking findings are
-advisory notes grouped into one summary — hardening beyond the touched surfaces, expanding coverage
-to unrelated files, speculative future risk, pre-existing issues (Out-of-scope findings on unmodified
-lines per blame traceability), and style or taste — never promoted to blocking, and do not require
-chasing zero comments. When only advisory findings remain, stop after at most 2 rounds and ask the
-operator. In the quality build's published PR delivery option, the soft review-round cap of 10
-completed rounds applies (historical max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3
-margin rounded to 10); at the cap escalate to the operator with status and options (continue,
-revise scope or task, stop), never cut the flow mid-way. On `request_changes`, the orchestrator
-relays every reviewer finding/comment as a PR comment, sends blocking findings and their evidence
-back to `developer` with feedback to fix in the working tree, updates the PR branch, and calls
-`reviewer` again;
-grouped advisory findings may be reported without a fix loop.
-Checks and review target the same commit SHA that is later marked ready. Only after blocking
-findings are resolved and required checks are green on that same commit SHA does it mark the PR
-ready with `gh pr ready`. Default (operator-only) path: stop and ask the operator to review and
+and round count. `review.action` is `approved` (APPROVE with no Findings),
+`request_changes` (REQUEST CHANGES with Findings), or `escalate` only for ambiguous or
+contradictory requirements with an explicit `review.question` (`QUESTION:` line), a missing or
+invalid verdict after the orchestrator's one format re-prompt to the reviewer in the same task, or
+the soft round cap; escalation returns an explicit `review.question` only for a real operator
+decision (never for format slips, Notes, or scope splits), and the orchestrator asks that question
+in chat and never widens scope, retries, or delivers on its own. There is no routine
+`VERDICT: COMMENT`; the reviewer must conclude. A verdict that contradicts Findings (`APPROVE` with
+Findings, or `REQUEST CHANGES` with no Findings) violates the output contract and is treated as an
+invalid verdict on the format-slip path, never `approved`. `SCOPE: SPLIT` is an orchestrator scope
+signal and does not by itself prevent approval when the verdict is `APPROVE` with no Findings.
+Reviewer policy: Findings are every real in-scope
+defect that must be fixed before merge — bugs, security risks, unmet acceptance criteria, failing
+checks, or the change's own stated purpose left incomplete on the surfaces it touches (for example,
+a guard or contract the change adds does not reject a variant of the case it exists to reject,
+stale wording of the model the change replaces remains in a file the change already modifies, or
+the change's own docs or changelog misdescribe what changed, including omitting coverage it adds),
+plus root-cause classes: duplicated logic that can drift, dead code, swallowed errors, unbounded
+growth, guard/test coverage holes, and docs drift in touched surfaces. Every Finding must include a
+`file:line` reference, a concrete failure mechanism or scenario, expected versus actual behavior,
+the violated criterion, and reproduction or evidence when runtime proof is needed. Notes are
+non-actionable or out-of-scope items: pre-existing findings on unmodified lines with the blamed
+commit (`git blame` traceability), hardening beyond the touched surfaces, expanding coverage to
+unrelated files, speculative future risk, and style or taste. Notes never trigger rework, never
+block ready or merge, and never escalate; the orchestrator relays them in the pull request comment
+and final message, folds a Note that is a concrete defect at the root cause of a real
+contradiction into the same small pull request, or tracks it in a follow-up issue so nothing is
+lost. Findings are looped to zero before merge; Notes are explicitly not looped.
+`SCOPE: SPLIT <reason>` means the change is too large or mixes unrelated responsibilities; the
+orchestrator decides the split (creates issues or pull requests, queues them, keeps
+`Part of`/`Closes` references) and continues, never stopping for the operator. Routine review
+bookkeeping and trivial scope decisions are orchestrator decisions recorded in the pull request
+comment; operator escalation is reserved for ambiguous or contradictory requirements,
+irreversible or operator-only decisions, and the soft review-round cap. In the quality build's
+published PR delivery option, the soft review-round cap of 10 completed rounds applies (historical
+max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3 margin rounded to 10); at the cap
+escalate to the operator with status and options (continue, revise scope or task, stop), never cut
+the flow mid-way. On `request_changes`, the orchestrator relays reviewer Findings and Notes as a PR
+comment, sends Findings and their evidence and reproduction back to `developer` with feedback (same
+`task` text, deltas in `feedback`) to fix in the working tree, updates the PR branch with
+`git commit --amend` and a lease push, and calls `reviewer` again until APPROVE with no remaining
+Findings; Notes are relayed in the pull request comment and final message but never sent as
+required feedback. Checks and review target the same commit SHA that is later marked ready. Only
+after review.action is approved with no remaining Findings and required checks are green on that
+same commit SHA does it mark the PR ready with `gh pr ready`. Default (operator-only) path: stop and ask the operator to review and
 merge. With a repository or task merge-after-review opt-in, follow the
 [review and merge authority](workflow-contract.md#review-and-merge-authority) to squash-merge
 without another operator confirmation round; never automatically mark a pull request ready or
@@ -1023,18 +1041,21 @@ returns a structured result without calling developer or auto-reworking. The rev
 session resumes within the same task while a new task starts fresh, and reviewer and developer
 sessions never share. The review is gated in
 three phases (architecture and design alignment; contracts, interfaces, and correctness;
-implementation details), stops at the first phase with a blocking finding, loads each changed
-file type's governing packaged skill before judging it, and uses `git blame` to place
-pre-existing unmodified-line findings in Out-of-scope findings with the blamed commit. The
-orchestrator owns the review loop and relays every reviewer finding/comment as a PR comment; on
-`request_changes` it sends blocking findings back to developer to fix in the working tree, updates
-the PR branch, and calls reviewer again. Non-blocking findings are grouped advisory notes, never
-promoted to blocking, and do not require chasing zero comments. In the quality build's published PR delivery
-option, the soft review-round cap of 10 completed rounds applies; at the cap escalate to the
-operator with status and options (continue, revise scope or task, stop), never cut the flow
-mid-way. Checks and review target the same commit SHA that is later marked ready.
-Only after blocking findings are resolved and required checks are green on that same commit SHA
-does the orchestrator mark the PR ready with `gh pr ready`; merge follows the
+implementation details), stops at the first phase with a Finding, loads each changed file type's
+governing packaged skill before judging it, and uses `git blame` to place pre-existing
+unmodified-line findings in Notes with the blamed commit. The orchestrator owns the review loop
+and relays reviewer Findings and Notes as a PR comment; on `request_changes` it sends Findings
+and their evidence back to developer with feedback (same `task` text, deltas in `feedback`) to fix
+in the working tree, updates the PR branch with `git commit --amend` and a lease push, and calls
+reviewer again until APPROVE with no remaining Findings. Notes never trigger rework, never block
+ready or merge, and never escalate; Findings are looped to zero and Notes are explicitly not
+looped. `SCOPE: SPLIT <reason>` is an orchestrator decision that creates or queues the split and
+continues without stopping for the operator. In the quality build's published PR delivery option,
+the soft review-round cap of 10 completed rounds applies; at the cap escalate to the operator with
+status and options (continue, revise scope or task, stop), never cut the flow mid-way. Checks and
+review target the same commit SHA that is later marked ready. Only after review.action is
+approved with no remaining Findings and required checks are green on that same commit SHA does the
+orchestrator mark the PR ready with `gh pr ready`; merge follows the
 [review and merge authority](workflow-contract.md#review-and-merge-authority).
 Branch updates amend the single PR commit with `git commit --amend` and use
 `git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own

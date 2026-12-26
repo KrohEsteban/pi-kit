@@ -8,14 +8,13 @@ import {
   parseVerdict,
 } from "../../../dist/application/review.js";
 
-test("parseVerdict accepts only the first non-empty verdict line with markdown normalization", () => {
+test("parseVerdict accepts only APPROVE and REQUEST CHANGES as the first non-empty line", () => {
   const valid = [
     ["VERDICT: APPROVE\n\nDetails", "APPROVE"],
     ["**VERDICT: APPROVE**\n", "APPROVE"],
-    ["VERDICT: REQUEST CHANGES\n\nBlocking findings:", "REQUEST CHANGES"],
+    ["VERDICT: REQUEST CHANGES\n\n## Findings:", "REQUEST CHANGES"],
     ["verdict: request_changes\n", "REQUEST CHANGES"],
     ["VERDICT: Request_Changes\n", "REQUEST CHANGES"],
-    ["## **VERDICT: COMMENT**\n\nBlocking findings: none.", "COMMENT"],
     ["\n\n> **Verdict:** __APPROVE__\n", "APPROVE"],
     ["- `VERDICT: APPROVE`\n", "APPROVE"],
   ];
@@ -32,64 +31,248 @@ test("parseVerdict accepts only the first non-empty verdict line with markdown n
   assert.equal(parseVerdict("VERDICT: APPROVE later\nnot first line").status, "invalid");
   assert.equal(parseVerdict("VERDICT: MAYBE\n").status, "invalid");
   assert.equal(parseVerdict("VERDICT:\n").status, "invalid");
+  assert.equal(parseVerdict("VERDICT: COMMENT\n").status, "invalid");
 });
 
-test("parseReview extracts blocking, non-blocking, and out-of-scope findings", () => {
+test("parseReview collects only bullets in Findings and Notes, with None closing a section", () => {
   const review = parseReview([
-    "**VERDICT: REQUEST_CHANGES**",
+    "**VERDICT: REQUEST CHANGES**",
+    "SCOPE: SPLIT mixes two unrelated features",
     "",
-    "## Blocking findings",
-    "- `src/my_file.ts:12` fix the guard",
-    "- **src/other.ts:4** handle empty input",
+    "## Findings",
+    "- `src/a.ts:12` fix the guard",
+    "* **src/b.ts:4** handle empty input",
+    "1. `src/c.ts:7` missing test",
+    "Confirmation prose that is not a bullet.",
     "",
-    "### Non-blocking findings:",
-    "1. `src/style.ts:3` naming suggestion",
-    "",
-    "#### Out-of-scope findings",
-    "- Blocking: `docs/other.md:9` unrelated rewrite",
+    "## Notes",
+    "- `docs/x.md:2` pre-existing wording (blame abc1234)",
+    "More prose that must be ignored.",
     "",
   ].join("\n"));
   assert.equal(review.verdict.status, "valid");
   assert.equal(review.verdict.verdict, "REQUEST CHANGES");
-  assert.deepEqual(review.blocking, [
-    "`src/my_file.ts:12` fix the guard",
-    "**src/other.ts:4** handle empty input",
+  assert.equal(review.scope, "split");
+  assert.equal(review.question, null);
+  assert.deepEqual(review.findings, [
+    "`src/a.ts:12` fix the guard",
+    "**src/b.ts:4** handle empty input",
+    "`src/c.ts:7` missing test",
   ]);
-  assert.deepEqual(review.nonBlocking, ["`src/style.ts:3` naming suggestion"]);
-  assert.deepEqual(review.outOfScope, ["Blocking: `docs/other.md:9` unrelated rewrite"]);
+  assert.deepEqual(review.notes, ["`docs/x.md:2` pre-existing wording (blame abc1234)"]);
 
-  const none = parseReview("VERDICT: APPROVE\n\nBlocking findings: none.\nNon-blocking findings:\n- `a.ts:1` comment\nOut of scope findings:\nNone.\n");
-  assert.deepEqual(none.blocking, []);
-  assert.deepEqual(none.nonBlocking, ["`a.ts:1` comment"]);
-  assert.deepEqual(none.outOfScope, []);
+  const none = parseReview([
+    "VERDICT: APPROVE",
+    "SCOPE: OK",
+    "## Findings",
+    "None.",
+    "- `src/ignored.ts:1` trailing prose after None must be ignored",
+    "## Notes",
+    "- `src/style.ts:3` style note",
+    "- None.",
+    "- `src/ignored.ts:2` after Notes None is ignored",
+  ].join("\n"));
+  assert.equal(none.scope, "ok");
+  assert.deepEqual(none.findings, []);
+  assert.deepEqual(none.notes, ["`src/style.ts:3` style note"]);
 });
 
-test("evaluateReview decides approval, request_changes, and escalation", () => {
+test("parseReview ignores confirmation prose after None and ends sections at headings and rules", () => {
+  const approved = parseReview([
+    "VERDICT: APPROVE",
+    "## Findings",
+    "None.",
+    "Everything looks good and matches the acceptance criteria.",
+  ].join("\n"));
+  assert.deepEqual(approved.findings, []);
+  assert.deepEqual(approved.notes, []);
+  assert.deepEqual(evaluateReview(approved), { action: "approved", reason: null });
+
+  const withRule = parseReview([
+    "VERDICT: REQUEST CHANGES",
+    "## Findings",
+    "- `a.ts:1` fix",
+    "---",
+    "- `ignored.ts:2` after rule",
+  ].join("\n"));
+  assert.deepEqual(withRule.findings, ["`a.ts:1` fix"]);
+
+  const withOtherHeading = parseReview([
+    "VERDICT: REQUEST CHANGES",
+    "## Findings",
+    "- `a.ts:1` fix",
+    "## Summary",
+    "- `ignored.ts:2` under another heading",
+  ].join("\n"));
+  assert.deepEqual(withOtherHeading.findings, ["`a.ts:1` fix"]);
+  assert.deepEqual(withOtherHeading.notes, []);
+
+  const blockquoted = parseReview([
+    "VERDICT: REQUEST CHANGES",
+    "> ## Findings",
+    "> - `src/a.ts:1` fix it",
+    "> ## Notes",
+    "> None.",
+  ].join("\n"));
+  assert.deepEqual(blockquoted.findings, ["`src/a.ts:1` fix it"]);
+  assert.deepEqual(blockquoted.notes, []);
+});
+
+test("parseReview ignores metadata-like prefixes inside section bullets and keeps Notes non-escalating", () => {
+  const parsed = parseReview([
+    "VERDICT: REQUEST CHANGES",
+    "## Findings",
+    "- `SCOPE: SPLIT` is misdocumented at `src/a.ts:1`",
+    "- `VERDICT: APPROVE` contradicts the diff at `src/b.ts:2`",
+    "- `QUESTION: keep rows?` is wrong at `src/c.ts:3`",
+    "## Notes",
+    "- `QUESTION: should this be uppercase?` style only",
+    "- `SCOPE: SPLIT` wording note",
+    "- `VERDICT: APPROVE` note wording",
+  ].join("\n"));
+  assert.equal(parsed.scope, "ok");
+  assert.equal(parsed.question, null);
+  assert.deepEqual(parsed.findings, [
+    "`SCOPE: SPLIT` is misdocumented at `src/a.ts:1`",
+    "`VERDICT: APPROVE` contradicts the diff at `src/b.ts:2`",
+    "`QUESTION: keep rows?` is wrong at `src/c.ts:3`",
+  ]);
+  assert.deepEqual(parsed.notes, [
+    "`QUESTION: should this be uppercase?` style only",
+    "`SCOPE: SPLIT` wording note",
+    "`VERDICT: APPROVE` note wording",
+  ]);
+  assert.deepEqual(evaluateReview(parsed), { action: "request_changes", reason: null });
+
+  const decision = buildReviewDecision([
+    "VERDICT: APPROVE",
+    "## Findings",
+    "None.",
+    "## Notes",
+    "- `QUESTION:` parsing must stay top-level",
+  ].join("\n"));
+  assert.equal(decision.action, "approved");
+  assert.equal(decision.question, null);
+  assert.equal(decision.escalationReason, null);
+  assert.deepEqual(decision.notes, ["`QUESTION:` parsing must stay top-level"]);
+});
+
+test("parseReview closes sections for markdown-normalized None and validates SCOPE tokens", () => {
+  for (const noneLine of ["> None.", "**None.**", "`None.`", "> **None.**", "- `None.`"]) {
+    const parsed = parseReview([
+      "VERDICT: REQUEST CHANGES",
+      "## Findings",
+      noneLine,
+      "- `ignored.ts:1` must be ignored",
+      "## Notes",
+      "None.",
+    ].join("\n"));
+    assert.deepEqual(parsed.findings, [], noneLine);
+  }
+
+  for (const value of ["MAYBE", "OKAY", "SPLITTER", ""]) {
+    const parsed = parseReview(`VERDICT: APPROVE\nSCOPE: ${value}\n## Findings\nNone.`);
+    assert.equal(parsed.scope, "ok", value);
+  }
+  assert.equal(parseReview("VERDICT: APPROVE\nSCOPE: split reason\n## Findings\nNone.").scope, "split");
+  assert.equal(parseReview("VERDICT: APPROVE\nSCOPE: ok\n## Findings\nNone.").scope, "ok");
+});
+
+test("parseReview reads trailing top-level metadata after a non-empty section", () => {
+  const text = [
+    "VERDICT: REQUEST CHANGES",
+    "",
+    "## Findings",
+    "- `a.ts:1` broken",
+    "",
+    "## Notes",
+    "- `b.ts:2` note",
+    "- `QUESTION: bullet prefix stays content?` in Notes",
+    "- `SCOPE: SPLIT` bullet prefix in Notes",
+    "QUESTION: Which API shape?",
+  ].join("\n");
+  const parsed = parseReview(text);
+  assert.equal(parsed.question, "Which API shape?");
+  assert.equal(parsed.scope, "ok");
+  assert.deepEqual(parsed.findings, ["`a.ts:1` broken"]);
+  assert.deepEqual(parsed.notes, [
+    "`b.ts:2` note",
+    "`QUESTION: bullet prefix stays content?` in Notes",
+    "`SCOPE: SPLIT` bullet prefix in Notes",
+  ]);
+  assert.deepEqual(evaluateReview(parsed), { action: "escalate", reason: "question" });
+
+  const decision = buildReviewDecision(text);
+  assert.equal(decision.action, "escalate");
+  assert.equal(decision.escalationReason, "question");
+  assert.equal(decision.question, "Which API shape?");
+  assert.deepEqual(decision.findings, ["`a.ts:1` broken"]);
+
+  const trailingScope = parseReview([
+    "VERDICT: APPROVE",
+    "## Findings",
+    "None.",
+    "## Notes",
+    "- `b.ts:2` note",
+    "SCOPE: SPLIT too large",
+  ].join("\n"));
+  assert.equal(trailingScope.scope, "split");
+  assert.deepEqual(trailingScope.notes, ["`b.ts:2` note"]);
+});
+
+test("parseReview extracts an explicit operator question and defaults scope to ok", () => {
+  const question = parseReview([
+    "VERDICT: REQUEST CHANGES",
+    "QUESTION: Should the migration keep legacy rows or delete them?",
+    "## Findings",
+    "None.",
+  ].join("\n"));
+  assert.equal(question.question, "Should the migration keep legacy rows or delete them?");
+  assert.equal(question.scope, "ok");
+
+  const defaultScope = parseReview("VERDICT: APPROVE\n## Findings\nNone.\n## Notes\nNone.\n");
+  assert.equal(defaultScope.scope, "ok");
+  assert.equal(defaultScope.question, null);
+});
+
+test("evaluateReview maps findings, verdicts, explicit questions, and format slips", () => {
   const evaluate = (text) => evaluateReview(parseReview(text));
 
-  assert.deepEqual(evaluate("VERDICT: APPROVE\n\nBlocking findings: none."), {
+  assert.deepEqual(evaluate("VERDICT: APPROVE\n\n## Findings\nNone."), {
     action: "approved",
     reason: null,
   });
-  assert.deepEqual(evaluate("VERDICT: APPROVE\n\nNon-blocking findings:\n- `a.ts:1` polish"), {
+  assert.deepEqual(evaluate("VERDICT: APPROVE\n\n## Findings\nNone.\n\n## Notes\n- `a.ts:1` polish"), {
     action: "approved",
     reason: null,
   });
-  assert.deepEqual(evaluate("VERDICT: APPROVE\n\nBlocking findings:\n- `a.ts:1` broken"), {
-    action: "escalate",
-    reason: "disagreement",
-  });
-  assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `a.ts:1` broken"), {
+  assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\n\n## Findings\n- `a.ts:1` broken"), {
     action: "request_changes",
     reason: null,
   });
-  assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\n\nNon-blocking findings:\n- `a.ts:1` polish"), {
+  assert.deepEqual(evaluate("VERDICT: APPROVE\n\n## Findings\n- `a.ts:1` broken"), {
     action: "escalate",
-    reason: "disagreement",
+    reason: "invalid_verdict",
   });
-  assert.deepEqual(evaluate("VERDICT: COMMENT\n\nBlocking findings:\n- `a.ts:1` maybe"), {
+  assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\n\n## Findings\nNone.\n## Notes\n- `a.ts:1` polish"), {
     action: "escalate",
-    reason: "comment",
+    reason: "invalid_verdict",
+  });
+  assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\nSCOPE: SPLIT too large\n\n## Findings\n- `a.ts:1` broken"), {
+    action: "request_changes",
+    reason: null,
+  });
+  assert.deepEqual(evaluate("VERDICT: APPROVE\nSCOPE: SPLIT too large\n\n## Findings\nNone."), {
+    action: "approved",
+    reason: null,
+  });
+  assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\nQUESTION: Which API shape is required?\n## Findings\nNone."), {
+    action: "escalate",
+    reason: "question",
+  });
+  assert.deepEqual(evaluate("QUESTION: Which API shape is required?\n## Findings\n- `a.ts:1` broken"), {
+    action: "escalate",
+    reason: "question",
   });
   assert.deepEqual(evaluate("No verdict at all."), {
     action: "escalate",
@@ -99,73 +282,83 @@ test("evaluateReview decides approval, request_changes, and escalation", () => {
     action: "escalate",
     reason: "invalid_verdict",
   });
-  assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `a.ts:1` broken\n\nOut-of-scope findings:\n- `b.ts:2` unrelated"), {
+  assert.deepEqual(evaluate("VERDICT: COMMENT\n\n## Findings\n- `a.ts:1` maybe"), {
     action: "escalate",
-    reason: "out_of_scope",
+    reason: "invalid_verdict",
   });
 });
 
-test("buildReviewDecision returns structured single-pass results and escalation questions", () => {
-  const changes = buildReviewDecision(
-    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `a.ts:1` broken\n- `b.ts:2` missing test\n\nNon-blocking findings:\n- `c.ts:3` tidy\nOut-of-scope findings: none.\n",
-  );
+test("buildReviewDecision returns Findings, Notes, scope, and questions only for real operator decisions", () => {
+  const changes = buildReviewDecision([
+    "VERDICT: REQUEST CHANGES",
+    "SCOPE: SPLIT independent cleanup",
+    "## Findings",
+    "- `a.ts:1` broken",
+    "- `b.ts:2` missing test",
+    "## Notes",
+    "- `c.ts:3` tidy",
+    "Trailing confirmation prose.",
+  ].join("\n"));
   assert.equal(changes.action, "request_changes");
   assert.equal(changes.verdict, "REQUEST CHANGES");
   assert.equal(changes.parseStatus, "valid");
+  assert.equal(changes.scope, "split");
   assert.equal(changes.escalationReason, null);
   assert.equal(changes.question, null);
-  assert.deepEqual(changes.blocking, ["`a.ts:1` broken", "`b.ts:2` missing test"]);
-  assert.deepEqual(changes.nonBlocking, ["`c.ts:3` tidy"]);
+  assert.deepEqual(changes.findings, ["`a.ts:1` broken", "`b.ts:2` missing test"]);
+  assert.deepEqual(changes.notes, ["`c.ts:3` tidy"]);
 
-  const escalated = buildReviewDecision(
-    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `a.ts:1` broken\n\nOut-of-scope findings:\n- `b.ts:2` unrelated\n",
-  );
-  assert.equal(escalated.action, "escalate");
-  assert.equal(escalated.escalationReason, "out_of_scope");
-  assert.match(escalated.question, /outside the task scope/);
+  const question = buildReviewDecision("VERDICT: REQUEST CHANGES\nQUESTION: Which behavior is required?\n## Findings\nNone.");
+  assert.equal(question.action, "escalate");
+  assert.equal(question.escalationReason, "question");
+  assert.equal(question.question, "Which behavior is required?");
 
-  for (const reason of ["comment", "missing_verdict", "invalid_verdict", "out_of_scope", "disagreement"]) {
-    const question = escalationQuestion(reason);
-    assert.match(question, /\?/, reason);
-    assert.match(question, /operator|you/i, reason);
-  }
-});
+  const missing = buildReviewDecision("## Findings\nNone.");
+  assert.equal(missing.action, "escalate");
+  assert.equal(missing.escalationReason, "missing_verdict");
+  assert.equal(missing.question, null);
 
-test("parseReview stops collecting findings at unrecognized headings and rules", () => {
-  const approved = parseReview("VERDICT: APPROVE\n\n## Blocking findings\nNone.\n\n## Summary\nThis change is fine.\n");
-  assert.equal(approved.verdict.status, "valid");
-  assert.deepEqual(approved.blocking, []);
-  assert.deepEqual(approved.nonBlocking, []);
-  assert.deepEqual(approved.outOfScope, []);
-  assert.deepEqual(evaluateReview(approved), {
-    action: "approved",
-    reason: null,
-  });
+  const invalid = buildReviewDecision("VERDICT: COMMENT\n## Findings\nNone.");
+  assert.equal(invalid.action, "escalate");
+  assert.equal(invalid.escalationReason, "invalid_verdict");
+  assert.equal(invalid.question, null);
 
-  const withTrailingSection = parseReview("VERDICT: REQUEST CHANGES\n\n## Blocking findings\n- `a.ts:1` fix\n\n## Notes\nSome explanatory prose.\n");
-  assert.deepEqual(withTrailingSection.blocking, ["`a.ts:1` fix"]);
-  assert.deepEqual(withTrailingSection.nonBlocking, []);
-  assert.deepEqual(withTrailingSection.outOfScope, []);
+  const notesOnly = buildReviewDecision("VERDICT: APPROVE\n## Findings\nNone.\n## Notes\n- `a.ts:1` style");
+  assert.equal(notesOnly.action, "approved");
+  assert.equal(notesOnly.escalationReason, null);
+  assert.equal(notesOnly.question, null);
+  assert.deepEqual(notesOnly.notes, ["`a.ts:1` style"]);
 
-  const withRule = parseReview("VERDICT: APPROVE\n\n## Blocking findings\nNone.\n\n---\nTrailing prose.\n");
-  assert.deepEqual(withRule.blocking, []);
-  assert.deepEqual(withRule.outOfScope, []);
-});
-
-test("parseReview accepts blockquote-prefixed section headings", () => {
-  const review = parseReview([
+  const requestChangesWithoutFindings = buildReviewDecision([
     "VERDICT: REQUEST CHANGES",
-    "",
-    "> ## Blocking findings",
-    "> - `src/a.ts:1` fix it",
-    "",
-    "> ### Non-blocking findings",
-    "> None.",
-    "",
-    "> #### Out-of-scope findings",
-    "> - `docs/x.md:2` unrelated",
+    "SCOPE: OK",
+    "## Findings",
+    "None.",
+    "## Notes",
+    "- `a.ts:1` style",
   ].join("\n"));
-  assert.deepEqual(review.blocking, ["`src/a.ts:1` fix it"]);
-  assert.deepEqual(review.nonBlocking, []);
-  assert.deepEqual(review.outOfScope, ["`docs/x.md:2` unrelated"]);
+  assert.equal(requestChangesWithoutFindings.action, "escalate");
+  assert.equal(requestChangesWithoutFindings.verdict, "REQUEST CHANGES");
+  assert.equal(requestChangesWithoutFindings.parseStatus, "valid");
+  assert.equal(requestChangesWithoutFindings.escalationReason, "invalid_verdict");
+  assert.equal(requestChangesWithoutFindings.question, null);
+  assert.deepEqual(requestChangesWithoutFindings.findings, []);
+  assert.deepEqual(requestChangesWithoutFindings.notes, ["`a.ts:1` style"]);
+
+  const approveWithFindings = buildReviewDecision([
+    "VERDICT: APPROVE",
+    "## Findings",
+    "- `b.ts:2` broken",
+  ].join("\n"));
+  assert.equal(approveWithFindings.action, "escalate");
+  assert.equal(approveWithFindings.verdict, "APPROVE");
+  assert.equal(approveWithFindings.parseStatus, "valid");
+  assert.equal(approveWithFindings.escalationReason, "invalid_verdict");
+  assert.equal(approveWithFindings.question, null);
+  assert.deepEqual(approveWithFindings.findings, ["`b.ts:2` broken"]);
+
+  assert.equal(escalationQuestion("question", "Which behavior is required?"), "Which behavior is required?");
+  assert.equal(escalationQuestion("question", null), null);
+  assert.equal(escalationQuestion("missing_verdict"), null);
+  assert.equal(escalationQuestion("invalid_verdict"), null);
 });

@@ -665,8 +665,8 @@ test("orchestrator-driven developer rework gets drift supervision without review
   writeFileSync(join(context.project, "pre-existing-b.txt"), "b\n");
   const outputsFile = join(context.root, "review-outputs.json");
   writeFileSync(outputsFile, JSON.stringify([
-    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `src/a.ts:1` fix the bug\n\nNon-blocking findings: none.\nOut-of-scope findings: none.\n",
-    "VERDICT: APPROVE\n\nBlocking findings: none.\nNon-blocking findings: none.\nOut-of-scope findings: none.\n",
+    "VERDICT: REQUEST CHANGES\n\n## Findings\n- `src/a.ts:1` fix the bug\n\n## Notes\nNone.\n",
+    "VERDICT: APPROVE\nSCOPE: OK\n\n## Findings\nNone.\n\n## Notes\nNone.\n",
   ]));
   const steerLog = join(context.root, "steers.jsonl");
   const counters = join(context.root, "counters");

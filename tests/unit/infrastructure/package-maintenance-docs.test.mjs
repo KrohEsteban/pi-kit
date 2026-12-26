@@ -752,7 +752,7 @@ test("docs pin 30-minute developer/reviewer timeouts, unchanged 15-minute Dream,
   }
 });
 
-test("issue #253: workflow contract, roles, and docs pin the extended reviewer blocking bar", () => {
+test("issue #253 and #285: workflow contract, roles, and docs pin the Findings/Notes review bar", () => {
   const surfaces = [
     ["doc/workflow-contract.md", workflowContract],
     ["roles/reviewer.md", readFileSync(resolve("roles/reviewer.md"), "utf8")],
@@ -769,10 +769,10 @@ test("issue #253: workflow contract, roles, and docs pin the extended reviewer b
     () =>
       assertReviewerBlockingBarContract(
         "Blocking findings are bugs, security risks, unmet acceptance criteria, or failing checks. Non-blocking findings are advisory and grouped, never promoted to blocking. Do not chase zero comments.",
-        { label: "stale blocking bar" },
+        { label: "stale review bar" },
       ),
-    /in-scope incomplete fulfillment/i,
-    "the helper must reject the old four-category blocking bar",
+    /every real in-scope defect/i,
+    "the helper must reject the old blocking/advisory review bar",
   );
   const unreleased = section(changelog, "## [Unreleased]");
   const entry = unreleased
@@ -786,6 +786,14 @@ test("issue #253: workflow contract, roles, and docs pin the extended reviewer b
   assert.match(entry, /omitting coverage/i);
   assert.match(entry, /advisory/i);
   assert.match(entry, /no out-of-scope findings flow/i);
+  const findingsEntry = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #285)"));
+  assert.ok(findingsEntry, "CHANGELOG must include an issue #285 entry");
+  assert.match(findingsEntry, /Findings and Notes/i);
+  assert.match(findingsEntry, /SCOPE: OK \| SPLIT/i);
+  assert.match(findingsEntry, /root-cause classes/i);
+  assert.match(findingsEntry, /no new dependencies, schema, or lockfile changes/i);
 });
 
 test("README, architecture, runbook, roles, and workflow contract describe the two-flow contract", () => {

@@ -357,8 +357,8 @@ function roleOutput(commandMessage) {
     }
     const rejects = Number(process.env.FAKE_REVIEW_REJECTS ?? "0");
     const count = nextCount("reviewer");
-    if (count <= rejects) return "VERDICT: REQUEST CHANGES\n\nBlocking: fix the implementation.\n";
-    return "VERDICT: APPROVE\n\nBlocking findings: none.\n";
+    if (count <= rejects) return "VERDICT: REQUEST CHANGES\n\n## Findings\n- fix the implementation.\n";
+    return "VERDICT: APPROVE\nSCOPE: OK\n\n## Findings\nNone.\n\n## Notes\nNone.\n";
   }
   if (roleName === "dream") {
     if (process.env.FAKE_DREAM_WRITE_PATH) {

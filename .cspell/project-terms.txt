@@ -480,3 +480,5 @@ redirections
 higiene
 overcap
 truncat
+misdocumented
+blockquoted

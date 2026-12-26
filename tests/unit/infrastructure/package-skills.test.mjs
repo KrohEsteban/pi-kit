@@ -344,10 +344,12 @@ test("AC-3: create-pr documents the quality-build published PR delivery, finding
   assert.match(content, /published delivery/i);
   assert.match(content, /no review loop/i);
   assertNoRetiredWorkflowWording(content, { label: "create-pr" });
-  assert.match(content, /blocking/i);
-  assert.match(content, /advisory/i);
-  assert.match(content, /grouped/i);
-  assert.match(content, /do not chase zero comments/i);
+  assert.match(content, /Findings/i);
+  assert.match(content, /Notes/i);
+  assert.match(content, /Findings are looped to zero/i);
+  assert.match(content, /Notes are explicitly not\s+looped/i);
+  assert.match(content, /SCOPE: SPLIT/i);
+  assert.match(content, /verdict that contradicts Findings/i);
   assert.match(content, /revise\s+scope\s+or\s+task/i);
   assert.doesNotMatch(content, /revise\s+scope\s+or\s+plan/i);
   assert.match(content, /gh pr ready <number>/);
@@ -357,7 +359,8 @@ test("AC-3: create-pr documents the quality-build published PR delivery, finding
   assert.match(content, /never force-push a shared\s+branch/i);
   assert.match(content, /never use a plain force push/i);
   assert.doesNotMatch(content, /Do not post a review comment and do not\s+mark the draft ready/i);
-  assert.doesNotMatch(content, /zero comments remain|until zero comments|zero-comment review/i);
+  assert.doesNotMatch(content, /zero comments remain|until zero comments|zero-comment review|do not chase zero comments/i);
+  assert.doesNotMatch(content, /blocking findings|non-blocking findings|out-of-scope findings|grouped advisory/i);
   assert.match(content, /\.github\/pull_request_template\.md` exists it is authoritative/);
   assert.match(content, /pending\s+section such as `To do` as\s+equivalent to `Open points`/);
   assert.match(content, /Regenerate the body from\s+the final diff/);
@@ -368,7 +371,7 @@ test("AC-3: create-pr documents the quality-build published PR delivery, finding
   assert.match(content, /pre-existing unrelated problems in one line/i);
 });
 
-test("issue #253: code-review and create-pr pin the extended blocking bar and advisory rules", () => {
+test("issue #253 and #285: code-review and create-pr pin the Findings/Notes bar and root-cause classes", () => {
   for (const name of ["code-review", "create-pr"]) {
     assertReviewerBlockingBarContract(readSkill(name), { label: name });
   }
@@ -377,7 +380,9 @@ test("issue #253: code-review and create-pr pin the extended blocking bar and ad
   assert.match(flatCodeReview, /guard or contract the change adds does not reject a variant of the case it exists to reject/i);
   assert.match(flatCodeReview, /stale wording of the model the change replaces remains in a file the change already modifies/i);
   assert.match(flatCodeReview, /docs or changelog misdescribe what changed, including omitting coverage it adds/i);
-  assert.match(flatCodeReview, /hardening beyond the touched surfaces, expanding coverage to unrelated files, speculative future risk, pre-existing issues/i);
+  assert.match(flatCodeReview, /duplicated logic that can drift, dead code, swallowed errors, unbounded growth, guard\/test coverage holes, and docs drift in touched surfaces/i);
+  assert.match(flatCodeReview, /pre-existing findings on unmodified lines with the blamed commit/i);
+  assert.match(flatCodeReview, /hardening beyond the touched surfaces, expanding coverage to unrelated files, speculative future risk/i);
   assert.doesNotMatch(flatCodeReview, /zero-comment review/i);
 });
 
@@ -407,7 +412,7 @@ test("issue #233: build-project aligns publishing with the review/merge authorit
   const flat = buildProject.replace(/\s+/g, " ");
   assert.match(flat, /operator-only merge by default/i);
   assert.match(flat, /merge-after-review/i);
-  assert.match(flat, /squash-merge after APPROVE with no blocking in-scope findings/i);
+  assert.match(flat, /squash-merge after APPROVE with no remaining Findings/i);
   assert.match(flat, /required checks green on the same commit SHA/i);
   assert.doesNotMatch(flat, /ask the user to review, and merge only after confirmation/i);
 });
@@ -423,12 +428,12 @@ test("ci-cd and quality-gates align on create-pr and the required QA and Guard c
   assert.match(ciCd, /Pull request body shape follows the `create-pr` skill/);
   assert.doesNotMatch(ciCd, /\.github\/pull_request_template\.md/);
   assert.doesNotMatch(ciCd, /short board|`What`, `Why`, `Impact`, `Verification`, `Open points`/);
-  assert.match(ciCd, /`create-pr` blocking-finding review\s+loop/);
+  assert.match(ciCd, /`create-pr` Findings review\s+loop/);
   assert.match(ciCd, /project\/operator-configured\s+soft\s+review[-\s]round\s+cap/i);
   assert.match(ciCd, /same commit SHA/i);
-  assert.match(ciCd, /do not chase zero comments/i);
-  assert.match(ciCd, /grouped advisory/i);
-  assert.doesNotMatch(ciCd, /zero-comment/i);
+  assert.match(ciCd, /Findings are looped to zero/i);
+  assert.match(ciCd, /Notes are never looped/i);
+  assert.doesNotMatch(ciCd, /zero-comment|blocking findings|non-blocking findings|out-of-scope findings|grouped advisory/i);
   assert.match(ciCd, /operator approves/);
   for (const content of [ciCd, qualityGates]) {
     assert.match(content, /`Quality Assurance`[\s\S]*only required QA\s+status\s+check/);
@@ -442,30 +447,35 @@ test("AC-3: code-review is read-only and matches the reviewer verdict and sectio
   const content = readSkill("code-review");
   assert.match(content, /strictly read-only/i);
   assert.match(content, /never call `gh`/i);
-  assert.match(content, /blocking/i);
-  assert.match(content, /advisory/i);
-  assert.match(content, /grouped/i);
-  assert.match(content, /do not chase zero comments/i);
+  assert.match(content, /Findings/i);
+  assert.match(content, /Notes/i);
+  assert.match(content, /Findings are looped to zero/i);
+  assert.match(content, /Notes are explicitly not\s+looped/i);
   assert.match(content, /project\/operator-configured\s+soft\s+review[-\s]round\s+cap/i);
   assert.match(content, /revise\s+scope\s+or\s+task/i);
   assert.doesNotMatch(content, /revise\s+scope\s+or\s+plan/i);
   assert.match(content, /same commit SHA/i);
-  assert.doesNotMatch(content, /zero comments remain|until zero comments|zero-comment review/i);
+  assert.doesNotMatch(content, /zero comments remain|until zero comments|zero-comment review|do not chase zero comments/i);
   assert.doesNotMatch(content, /gh pr (?:view|diff|checks|comment|ready|merge|create)/i);
   assert.doesNotMatch(content, /git fetch/);
   assert.match(content, /VERDICT: APPROVE/);
   assert.match(content, /VERDICT: REQUEST CHANGES/);
-  assert.match(content, /VERDICT: COMMENT/);
+  assert.match(content, /There is no routine `VERDICT: COMMENT`/i);
+  assert.match(content, /verdict that contradicts Findings is an invalid verdict/i);
+  assert.match(content, /`SCOPE: SPLIT` does not by itself prevent\s+approval/i);
+  assert.match(content, /SCOPE: OK/);
+  assert.match(content, /SCOPE: SPLIT <one-line reason>/);
+  assert.match(content, /QUESTION: <operator question>/);
   assert.match(content, /None\./);
   assert.match(content, /file:line/);
   assert.match(content, /Evidence and playbook/i);
   assert.match(content, /matching task playbook's\s+evidence rules and mandatory reply shape/i);
-  assert.match(content, /Pre-existing unrelated problems belong in Out-of-scope\s+findings as one line/i);
+  assert.match(content, /Pre-existing unrelated problems belong in Notes as one line/i);
   assert.match(content, /Structural correction/i);
   assert.match(content, /rule-to-enforcement row/i);
   assert.match(content, /self-correction/i);
 
-  const sections = ["## Blocking findings", "## Non-blocking findings", "## Out-of-scope findings"];
+  const sections = ["## Findings", "## Notes"];
   let previous = -1;
   for (const section of sections) {
     const index = content.indexOf(section);
@@ -536,8 +546,8 @@ test("issue #181: skills enforce root-cause fixes and approved expiring exceptio
   );
   assert.match(flatCodeReview, /per `conventions`/i);
   assert.match(flatCodeReview, /flag missing, expired or permanent exceptions/i);
-  assert.match(flatCodeReview, /blocking when it hides a failure, bypasses a required check or fail-closed control, or lacks an approved expiring exception/i);
-  assert.match(flatCodeReview, /mere preference for a different design remains advisory and is never promoted to blocking/i);
+  assert.match(flatCodeReview, /Finding when it hides a failure, bypasses a required check or fail-closed control, or lacks an approved expiring exception/i);
+  assert.match(flatCodeReview, /mere preference for a different design remains a Note and is never promoted to a Finding/i);
 
   const flatQualityGates = readSkill("quality-gates").replace(/\s+/g, " ");
   assert.match(
@@ -595,10 +605,10 @@ test("skills package the evidence-first, premise, and adversarial review contrac
   assert.match(flatTesting, /report `inconclusive` and why/i);
 
   const flatCodeReview = readSkill("code-review").replace(/\s+/g, " ");
-  assert.match(flatCodeReview, /blocking finding must demonstrate a concrete failure mechanism or scenario/i);
+  assert.match(flatCodeReview, /Finding must demonstrate a concrete failure mechanism or scenario/i);
   assert.match(flatCodeReview, /expected versus actual behavior/i);
   assert.match(flatCodeReview, /Reviewers are read-only and cannot execute tests/i);
-  assert.match(flatCodeReview, /speculation without evidence is advisory/i);
+  assert.match(flatCodeReview, /speculation without evidence is a Note/i);
   assert.match(flatCodeReview, /fixes the pattern rather than one instance and attacks an unverified shared premise/i);
 
   const flatCreatePr = readSkill("create-pr").replace(/\s+/g, " ");

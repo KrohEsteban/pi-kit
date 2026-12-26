@@ -494,8 +494,8 @@ test("orchestrator-driven rework preserves the stored base across commits", { ti
   const context = setup(t);
   setEnv(t, "FAKE_DELEGATION_COMMIT_BUILDS", "1");
   context.recordPrompt([
-    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `src/a.ts:1` fix the bug\n\nNon-blocking findings: none.\nOut-of-scope findings: none.\n",
-    "VERDICT: APPROVE\n\nBlocking findings: none.\nNon-blocking findings: none.\nOut-of-scope findings: none.\n",
+    "VERDICT: REQUEST CHANGES\n\n## Findings\n- `src/a.ts:1` fix the bug\n\n## Notes\nNone.\n",
+    "VERDICT: APPROVE\nSCOPE: OK\n\n## Findings\nNone.\n\n## Notes\nNone.\n",
   ]);
   const task = "Rework keeps base";
   const plan = await context.runtime.run(

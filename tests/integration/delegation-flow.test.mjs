@@ -106,7 +106,9 @@ test("orchestrator-driven developer/reviewer loop and artifacts", { timeout: 60_
   assert.equal(firstReview.baseSha, context.initialSha);
   assert.equal(firstReview.review?.action, "request_changes");
   assert.equal(firstReview.review?.verdict, "REQUEST CHANGES");
-  assert.deepEqual(firstReview.review?.blocking, ["fix the implementation."]);
+  assert.deepEqual(firstReview.review?.findings, ["fix the implementation."]);
+  assert.deepEqual(firstReview.review?.notes, []);
+  assert.equal(firstReview.review?.scope, "ok");
   assert.equal(firstReview.review?.question, null);
   assert.equal(readFileSync(join(context.project, "delegated-feature.txt"), "utf8"), "built pass 1\n");
 

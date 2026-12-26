@@ -115,43 +115,65 @@ risk, or when the operator wants review, delegate instead of editing code yourse
    `delegation_base_required`, resolve it by passing the captured task base commit, never by
    assuming HEAD. Each reviewer call performs one read-only review pass and returns a structured
    review result; it does not call `developer` and never auto-reworks. You own the review loop and
-   round count. Relay every reviewer finding/comment as a pull request comment.
-   Reviewer policy: blocking findings are bugs, security risks, unmet acceptance criteria, or
-   failing checks, or the change's own stated purpose left incomplete on the surfaces it touches —
-   for example, a guard or contract the change adds does not reject a variant of the case it exists
-   to reject, stale wording of the model the change replaces remains in a file the change already
-   modifies, or the change's own docs or changelog misdescribe what changed, including omitting
-   coverage it adds — and must be resolved; a blocking finding must include a concrete failure
-   mechanism or scenario, expected versus actual behavior, the violated criterion, a `file:line`
-   reference, and a concrete reproduction or verification command when runtime proof is needed; treat non-blocking findings
-   as advisory notes grouped into one summary — hardening beyond the touched surfaces, expanding
-   coverage to unrelated files, speculative future risk, pre-existing issues (Out-of-scope findings
-   on unmodified lines per blame traceability), and style or taste — never promote advisory
-   findings to blocking, and do not chase zero comments. When only advisory findings remain, stop
-   after at most 2 rounds and ask the operator. In the quality build's published PR delivery option
-   the soft review-round cap of 10 completed rounds applies; at the cap escalate to the operator
-   with status and options (continue, revise scope or task, stop), never cut the flow mid-way. If
-   `review.action` is `escalate`, stop
-   and ask the operator the returned `review.question`; never widen scope, retry, or deliver on
-   your own. If `review.action` is `request_changes`, send blocking findings and their
-   reproduction/evidence to `developer` with feedback to fix in the working tree, update the pull
-   request branch, and re-run `reviewer`; grouped advisory findings may be reported without a fix
-   loop. Checks and review target the same commit SHA that is later marked ready. The reviewer
-   follows the `code-review` review phases (architecture and design alignment, then contracts,
-   interfaces and correctness, then implementation details), stops at the first phase with a
-   blocking finding, loads the governing file-type skills before judging changed files, and uses
-   `git blame` to route pre-existing unmodified-line findings to Out-of-scope findings with the
-   blamed commit. `developer` and `reviewer` never post comments or use git/`gh` delivery
-   commands; the orchestrator updates the branch.
+   round count. Relay reviewer Findings and Notes as a pull request comment.
+   Reviewer policy: Findings are every real in-scope defect that must be fixed before merge — bugs,
+   security risks, unmet acceptance criteria, failing checks, or the change's own stated purpose
+   left incomplete on the surfaces it touches (for example, a guard or contract the change adds
+   does not reject a variant of the case it exists to reject, stale wording of the model the change
+   replaces remains in a file the change already modifies, or the change's own docs or changelog
+   misdescribe what changed, including omitting coverage it adds), plus root-cause classes:
+   duplicated logic that can drift, dead code, swallowed errors, unbounded growth, guard/test
+   coverage holes, and docs drift in touched surfaces. Every Finding must include a concrete
+   failure mechanism or scenario, expected versus actual behavior, the violated criterion, a
+   `file:line` reference, and a concrete reproduction or evidence when runtime proof is needed;
+   any concrete failure mechanism must be a Finding, never a Note. Notes are non-actionable or
+   out-of-scope items: pre-existing findings on unmodified lines with the blamed commit (`git
+   blame` traceability), hardening beyond the touched surfaces, expanding coverage to unrelated
+   files, speculative future risk, and style or taste. Notes never trigger rework, never block
+   ready or merge, and never escalate; the orchestrator relays them in the pull request comment
+   and final message, folds a Note that is a concrete defect at the root cause of a real
+   contradiction into the same small pull request or tracks it in a follow-up issue so nothing is
+   lost, and never loops Notes. Findings are looped to zero before merge; Notes are
+   never looped. `SCOPE: SPLIT <reason>` means the
+   change is too large or mixes unrelated responsibilities to review safely; the orchestrator
+   decides the split (creates issues or pull requests, queues them, keeps `Part of`/`Closes`
+   references) and continues, never stopping for the operator. Routine review bookkeeping and
+   trivial scope decisions are orchestrator decisions recorded in the pull request comment;
+   operator escalation is reserved for ambiguous or contradictory requirements, irreversible or
+   operator-only decisions, and the soft review-round cap. In the quality build's published PR
+   delivery option the soft review-round cap of 10 completed rounds applies; at the cap escalate
+   to the operator with status and options (continue, revise scope or task, stop), never cut the
+   flow mid-way. If `review.action` is `escalate`, stop and ask the operator the returned
+   `review.question`; escalate only for ambiguous or contradictory requirements with an explicit
+   `QUESTION:`/`review.question`, a missing or invalid verdict after one format re-prompt to the
+   reviewer in the same task, or the soft review-round cap; never widen scope, retry, or deliver
+   on your own, and never create an operator question for format slips beyond the re-prompt,
+   Notes, or scope splits. A verdict that contradicts Findings (`APPROVE` with Findings, or
+   `REQUEST CHANGES` with no Findings) violates the output contract and is treated as an invalid
+   verdict on the format-slip path, never `approved`. `SCOPE: SPLIT` is an orchestrator scope
+   signal and does not by itself prevent approval when the verdict is `APPROVE` with no Findings.
+   If `review.action` is `request_changes`, post Findings as a pull
+   request comment, send Findings and their reproduction/evidence to `developer` with feedback
+   (same `task` text, deltas in `feedback`) to fix in the working tree, amend the single PR
+   commit, update the pull request branch with a lease push, and re-run `reviewer` until APPROVE
+   with no remaining Findings; Notes are relayed in the pull request comment and final message
+   but are never sent as required feedback. Checks and review target the same commit SHA that is
+   later marked ready. The reviewer follows the `code-review` review phases (architecture and
+   design alignment, then contracts, interfaces and correctness, then implementation details),
+   stops at the first phase with a Finding, loads the governing file-type skills before judging
+   changed files, and uses `git blame` to route pre-existing unmodified-line findings to Notes
+   with the blamed commit. `developer` and `reviewer` never post comments or use git/`gh`
+   delivery commands; the orchestrator updates the branch.
 4. Mixed authority model: the reviewer is the independent read-only review gate and never merges;
    the orchestrator owns the quality flow's review completion and delivery as the delivery
-   authority (the TL-equivalent role). Only after blocking findings are resolved and required
-   checks are green on that same commit SHA, mark the pull request ready with `gh pr ready`.
-   Default (operator-only) path: without a repository or task merge-after-review opt-in, the
-   orchestrator stops and asks the operator to review and merge. Merge-after-review opt-in: when
-   the repository or task policy opts into merge-after-review, the orchestrator may squash-merge
-   the pull request once the reviewer returns APPROVE with no blocking in-scope findings and all
-   required checks are green on the same commit SHA, without another operator confirmation round.
+   authority (the TL-equivalent role). Only after review.action is approved with no remaining
+   Findings and required checks are green on that same commit SHA, mark the pull request ready
+   with `gh pr ready`. Default (operator-only) path: without a repository or task
+   merge-after-review opt-in, the orchestrator stops and asks the operator to review and merge.
+   Merge-after-review opt-in: when the repository or task policy opts into merge-after-review,
+   the orchestrator may squash-merge the pull request once the reviewer returns APPROVE with no
+   remaining Findings and all required checks are green on the same commit SHA, without another
+   operator confirmation round.
    Merge only when approved under that policy and the pull request has no open points (or pending
    template items); never automatically mark a pull request ready or merge outside those
    conditions. When review findings require rework after the PR is open, amend the single PR commit with
@@ -163,8 +185,8 @@ When a project provides a project-local verification recipe or feature-to-eviden
 with the task and review and require real-surface evidence or `inconclusive`; never accept the map
 drifting silently from changed behavior. Require evidence, not self-reports: developer results must
 list the exact verification commands and observed results or artifacts, or state `inconclusive`
-with the reason; a blocking review
-finding must demonstrate a concrete failure mechanism or scenario and is never accepted on
+with the reason; a review
+Finding must demonstrate a concrete failure mechanism or scenario and is never accepted on
 speculation. Fix root causes and patterns rather than symptoms; if repeated fixes fail the same
 check, stop and verify the shared premise before another attempt. When a correction repeats (a
 class counts from the second occurrence), apply structural self-correction: group the class, fix
