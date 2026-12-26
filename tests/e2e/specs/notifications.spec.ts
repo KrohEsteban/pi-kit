@@ -77,7 +77,7 @@ function buildSeedNotifications(count = SEED_COUNT): SeedNotification[] {
 }
 
 function insertNotifications(home: string, rows: SeedNotification[]): void {
-  const database = new DatabaseSync(join(home, "tasks", "pi-kit.sqlite"));
+  const database = new DatabaseSync(join(home, "state", "pi-kit.sqlite"));
   try {
     database.exec("PRAGMA busy_timeout = 5000");
     const insert = database.prepare(

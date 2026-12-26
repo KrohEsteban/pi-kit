@@ -75,6 +75,9 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(config.artifact_retention_days, 0);
   assert.equal(paths.artifactsDirectory, join(paths.home, "artifacts"));
   assert.equal(paths.archiveDirectory, join(paths.home, "archive"));
+  assert.equal(paths.stateDirectory, join(paths.home, "state"));
+  assert.equal(paths.databaseFile, join(paths.home, "state", "pi-kit.sqlite"));
+  assert.equal(statSync(paths.stateDirectory).mode & 0o777, 0o700);
   assert.equal("review_rework_rounds" in config, false, "retired review_rework_rounds is not seeded");
 });
 

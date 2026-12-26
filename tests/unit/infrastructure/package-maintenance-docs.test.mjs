@@ -104,7 +104,8 @@ test("README commands, schema, and notifications document detached update help a
   assert.match(paragraph, /update and restart share the lock|restart and update share the lock/i);
   assert.match(paragraph, /`stop-engine`, `package-update`,\s+`reconcile-lockfile`, `reload-cli`/);
   assert.match(paragraph, /`kind`, `previous_revision`, and `current_revision`/);
-  assert.match(readme, /versioned additive migrations v1-v8/);
+  assert.match(readme, /versioned additive migrations v1-v9/);
+  assert.match(readme, /v9 drops the retired legacy `tasks` table/);
   assert.match(readme, /`update_operations` with `kind` restart\/update and previous\/current revisions/);
   assert.match(readme, /v8 additively adds `kind`,\s+`previous_revision`, and `current_revision`/);
 });
@@ -253,7 +254,7 @@ test("runbook Upgrades warns against chat updates/rotation and documents restart
   assert.match(upgrades, /compose-up/);
   assert.match(upgrades, /restart-engine/);
   assert.match(upgrades, /verify/);
-  assert.match(upgrades, /tasks\/pi-kit\.sqlite/);
+  assert.match(upgrades, /state\/pi-kit\.sqlite/);
   assert.match(upgrades, /chat_notices|durable notice/i);
 
   const rollbackStart = upgrades.indexOf("### Rollback");
@@ -453,6 +454,7 @@ test("architecture distinguishes package code updates from restart transactions 
   assert.match(updates, /update_requires_host_pi_cli/);
   assert.match(updates, /share[sd]? the durable single-flight lock/);
   assert.match(updates, /Migration v8\s+additively adds `kind`/);
+  assert.match(updates, /Migration v9 drops the retired legacy `tasks`\s+table/);
   assert.match(updates, /`previous_revision`, and\s+`current_revision`/);
   assert.match(updates, /legacy rows read as `restart`/);
   assert.match(updates, /two-phase transaction across `execve`/);

@@ -192,6 +192,10 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 9,
+    sql: "DROP TABLE IF EXISTS tasks",
+  },
 ];
 
 function currentVersion(database: DatabaseSync): number {

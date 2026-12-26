@@ -42,7 +42,7 @@ function writeSession(home, chatId, records) {
 }
 
 function seedNotices(engine, chatId, notices) {
-  const repository = new ChatRepository(join(engine.home, "tasks", "pi-kit.sqlite"));
+  const repository = new ChatRepository(join(engine.home, "state", "pi-kit.sqlite"));
   try {
     for (const notice of notices) {
       const inserted = repository.insertNoticeIfAbsent({
@@ -556,7 +556,7 @@ test("deleting a chat with notices removes its durable notice rows and merged ti
   assert.equal(deleted.status, 200);
   assert.deepEqual(await deleted.json(), { deleted: true, id: chat.id });
 
-  const repository = new ChatRepository(join(home, "tasks", "pi-kit.sqlite"));
+  const repository = new ChatRepository(join(home, "state", "pi-kit.sqlite"));
   try {
     assert.deepEqual(repository.listNotices(chat.id, 50), [], "deleted chat notice rows are removed");
     assert.deepEqual(repository.listNotices(other.id, 50).map((notice) => notice.id), ["keep-notice"]);

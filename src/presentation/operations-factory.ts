@@ -24,6 +24,7 @@ import { isTerminalUpdateStatus } from "../domain/update.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import { AppError } from "../domain/errors.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
+import { migrateDatabaseLocation } from "../infrastructure/database-migration.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { JobRepository } from "../infrastructure/job-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
@@ -49,6 +50,7 @@ import { WebSessionRepository } from "../infrastructure/web-session-repository.j
 
 export function createMemoryService(): MemoryService {
   const paths = resolveRuntimePaths();
+  migrateDatabaseLocation(paths);
   return new MemoryService(new MemoryStore(), paths, {
     maxContextChars: readMemoryContextBudget(paths),
     sectionBudgets: readMemoryContextSectionBudgets(paths),
@@ -57,11 +59,13 @@ export function createMemoryService(): MemoryService {
 
 export function createNotificationService(): NotificationService {
   const paths = resolveRuntimePaths();
+  migrateDatabaseLocation(paths);
   return new NotificationService(new NotificationRepository(paths.databaseFile));
 }
 
 export function createJobService(): JobService {
   const paths = resolveRuntimePaths();
+  migrateDatabaseLocation(paths);
   return new JobService(
     new JobRepository(paths.databaseFile),
     new ChatRepository(paths.databaseFile),
@@ -99,6 +103,7 @@ export function createEngineRunning(
 export function createOperations(env: NodeJS.ProcessEnv = process.env): Operations {
   const packageRoot = findPackageRoot();
   const paths = resolveRuntimePaths(env);
+  migrateDatabaseLocation(paths);
   const runner = new SystemProcessRunner();
   const compose = new ComposeManager(packageRoot, paths, runner);
   const systemd = new SystemdManager(packageRoot, paths, runner);
@@ -240,6 +245,7 @@ export async function runInternalUpdateTransaction(
   signal: AbortSignal,
 ): Promise<UpdateTransactionResult> {
   const paths = resolveRuntimePaths();
+  migrateDatabaseLocation(paths);
   if (!existsSync(paths.databaseFile)) {
     throw new AppError("update_operation_not_found", "Update operation not found", 404);
   }
@@ -288,6 +294,7 @@ export async function runInternalUpdateActivation(
   signal: AbortSignal,
 ): Promise<UpdateTransactionResult> {
   const paths = resolveRuntimePaths();
+  migrateDatabaseLocation(paths);
   if (!existsSync(paths.databaseFile)) {
     throw new AppError("update_operation_not_found", "Update operation not found", 404);
   }

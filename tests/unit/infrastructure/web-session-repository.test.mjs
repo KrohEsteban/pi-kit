@@ -9,7 +9,7 @@ import { WebSessionRepository } from "../../../dist/infrastructure/web-session-r
 function tempDatabase(t) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-web-session-repo-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  return join(root, "tasks", "pi-kit.sqlite");
+  return join(root, "state", "pi-kit.sqlite");
 }
 
 test("stores hashed session references and enforces expiry and deletion", (t) => {

@@ -156,7 +156,7 @@ test("extension dispatches /pi-kit dream and --recover-lock and closes per-invoc
     return JSON.parse(notices[0].message);
   };
   const readLockRow = () => {
-    const database = openSqliteDatabase(join(home, "tasks", "pi-kit.sqlite"));
+    const database = openSqliteDatabase(join(home, "state", "pi-kit.sqlite"));
     try {
       const row = database.prepare("SELECT * FROM dream_locks WHERE id = 1").get();
       return row === undefined ? null : { ...row };
@@ -174,7 +174,7 @@ test("extension dispatches /pi-kit dream and --recover-lock and closes per-invoc
   assert.equal(readLockRow(), null, "repeated commands leave no lock row behind");
 
   const now = Date.now();
-  const database = openSqliteDatabase(join(home, "tasks", "pi-kit.sqlite"));
+  const database = openSqliteDatabase(join(home, "state", "pi-kit.sqlite"));
   try {
     database.prepare(
       `INSERT INTO dream_locks (

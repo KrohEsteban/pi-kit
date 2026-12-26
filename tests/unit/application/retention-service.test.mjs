@@ -611,10 +611,10 @@ test("dry-run reads chat rows without creating SQLite wal or shm sidecars", (t) 
     busy: false,
   });
   repository.close();
-  const before = readdirSync(join(paths.home, "tasks")).sort();
+  const before = readdirSync(join(paths.home, "state")).sort();
   const result = new RetentionService(paths, { now: () => NOW }).run({ dryRun: true });
   assert.equal(result.sessions.chats, 1);
-  assert.deepEqual(readdirSync(join(paths.home, "tasks")).sort(), before);
+  assert.deepEqual(readdirSync(join(paths.home, "state")).sort(), before);
 });
 
 test("dry-run surfaces chat store read failures instead of treating every session as an orphan", (t) => {

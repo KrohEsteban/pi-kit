@@ -158,7 +158,7 @@ function readLines(path) {
 }
 
 function databasePath(home) {
-  return join(home, "tasks", "pi-kit.sqlite");
+  return join(home, "state", "pi-kit.sqlite");
 }
 
 function readLock(home) {

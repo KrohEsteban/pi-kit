@@ -463,7 +463,7 @@ hours); scheduled jobs never modify or replace that timer.
 Dream is single-flight across every entry point that can touch the same `PI_KIT_HOME`: the engine
 `POST /v1/memory/dream` route (including `/operations`), `/pi-kit dream` in chat, `pi-kit dream`
 from the CLI or chat bash, and `pi-kit-dream.timer`/`pi-kit-dream.service`. The lease is a single
-row (`id=1`) in `tasks/pi-kit.sqlite` (`dream_locks`, schema v6) acquired synchronously before any
+row (`id=1`) in `state/pi-kit.sqlite` (`dream_locks`, schema v6) acquired synchronously before any
 Dream state is read or written and released on every exit path (success, no-op, failure, timeout,
 stall, cancel, and post-run errors). It is held across the pending slice, cursor, staging, child
 run, memory context refresh, cursor advance, staging archive, and run metadata.
@@ -540,7 +540,7 @@ artifacts. After recovery, run `pi-kit memory status` and start a normal Dream w
 Inspect the current lease if needed:
 
 ```bash
-sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite "SELECT * FROM dream_locks WHERE id=1;"
+sqlite3 ~/.pi-kit/state/pi-kit.sqlite "SELECT * FROM dream_locks WHERE id=1;"
 ```
 
 ### Logs and exit status
@@ -598,7 +598,7 @@ with a link back to `/operations`; reloading the page recovers the last operatio
 
 ## Scheduled jobs
 
-Scheduled jobs are durable rows in `tasks/pi-kit.sqlite` executed by the engine in an existing
+Scheduled jobs are durable rows in `state/pi-kit.sqlite` executed by the engine in an existing
 target chat. The orchestrator uses the `cron` tool; operators can use the CLI:
 
 ```bash
@@ -645,7 +645,7 @@ and never drive or modify Dream's systemd timer.
 
 ## Notifications and notification centre
 
-Durable notifications live in `~/.pi-kit/tasks/pi-kit.sqlite` (`notifications`, schema v7) and are
+Durable notifications live in `~/.pi-kit/state/pi-kit.sqlite` (`notifications`, schema v7) and are
 shown together in the authenticated `/notifications` inbox plus the sidebar unread badge. The
 `dedupe_key` column with its unique partial index (`WHERE dedupe_key IS NOT NULL`) and the
 `(created_at DESC, id DESC)` index make producer retries and reconciliation idempotent; notification
@@ -711,16 +711,16 @@ removes its `chat_notices` rows while the global notification and update operati
 Inspect the store without printing secrets:
 
 ```bash
-sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+sqlite3 ~/.pi-kit/state/pi-kit.sqlite \
   "PRAGMA user_version; SELECT COUNT(*) AS unread FROM notifications WHERE read_at IS NULL; \
    SELECT id,created_at,level,source,title,read_at,dedupe_key FROM notifications \
    ORDER BY created_at DESC, id DESC LIMIT 10;"
-sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+sqlite3 ~/.pi-kit/state/pi-kit.sqlite \
   "SELECT dedupe_key, COUNT(*) AS duplicates FROM notifications \
    WHERE dedupe_key IS NOT NULL GROUP BY dedupe_key HAVING COUNT(*) > 1;"
 ```
 
-`PRAGMA user_version` should be `7` and the duplicate query should return no rows. In the browser,
+`PRAGMA user_version` should be `9` and the duplicate query should return no rows. In the browser,
 open `/notifications`, verify the unread count, filter by level and unread-only, load a second page
 until the button hides, mark one card read, and confirm filtered mark-all changes only matching
 rows before clearing filters for a global mark-all. Reload to confirm read state and counts persist.
@@ -1094,6 +1094,21 @@ or timed-out runs remove the temporary archive and leave any previous destinatio
 unchanged. Temporary cleanup failures log `backup_temp_cleanup_failed` without masking the backup
 outcome or leaving the previous target replaced.
 
+### Database location migration
+
+The runtime SQLite database lives at `PI_KIT_HOME/state/pi-kit.sqlite`. On first startup after
+upgrading from a release that stored it at `PI_KIT_HOME/tasks/pi-kit.sqlite`, migration runs
+before any database access while the engine is stopped (or during the detached update transaction
+after `stop-engine`): it checkpoints the legacy WAL, verifies/removes empty legacy sidecars,
+atomically renames the main file into `state/` (mode 0600 in a mode 0700 directory), and removes
+leftover legacy `-wal`/`-shm`/`-journal` sidecars. It archives legacy `tasks/` subdirectories that
+contain `issue.json` and no `task.json`, plus rows from the retired legacy `tasks` table, under
+`PI_KIT_HOME/archive/legacy-tasks/` before schema v9 drops that table; unknown subdirectories are
+left untouched. If the engine is running, migration refuses instead of moving files under a live
+engine: stop `pi-kit-engine.service` and restart it (or restart the host) to migrate. Both the
+legacy and new database existing at once, or `state` existing as a regular file, fail loudly for
+manual resolution.
+
 ### How the backup is built
 
 Backup runs online while the engine is active:
@@ -1105,9 +1120,10 @@ Backup runs online while the engine is active:
    connection (offline CLI backup); when the database has no sidecars, SQLite may create empty
    ones while reading, leaving the main database file and WAL data unchanged.
 2. The rest of `PI_KIT_HOME` is copied into the staged tree with a filter that excludes the live
-   `tasks/pi-kit.sqlite`, its `-wal`/`-shm`/`-journal` sidecars, and files or directories ending in
+   `state/pi-kit.sqlite`, its `-wal`/`-shm`/`-journal` sidecars, and files or directories ending in
    `.tmp` (including atomic-write temporaries). The SQLite snapshot is installed in the staged tree
-   at `tasks/pi-kit.sqlite`.
+   at the same relative database path derived from `relative(home, paths.databaseFile)` (the new
+   layout is `state/pi-kit.sqlite`, mode 600 in a mode 700 directory).
 3. Portable `tar -czf <temp> -C <staging> <basename(PI_KIT_HOME)>` archives the staged tree into
    the hidden same-directory temporary file `<dir>/.pi-kit-backup-<pid>-<random>.tmp`, never
    directly into the final target. After `tar` exits 0 the service verifies the temp file exists
@@ -1132,15 +1148,19 @@ starting the engine:
 ```bash
 mkdir -m 700 /safe/restore
 tar -xzf /safe/path/state.tar.gz -C /safe/restore
-ls /safe/restore/<basename>/tasks   # only pi-kit.sqlite; no -wal, -shm, -journal, or *.tmp
+ls /safe/restore/<basename>/state   # new backups: only pi-kit.sqlite; no -wal, -shm, -journal, or *.tmp
+# Older backups may contain /safe/restore/<basename>/tasks/pi-kit.sqlite instead; the engine
+# migrates that legacy layout to state/pi-kit.sqlite automatically on first start.
 find /safe/restore/<basename> -name '*.tmp' -print
-DB_PATH=/safe/restore/<basename>/tasks/pi-kit.sqlite node --input-type=module <<'NODE'
+DB_PATH=/safe/restore/<basename>/state/pi-kit.sqlite node --input-type=module <<'NODE'
 import { DatabaseSync } from "node:sqlite";
 const database = new DatabaseSync(process.env.DB_PATH, { readOnly: true });
 console.log(database.prepare("PRAGMA integrity_check").get());
 console.log(database.prepare("SELECT id, title FROM chats ORDER BY created_at").all());
 database.close();
 NODE
+# For older backups, use DB_PATH=/safe/restore/<basename>/tasks/pi-kit.sqlite above;
+# starting the engine with PI_KIT_HOME=/safe/restore/<basename> migrates it into state/.
 # PI_KIT_HOME=/safe/restore/<basename> pi-kit doctor
 ```
 
@@ -1228,7 +1248,7 @@ gzip -dc ~/.pi-kit/archive/memory/history-<timestamp>.jsonl.gz >> ~/.pi-kit/memo
 ```
 
 Chat rows and `chat_notices` are not stored in `archive/`; if a deleted inactive chat must reappear
-with its metadata, restore `tasks/pi-kit.sqlite` from a backup using the
+with its metadata, restore `state/pi-kit.sqlite` from a backup using the
 [backup and restore procedure](#backup-and-restore) and re-import the decompressed session/uploads
 files. For memory history, restore the archived lines by preserving timestamp order and reconcile
 `memory/.dream_cursor` (or rerun Dream from a cursor adjusted to the restored line count). Chat
@@ -1858,9 +1878,10 @@ chat notice/notification without touching the host. Update and restart share the
 lock: while either is active, another in-chat update or restart returns `409 update_in_progress`
 with no second operation row and no second dispatch.
 
-The durable operation has `kind = update` and eight ordered steps in `~/.pi-kit/tasks/pi-kit.sqlite`
+The durable operation has `kind = update` and eight ordered steps in `~/.pi-kit/state/pi-kit.sqlite`
 (`update_operations` and `update_steps`; schema v8 adds `kind`, `previous_revision`, and
-`current_revision`, with legacy rows read as `restart`):
+`current_revision`, with legacy rows read as `restart`, and v9 drops the retired legacy `tasks`
+table):
 
 1. `stop-engine` stops the active `pi-kit-engine.service` unit and waits until systemd reports it
    inactive. A stop error or an active unit past the timeout fails with `systemd_stop_failed`
@@ -1931,9 +1952,9 @@ reports `status`, `id`, `kind`, `finished`, `error`, `previous`, `current`, and 
 and is not ok for failed/interrupted/cancelled) or directly with SQLite:
 
 ```bash
-sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+sqlite3 ~/.pi-kit/state/pi-kit.sqlite \
   "SELECT id,kind,status,previous_revision,current_revision,error_code,finished_at FROM update_operations ORDER BY created_at DESC LIMIT 5;"
-sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+sqlite3 ~/.pi-kit/state/pi-kit.sqlite \
   "SELECT name,status,exit_code,summary FROM update_steps WHERE operation_id='<id>' ORDER BY position;"
 ```
 
@@ -2031,16 +2052,16 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
   `update_verify_failed` and bounded, sanitized reasons. There is no automatic rollback of runtime
   config, the launcher, shared instructions, or images after a failure; inspect the steps and fix
   the reported cause before retrying.
-- The operation and its four steps are durable rows in `~/.pi-kit/tasks/pi-kit.sqlite`
-  (`update_operations` and `update_steps`, schema v8; restart rows are `kind = restart`). Inspect
+- The operation and its four steps are durable rows in `~/.pi-kit/state/pi-kit.sqlite`
+  (`update_operations` and `update_steps`, schema v8 plus v9 dropping the retired legacy `tasks` table; restart rows are `kind = restart`). Inspect
   them with `sqlite3` or via the optional `update-operation` check in `pi-kit doctor` (which
   reports the latest status, id, kind, finish time, error code, revisions, and step statuses, and
   marks failed/interrupted/cancelled as not ok):
 
   ```bash
-  sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+  sqlite3 ~/.pi-kit/state/pi-kit.sqlite \
     "SELECT id,kind,status,previous_revision,current_revision,error_code,finished_at FROM update_operations ORDER BY created_at DESC LIMIT 5;"
-  sqlite3 ~/.pi-kit/tasks/pi-kit.sqlite \
+  sqlite3 ~/.pi-kit/state/pi-kit.sqlite \
     "SELECT name,status,exit_code,summary FROM update_steps WHERE operation_id='<id>' ORDER BY position;"
   ```
 

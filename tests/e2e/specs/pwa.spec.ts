@@ -41,7 +41,7 @@ async function expectNoHorizontalOverflow(page: Page): Promise<void> {
 }
 
 function seedExternalNotification(home: string): void {
-  const database = new DatabaseSync(join(home, "tasks", "pi-kit.sqlite"));
+  const database = new DatabaseSync(join(home, "state", "pi-kit.sqlite"));
   try {
     database.exec("PRAGMA busy_timeout = 2000");
     const insert = database.prepare(

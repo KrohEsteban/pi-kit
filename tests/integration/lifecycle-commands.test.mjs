@@ -61,7 +61,7 @@ function logLines(context) {
 }
 
 function notifications(context) {
-  const repository = new NotificationRepository(join(context.state, "tasks", "pi-kit.sqlite"));
+  const repository = new NotificationRepository(join(context.state, "state", "pi-kit.sqlite"));
   try {
     return repository.list({ limit: 20 });
   } finally {

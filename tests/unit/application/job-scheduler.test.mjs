@@ -52,7 +52,7 @@ class FakeRunner {
 
 function fixture(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-job-scheduler-test-"));
-  const path = join(root, "tasks", "pi-kit.sqlite");
+  const path = join(root, "state", "pi-kit.sqlite");
   const base = options.base ?? local(2026, 12, 14, 12, 0);
   const chats = new ChatRepository(path);
   chats.create({
@@ -310,7 +310,7 @@ test("marks a late run without collapsed occurrences as catch_up", async (t) => 
 
 test("survives a restart with a new repository, service, and scheduler on the same database", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-job-scheduler-restart-"));
-  const path = join(root, "tasks", "pi-kit.sqlite");
+  const path = join(root, "state", "pi-kit.sqlite");
   let current = local(2026, 12, 14, 12, 0);
   const nowFn = () => current;
   t.after(() => rmSync(root, { recursive: true, force: true }));

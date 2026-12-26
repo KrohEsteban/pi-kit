@@ -544,9 +544,9 @@ test("engine backup restores a consistent SQLite snapshot while chats are writte
   mkdirSync(restoreDirectory, { mode: 0o700 });
   execFileSync("tar", ["-xzf", destination, "-C", restoreDirectory], { stdio: "pipe" });
   const restoredHome = join(restoreDirectory, basename(context.home));
-  const restoredTasks = join(restoredHome, "tasks");
-  assert.deepEqual(readdirSync(restoredTasks), ["pi-kit.sqlite"]);
-  const restoredDatabasePath = join(restoredTasks, "pi-kit.sqlite");
+  const restoredState = join(restoredHome, "state");
+  assert.deepEqual(readdirSync(restoredState), ["pi-kit.sqlite"]);
+  const restoredDatabasePath = join(restoredState, "pi-kit.sqlite");
   assert.equal(statSync(restoredDatabasePath).mode & 0o777, 0o600);
   const tempFiles = readdirSync(restoredHome, { recursive: true })
     .map((entry) => String(entry))
@@ -677,4 +677,61 @@ test("engine backup failure preserves an existing destination and publishes one 
 
   const repeated = await (await fetch(`${context.baseUrl}/v1/notifications`, { headers })).json();
   assert.equal(repeated.notifications.length, 1, "backup failure must publish exactly one row");
+});
+
+test("restoring a legacy-layout backup migrates tasks/pi-kit.sqlite into state on engine start", { timeout: 60_000 }, async (t) => {
+  const realTar = ["/bin/tar", "/usr/bin/tar"].find((candidate) => existsSync(candidate));
+  assert.ok(realTar, "tar must be available for backup integration tests");
+  const context = createContext(t);
+  seedMemory(context, true);
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}`, "content-type": "application/json" };
+  const created = await fetch(`${context.baseUrl}/v1/sessions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ title: "Legacy backup chat" }),
+  });
+  assert.equal(created.status, 201);
+  const chat = (await created.json()).session;
+  await stopEngine(context.children[0]);
+
+  const stateDatabasePath = join(context.home, "state", "pi-kit.sqlite");
+  const stagingRoot = join(context.directory, "legacy-staging");
+  const stagedHome = join(stagingRoot, basename(context.home), "tasks");
+  mkdirSync(stagedHome, { recursive: true, mode: 0o700 });
+  copyFileSync(stateDatabasePath, join(stagedHome, "pi-kit.sqlite"));
+  for (const suffix of ["-wal", "-shm"]) {
+    rmSync(`${stateDatabasePath}${suffix}`, { force: true });
+  }
+  const legacyDatabase = new DatabaseSync(join(stagedHome, "pi-kit.sqlite"));
+  try {
+    legacyDatabase.exec("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL)");
+    legacyDatabase.exec("INSERT INTO tasks (id, title) VALUES ('legacy-task', 'Archived task')");
+    legacyDatabase.exec("PRAGMA user_version = 8");
+  } finally {
+    legacyDatabase.close();
+  }
+  const archive = join(context.directory, "legacy-backup.tar.gz");
+  execFileSync(realTar, ["-czf", archive, "-C", stagingRoot, basename(context.home)], { stdio: "pipe" });
+
+  const restoreDirectory = join(context.directory, "legacy-restore");
+  mkdirSync(restoreDirectory, { mode: 0o700 });
+  execFileSync(realTar, ["-xzf", archive, "-C", restoreDirectory], { stdio: "pipe" });
+  const restoredHome = join(restoreDirectory, basename(context.home));
+  assert.equal(existsSync(join(restoredHome, "tasks", "pi-kit.sqlite")), true);
+  assert.equal(existsSync(join(restoredHome, "state", "pi-kit.sqlite")), false);
+
+  const restoredContext = { ...context, home: restoredHome };
+  await startEngine(restoredContext);
+  assert.equal(existsSync(join(restoredHome, "tasks", "pi-kit.sqlite")), false);
+  assert.equal(existsSync(join(restoredHome, "state", "pi-kit.sqlite")), true);
+  assert.deepEqual(
+    JSON.parse(readFileSync(
+      join(restoredHome, "archive", "legacy-tasks", "tasks-table.json"),
+      "utf8",
+    )),
+    [{ id: "legacy-task", title: "Archived task" }],
+  );
+  const sessions = await (await fetch(`${context.baseUrl}/v1/sessions`, { headers })).json();
+  assert.ok(sessions.sessions.some((session) => session.id === chat.id && session.title === "Legacy backup chat"));
 });

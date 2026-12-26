@@ -405,7 +405,7 @@ export async function startStack(): Promise<Stack> {
       writeSessionRecords(chatId, records);
     },
     seedNotices(chatId: string, notices: NoticeSeed[]): void {
-      const database = new DatabaseSync(join(home, "tasks", "pi-kit.sqlite"));
+      const database = new DatabaseSync(join(home, "state", "pi-kit.sqlite"));
       try {
         database.exec("PRAGMA busy_timeout = 5000");
         const insert = database.prepare(
