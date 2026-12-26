@@ -22,7 +22,8 @@ Pi has several operator-facing command sources:
   and assigns numeric suffixes in load order (`/review:1`, `/review:2`).
 - **Prompt templates** discovered from user/project/package paths, where the
   Markdown filename becomes the command name. pi-kit ships
-  `prompts/pi-kit-status.md`, available as `/pi-kit-status`.
+  `prompts/pi-kit-status.md` and `prompts/pi-kit-batch.md`, available as
+  `/pi-kit-status` and `/pi-kit-batch`.
 - **Skills** loaded from user/project/package paths and exposed as
   `/skill:<name>` when skill commands are enabled. pi-kit ships fifteen
   packaged skills.
@@ -31,9 +32,23 @@ Extensions receive raw editor input through the `input` event before template
 expansion unless an extension command with the same name handles it. Prompt
 templates expand before the text becomes a user message; skill commands load
 the skill instructions and append any arguments as a user request. After
-adding or changing a discovered resource, `/reload` refreshes keybindings,
-extensions, skills, templates, themes, and context files. Project-local
-resources load only after project trust is granted.
+adding or changing a discovered resource, terminal Pi's `/reload` refreshes
+keybindings, extensions, skills, templates, themes, and context files; `/reload`
+is terminal-only and does not reload the engine's per-chat Pi RPC child.
+Project-local resources load only after project trust is granted. In web chat,
+the client caches each chat's `get_commands` result. Prompt templates returned
+by `get_commands` appear in the slash menu/command palette only after a new
+chat, a full page reload, or invalidation of that chat's command cache
+(reconnect resync of the selected chat or chat deletion); server-side chat Pi
+child respawn from idle reap or context change alone does not refresh an
+already-cached chat palette, while an engine restart closes the proxied
+`/api/events` SSE stream and refreshes the currently selected chat through
+reconnect resync and `invalidateCommands`. Cached chats remain stale until a
+full page reload or until they are selected for a reconnect resync; creating a
+new chat only populates its own fresh cache entry and does not refresh existing
+cached chats; deleting a chat only drops that chat's cache entry. No web code
+change is needed and changing cache invalidation behavior
+is a separate follow-up.
 
 Pi's `get_commands` returns available commands in deterministic order:
 extension commands first, then prompt templates, then skills named
@@ -158,9 +173,11 @@ what the web wrapper currently calls, including `new_session`,
 
 - **Extension command:** `/pi-kit` (registered by `extensions/index.ts`, backed
   by `src/pi/extension.ts`).
-- **Prompt template:** `/pi-kit-status` (from `prompts/pi-kit-status.md`,
+- **Prompt templates:** `/pi-kit-status` (from `prompts/pi-kit-status.md`,
   expands to operational status instructions and references `/pi-kit status`
-  and `/pi-kit doctor`).
+  and `/pi-kit doctor`) and `/pi-kit-batch` (from `prompts/pi-kit-batch.md`,
+  runs the quality-build published-PR batch loop with merge-after-review
+  opt-in for multi-task batches only).
 - **Skills:** fifteen packaged skills under `skills/<name>/SKILL.md`, exposed as
   `/skill:<name>`: `architecture`, `autonomous-run`, `build-project`, `ci-cd`,
   `code-review`, `conventions`, `create-pr`, `docker`, `pi-kit-maintenance`,
@@ -261,7 +278,8 @@ needs.
   engine with same-origin relative `/artifacts/<chatId>/<name>` URLs;
   `developer` and `reviewer` delegate bounded coding and read-only review runs.
   Developer and reviewer tool allowlists stay narrower than the orchestrator's.
-- Prompt template `/pi-kit-status` and all fifteen `/skill:<name>` commands.
+- Prompt templates `/pi-kit-status` and `/pi-kit-batch` and all fifteen
+  `/skill:<name>` commands.
 - Durable jobs are engine-owned with cron, interval, and one-shot schedules;
   each executed or interrupted run publishes one `job` notification and the
   scheduled turn runs through the normal chat prompt path.
@@ -407,6 +425,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/pi-kit rotate-secrets` | Extension/CLI host-only | absent | not exposed | Out of web scope; refused in web chat and engine scope (`secret_rotation_requires_host_terminal`); #261 palette hides it. |
 | `/pi-kit service install` | Extension/CLI host-oriented | partial | execute prompt | Callable through the chat extension but rewrites and enables host systemd units; keep host-terminal operational guidance and do not add a web button; #261 palette hides it. |
 | `/pi-kit-status` | Prompt template | available | insert text / execute prompt | #261 palette entry inserts `/pi-kit-status` plus a space; Pi expands the template on submit. |
+| `/pi-kit-batch` | Prompt template | available | insert text / execute prompt | Returned by `get_commands` and available through the web slash menu/command palette only after a new chat, a full page reload, or invalidation of that chat's command cache (reconnect resync of the selected chat or chat deletion); server-side chat Pi child respawn from idle reap or context change alone does not refresh an already-cached palette, while an engine restart refreshes the currently selected chat through SSE reconnect resync and `invalidateCommands`; cached chats remain stale until a full page reload or until selected for a reconnect resync, a new chat only populates its own fresh cache entry, and deletion only drops that chat's cache entry; inserted text executes on submit and Pi expands the batch template. |
 | `/skill:<name>` (15 skills) | Skills | available | insert text / execute prompt | #261 palette entries insert `/skill:<name>` plus a space; submit loads skill instructions. |
 | `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | Pi built-in tools | available | model tool call | Out of web scope; model-facing tools invoked during turns, not composer commands. |
 | `codemode`, `tool_search` | Pi built-in extension tools | absent | not exposed | Out of web scope; off by default and not configured for chat. |
