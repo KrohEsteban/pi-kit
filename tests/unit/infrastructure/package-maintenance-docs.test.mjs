@@ -993,6 +993,9 @@ test("docs and changelog document opt-in archive retention, janitor, CLI prune, 
   assert.match(retention, /session_retention_days/);
   assert.match(retention, /agent_run_retention_days/);
   assert.match(retention, /memory_history_retention_days/);
+  assert.match(retention, /artifact_retention_days/);
+  assert.match(retention, /archive\/artifacts\/<chat-id>\/<name>\.gz/);
+  assert.match(retention, /`--sessions`, `--agent-runs`, and `--artifacts`/);
   assert.match(retention, /default to `0`/);
   assert.match(retention, /0 = never touch/);
   assert.match(retention, /archived by default/);
@@ -1000,10 +1003,14 @@ test("docs and changelog document opt-in archive retention, janitor, CLI prune, 
   assert.match(retention, /mirroring the relative source path with a `\.gz` suffix/);
   assert.match(retention, /inactive beyond/);
   assert.match(retention, /busy\/active chats are never touched/);
+  assert.match(retention, /session, upload, and\s+artifact mtimes/);
+  assert.match(retention, /`artifacts` category is per-file/);
+  assert.match(retention, /busy-skipped\s+counts/);
   assert.match(retention, /archived and removed as a\s+unit/);
   assert.match(retention, /chat row and\s+`chat_notices` are deleted/);
   assert.match(retention, /never remains with missing history/);
   assert.match(retention, /Orphaned session\s+JSONL files and upload directories/);
+  assert.match(retention, /orphaned artifact directories with no chat row/);
   assert.match(retention, /`archive\/memory\/history-<timestamp>\.jsonl\.gz`/);
   assert.match(retention, /`memory\/\.dream_cursor` is rebased/);
   assert.match(retention, /once at engine startup and daily/);
@@ -1031,11 +1038,17 @@ test("docs and changelog document opt-in archive retention, janitor, CLI prune, 
 
   const runbookRetention = section(runbook, "## Retention and archive recovery");
   assert.match(runbookRetention, /default to `0`/);
+  assert.match(runbookRetention, /artifact_retention_days/);
+  assert.match(runbookRetention, /archive\/artifacts\/<chat-id>\/<file>\.gz/);
+  assert.match(runbookRetention, /`--sessions`, `--agent-runs`, and `--artifacts`/);
   assert.match(runbookRetention, /gzip-compressed into `PI_KIT_HOME\/archive\/`/);
   assert.match(runbookRetention, /daily|every 24 hours/);
   assert.match(runbookRetention, /whole chat is treated as the unit/);
+  assert.match(runbookRetention, /session\/upload\/artifact mtimes/);
+  assert.match(runbookRetention, /`artifacts` category is per-file/);
   assert.match(runbookRetention, /chat row plus `chat_notices` are deleted/);
   assert.match(runbookRetention, /`memory\/\.dream_cursor` is rebased/);
+  assert.match(runbookRetention, /upload directories, and artifact directories with no chat row/);
   assert.match(runbookRetention, /gzip -dc ~\/\.pi-kit\/archive\/sessions/);
   assert.match(runbookRetention, /not stored in `archive\/`/);
   assert.match(runbookRetention, /active, unverifiable[\s\S]*?or\s+corrupt/);
@@ -1050,8 +1063,18 @@ test("docs and changelog document opt-in archive retention, janitor, CLI prune, 
 
   const archRetention = section(architecture, "## Retention and artifact pruning");
   assert.match(archRetention, /default to `0`/);
+  assert.match(archRetention, /artifact_retention_days/);
+  assert.match(archRetention, /invalid_artifact_retention/);
+  assert.match(archRetention, /The `artifacts` category/);
+  assert.match(archRetention, /archive\/artifacts\/<chat-id>\/<name>\.gz/);
+  assert.match(archRetention, /`Artifacts:` line/);
+  assert.match(archRetention, /--artifacts/);
+  assert.match(archRetention, /upload directories, and artifact directories with no chat row/);
   assert.match(archRetention, /archive-by-default/);
   assert.match(archRetention, /never touches busy/);
+  assert.match(archRetention, /session\/upload\/artifact mtimes/);
+  assert.match(archRetention, /`artifacts` category is per-file/);
+  assert.match(archRetention, /artifact busy-skipped/);
   assert.match(archRetention, /archived and removed as a unit/);
   assert.match(archRetention, /no chat row remains with a missing session/);
   assert.match(archRetention, /rebases `memory\/\.dream_cursor`/);
@@ -1073,6 +1096,8 @@ test("docs and changelog document opt-in archive retention, janitor, CLI prune, 
 
   const unreleased = section(changelog, "## [Unreleased]");
   assert.match(unreleased, /\(issue #236\)/);
+  assert.match(unreleased, /\(issue #278, Part A2\)/);
+  assert.match(unreleased, /artifact_retention_days/);
   assert.match(unreleased, /session_retention_days/);
   assert.match(unreleased, /archive\/memory\/history-<timestamp>\.jsonl\.gz/);
   assert.match(unreleased, /pi-kit prune \[--sessions\] \[--agent-runs\] \[--older-than Nd\] \[--dry-run\]/);
@@ -1370,7 +1395,7 @@ test("command and capability coverage audit is linked and enumerates Pi, pi-kit,
   assert.match(commandsAudit, /`get_tree`/);
   assert.match(commandsAudit, /`new_session`/);
   assert.match(commandsAudit, /`pi-kit job add\|list\|enable\|disable\|remove\|history`/);
-  assert.match(commandsAudit, /`pi-kit prune \[--sessions\] \[--agent-runs\] \[--older-than Nd\] \[--dry-run\]`/);
+  assert.match(commandsAudit, /`pi-kit prune \[--sessions\] \[--agent-runs\] \[--artifacts\] \[--older-than Nd\] \[--dry-run\]`/);
   assert.match(commandsAudit, /`pi-kit serve`/);
   assert.match(commandsAudit, /`secret_rotation_requires_host_terminal`/);
   assert.match(commandsAudit, /CLI-only `job`, `prune`, and `serve`/);

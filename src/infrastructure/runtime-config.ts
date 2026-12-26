@@ -11,6 +11,7 @@ import {
   DEFAULT_DELEGATION_STALL_ABORT_MULTIPLIER,
   DEFAULT_DELEGATION_STALL_TIMEOUT_SECONDS,
   DEFAULT_AGENT_RUN_RETENTION_DAYS,
+  DEFAULT_ARTIFACT_RETENTION_DAYS,
   DEFAULT_JOB_RUN_TIMEOUT_SECONDS,
   DEFAULT_MAX_RESIDENT_CHATS,
   DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
@@ -71,6 +72,7 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
     sessionsDirectory: join(home, "sessions"),
     agentRunsDirectory: join(home, "agent-runs"),
     memoryDirectory: join(home, "memory"),
+    artifactsDirectory: join(home, "artifacts"),
     archiveDirectory: join(home, "archive"),
     databaseFile: join(home, "tasks", "pi-kit.sqlite"),
     serviceFile: join(userHome, ".config", "systemd", "user", "pi-kit-engine.service"),
@@ -208,6 +210,7 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
     paths.sessionsDirectory,
     paths.agentRunsDirectory,
     paths.memoryDirectory,
+    paths.artifactsDirectory,
     dirname(paths.databaseFile),
     dirname(paths.delegationBaseFile),
   ]) {
@@ -234,6 +237,7 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
         session_retention_days: DEFAULT_SESSION_RETENTION_DAYS,
         agent_run_retention_days: DEFAULT_AGENT_RUN_RETENTION_DAYS,
         memory_history_retention_days: DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
+        artifact_retention_days: DEFAULT_ARTIFACT_RETENTION_DAYS,
       }, null, 2)}\n`,
       0o600,
     );
@@ -547,6 +551,7 @@ export function readRetentionConfig(paths: RuntimePaths): RetentionConfig {
       sessionRetentionDays: DEFAULT_SESSION_RETENTION_DAYS,
       agentRunRetentionDays: DEFAULT_AGENT_RUN_RETENTION_DAYS,
       memoryHistoryRetentionDays: DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
+      artifactRetentionDays: DEFAULT_ARTIFACT_RETENTION_DAYS,
     };
   }
   let parsed: unknown;
@@ -577,6 +582,12 @@ export function readRetentionConfig(paths: RuntimePaths): RetentionConfig {
       "memory_history_retention_days",
       DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
       "invalid_memory_history_retention",
+    ),
+    artifactRetentionDays: retentionDays(
+      config,
+      "artifact_retention_days",
+      DEFAULT_ARTIFACT_RETENTION_DAYS,
+      "invalid_artifact_retention",
     ),
   };
 }

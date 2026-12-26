@@ -171,7 +171,8 @@ replace control characters with spaces, truncate to 80 characters, and fall back
 Delete is a hard delete with no archive step. `ChatService.deleteChat` checks the repository
 (`chat_not_found`), rejects active runs from the backend's in-memory busy state with
 `409 chat_busy`, then synchronously removes the chat's `uploads/<chat-id>/` directory (complete
-and partial `.tmp` files), matching Pi session JSONL files (`<timestamp>_<id>.jsonl` and
+and partial `.tmp` files), `artifacts/<chat-id>/`, matching Pi session JSONL files
+(`<timestamp>_<id>.jsonl` and
 `<id>.jsonl`), and the SQLite row before awaiting `PiRpcBackend.removeChat`. The backend re-checks
 busy, clears resident process/context/lease/busy/seen state, logs `chat_process_stop` with reason
 `deleted`, and stops the child. Cleanup is contained to those chat artifacts and never touches
@@ -1689,7 +1690,8 @@ serving header decision (`X-Content-Type-Options: nosniff`, `Cache-Control: no-s
 `PI_KIT_HOME/artifacts/<chatId>/<name>` with no versions or database metadata; listing is a
 directory scan so native `write`/`edit` and `bash` writes appear automatically, and the store
 skips/refuses symlinks so it never serves the repository or working tree. It stays separate from
-the `ChatArtifacts` cleanup class. `src/application/artifacts.ts` parses base64 JSON uploads in
+the `ChatArtifacts` cleanup class, which also removes `artifacts/<chatId>` on chat deletion using
+containment and `SAFE_CHAT_ID` checks without following symlinks. `src/application/artifacts.ts` parses base64 JSON uploads in
 the prompt-attachment wire format (`name`, `mimeType`, `data` base64 or data URI) and enforces the
 per-file limit; the engine enforces `MAX_PROMPT_BODY_BYTES` on the request body and the store
 enforces chat total/count limits and atomic temporary-file writes.
@@ -1722,32 +1724,39 @@ is built, no schema or dependency is added, and delegated role tool allowlists s
 ## Retention and artifact pruning
 
 `src/application/retention-service.ts` owns opt-in retention for durable artifacts. The config
-keys `session_retention_days`, `agent_run_retention_days`, and `memory_history_retention_days`
+keys `session_retention_days`, `agent_run_retention_days`, `memory_history_retention_days`, and
+`artifact_retention_days`
 in `config.json` default to `0` (disabled, never touch) and are validated as finite non-negative
 numbers (`invalid_session_retention`, `invalid_agent_run_retention`,
-`invalid_memory_history_retention`). Pruning is archive-by-default rather than destructive:
+`invalid_memory_history_retention`, `invalid_artifact_retention`). Pruning is archive-by-default rather than destructive:
 regular files are gzip-compressed into `PI_KIT_HOME/archive/` at `archive/<relative-path>.gz`
 with mode 600 files in mode 700 directories before the source is removed, and memory history old
 records go to `archive/memory/history-<timestamp>.jsonl.gz`. Archives are never deleted
 automatically. The service reads chat rows (read-only SQLite when only planning or running
 `doctor`; the engine's `ChatRepository` otherwise) and uses file mtimes plus `chats.updated_at`.
 Session pruning never touches busy (`backend.isBusy`) or active chats: a chat-linked session is
-selected only when the chat row and all its session/upload mtimes are older than the window (an
-invalid timestamp skips it safely). Inactive chats are archived and removed as a unit — the chat
-row and `chat_notices` are deleted first, then the session JSONL files and
-`uploads/<chat-id>/` are archived and removed — so no chat row remains with a missing session
+selected only when the chat row and all its session/upload/artifact mtimes are older than the
+window (an invalid timestamp skips it safely). Inactive chats are archived and removed as a unit
+— the chat row and `chat_notices` are deleted first, then the session JSONL files,
+`uploads/<chat-id>/`, and `artifacts/<chat-id>/` are archived and removed — so no chat row remains with a missing session
 that would render history empty, and a failed file step leaves orphan files for a later run.
-Row-only inactive chats (no session files or uploads) count as `chats/<chat-id>` items so
+Row-only inactive chats (no session files, uploads, or artifacts) count as `chats/<chat-id>` items so
 notifications and the doctor overdue check include them; archive suffix collisions never
 overwrite an existing archive and exhaust with typed `archive_collision_exhausted`; dry-run chat
 store read failures surface as typed `chat_store_read_failed` instead of treating all sessions as
-orphans. Orphan session JSONL files and upload directories with no chat row are archived/removed
+orphans. Orphan session JSONL files, upload directories, and artifact directories with no chat row are archived/removed
 by age; delegated per-task session JSONL files under `sessions/delegated/<role>/` follow the
 session retention window and the same archive/remove policy, skipping sessions whose id is active
 in the delegation runtime, and are included in retention stats and the doctor retention check;
 `agent-runs/<runId>/` directories older than `agent_run_retention_days` are
 archived/removed while active run directories tracked by the delegation runtime and Dream are
-skipped. Memory history removes only records with parseable timestamps older than the window,
+skipped. The `artifacts` category is per-file: it checks `artifacts/<chat-id>/` files by mtime against
+`artifact_retention_days` regardless of chat-row activity, archives each old file to
+`archive/artifacts/<chat-id>/<name>.gz` before removal, skips busy chats through the existing
+`isBusy` guard, removes emptied chat directories, supports dry-run, and contributes to stats,
+totals, doctor detail, and the notification `Artifacts:` line (including busy-skipped counts).
+The Dream lease guard applies to agent-runs and memory-history, not per-file artifact pruning.
+Memory history removes only records with parseable timestamps older than the window,
 keeps newer and unparseable lines in `memory/history.jsonl`, and rebases `memory/.dream_cursor`
 so processed kept records remain processed. When the shared Dream lease is active, unverifiable
 (missing or failed liveness probe), or corrupt, retention skips all agent-run and memory-history
@@ -1756,20 +1765,21 @@ artifact sets and the memory cursor untouched and recording the lease reason; th
 `classifyDreamLockWithLiveness` classifier and engine-record liveness check treat a missing or
 failing `processStatus` probe as unknown/unverifiable instead of falling back to `isAlive`. When
 anything is pruned a single bounded info notification is published with `source: retention`,
-`ref: /operations`, counts/bytes, skipped active/busy chat counts, and any skipped Dream lease
+`ref: /operations`, counts/bytes (including artifact busy-skipped counts), skipped active/busy chat
+counts, and any skipped Dream lease
 reason; nothing is sent when nothing is pruned, and publish failures are logged without
 discarding the prune result. The janitor runs synchronously at engine startup and on a
 24-hour `RETENTION_INTERVAL_MS` engine interval (unref'd and cleared on shutdown), and calls are
 skipped entirely when all configured days are 0. It is the single writer for live state and calls
 `backend.removeChat(chatId)` after deleting a chat row to drop the resident Pi process and
 caches. `pi-kit prune` (`src/presentation/prune-args.ts`) parses `--sessions`, `--agent-runs`,
-`--older-than Nd`, `--dry-run` and rejects unknown, duplicate, positional, or malformed input
+`--artifacts`, `--older-than Nd`, `--dry-run` and rejects unknown, duplicate, positional, or malformed input
 with typed `invalid_prune_usage` (CLI exit 2); mutating CLI runs refuse with typed
 `prune_requires_engine_stopped` while the engine unit or live/unverifiable engine record is
 running, dry-run returns candidate paths/counts/bytes without touching files, rows, archive,
 cursor, or notifications, and every mutating run (janitor or standalone CLI) holds exclusive
 `run/retention.lock` with stale-lock recovery so pruning is single-writer. `DoctorService` adds
-an optional read-only `retention` check reporting sessions/agent-runs/uploads/memory-history
+an optional read-only `retention` check reporting sessions/agent-runs/uploads/artifacts/memory-history
 sizes/counts plus a dry-run plan (including the Dream lease skip reason) without mutating
 anything; optional failure does not change required-only `ok`. Retention requires
 no schema change, new dependency, or change to the existing chat-delete path.
@@ -1836,7 +1846,7 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   `memory-context` check composes the bounded memory context read-only and reports `ok: false`
   with the truncated/omitted section summary when a section overflows its budget, so the operator
   can prune the source. The optional read-only `retention` check reports sessions/agent-runs/
-  uploads/memory-history sizes and counts plus a dry-run of the configured policy without mutating
+  uploads/artifacts/memory-history sizes and counts plus a dry-run of the configured policy without mutating
   files or the database. Optional failure does not change required-only overall `ok` or CLI exit
   status.
 - `BackupService` (`pi-kit backup [path]`) resolves the default destination under the runtime

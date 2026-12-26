@@ -71,6 +71,8 @@ test("creates only runtime state and owner-only secrets", (t) => {
   assert.equal(config.session_retention_days, 0);
   assert.equal(config.agent_run_retention_days, 0);
   assert.equal(config.memory_history_retention_days, 0);
+  assert.equal(config.artifact_retention_days, 0);
+  assert.equal(paths.artifactsDirectory, join(paths.home, "artifacts"));
   assert.equal(paths.archiveDirectory, join(paths.home, "archive"));
   assert.equal("review_rework_rounds" in config, false, "retired review_rework_rounds is not seeded");
 });
@@ -412,27 +414,32 @@ test("reads and validates retention configuration with disabled defaults", (t) =
     sessionRetentionDays: 0,
     agentRunRetentionDays: 0,
     memoryHistoryRetentionDays: 0,
+    artifactRetentionDays: 0,
   });
   ensureRuntimeConfig(paths);
   assert.deepEqual(readRetentionConfig(paths), {
     sessionRetentionDays: 0,
     agentRunRetentionDays: 0,
     memoryHistoryRetentionDays: 0,
+    artifactRetentionDays: 0,
   });
   writeFileSync(paths.configFile, JSON.stringify({
     session_retention_days: 30,
     agent_run_retention_days: 0.5,
     memory_history_retention_days: 7,
+    artifact_retention_days: 1.5,
   }));
   assert.deepEqual(readRetentionConfig(paths), {
     sessionRetentionDays: 30,
     agentRunRetentionDays: 0.5,
     memoryHistoryRetentionDays: 7,
+    artifactRetentionDays: 1.5,
   });
   for (const [key, code] of [
     ["session_retention_days", "invalid_session_retention"],
     ["agent_run_retention_days", "invalid_agent_run_retention"],
     ["memory_history_retention_days", "invalid_memory_history_retention"],
+    ["artifact_retention_days", "invalid_artifact_retention"],
   ]) {
     for (const invalid of [-1, "30", null, true, 1e308]) {
       writeFileSync(paths.configFile, JSON.stringify({ [key]: invalid }));

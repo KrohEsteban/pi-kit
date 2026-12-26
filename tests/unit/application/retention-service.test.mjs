@@ -189,6 +189,8 @@ test("retention disabled by default reports stats and changes nothing", (t) => {
   writeArtifact(runFile, "run bytes");
   const upload = join(paths.home, "uploads", "chat-1", "pic.png");
   writeArtifact(upload, "upload bytes");
+  const artifact = join(paths.artifactsDirectory, "chat-1", "report.md");
+  writeArtifact(artifact, "artifact bytes");
   writeFileSync(
     join(paths.memoryDirectory, "history.jsonl"),
     `${JSON.stringify({ timestamp: OLD.toISOString(), chat_id: "chat-1", role: "user", text: "hi" })}\n`,
@@ -198,6 +200,7 @@ test("retention disabled by default reports stats and changes nothing", (t) => {
   const stats = service.stats();
   assert.deepEqual(stats.sessions, { files: 1, bytes: Buffer.byteLength("session bytes") });
   assert.deepEqual(stats.agentRuns, { directories: 1, files: 1, bytes: Buffer.byteLength("run bytes") });
+  assert.deepEqual(stats.artifacts, { directories: 1, files: 1, bytes: Buffer.byteLength("artifact bytes") });
   assert.deepEqual(stats.uploads, { directories: 1, files: 1, bytes: Buffer.byteLength("upload bytes") });
   assert.equal(stats.memoryHistory.records, 1);
   assert.ok(stats.memoryHistory.bytes > 0);
@@ -213,8 +216,211 @@ test("retention disabled by default reports stats and changes nothing", (t) => {
   assert.ok(existsSync(session));
   assert.ok(existsSync(runFile));
   assert.ok(existsSync(upload));
+  assert.ok(existsSync(artifact));
   assert.equal(existsSync(join(paths.home, "archive")), false);
   assert.equal(service.stats().sessions.files, 1);
+});
+
+test("retention archives and prunes old chat artifacts while skipping busy chats and removing emptied dirs", (t) => {
+  const { paths } = fixture(t, {
+    session_retention_days: 0,
+    agent_run_retention_days: 0,
+    memory_history_retention_days: 0,
+    artifact_retention_days: RETENTION_DAYS,
+  });
+  const oldArtifact = join(paths.artifactsDirectory, "chat-old", "old.md");
+  writeArtifact(oldArtifact, "old artifact", OLD);
+  const recentArtifact = join(paths.artifactsDirectory, "chat-old", "recent.png");
+  writeArtifact(recentArtifact, "recent artifact", RECENT);
+  const busyArtifact = join(paths.artifactsDirectory, "chat-busy", "old.txt");
+  writeArtifact(busyArtifact, "busy artifact", OLD);
+  const allOldArtifact = join(paths.artifactsDirectory, "chat-all-old", "old.txt");
+  writeArtifact(allOldArtifact, "all old artifact", OLD);
+  const expectedBytes = Buffer.byteLength("old artifact") + Buffer.byteLength("all old artifact");
+
+  const service = new RetentionService(paths, {
+    now: () => NOW,
+    isBusy: (chatId) => chatId === "chat-busy",
+  });
+  const stats = service.stats();
+  assert.equal(stats.artifacts.directories, 3);
+  assert.equal(stats.artifacts.files, 4);
+  assert.equal(
+    stats.artifacts.bytes,
+    expectedBytes
+      + Buffer.byteLength("recent artifact")
+      + Buffer.byteLength("busy artifact"),
+  );
+
+  const dryRun = service.run({ artifacts: true, dryRun: true });
+  assert.equal(dryRun.artifacts.files, 2);
+  assert.equal(dryRun.artifacts.bytes, expectedBytes);
+  assert.equal(dryRun.artifacts.directories, 2);
+  assert.equal(dryRun.artifacts.skippedBusy, 1);
+  assert.deepEqual(dryRun.artifacts.items.sort(), [
+    "artifacts/chat-all-old/old.txt",
+    "artifacts/chat-old/old.md",
+  ]);
+  assert.equal(dryRun.totals.items, 2);
+  assert.equal(dryRun.totals.bytes, expectedBytes);
+  assert.ok(existsSync(oldArtifact));
+  assert.ok(existsSync(allOldArtifact));
+  assert.equal(existsSync(paths.archiveDirectory), false);
+
+  const publisher = fakePublisher();
+  const serviceWithPublisher = new RetentionService(paths, {
+    now: () => NOW,
+    isBusy: (chatId) => chatId === "chat-busy",
+    notifications: publisher,
+  });
+  const result = serviceWithPublisher.run({ artifacts: true });
+  assert.equal(result.artifacts.files, 2);
+  assert.equal(result.artifacts.bytes, expectedBytes);
+  assert.equal(result.artifacts.directories, 2);
+  assert.equal(result.artifacts.skippedBusy, 1);
+  assert.deepEqual(result.artifacts.items.sort(), [
+    "artifacts/chat-all-old/old.txt",
+    "artifacts/chat-old/old.md",
+  ]);
+  assert.equal(result.totals.items, 2);
+  assert.equal(result.totals.bytes, expectedBytes);
+  assert.equal(existsSync(oldArtifact), false);
+  assert.equal(existsSync(recentArtifact), true);
+  assert.equal(existsSync(busyArtifact), true);
+  assert.equal(existsSync(join(paths.artifactsDirectory, "chat-all-old")), false);
+  assert.equal(
+    gunzipSync(readFileSync(join(paths.archiveDirectory, "artifacts", "chat-old", "old.md.gz"))).toString("utf8"),
+    "old artifact",
+  );
+  assert.equal(
+    gunzipSync(readFileSync(join(paths.archiveDirectory, "artifacts", "chat-all-old", "old.txt.gz"))).toString("utf8"),
+    "all old artifact",
+  );
+  assert.equal(publisher.published.length, 1);
+  assert.match(publisher.published[0].body, /Artifacts: 2 files in 2 directories, \d+ bytes \(1 busy skipped\)/);
+  assert.match(publisher.published[0].body, /artifacts 30d/);
+  const after = service.stats();
+  assert.equal(after.artifacts.directories, 2);
+  assert.equal(after.artifacts.files, 2);
+});
+
+test("session retention archives and removes inactive chat artifacts even when artifact retention is disabled", (t) => {
+  const { paths } = fixture(t, {
+    session_retention_days: RETENTION_DAYS,
+    agent_run_retention_days: 0,
+    memory_history_retention_days: 0,
+    artifact_retention_days: 0,
+  });
+  const repository = new ChatRepository(paths.databaseFile);
+  repository.create({
+    id: "chat-old",
+    title: "Old",
+    createdAt: OLD.toISOString(),
+    updatedAt: OLD.toISOString(),
+    busy: false,
+  });
+  t.after(() => repository.close());
+  const oldSession = join(paths.sessionsDirectory, "2026-01-01T00-00-00-000Z_chat-old.jsonl");
+  writeArtifact(oldSession, "old session\n");
+  const oldUpload = join(paths.home, "uploads", "chat-old", "file.txt");
+  writeArtifact(oldUpload, "upload body");
+  setTreeOld(join(paths.home, "uploads", "chat-old"), OLD);
+  const oldArtifact = join(paths.artifactsDirectory, "chat-old", "report.md");
+  writeArtifact(oldArtifact, "old artifact");
+  setTreeOld(join(paths.artifactsDirectory, "chat-old"), OLD);
+  const publisher = fakePublisher();
+  const service = new RetentionService(paths, {
+    chats: repository,
+    notifications: publisher,
+    now: () => NOW,
+  });
+
+  const result = service.run({ sessions: true });
+  assert.equal(result.sessions.chats, 1);
+  assert.equal(result.sessions.files, 1);
+  assert.equal(result.uploads.directories, 1);
+  assert.equal(result.uploads.files, 1);
+  assert.deepEqual(result.uploads.items, ["uploads/chat-old"]);
+  assert.equal(result.artifacts.enabled, false);
+  assert.equal(result.artifacts.days, 0);
+  assert.equal(result.artifacts.directories, 1);
+  assert.equal(result.artifacts.files, 1);
+  assert.equal(result.artifacts.bytes, Buffer.byteLength("old artifact"));
+  assert.deepEqual(result.artifacts.items, ["artifacts/chat-old"]);
+  assert.equal(result.totals.items, 3);
+  assert.equal(
+    result.totals.bytes,
+    Buffer.byteLength("old session\n")
+      + Buffer.byteLength("upload body")
+      + Buffer.byteLength("old artifact"),
+  );
+  assert.equal(repository.find("chat-old"), null);
+  assert.equal(existsSync(oldSession), false);
+  assert.equal(existsSync(join(paths.home, "uploads", "chat-old")), false);
+  assert.equal(existsSync(join(paths.artifactsDirectory, "chat-old")), false);
+  assert.equal(
+    gunzipSync(readFileSync(join(paths.archiveDirectory, "artifacts", "chat-old", "report.md.gz"))).toString("utf8"),
+    "old artifact",
+  );
+  assert.equal(publisher.published.length, 1);
+  assert.match(publisher.published[0].body, /Artifacts: 1 files in 1 directories, 12 bytes \(0 busy skipped\)/);
+});
+
+test("session retention treats artifact-only chats as a unit and keeps chats with recent artifacts", (t) => {
+  const { paths } = fixture(t, {
+    session_retention_days: RETENTION_DAYS,
+    agent_run_retention_days: 0,
+    memory_history_retention_days: 0,
+    artifact_retention_days: 0,
+  });
+  const repository = new ChatRepository(paths.databaseFile);
+  for (const id of ["chat-artifact-only", "chat-recent-artifact"]) {
+    repository.create({
+      id,
+      title: id,
+      createdAt: OLD.toISOString(),
+      updatedAt: OLD.toISOString(),
+      busy: false,
+    });
+  }
+  t.after(() => repository.close());
+  const onlyArtifact = join(paths.artifactsDirectory, "chat-artifact-only", "report.md");
+  writeArtifact(onlyArtifact, "only artifact");
+  setTreeOld(join(paths.artifactsDirectory, "chat-artifact-only"), OLD);
+  const recentSession = join(paths.sessionsDirectory, "2026-01-01T00-00-00-000Z_chat-recent-artifact.jsonl");
+  writeArtifact(recentSession, "old session\n");
+  const recentArtifact = join(paths.artifactsDirectory, "chat-recent-artifact", "recent.md");
+  writeArtifact(recentArtifact, "recent artifact", RECENT);
+  setTreeOld(join(paths.artifactsDirectory, "chat-recent-artifact"), RECENT);
+  const publisher = fakePublisher();
+  const service = new RetentionService(paths, {
+    chats: repository,
+    notifications: publisher,
+    now: () => NOW,
+  });
+
+  const result = service.run({ sessions: true });
+  assert.equal(result.sessions.chats, 1);
+  assert.equal(result.sessions.files, 0);
+  assert.deepEqual(result.sessions.items, []);
+  assert.equal(result.sessions.skippedActive, 1);
+  assert.equal(result.artifacts.files, 1);
+  assert.equal(result.artifacts.directories, 1);
+  assert.deepEqual(result.artifacts.items, ["artifacts/chat-artifact-only"]);
+  assert.equal(result.totals.items, 1);
+  assert.equal(repository.find("chat-artifact-only"), null);
+  assert.notEqual(repository.find("chat-recent-artifact"), null);
+  assert.equal(existsSync(join(paths.artifactsDirectory, "chat-artifact-only")), false);
+  assert.ok(existsSync(recentArtifact));
+  assert.ok(existsSync(recentSession));
+  assert.equal(
+    gunzipSync(readFileSync(join(paths.archiveDirectory, "artifacts", "chat-artifact-only", "report.md.gz"))).toString("utf8"),
+    "only artifact",
+  );
+  assert.equal(existsSync(join(paths.archiveDirectory, "artifacts", "chat-recent-artifact")), false);
+  assert.equal(publisher.published.length, 1);
+  assert.match(publisher.published[0].body, /Sessions: 0 files, 1 inactive chats/);
+  assert.match(publisher.published[0].body, /Artifacts: 1 files in 1 directories, 13 bytes \(0 busy skipped\)/);
 });
 
 test("retention archives old artifacts, removes inactive chats as a unit, and skips active or busy chats", (t) => {
@@ -368,6 +574,8 @@ test("selection flags and --older-than override choose classes and days independ
   writeArtifact(join(paths.sessionsDirectory, "orphan.jsonl"), "session");
   writeArtifact(join(paths.agentRunsDirectory, "run-old", "prompt.md"), "run");
   setTreeOld(join(paths.agentRunsDirectory, "run-old"), OLD);
+  writeArtifact(join(paths.artifactsDirectory, "chat-artifact", "old.txt"), "artifact");
+  setTreeOld(join(paths.artifactsDirectory, "chat-artifact"), OLD);
 
   const service = new RetentionService(paths, { now: () => NOW });
   const disabled = service.run();
@@ -376,10 +584,19 @@ test("selection flags and --older-than override choose classes and days independ
   const sessionsOnly = service.run({ sessions: true, agentRuns: false, olderThanDays: 1, dryRun: true });
   assert.equal(sessionsOnly.sessions.files, 1);
   assert.equal(sessionsOnly.agentRuns.runs, 0);
+  assert.equal(sessionsOnly.artifacts.files, 1);
+  assert.deepEqual(sessionsOnly.artifacts.items, ["artifacts/chat-artifact"]);
 
   const runsOnly = service.run({ sessions: false, agentRuns: true, olderThanDays: 1, dryRun: true });
   assert.equal(runsOnly.sessions.files, 0);
   assert.equal(runsOnly.agentRuns.runs, 1);
+  assert.equal(runsOnly.artifacts.files, 0);
+
+  const artifactsOnly = service.run({ artifacts: true, olderThanDays: 1, dryRun: true });
+  assert.equal(artifactsOnly.sessions.files, 0);
+  assert.equal(artifactsOnly.agentRuns.runs, 0);
+  assert.equal(artifactsOnly.artifacts.files, 1);
+  assert.deepEqual(artifactsOnly.artifacts.items, ["artifacts/chat-artifact/old.txt"]);
 });
 
 test("dry-run reads chat rows without creating SQLite wal or shm sidecars", (t) => {
@@ -513,6 +730,92 @@ test("chat row deletion happens before archiving and file removal", (t) => {
   assert.ok(existsSync(session));
   assert.ok(existsSync(upload));
   assert.equal(existsSync(paths.archiveDirectory), false);
+});
+
+test("session retention recovers orphan artifacts after a failed chat-unit archive", (t) => {
+  const { paths } = fixture(t, {
+    session_retention_days: RETENTION_DAYS,
+    agent_run_retention_days: 0,
+    memory_history_retention_days: 0,
+    artifact_retention_days: 0,
+  });
+  const repository = new ChatRepository(paths.databaseFile);
+  repository.create({
+    id: "chat-old",
+    title: "Old",
+    createdAt: OLD.toISOString(),
+    updatedAt: OLD.toISOString(),
+    busy: false,
+  });
+  t.after(() => repository.close());
+  const session = join(paths.sessionsDirectory, "2026-01-01T00-00-00-000Z_chat-old.jsonl");
+  writeArtifact(session, "old session\n");
+  const upload = join(paths.home, "uploads", "chat-old", "file.txt");
+  writeArtifact(upload, "upload body");
+  setTreeOld(join(paths.home, "uploads", "chat-old"), OLD);
+  const artifact = join(paths.artifactsDirectory, "chat-old", "report.md");
+  writeArtifact(artifact, "old artifact");
+  const blocker = join(paths.archiveDirectory, "artifacts", "chat-old");
+  mkdirSync(dirname(blocker), { recursive: true, mode: 0o700 });
+  writeFileSync(blocker, "blocks artifact archive directory");
+  const publisher = fakePublisher();
+  const service = new RetentionService(paths, {
+    chats: repository,
+    notifications: publisher,
+    now: () => NOW,
+  });
+
+  assert.throws(() => service.run({ sessions: true }));
+  assert.equal(repository.find("chat-old"), null, "chat row is deleted before archiving");
+  assert.ok(existsSync(session));
+  assert.ok(existsSync(upload));
+  assert.ok(existsSync(artifact));
+  assert.equal(publisher.published.length, 0);
+
+  const dryRun = service.run({ sessions: true, dryRun: true });
+  assert.equal(dryRun.sessions.orphanFiles, 1);
+  assert.equal(dryRun.uploads.files, 1);
+  assert.equal(dryRun.artifacts.files, 1);
+  assert.equal(dryRun.artifacts.directories, 1);
+  assert.deepEqual(dryRun.artifacts.items, ["artifacts/chat-old"]);
+  assert.equal(dryRun.totals.items, 3);
+  assert.ok(existsSync(artifact));
+
+  writeFileSync(paths.configFile, JSON.stringify({
+    session_retention_days: RETENTION_DAYS,
+    agent_run_retention_days: 0,
+    memory_history_retention_days: 0,
+    artifact_retention_days: RETENTION_DAYS,
+  }));
+  const combinedDryRun = service.run({ sessions: true, artifacts: true, dryRun: true });
+  assert.equal(combinedDryRun.artifacts.files, 1, "orphan artifact sweep and per-file pass must not double-count");
+  assert.equal(combinedDryRun.artifacts.directories, 1);
+  assert.deepEqual(combinedDryRun.artifacts.items, ["artifacts/chat-old"]);
+  assert.equal(combinedDryRun.totals.items, 3);
+
+  writeFileSync(paths.configFile, JSON.stringify({
+    session_retention_days: RETENTION_DAYS,
+    agent_run_retention_days: 0,
+    memory_history_retention_days: 0,
+    artifact_retention_days: 0,
+  }));
+  rmSync(join(paths.archiveDirectory, "artifacts"), { recursive: true, force: true });
+  const recovered = service.run({ sessions: true });
+  assert.equal(recovered.sessions.orphanFiles, 1);
+  assert.equal(recovered.uploads.files, 1);
+  assert.equal(recovered.artifacts.files, 1);
+  assert.equal(recovered.artifacts.directories, 1);
+  assert.deepEqual(recovered.artifacts.items, ["artifacts/chat-old"]);
+  assert.equal(recovered.totals.items, 3);
+  assert.equal(existsSync(session), false);
+  assert.equal(existsSync(upload), false);
+  assert.equal(existsSync(join(paths.artifactsDirectory, "chat-old")), false);
+  assert.equal(
+    gunzipSync(readFileSync(join(paths.archiveDirectory, "artifacts", "chat-old", "report.md.gz"))).toString("utf8"),
+    "old artifact",
+  );
+  assert.equal(publisher.published.length, 1);
+  assert.match(publisher.published[0].body, /Artifacts: 1 files in 1 directories, 12 bytes \(0 busy skipped\)/);
 });
 
 test("archive failure after chat row deletion leaves orphan files for a later run", (t) => {

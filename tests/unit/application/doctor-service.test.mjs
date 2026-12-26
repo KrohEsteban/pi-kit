@@ -378,6 +378,7 @@ test("doctor reports retention sizes and a non-mutating dry-run", async (t) => {
   assert.match(initial.detail, /sessions 0 files\/0B/);
   assert.match(initial.detail, /agent-runs 0 dirs\/0B/);
   assert.match(initial.detail, /uploads 0 dirs\/0B/);
+  assert.match(initial.detail, /artifacts 0 dirs\/0B/);
   assert.match(initial.detail, /memory-history 0 records\/0B/);
   assert.match(initial.detail, /dry-run sessions 0 files\/0B/);
 
@@ -386,13 +387,23 @@ test("doctor reports retention sizes and a non-mutating dry-run", async (t) => {
   writeFileSync(session, "old session\n");
   const old = new Date("2026-01-01T00:00:00.000Z");
   utimesSync(session, old, old);
-  writeFileSync(paths.configFile, JSON.stringify({ session_retention_days: 30 }));
+  const artifact = join(paths.artifactsDirectory, "chat-old", "report.md");
+  mkdirSync(dirname(artifact), { recursive: true, mode: 0o700 });
+  writeFileSync(artifact, "old artifact\n");
+  utimesSync(artifact, old, old);
+  writeFileSync(paths.configFile, JSON.stringify({
+    session_retention_days: 30,
+    artifact_retention_days: 30,
+  }));
   const check = (await doctor.check()).find((item) => item.name === "retention");
   assert.equal(check.required, false);
   assert.equal(check.ok, false);
   assert.match(check.detail, /sessions 1 files\/12B/);
+  assert.match(check.detail, /artifacts 1 dirs\/13B/);
   assert.match(check.detail, /dry-run sessions 1 files\/12B \(0 chats, 1 orphans/);
+  assert.match(check.detail, /artifacts 1 files in 1 dirs\/13B \(0 busy skipped\)/);
   assert.ok(existsSync(session), "doctor dry-run must not archive or remove the session");
+  assert.ok(existsSync(artifact), "doctor dry-run must not archive or remove artifacts");
   assert.equal(existsSync(join(paths.home, "archive")), false);
   const report = await doctor.report({ force: true });
   assert.equal(report.ok, true, "optional retention warning does not change required-only ok");
