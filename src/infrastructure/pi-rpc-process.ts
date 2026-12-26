@@ -60,7 +60,7 @@ interface RpcResponse {
 }
 
 export const ORCHESTRATOR_TOOLS =
-  "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,web_fetch,developer,reviewer,notifications_list,notify,cron";
+  "read,bash,edit,write,grep,find,ls,memory_search,memory_propose,web_search,web_fetch,developer,reviewer,notifications_list,notify,cron,write_artifact,list_artifacts";
 
 export interface ChatRpcSpec {
   args: string[];

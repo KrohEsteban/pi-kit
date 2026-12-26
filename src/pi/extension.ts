@@ -1,5 +1,6 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -9,6 +10,14 @@ import { analyzeBashCommand } from "../application/bash-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
 import { DEFAULT_WEB_FETCH_MAX_CHARS, MAX_WEB_FETCH_MAX_CHARS, fetchPage } from "../application/web-fetch.js";
 import { AppError } from "../domain/errors.js";
+import {
+  MAX_ARTIFACT_BYTES,
+  artifactContentType,
+  artifactRelativeUrl,
+  validateArtifactName,
+  validateChatId,
+  type ArtifactListingEntry,
+} from "../domain/artifacts.js";
 import {
   DEFAULT_NOTIFICATION_TOOL_LIMIT,
   MAX_NOTIFICATION_BODY_CHARS,
@@ -145,7 +154,8 @@ function delegationRequestPayload(
   return payload;
 }
 
-async function postToEngine(
+async function engineRequest(
+  method: "GET" | "POST",
   path: string,
   payload: unknown,
   signal: AbortSignal | undefined,
@@ -155,7 +165,8 @@ async function postToEngine(
   if (signal?.aborted === true) throw new Error("Delegation request aborted");
   const channel = delegationChannel(config);
   const target = new URL(`${channel.url}${path}`);
-  const bodyText = JSON.stringify(payload);
+  const hasBody = payload !== undefined;
+  const bodyText = hasBody ? JSON.stringify(payload) : "";
   return await new Promise<unknown>((resolvePromise, rejectPromise) => {
     let settled = false;
     let abortHandler = (): void => {};
@@ -168,11 +179,15 @@ async function postToEngine(
     };
     const transport = target.protocol === "https:" ? httpsRequest : httpRequest;
     const req = transport(target, {
-      method: "POST",
+      method,
       headers: {
         authorization: `Bearer ${channel.token}`,
-        "content-type": "application/json",
-        "content-length": Buffer.byteLength(bodyText),
+        ...(hasBody
+          ? {
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(bodyText),
+          }
+          : {}),
       },
     }, (res) => {
       const statusCode = res.statusCode ?? 0;
@@ -196,9 +211,17 @@ async function postToEngine(
         res.on("data", (chunk: string) => { responseBody += chunk; });
         res.once("end", () => {
           try {
-            const data = JSON.parse(responseBody) as { result?: unknown };
-            if (data.result === undefined) finish(new Error("Engine did not return a result"));
-            else finish(undefined, data.result);
+            const data = JSON.parse(responseBody) as unknown;
+            if (
+              typeof data === "object"
+              && data !== null
+              && !Array.isArray(data)
+              && "result" in data
+            ) {
+              finish(undefined, (data as { result?: unknown }).result);
+            } else {
+              finish(undefined, data);
+            }
           } catch {
             finish(new Error("Engine returned invalid JSON"));
           }
@@ -265,6 +288,16 @@ async function postToEngine(
     if (signal !== undefined) signal.addEventListener("abort", abortHandler, { once: true });
     req.end(bodyText);
   });
+}
+
+function postToEngine(
+  path: string,
+  payload: unknown,
+  signal: AbortSignal | undefined,
+  onProgress: ((message: string) => void) | undefined,
+  config: PiHarnessConfig,
+): Promise<unknown> {
+  return engineRequest("POST", path, payload, signal, onProgress, config);
 }
 
 interface ReviewDecisionRecord {
@@ -776,6 +809,111 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       } finally {
         service.close();
       }
+    },
+  });
+
+  pi.registerTool({
+    name: "write_artifact",
+    label: "Write Artifact",
+    description: "Create or update a text artifact in the current chat's artifacts directory and return its absolute host path and same-origin relative URL.",
+    promptSnippet: "Write a text artifact for the current chat",
+    promptGuidelines: [
+      "Use write_artifact to publish text artifacts (reports, markdown, HTML prototypes, code) in the current chat; it upserts by name and returns { path, url } with a same-origin relative /artifacts/<chatId>/<name> URL.",
+      "After creation, make small follow-up edits with the native write or edit tools on the returned absolute path instead of re-emitting the whole artifact.",
+    ],
+    parameters: Type.Object({
+      name: Type.String({ description: "Artifact file name without separators or a leading dot", minLength: 1 }),
+      content: Type.String({ description: "Text content to write" }),
+    }),
+    async execute(_toolCallId, params, signal) {
+      const chatId = harness.chatId;
+      if (chatId === undefined || chatId.trim().length === 0) {
+        throw new AppError(
+          "artifact_chat_unavailable",
+          "write_artifact requires a web chat process with PI_KIT_CHAT_ID",
+          400,
+        );
+      }
+      const safeChatId = validateChatId(chatId);
+      const name = validateArtifactName(params.name);
+      const bytes = Buffer.from(params.content, "utf8");
+      if (bytes.length > MAX_ARTIFACT_BYTES) {
+        throw new AppError(
+          "artifact_too_large",
+          `Artifact "${name}" exceeds ${MAX_ARTIFACT_BYTES / (1024 * 1024)} MiB`,
+          413,
+        );
+      }
+      await engineRequest(
+        "POST",
+        `/v1/artifacts/${encodeURIComponent(safeChatId)}?replace=1`,
+        {
+          name,
+          mimeType: artifactContentType(name),
+          data: bytes.toString("base64"),
+        },
+        signal,
+        undefined,
+        harness,
+      );
+      const paths = resolveRuntimePaths();
+      const path = join(paths.home, "artifacts", safeChatId, name);
+      const url = artifactRelativeUrl(safeChatId, name);
+      return {
+        content: [{ type: "text", text: `Wrote artifact ${path}\nURL: ${url}` }],
+        details: { path, url },
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "list_artifacts",
+    label: "List Artifacts",
+    description: "List the current chat's artifacts directory by scanning the filesystem, returning names, sizes, mtimes, and kinds.",
+    promptSnippet: "List the current chat's artifacts",
+    promptGuidelines: [
+      "Use list_artifacts before overwriting or duplicating an existing artifact uploaded by the operator or written by the agent.",
+    ],
+    parameters: Type.Object({
+      chatId: Type.Optional(Type.String({ description: "Chat id to inspect (defaults to the current chat)" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      const rawChatId = params.chatId ?? harness.chatId;
+      if (rawChatId === undefined || rawChatId.trim().length === 0) {
+        throw new AppError(
+          "artifact_chat_unavailable",
+          "list_artifacts requires PI_KIT_CHAT_ID or an explicit chatId",
+          400,
+        );
+      }
+      const chatId = validateChatId(rawChatId);
+      const result = await engineRequest(
+        "GET",
+        `/v1/artifacts/${encodeURIComponent(chatId)}`,
+        undefined,
+        signal,
+        undefined,
+        harness,
+      );
+      const rawArtifacts = typeof result === "object" && result !== null && !Array.isArray(result)
+        ? (result as { artifacts?: unknown }).artifacts
+        : undefined;
+      if (!Array.isArray(rawArtifacts)) {
+        throw new Error("Engine returned an invalid artifact listing");
+      }
+      const artifacts = rawArtifacts as ArtifactListingEntry[];
+      const text = artifacts.length === 0
+        ? `No artifacts for chat ${chatId}.`
+        : [
+          `Artifacts for chat ${chatId} (${artifacts.length}):`,
+          ...artifacts.map((artifact) => (
+            `${artifact.name}\t${artifact.size}B\t${new Date(artifact.mtimeMs).toISOString()}\t${artifact.kind}\t${artifactRelativeUrl(chatId, artifact.name)}`
+          )),
+        ].join("\n");
+      return {
+        content: [{ type: "text", text }],
+        details: { chatId, artifacts },
+      };
     },
   });
 

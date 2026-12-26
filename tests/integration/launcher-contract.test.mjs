@@ -18,6 +18,7 @@ const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const CUSTOM_TOOLS = [
   "cron",
   "developer",
+  "list_artifacts",
   "memory_propose",
   "memory_search",
   "notifications_list",
@@ -25,6 +26,7 @@ const CUSTOM_TOOLS = [
   "reviewer",
   "web_fetch",
   "web_search",
+  "write_artifact",
 ];
 const SECRET_KEYS = [
   "PI_KIT_ENGINE_TOKEN",
@@ -102,6 +104,8 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "notifications_list",
     "notify",
     "cron",
+    "write_artifact",
+    "list_artifacts",
   ].join(","));
   for (const key of ["PI_KIT_ENGINE_TOKEN", "PI_KIT_WEB_TOKEN", "SEARXNG_SECRET", "CLOUDFLARED_TOKEN"]) {
     assert.ok(!(key in chat.env), `${key} must not reach the chat child`);
@@ -276,6 +280,8 @@ test("documented orchestrator tool list and AGENTS.md instructions match the cha
     "notifications_list",
     "notify",
     "cron",
+    "write_artifact",
+    "list_artifacts",
   ]) {
     assert.ok(instructions.includes(`\`${tool}\``), `AGENTS.md must mention ${tool}`);
   }

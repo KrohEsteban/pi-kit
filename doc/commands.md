@@ -170,7 +170,8 @@ what the web wrapper currently calls, including `new_session`,
   `ls` (`powershell` on Windows), plus optional built-in extension tools
   `codemode` and `tool_search` (off by default), MCP tools when configured, and
   pi-kit's `memory_search`, `memory_propose`, `web_search`, `web_fetch`,
-  `notifications_list`, `notify`, `cron`, `developer`, and `reviewer`.
+  `notifications_list`, `notify`, `cron`, `developer`, `reviewer`,
+  `write_artifact`, and `list_artifacts`.
 
 ### Pi CLI commands and flags
 
@@ -256,6 +257,8 @@ needs.
   memory; `web_search` queries the local SearXNG instance; `web_fetch` extracts
   readable page content with SSRF guards; `notifications_list` and `notify`
   read and record durable notifications; `cron` manages scheduled jobs;
+  `write_artifact` and `list_artifacts` upsert/list per-chat artifacts through the
+  engine with same-origin relative `/artifacts/<chatId>/<name>` URLs;
   `developer` and `reviewer` delegate bounded coding and read-only review runs.
   Developer and reviewer tool allowlists stay narrower than the orchestrator's.
 - Prompt template `/pi-kit-status` and all fifteen `/skill:<name>` commands.
@@ -396,6 +399,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `memory_search`, `memory_propose` | Extension tools | available | model tool call | Out of web scope as UI; agent invokes them during chat. |
 | `web_search`, `web_fetch` | Extension tools | available | model tool call | Out of web scope as UI; agent research tools with local SearXNG/SSRF guards. |
 | `notifications_list`, `notify` | Extension tools | available | model tool call | Model-facing; operator UI is `/notifications`; no #261 command needed. |
+| `write_artifact`, `list_artifacts` | Extension tools | available | model tool call | Model-facing per-chat artifact helpers; engine artifact endpoints back the files and relative `/artifacts/<chatId>/<name>` URLs. |
 | `cron` | Extension tool | available | model tool call | Model-facing job management; no jobs page yet (follow-up if needed). |
 | `developer`, `reviewer` | Extension tools | available | model tool call | Model-facing delegation; no manual web trigger. |
 | MCP tools | Pi MCP extension | partial | model tool call | Available only when host MCP servers are configured; management stays terminal (`pi mcp`). |

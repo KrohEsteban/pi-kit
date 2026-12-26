@@ -75,7 +75,7 @@ streams assistant text, thinking,
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
-`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`). Live SSE and `memory/history.jsonl` carry only user messages and final assistant text: the live mapper ignores `toolResult`, tool-role, thinking-only, tool-call-only, and unknown-role messages, never emits `[tool: ...]` placeholders, and keeps tool output in structured history and collapsible tool cards; the web client also defensively drops live tool-role and placeholder-only assistant messages while still rendering legacy snapshot tool bubbles. The web UI also includes an authenticated
+`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`, `list_artifacts`). Live SSE and `memory/history.jsonl` carry only user messages and final assistant text: the live mapper ignores `toolResult`, tool-role, thinking-only, tool-call-only, and unknown-role messages, never emits `[tool: ...]` placeholders, and keeps tool output in structured history and collapsible tool cards; the web client also defensively drops live tool-role and placeholder-only assistant messages while still rendering legacy snapshot tool bubbles. The web UI also includes an authenticated
 `/notifications` global inbox with an unread badge in the chat sidebar, composable level and unread
 filters, a visible unread count, cursor pagination with a native **Load more notifications** button
 (50 per page), mark-one and clearly scoped mark-all read actions, safe relative or http(s)
@@ -740,6 +740,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/staging/` | Proposed memory notes from `memory_propose` |
 | `memory/context.md` | Generated bounded context injected into chat and Dream processes (`--append-system-prompt`) |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
+| `artifacts/<chat-id>/` | Flat per-chat outbound artifacts directory (live files, no versions or database metadata; listed by directory scan and served through the engine artifact endpoints) |
 | `agent-runs/<id>/` | Unified run artifacts: `prompt.md`/`output.md`/`meta.json`; Dream also writes `report.md` and temporarily `slice.jsonl` |
 | `archive/` | Gzip archives written by retention pruning, mirroring the source relative path with a `.gz` suffix (mode 600 in mode 700 directories); memory history archives are `archive/memory/history-<timestamp>.jsonl.gz`; never deleted automatically |
 
@@ -912,6 +913,14 @@ the global notification centre as `update` notifications, while notification-cen
 never injected into Pi session transcripts. Stored notification titles and bodies stay English;
 the `/notifications` page localizes its own labels, filters, scope hints, pagination, and controls.
 Delegated roles do not receive `notifications_list`, `notify`, or `cron`.
+
+## Chat artifacts
+
+Each chat has a flat outbound artifacts directory at `PI_KIT_HOME/artifacts/<chat-id>/<name>` with live files, no versions, and no database metadata. Listings scan the directory, so files written directly by the agent's native `write`/`edit` tools or `bash` appear automatically. The engine never serves the repository or working tree and rejects symlinks, traversal, absolute paths, dotfiles, names with separators, and invalid names. Limits are 10 MiB per file, 25 MiB total per chat, and 50 files per chat.
+
+Authenticated engine endpoints are `GET /v1/artifacts/<chatId>` (list `{ name, size, mtimeMs, kind }`), `GET /v1/artifacts/<chatId>/<name>` (bytes; `?download=1` forces attachment), `POST /v1/artifacts/<chatId>` (JSON base64 upload in the prompt-attachment wire format `{ name, mimeType, data }`; `?replace=1` explicitly replaces an existing name, otherwise conflicts return `409 artifact_exists`), and `DELETE /v1/artifacts/<chatId>/<name>`. They accept the engine bearer token used by the web BFF, the local operator credential, or the matching chat-scoped delegation credential; a chat-scoped credential cannot access another chat. Every artifact response carries `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'`. An extension allowlist selects the Content-Type (`.md` is served as `text/plain; charset=utf-8`); anything outside the allowlist is served as `application/octet-stream` with `Content-Disposition: attachment` and a sanitized filename, and `?download=1` forces `attachment` with the sanitized filename.
+
+The orchestrator tools `write_artifact({ name, content })` (upserts a text artifact through the engine and returns `{ path, url }` with the absolute host path and same-origin relative `/artifacts/<chatId>/<name>` URL) and `list_artifacts({ chatId? })` (defaults to the current chat via `PI_KIT_CHAT_ID`) make the directory discoverable; delegated roles do not receive them. No absolute web URL is ever built.
 
 ## Retention and pruning
 
