@@ -122,7 +122,30 @@ test("APPROVE with Notes returns one structured review without developer calls",
   assert.equal(result.review.escalationReason, null);
   assert.equal(result.review.question, null);
   assert.deepEqual(result.review.findings, []);
+  assert.deepEqual(result.review.followups, []);
   assert.deepEqual(result.review.notes, ["`src/a.ts:12` consider a clearer name"]);
+  assert.deepEqual(context.roles(), ["reviewer.md"]);
+  assert.equal(existsSync(join(context.project, "delegated-feature.txt")), false);
+});
+
+test("APPROVE with Follow-ups returns structured followups without developer calls", { timeout: 30_000 }, async (t) => {
+  const context = setup(t);
+  context.setOutputs([
+    "**VERDICT: APPROVE**\n\n## Findings\nNone.\n\n## Follow-ups\n- [high] `src/a.ts:12` pre-existing crash (blame abc1234) — mechanism/expected/actual/criterion/evidence\n- `src/b.ts:4` adjacent variant beyond the declared threat model\n\n## Notes\n- `src/c.ts:5` naming polish\n",
+  ]);
+  const result = await context.runtime.run("chat-approve-followups", reviewRequest(context));
+  assert.equal(result.review.action, "approved");
+  assert.equal(result.review.verdict, "APPROVE");
+  assert.equal(result.review.parseStatus, "valid");
+  assert.equal(result.review.scope, "ok");
+  assert.equal(result.review.escalationReason, null);
+  assert.equal(result.review.question, null);
+  assert.deepEqual(result.review.findings, []);
+  assert.deepEqual(result.review.followups, [
+    "[high] `src/a.ts:12` pre-existing crash (blame abc1234) — mechanism/expected/actual/criterion/evidence",
+    "`src/b.ts:4` adjacent variant beyond the declared threat model",
+  ]);
+  assert.deepEqual(result.review.notes, ["`src/c.ts:5` naming polish"]);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
   assert.equal(existsSync(join(context.project, "delegated-feature.txt")), false);
 });
@@ -178,10 +201,10 @@ test("APPROVE with Findings is an invalid verdict without an operator question",
   assert.deepEqual(context.roles(), ["reviewer.md"]);
 });
 
-test("Notes alongside Findings do not escalate and do not hide request_changes", { timeout: 30_000 }, async (t) => {
+test("Follow-ups alongside Findings do not escalate and do not hide request_changes", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
-    "VERDICT: REQUEST CHANGES\n\n## Findings\n- `src/a.ts:1` fix the bug\n\n## Notes\n- `docs/other.md:3` pre-existing unrelated rewrite (blame abc1234)\n",
+    "VERDICT: REQUEST CHANGES\n\n## Findings\n- `src/a.ts:1` fix the bug\n\n## Follow-ups\n- [medium] `docs/other.md:3` pre-existing unrelated rewrite (blame abc1234)\n\n## Notes\n- `src/style.ts:4` naming polish\n",
   ]);
   const result = await context.runtime.run("chat-notes-with-findings", reviewRequest(context));
   assert.equal(result.review.action, "request_changes");
@@ -189,7 +212,8 @@ test("Notes alongside Findings do not escalate and do not hide request_changes",
   assert.equal(result.review.escalationReason, null);
   assert.equal(result.review.question, null);
   assert.deepEqual(result.review.findings, ["`src/a.ts:1` fix the bug"]);
-  assert.deepEqual(result.review.notes, ["`docs/other.md:3` pre-existing unrelated rewrite (blame abc1234)"]);
+  assert.deepEqual(result.review.followups, ["[medium] `docs/other.md:3` pre-existing unrelated rewrite (blame abc1234)"]);
+  assert.deepEqual(result.review.notes, ["`src/style.ts:4` naming polish"]);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
 });
 

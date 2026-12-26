@@ -754,7 +754,7 @@ test("docs pin 30-minute developer/reviewer timeouts, unchanged 15-minute Dream,
   }
 });
 
-test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-closed intake, and Findings/Notes loop", () => {
+test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-closed intake, and the three-category review loop", () => {
   const prompt = readFileSync(resolve("prompts/pi-kit-batch.md"), "utf8");
   const frontmatter = prompt.match(/^---\n([\s\S]*?)\n---\n/);
   assert.ok(frontmatter, "prompt template must have YAML frontmatter");
@@ -799,9 +799,15 @@ test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-c
   assert.match(flat, /APPROVE with no remaining Findings/);
   assert.match(flat, /amend the single commit/);
   assert.match(flat, /force-with-lease=<branch>:<sha> --force-if-includes/);
-  assert.match(flat, /Notes are non-actionable or out-of-scope items/i);
-  assert.match(flat, /never loop Notes, never block ready or merge on them, and never escalate them/i);
-  assert.match(flat, /follow-up issue so nothing is lost/i);
+  assert.match(flat, /Notes are style\/taste\/speculation only without a concrete failure mechanism/i);
+  assert.match(flat, /never loop Notes, never send them to developer, never block ready or merge on them, and never escalate them/i);
+  assert.match(flat, /Follow-ups are real defects or risks outside this PR's scope/i);
+  assert.match(flat, /severity tag/i);
+  assert.match(flat, /\[high\|medium\|low\]/);
+  assert.match(flat, /unrecorded Follow-ups block ready/i);
+  assert.match(flat, /follow-up issue when the project uses issues/i);
+  assert.match(flat, /fold a small same-surface Follow-up into the same PR when it stays small/i);
+  assert.match(flat, /Any concrete failure mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a Note/i);
   assert.match(flat, /SCOPE: SPLIT/);
   assert.match(flat, /decide the split yourself/i);
   assert.match(flat, /parser artifacts/i);
@@ -811,7 +817,7 @@ test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-c
   assert.match(flat, /#285 escalation path without halting the batch/i);
   assert.match(flat, /skipped list with the reason `missing\/invalid verdict after format re-prompt` and the pending operator decision/i);
   assert.match(flat, /continue with the next task, and report the pending operator decision at batch end/i);
-  assert.match(flat, /Never ask the operator for ordinary format slips, Notes, or scope splits/i);
+  assert.match(flat, /Never ask the operator for ordinary format slips, Follow-ups, Notes, or scope splits/i);
   assert.match(flat, /missing or invalid verdict after the one format re-prompt is recorded as skipped with a pending operator decision/i);
   assert.match(flat, /missing or invalid verdict after the one format re-prompt, record the task in the skipped list/i);
   assert.match(flat, /skipped tasks and their pending operator decisions \(including missing\/invalid verdict after format re-prompt\)/i);
@@ -839,7 +845,7 @@ test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-c
   assert.match(flat, /worktree first/);
   assert.match(flat, /git branch -D/);
   assert.match(flat, /fast-forward the base branch/);
-  assert.match(flat, /Never merge with pending or failing required checks or unresolved Findings/);
+  assert.match(flat, /Never merge with pending or failing required checks, unresolved Findings, or unrecorded Follow-ups/);
   assert.match(flat, /never use plain `--force`/);
 
   assert.match(flat, /split the work yourself into smaller issues\/pull requests/i);
@@ -847,7 +853,7 @@ test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-c
   assert.match(flat, /post-re-prompt missing\/invalid verdict records a pending operator decision with no operator question/i);
   assert.match(flat, /Finish with a concise batch report/i);
   assert.match(flat, /merged SHA or skip reason/);
-  assert.match(flat, /Notes and out-of-scope items/);
+  assert.match(flat, /Follow-ups registered or collected for follow-up and Notes collected/);
   assert.match(flat, /operator decision still pending/);
 
   assert.doesNotMatch(flat, /\bblocking findings\b/i);

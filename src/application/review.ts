@@ -11,6 +11,7 @@ export interface ParsedReview {
   verdict: VerdictParseResult;
   scope: ReviewScope;
   findings: string[];
+  followups: string[];
   notes: string[];
   question: string | null;
 }
@@ -33,13 +34,14 @@ export interface ReviewDecision {
   verdictLine: string | null;
   scope: ReviewScope;
   findings: string[];
+  followups: string[];
   notes: string[];
   action: "approved" | "request_changes" | "escalate";
   escalationReason: ReviewEscalationReason | null;
   question: string | null;
 }
 
-type FindingSection = "findings" | "notes";
+type FindingSection = "findings" | "followups" | "notes";
 
 function isNoneLine(value: string): boolean {
   const normalized = stripMarkdownLine(value)
@@ -48,6 +50,9 @@ function isNoneLine(value: string): boolean {
     .toLowerCase();
   return normalized === "none"
     || normalized === "no findings"
+    || normalized === "no follow-ups"
+    || normalized === "no followups"
+    || normalized === "no follow ups"
     || normalized === "no notes";
 }
 
@@ -104,11 +109,16 @@ function parseSectionLine(line: string): { section: FindingSection; remainder: s
     .replace(/^(?:#{1,6}\s*)?/, "")
     .replace(/\*\*|__|\*|`|~/g, "")
     .trim();
-  const match = /^(findings|notes)(?:\s*:\s*(.*))?$/i.exec(cleaned);
+  const match = /^(findings|follow-ups|followups|notes)(?:\s*:\s*(.*))?$/i.exec(cleaned);
   if (match === null) return null;
   const label = (match[1] ?? "").toLowerCase();
+  const section: FindingSection = label === "notes"
+    ? "notes"
+    : label === "findings"
+      ? "findings"
+      : "followups";
   return {
-    section: label === "notes" ? "notes" : "findings",
+    section,
     remainder: (match[2] ?? "").trim(),
   };
 }
@@ -132,6 +142,7 @@ export function parseReview(text: string): ParsedReview {
     verdict: parseVerdict(text),
     scope: "ok",
     findings: [],
+    followups: [],
     notes: [],
     question: null,
   };
@@ -214,6 +225,7 @@ export function buildReviewDecision(text: string): ReviewDecision {
     verdictLine: parsed.verdict.line,
     scope: parsed.scope,
     findings: parsed.findings,
+    followups: parsed.followups,
     notes: parsed.notes,
     action: evaluation.action,
     escalationReason,

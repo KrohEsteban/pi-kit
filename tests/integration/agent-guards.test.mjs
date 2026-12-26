@@ -1017,11 +1017,14 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(reviewer, /concrete failure mechanism or scenario/i);
   assert.match(reviewer, /expected versus actual behavior/i);
   assert.match(reviewer, /reproduction or evidence/i);
-  assert.match(reviewer, /any concrete failure mechanism must be a Finding, never a Note/i);
+  assert.match(reviewer, /any concrete failure mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a Note/i);
   assert.match(reviewer, /speculation without evidence is a Note/i);
-  assert.match(reviewer, /Notes\*{0,2} are non-actionable or out-of-scope/i);
+  assert.match(reviewer, /Follow-ups\*{0,2} are real defects or risks outside this PR's scope/i);
+  assert.match(reviewer, /unrecorded Follow-ups block ready/i);
+  assert.match(reviewer, /Notes\*{0,2} are style\/taste\/speculation/i);
   assert.match(reviewer, /Notes never trigger rework, never block ready or merge, and never escalate/i);
   assert.match(reviewer, /Findings are looped to zero/i);
+  assert.match(reviewer, /Follow-ups are never looped/i);
   assert.match(reviewer, /Notes are explicitly not looped/i);
   assert.match(reviewer, /SCOPE: OK/);
   assert.match(reviewer, /SCOPE: SPLIT <one-line reason>/);
@@ -1030,6 +1033,7 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(reviewer, /VERDICT: REQUEST CHANGES/);
   assert.match(reviewer, /There is no routine `VERDICT: COMMENT`/i);
   assert.match(reviewer, /## Findings/);
+  assert.match(reviewer, /## Follow-ups/);
   assert.match(reviewer, /## Notes/);
   assert.match(reviewer, /QUESTION: <operator question>/);
   assert.match(reviewer, /review\.question/);

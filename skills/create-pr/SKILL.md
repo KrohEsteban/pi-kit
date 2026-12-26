@@ -1,6 +1,6 @@
 ---
 name: create-pr
-description: Delivers a quality-build change as a draft pull request with exactly one commit of its own — branch from the task's base, squash, rebase, verify, open the draft PR, loop review Findings back to the developer to zero under the configured soft review-round cap, and only then mark it ready under the merge policy. Use when delivering quality-build work or opening or updating a pull request after explicit operator confirmation; a requested fast-build PR has no review loop.
+description: Delivers a quality-build change as a draft pull request with exactly one commit of its own — branch from the task's base, squash, rebase, verify, open the draft PR, loop review Findings back to the developer to zero, record every Follow-up before ready under the configured soft review-round cap, and only then mark it ready under the merge policy. Use when delivering quality-build work or opening or updating a pull request after explicit operator confirmation; a requested fast-build PR has no review loop.
 ---
 
 # Create a Pull Request
@@ -8,8 +8,8 @@ description: Delivers a quality-build change as a draft pull request with exactl
 ## What I do
 
 Deliver one logical quality-build change as exactly one commit of its own in one
-pull request, run the Findings review loop to zero, and only then mark the pull
-request ready under the merge policy. The pull request is the
+pull request, run the Findings review loop to zero, record every Follow-up before
+ready, and only then mark the pull request ready under the merge policy. The pull request is the
 published delivery option of the quality build; a fast-build pull request is
 requested explicitly and has no review loop.
 
@@ -17,7 +17,7 @@ requested explicitly and has no review loop.
 
 - delivering quality-build work as a pull request after explicit operator confirmation
 - opening or updating a draft pull request
-- relaying review Findings and Notes and subsequent fixes on a quality-build pull request
+- relaying review Findings, Follow-ups, and Notes and subsequent fixes on a quality-build pull request
 - a requested fast-build pull request, which uses only the delivery steps and
   skips the reviewer and review loop.
 
@@ -40,8 +40,8 @@ requested explicitly and has no review loop.
   commit, push, post comments, or call `gh`.
 - The reviewer is strictly read-only and independent: it never edits files and
   never runs git write commands or `gh`. Its inputs are the issue or request, its
-  acceptance criteria, and the diff without implementer narrative; its Findings
-  and Notes are returned to the orchestrator, which posts them.
+  acceptance criteria, and the diff without implementer narrative; its Findings,
+  Follow-ups, and Notes are returned to the orchestrator, which posts them.
 - If the operator asks for `commit` or `push` only, stop at that step.
 - Mixed authority model: the reviewer is the independent read-only review gate
   and never merges; the orchestrator owns the quality flow's review completion
@@ -68,19 +68,25 @@ requested explicitly and has no review loop.
   errors, unbounded growth, guard/test coverage holes, and docs drift in touched
   surfaces. Every Finding must demonstrate a concrete failure mechanism or
   scenario with a `file:line` reference, expected versus actual behavior, the
-  violated criterion, and reproduction or evidence when runtime proof is needed;
-  any concrete failure mechanism must be a Finding, never a Note. Findings are
-  looped to zero before merge.
-- **Notes** are non-actionable or out-of-scope items: pre-existing findings on
-  unmodified lines with the blamed commit (`git blame` traceability), hardening
-  beyond the touched surfaces, expanding coverage to unrelated files,
-  speculative future risk, and style or taste. Notes never trigger rework, never
-  block ready or merge, and never escalate; the orchestrator relays them in the
-  pull request comment and final message.
-- If a Note is a concrete defect that is the root cause of a real contradiction
-  and the change stays small, fold it into the same pull request; otherwise open
-  or update a follow-up issue so nothing is lost. Notes are explicitly not
-  looped.
+  violated criterion, and reproduction or evidence when runtime proof is needed.
+  Findings are looped to zero before merge.
+- **Follow-ups** are real defects or risks outside this PR's scope: pre-existing
+  defects on unmodified lines with the blamed commit (`git blame` traceability),
+  adjacent variants beyond the declared threat model, and hardening with a
+  concrete failure mechanism. Each Follow-up bullet starts with a severity tag
+  (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
+  Follow-ups do not block this PR and are never looped, but the orchestrator must
+  relay them in the pull request comment and register every Follow-up before
+  marking the PR ready (open a follow-up issue when the project uses issues, or
+  fold a small same-surface Follow-up into the same PR when it stays small);
+  unrecorded Follow-ups block ready.
+- **Notes** are style/taste/speculation only without a concrete failure
+  mechanism: style, taste, naming polish, or speculative future risk. Notes never
+  trigger rework, never block ready or merge, and never escalate; the orchestrator
+  relays them in the pull request comment and final message, never loops them,
+  and never sends them to the developer. Notes are explicitly not looped.
+- Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up
+  (out-of-scope), never a Note; Notes are style/taste/speculation only.
 - `SCOPE: SPLIT <one-line reason>` means the change is too large or mixes
   unrelated responsibilities to review safely. The orchestrator decides the
   split (creates issues or pull requests, queues them, keeps `Part of`/`Closes`
@@ -142,17 +148,19 @@ requested explicitly and has no review loop.
    automatically.
 6. For a quality-build pull request, the reviewer reviews the change read-only
    from the supplied base ref, issue or request, acceptance criteria, and
-   working-tree diff without implementer narrative, and returns Findings and
-   Notes to the orchestrator. The orchestrator posts the reviewer's Findings and
-   Notes as one atomic pull request comment.
+   working-tree diff without implementer narrative, and returns Findings,
+   Follow-ups, and Notes to the orchestrator. The orchestrator posts the
+   reviewer's Findings, Follow-ups, and Notes as one atomic pull request comment.
 7. On `request_changes`, send every Finding and its evidence/reproduction back to
    the developer with feedback (same `task` text, deltas in `feedback`) to fix in
    the working tree. The developer never commits, pushes, or comments directly;
    the orchestrator posts the developer's response as a pull request comment and
    updates the pull request branch with `git commit --amend` and a lease push.
-   Notes are relayed in the pull request comment and final message, are never
-   sent as required feedback, never trigger rework, never block ready or merge,
-   and never escalate.
+   Follow-ups are relayed in the pull request comment and registered by the
+   orchestrator before the PR is marked ready; they are never looped. Notes are
+   relayed in the pull request comment and final message, are never sent as
+   required feedback, never trigger rework, never block ready or merge, and never
+   escalate.
 8. Re-run the review after each update until APPROVE with no remaining Findings,
    subject to the project/operator-configured soft review-round cap. Escalate to
    the operator at the cap with status and options (continue, revise scope or
@@ -165,11 +173,11 @@ requested explicitly and has no review loop.
    `review.question` returned for ambiguous or contradictory requirements; never
    widen scope, retry, or deliver on your own. Required checks and review target
    the same commit SHA that is later marked ready.
-9. Only after review.action is approved with no remaining Findings and required
-   checks are green on that same commit SHA: mark the draft ready
-   (`gh pr ready <number>`), then apply the merge policy in Authority and roles;
-   merge only when approved under that policy and **Open points** (or pending
-   template items) is empty.
+9. Only after review.action is approved with no remaining Findings, every
+   Follow-up is recorded, and required checks are green on that same commit SHA:
+   mark the draft ready (`gh pr ready <number>`), then apply the merge policy in
+   Authority and roles; merge only when approved under that policy and **Open
+   points** (or pending template items) is empty.
 10. Confirm `git log --oneline <base>..HEAD` shows exactly one commit of its own
     (plus the parent's commits when the task is stacked) and that the changed
     files match the description.
@@ -219,7 +227,7 @@ requested explicitly and has no review loop.
   asks for it.
 - If a check fails, fix the root cause. Do not open the pull request with a
   failing check and a note promising to fix it later.
-- Never mark a draft pull request ready while a Finding remains or a
-  required check is not green on the same commit SHA.
-- Findings are looped to zero; Notes are never looped and never block ready or
-  merge.
+- Never mark a draft pull request ready while a Finding remains, a Follow-up is
+  unrecorded, or a required check is not green on the same commit SHA.
+- Findings are looped to zero; Follow-ups are recorded by the orchestrator before
+  ready and never looped; Notes are never looped and never block ready or merge.

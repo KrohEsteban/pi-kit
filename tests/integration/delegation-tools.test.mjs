@@ -50,9 +50,9 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
           baseSha: "abc1234",
           artifactDirectory: "/tmp/agent-runs/run-1",
           output: escalation
-            ? "VERDICT: REQUEST CHANGES\nQUESTION: Should the migration keep legacy rows?\n\n## Findings\nNone.\n\n## Notes\nNone.\n"
+            ? "VERDICT: REQUEST CHANGES\nQUESTION: Should the migration keep legacy rows?\n\n## Findings\nNone.\n\n## Follow-ups\nNone.\n\n## Notes\nNone.\n"
             : body.role === "reviewer"
-              ? "VERDICT: APPROVE\nSCOPE: OK\n\n## Findings\nNone.\n\n## Notes\n- `src/a.ts:12` consider a clearer name\n"
+              ? "VERDICT: APPROVE\nSCOPE: OK\n\n## Findings\nNone.\n\n## Follow-ups\n- [medium] `src/b.ts:3` pre-existing defect (blame abc1234)\n\n## Notes\n- `src/a.ts:12` consider a clearer name\n"
               : "implemented and verified\n",
           review: body.role === "reviewer"
             ? {
@@ -61,6 +61,7 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
               verdictLine: escalation ? "VERDICT: REQUEST CHANGES" : "VERDICT: APPROVE",
               scope: "ok",
               findings: [],
+              followups: escalation ? [] : ["[medium] `src/b.ts:3` pre-existing defect (blame abc1234)"],
               notes: escalation ? [] : ["`src/a.ts:12` consider a clearer name"],
               action: escalation ? "escalate" : "approved",
               escalationReason: escalation ? "question" : null,
@@ -98,6 +99,20 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
   });
 
   assert.equal(tools.has("deliver"), false, "the deliver tool is removed");
+  const reviewerTool = tools.get("reviewer");
+  assert.match(reviewerTool.description, /Follow-ups/i);
+  for (const [role, guidelines] of [
+    ["developer", tools.get("developer").promptGuidelines.join(" ")],
+    ["reviewer", reviewerTool.promptGuidelines.join(" ")],
+  ]) {
+    assert.match(guidelines, /Follow-ups/i, `${role} guidelines must mention Follow-ups`);
+    assert.match(guidelines, /record every Follow-up before marking the PR ready/i, `${role} guidelines must record Follow-ups before ready`);
+    assert.match(
+      guidelines,
+      /Any concrete failure mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a Note/i,
+      `${role} guidelines must keep concrete failure mechanisms out of Notes`,
+    );
+  }
   const updates = [];
   const started = Date.now();
   const build = await tools.get("developer").execute(
@@ -122,10 +137,16 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
   assert.match(review.content[0].text, /reviewer completed/);
   assert.match(review.content[0].text, /Structured review:/);
   assert.match(review.content[0].text, /Action: approved/);
+  assert.match(review.content[0].text, /Follow-ups:\n- \[medium\] `src\/b\.ts:3` pre-existing defect/);
   assert.doesNotMatch(review.content[0].text, /Reviewer rounds|rework rounds/);
   assert.match(review.content[0].text, /VERDICT: APPROVE/);
   assert.equal(review.details.role, "reviewer");
   assert.equal(review.details.review.action, "approved");
+  assert.deepEqual(review.details.review.followups, ["[medium] `src/b.ts:3` pre-existing defect (blame abc1234)"]);
+  const findingsIndex = review.content[0].text.indexOf("Findings:");
+  const followupsIndex = review.content[0].text.indexOf("Follow-ups:");
+  const notesIndex = review.content[0].text.indexOf("Notes:");
+  assert.ok(findingsIndex !== -1 && followupsIndex > findingsIndex && notesIndex > followupsIndex, "formatted output must order Findings, Follow-ups, then Notes");
 
   const escalated = await tools.get("reviewer").execute(
     "call-2b",
@@ -138,6 +159,8 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
   assert.match(escalated.content[0].text, /Question for operator: Should the migration keep legacy rows\?/);
   assert.equal(escalated.details.review.action, "escalate");
   assert.equal(escalated.details.review.escalationReason, "question");
+  assert.deepEqual(escalated.details.review.followups, []);
+  assert.match(escalated.content[0].text, /Follow-ups: none\./);
 
   const buildWithBase = await tools.get("developer").execute(
     "call-2c",

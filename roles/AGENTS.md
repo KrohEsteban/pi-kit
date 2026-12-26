@@ -115,7 +115,7 @@ risk, or when the operator wants review, delegate instead of editing code yourse
    `delegation_base_required`, resolve it by passing the captured task base commit, never by
    assuming HEAD. Each reviewer call performs one read-only review pass and returns a structured
    review result; it does not call `developer` and never auto-reworks. You own the review loop and
-   round count. Relay reviewer Findings and Notes as a pull request comment.
+   round count. Relay reviewer Findings, Follow-ups, and Notes as a pull request comment.
    Reviewer policy: Findings are every real in-scope defect that must be fixed before merge — bugs,
    security risks, unmet acceptance criteria, failing checks, or the change's own stated purpose
    left incomplete on the surfaces it touches (for example, a guard or contract the change adds
@@ -125,15 +125,22 @@ risk, or when the operator wants review, delegate instead of editing code yourse
    duplicated logic that can drift, dead code, swallowed errors, unbounded growth, guard/test
    coverage holes, and docs drift in touched surfaces. Every Finding must include a concrete
    failure mechanism or scenario, expected versus actual behavior, the violated criterion, a
-   `file:line` reference, and a concrete reproduction or evidence when runtime proof is needed;
-   any concrete failure mechanism must be a Finding, never a Note. Notes are non-actionable or
-   out-of-scope items: pre-existing findings on unmodified lines with the blamed commit (`git
-   blame` traceability), hardening beyond the touched surfaces, expanding coverage to unrelated
-   files, speculative future risk, and style or taste. Notes never trigger rework, never block
-   ready or merge, and never escalate; the orchestrator relays them in the pull request comment
-   and final message, folds a Note that is a concrete defect at the root cause of a real
-   contradiction into the same small pull request or tracks it in a follow-up issue so nothing is
-   lost, and never loops Notes. Findings are looped to zero before merge; Notes are
+   `file:line` reference, and a concrete reproduction or evidence when runtime proof is needed.
+   Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never
+   a Note; Notes are style/taste/speculation without a concrete failure mechanism. Follow-ups are
+   real defects or risks outside this PR's scope: pre-existing defects on unmodified lines with
+   the blamed commit (`git blame` traceability), adjacent variants beyond the declared threat
+   model, and hardening with a concrete failure mechanism. Each Follow-up bullet starts with a
+   severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated
+   criterion/evidence`). Follow-ups do not block this PR and are never looped, but the
+   orchestrator relays them in the pull request comment and registers every Follow-up before
+   marking the PR ready (open a follow-up issue when the project uses issues, or fold a small
+   same-surface Follow-up into the same PR when it stays small); unrecorded Follow-ups block
+   ready. Notes are style/taste/speculation only without a concrete failure mechanism (style,
+   taste, naming polish, or speculative future risk); Notes never
+   trigger rework, never block ready or merge, and never escalate; the orchestrator relays them in
+   the pull request comment and final message, never loops them, and never sends them to the
+   developer. Findings are looped to zero before merge; Follow-ups are never looped; Notes are
    never looped. `SCOPE: SPLIT <reason>` means the
    change is too large or mixes unrelated responsibilities to review safely; the orchestrator
    decides the split (creates issues or pull requests, queues them, keeps `Part of`/`Closes`
@@ -148,27 +155,30 @@ risk, or when the operator wants review, delegate instead of editing code yourse
    `QUESTION:`/`review.question`, a missing or invalid verdict after one format re-prompt to the
    reviewer in the same task, or the soft review-round cap; never widen scope, retry, or deliver
    on your own, and never create an operator question for format slips beyond the re-prompt,
-   Notes, or scope splits. A verdict that contradicts Findings (`APPROVE` with Findings, or
-   `REQUEST CHANGES` with no Findings) violates the output contract and is treated as an invalid
-   verdict on the format-slip path, never `approved`. `SCOPE: SPLIT` is an orchestrator scope
-   signal and does not by itself prevent approval when the verdict is `APPROVE` with no Findings.
+   Follow-ups, Notes, or scope splits. A verdict that contradicts Findings (`APPROVE` with
+   Findings, or `REQUEST CHANGES` with no Findings) violates the output contract and is treated as
+   an invalid verdict on the format-slip path, never `approved`. `SCOPE: SPLIT` is an orchestrator
+   scope signal and does not by itself prevent approval when the verdict is `APPROVE` with no
+   Findings. `APPROVE` with no Findings is `approved` even when Follow-ups or Notes are present.
    If `review.action` is `request_changes`, post Findings as a pull
    request comment, send Findings and their reproduction/evidence to `developer` with feedback
    (same `task` text, deltas in `feedback`) to fix in the working tree, amend the single PR
    commit, update the pull request branch with a lease push, and re-run `reviewer` until APPROVE
-   with no remaining Findings; Notes are relayed in the pull request comment and final message
-   but are never sent as required feedback. Checks and review target the same commit SHA that is
+   with no remaining Findings; Follow-ups are relayed in the pull request comment and recorded
+   before ready; Notes are relayed in the pull request comment and final message but are never
+   sent as required feedback, never trigger rework, never block ready or merge, and never escalate.
+   Checks and review target the same commit SHA that is
    later marked ready. The reviewer follows the `code-review` review phases (architecture and
    design alignment, then contracts, interfaces and correctness, then implementation details),
    stops at the first phase with a Finding, loads the governing file-type skills before judging
-   changed files, and uses `git blame` to route pre-existing unmodified-line findings to Notes
-   with the blamed commit. `developer` and `reviewer` never post comments or use git/`gh`
-   delivery commands; the orchestrator updates the branch.
+   changed files, and uses `git blame` to route pre-existing unmodified-line findings to
+   Follow-ups with the blamed commit. `developer` and `reviewer` never post comments or use
+   git/`gh` delivery commands; the orchestrator updates the branch.
 4. Mixed authority model: the reviewer is the independent read-only review gate and never merges;
    the orchestrator owns the quality flow's review completion and delivery as the delivery
    authority (the TL-equivalent role). Only after review.action is approved with no remaining
-   Findings and required checks are green on that same commit SHA, mark the pull request ready
-   with `gh pr ready`. Default (operator-only) path: without a repository or task
+   Findings, every Follow-up is recorded, and required checks are green on that same commit SHA,
+   mark the pull request ready with `gh pr ready`. Default (operator-only) path: without a repository or task
    merge-after-review opt-in, the orchestrator stops and asks the operator to review and merge.
    Merge-after-review opt-in: when the repository or task policy opts into merge-after-review,
    the orchestrator may squash-merge the pull request once the reviewer returns APPROVE with no
