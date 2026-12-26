@@ -752,6 +752,157 @@ test("docs pin 30-minute developer/reviewer timeouts, unchanged 15-minute Dream,
   }
 });
 
+test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-closed intake, and Findings/Notes loop", () => {
+  const prompt = readFileSync(resolve("prompts/pi-kit-batch.md"), "utf8");
+  const frontmatter = prompt.match(/^---\n([\s\S]*?)\n---\n/);
+  assert.ok(frontmatter, "prompt template must have YAML frontmatter");
+  const fields = frontmatter[1];
+  assert.match(fields, /^description:\s*\S/m, "frontmatter must define description");
+  assert.match(fields, /^argument-hint:\s*\S/m, "frontmatter must define argument-hint");
+  const flat = prompt.replace(/\s+/g, " ");
+
+  assert.match(flat, /multi-task batch/i);
+  assert.match(flat, /explicit operator authorization/i);
+  assert.match(flat, /quality-build published-PR flow/i);
+  assert.match(flat, /merge-after-review opt-in/i);
+  assert.match(flat, /squash-merge it only after the reviewer returns APPROVE with no remaining Findings and required checks are green on the same commit SHA/);
+  assert.match(flat, /Never merge outside those conditions/);
+  assert.match(flat, /never push a base or shared branch/i);
+
+  assert.match(flat, /GitHub issues \(numbers or URLs\)/);
+  assert.match(flat, /file paths, http\(s\) URLs, or free-form inline task text/);
+  assert.match(flat, /dir=\/path/);
+  assert.match(flat, /explicit task list[^.]*use that list exactly/i);
+  assert.match(flat, /all open issues of that repository/i);
+  assert.match(flat, /explicit pagination and deterministic ascending numeric order/i);
+  assert.match(flat, /lowest number first/i);
+  assert.match(flat, /--limit 1000 --json number,url/);
+  assert.match(flat, /Never rely on `gh issue list`'s default 30-item limit/i);
+  assert.match(flat, /if the full list cannot be enumerated or a limit is reached, fail loudly and ask the operator for the task list instead of silently truncating or guessing/i);
+  assert.match(flat, /fresh or empty chat[^.]*do NOT guess and do NOT scan other projects/i);
+  assert.match(flat, /ask the operator for the project directory/i);
+  assert.match(flat, /explicit task list is given without `dir=`[^.]*ask which project directory/i);
+  assert.match(flat, /non-issue task[^.]*acceptance criteria/i);
+  assert.match(flat, /one at a time/i);
+
+  assert.match(flat, /captured `baseSha`/);
+  assert.match(flat, /same `task` text[^.]*`feedback`/);
+  assert.match(flat, /split sub-task starts a fresh task text/);
+  assert.match(flat, /Post the developer result as a pull request comment/);
+  assert.match(flat, /gh pr create --draft/);
+  assert.match(flat, /Part of #N[^.]*Closes #N/);
+  assert.match(flat, /Post every reviewer output as a pull request comment/);
+  assert.match(flat, /Findings are every real in-scope defect/i);
+  assert.match(flat, /While any Finding remains/);
+  assert.match(flat, /APPROVE with no remaining Findings/);
+  assert.match(flat, /amend the single commit/);
+  assert.match(flat, /force-with-lease=<branch>:<sha> --force-if-includes/);
+  assert.match(flat, /Notes are non-actionable or out-of-scope items/i);
+  assert.match(flat, /never loop Notes, never block ready or merge on them, and never escalate them/i);
+  assert.match(flat, /follow-up issue so nothing is lost/i);
+  assert.match(flat, /SCOPE: SPLIT/);
+  assert.match(flat, /decide the split yourself/i);
+  assert.match(flat, /parser artifacts/i);
+  assert.match(flat, /re-ask the reviewer once in the same task with format guidance/i);
+  assert.match(flat, /one format re-prompt still yields a missing or invalid verdict/i);
+  assert.match(flat, /APPROVE` with Findings or `REQUEST CHANGES` with no Findings mismatch/i);
+  assert.match(flat, /#285 escalation path without halting the batch/i);
+  assert.match(flat, /skipped list with the reason `missing\/invalid verdict after format re-prompt` and the pending operator decision/i);
+  assert.match(flat, /continue with the next task, and report the pending operator decision at batch end/i);
+  assert.match(flat, /Never ask the operator for ordinary format slips, Notes, or scope splits/i);
+  assert.match(flat, /missing or invalid verdict after the one format re-prompt is recorded as skipped with a pending operator decision/i);
+  assert.match(flat, /missing or invalid verdict after the one format re-prompt, record the task in the skipped list/i);
+  assert.match(flat, /skipped tasks and their pending operator decisions \(including missing\/invalid verdict after format re-prompt\)/i);
+  assert.match(flat, /genuinely ambiguous or contradictory requirements/);
+  assert.match(flat, /irreversible or operator-only decisions/);
+  assert.match(flat, /soft review-round cap/i);
+
+  assert.match(flat, /Every task in this batch runs the quality-build published-PR loop/);
+  assert.match(flat, /fast build is not authorized for batch tasks/);
+  assert.match(flat, /exclude it explicitly and record the exclusion and reason in the batch report/);
+  assert.doesNotMatch(flat, /Choose the flow per task/i);
+  assert.doesNotMatch(flat, /fast build only for an ephemeral/i);
+
+  assert.match(flat, /explicit `review\.question`/);
+  assert.match(flat, /never halts the batch/i);
+  assert.match(flat, /record the task in the skipped list with the pending operator question and reason/);
+  assert.match(flat, /report the pending operator decision at batch end/);
+  assert.match(flat, /Stop and ask the operator only for batch-level ambiguity or contradiction/);
+  assert.match(flat, /irreversible or operator-only decisions affecting the whole batch/);
+  assert.doesNotMatch(flat, /Stop and ask the operator only for genuinely ambiguous or contradictory requirements/);
+
+  assert.match(flat, /gh pr ready/);
+  assert.match(flat, /squash-merge under the merge-after-review opt-in/);
+  assert.match(flat, /post-merge cleanup/);
+  assert.match(flat, /worktree first/);
+  assert.match(flat, /git branch -D/);
+  assert.match(flat, /fast-forward the base branch/);
+  assert.match(flat, /Never merge with pending or failing required checks or unresolved Findings/);
+  assert.match(flat, /never use plain `--force`/);
+
+  assert.match(flat, /split the work yourself into smaller issues\/pull requests/i);
+  assert.match(flat, /record the task in the skipped list with the pending operator decision or question, as appropriate, with the reason and continue with the next task/i);
+  assert.match(flat, /post-re-prompt missing\/invalid verdict records a pending operator decision with no operator question/i);
+  assert.match(flat, /Finish with a concise batch report/i);
+  assert.match(flat, /merged SHA or skip reason/);
+  assert.match(flat, /Notes and out-of-scope items/);
+  assert.match(flat, /operator decision still pending/);
+
+  assert.doesNotMatch(flat, /\bblocking findings\b/i);
+  assert.doesNotMatch(flat, /\badvisory\b/i);
+  assert.doesNotMatch(flat, /\bout-of-scope findings\b/i);
+  assert.doesNotMatch(flat, /\b(?:ask|require|wait for|stop for) (?:the )?operator (?:to )?(?:confirm|approve)\b/i);
+  assert.doesNotMatch(flat, /\bper-task confirmation round\b/i);
+  assert.doesNotMatch(flat, /\boperator confirmation per\b/i);
+
+  assert.match(readme, /`\/pi-kit-status` and `\/pi-kit-batch` prompt templates/);
+  assert.match(commandsAudit, /`\/pi-kit-batch`/);
+  assert.match(commandsAudit, /Prompt templates:\*\* `\/pi-kit-status`[\s\S]*?`\/pi-kit-batch`/);
+  const batchDoc = commandsAudit.match(/`\/pi-kit-batch` \(from[\s\S]*?\)/)?.[0] ?? "";
+  assert.match(batchDoc, /multi-task batches only/i, "doc/commands.md must scope /pi-kit-batch to multi-task batches only");
+  assert.doesNotMatch(batchDoc, /one or more tasks|single[- ]task/i, "doc/commands.md must not describe /pi-kit-batch as single-task or 'one or more tasks'");
+  const templateRefresh = (commandsAudit.match(/In web chat,\s+the client caches[\s\S]*?is a separate follow-up\./i)?.[0] ?? "").replace(/\s+/g, " ");
+  assert.match(templateRefresh, /client caches each chat's `get_commands` result/i);
+  assert.match(templateRefresh, /only after a new chat, a full page reload, or invalidation of that chat's command cache/i);
+  assert.match(templateRefresh, /reconnect resync of the selected chat or chat deletion/i);
+  assert.match(templateRefresh, /server-side chat Pi child respawn from idle reap or context change alone[^.]*does not refresh an already-cached chat palette/i);
+  assert.match(templateRefresh, /engine restart closes the proxied `\/api\/events` SSE stream/i);
+  assert.match(templateRefresh, /engine restart[^.]*refreshes the currently selected chat through reconnect resync and `invalidateCommands`/i);
+  assert.match(templateRefresh, /cached chats remain stale until a full page reload or until they are selected for a reconnect resync/i);
+  assert.match(templateRefresh, /creating a new chat only populates its own fresh cache entry and does not refresh existing cached chats/i);
+  assert.match(templateRefresh, /deleting a chat only drops that chat's cache entry/i);
+  assert.doesNotMatch(templateRefresh, /other cached chats refresh/i, "doc/commands.md must not claim a new chat, reload, reconnect, or deletion refreshes other cached chats");
+  assert.doesNotMatch(templateRefresh, /new chat[^.]*refreshes? (?:other|existing|all) cached chats/i, "doc/commands.md must not claim a new chat refreshes existing cached chats");
+  assert.doesNotMatch(templateRefresh, /chat deletion[^.]*refreshes? (?:other|existing|all) cached chats/i, "doc/commands.md must not claim deletion refreshes other cached chats");
+  assert.doesNotMatch(templateRefresh, /idle reap, context change, or engine restart/i, "doc/commands.md must not claim engine restart fails to refresh the cached chat palette");
+  assert.doesNotMatch(templateRefresh, /engine restart[^.]*does not refresh/i, "doc/commands.md must not claim engine restart does not refresh the cached chat palette");
+  assert.match(templateRefresh, /no web code change is needed/i);
+  assert.match(templateRefresh, /changing cache invalidation behavior is a separate follow-up/i);
+  assert.doesNotMatch(templateRefresh, /\/reload/i, "doc/commands.md must not claim /reload refreshes the web command palette");
+  assert.doesNotMatch(templateRefresh, /appear[^.]*after the engine restarts or a new\/restarted chat Pi child process/i, "doc/commands.md must not claim server-side respawn alone refreshes cached web commands");
+  const batchCoverageRow = commandsAudit.match(/^\| `\/pi-kit-batch` \|.*$/m)?.[0] ?? "";
+  assert.match(batchCoverageRow, /only after a new chat, a full page reload, or invalidation of that chat's command cache/i);
+  assert.match(batchCoverageRow, /server-side chat Pi child respawn from idle reap or context change alone does not refresh an already-cached palette/i);
+  assert.match(batchCoverageRow, /engine restart refreshes the currently selected chat through SSE reconnect resync and `invalidateCommands`/i);
+  assert.match(batchCoverageRow, /cached chats remain stale until a full page reload or until selected for a reconnect resync/i);
+  assert.match(batchCoverageRow, /a new chat only populates its own fresh cache entry/i);
+  assert.match(batchCoverageRow, /deletion only drops that chat's cache entry/i);
+  assert.doesNotMatch(batchCoverageRow, /other cached chats refresh/i, "the /pi-kit-batch coverage row must not claim a new chat, reload, reconnect, or deletion refreshes other cached chats");
+  assert.doesNotMatch(batchCoverageRow, /new chat[^.]*refreshes? (?:other|existing|all) cached chats/i, "the /pi-kit-batch coverage row must not claim a new chat refreshes existing cached chats");
+  assert.doesNotMatch(batchCoverageRow, /deletion[^.]*refreshes? (?:other|existing|all) cached chats/i, "the /pi-kit-batch coverage row must not claim deletion refreshes other cached chats");
+  assert.doesNotMatch(batchCoverageRow, /idle reap, context change, or engine restart/i, "the /pi-kit-batch coverage row must not claim engine restart fails to refresh the cached palette");
+  assert.doesNotMatch(batchCoverageRow, /engine restart[^.]*does not refresh/i, "the /pi-kit-batch coverage row must not claim engine restart does not refresh the cached palette");
+  assert.doesNotMatch(batchCoverageRow, /\/reload/i, "the /pi-kit-batch coverage row must not claim /reload refreshes the web palette");
+  assert.doesNotMatch(batchCoverageRow, /available through the web slash menu\/command palette after the engine restarts or a new\/restarted chat Pi child process/i, "the /pi-kit-batch coverage row must not claim server-side respawn alone refreshes cached web palettes");
+  const unreleased = section(changelog, "## [Unreleased]");
+  const entry = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #286)"));
+  assert.ok(entry, "CHANGELOG must include an issue #286 entry");
+  assert.match(entry, /prompts\/pi-kit-batch\.md/);
+  assert.match(entry, /no schema, dependency, lockfile, or web code changes/i);
+});
+
 test("issue #253 and #285: workflow contract, roles, and docs pin the Findings/Notes review bar", () => {
   const surfaces = [
     ["doc/workflow-contract.md", workflowContract],
@@ -1467,6 +1618,7 @@ test("command and capability coverage audit is linked and enumerates Pi, pi-kit,
     assert.ok(commandsAudit.includes(`\`${skill}\``), `audit must list packaged skill ${skill}`);
   }
   assert.match(commandsAudit, /`\/pi-kit-status`/);
+  assert.match(commandsAudit, /`\/pi-kit-batch`/);
   assert.match(commandsAudit, /`getArgumentCompletions\(argumentPrefix\)`/);
   assert.match(commandsAudit, /`getPiKitArgumentCompletions`/);
   for (const tool of [

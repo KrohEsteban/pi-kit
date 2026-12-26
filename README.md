@@ -1179,7 +1179,7 @@ engine working directory, so absolute paths are recommended). Dream history/rest
 | `web/` | Astro pages, BFF endpoints, client script, and ES/EN catalogs |
 | `.docker/` | Compose file, toolchain and web images, SearXNG settings |
 | `service/` | systemd user unit template |
-| `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions) |
+| `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions; `prompts/` ships the `/pi-kit-status` and `/pi-kit-batch` prompt templates) |
 | `skills/` | Fifteen packaged skills (fourteen developer skills plus `pi-kit-maintenance`) shipped as `skills/<name>/SKILL.md` |
 | `tests/` | Unit, integration, and browser E2E tests |
 | `doc/` | Architecture, runbook, and workflow contract |
