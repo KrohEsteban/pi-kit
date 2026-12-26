@@ -76,16 +76,109 @@ const GIT_FORBIDDEN_REVIEWER_OPTIONS = new Set([
   "--ext-diff",
   "--textconv",
 ]);
+const GIT_GREP_SHORT_OPTIONS_WITH_VALUE = new Set(["A", "B", "C", "e", "f", "m"]);
+const GIT_GREP_LONG_OPTIONS_WITH_VALUE = new Set([
+  "--after-context",
+  "--before-context",
+  "--context",
+  "--max-count",
+  "--max-depth",
+  "--parent-basename",
+  "--threads",
+]);
 
 const ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const FIND_EXEC_OPTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
-const COMMAND_SUBSTITUTION_MARKER = "\u0000";
+const FIND_OPTIONS_WITH_ONE_ARGUMENT = new Set([
+  "-D",
+  "-amin",
+  "-anewer",
+  "-atime",
+  "-cmin",
+  "-cnewer",
+  "-context",
+  "-ctime",
+  "-files0-from",
+  "-fls",
+  "-fprint",
+  "-fprint0",
+  "-fstype",
+  "-gid",
+  "-group",
+  "-ilname",
+  "-iname",
+  "-inum",
+  "-ipath",
+  "-iregex",
+  "-iwholename",
+  "-links",
+  "-lname",
+  "-maxdepth",
+  "-mindepth",
+  "-mmin",
+  "-mtime",
+  "-name",
+  "-newer",
+  "-path",
+  "-perm",
+  "-printf",
+  "-regex",
+  "-regextype",
+  "-samefile",
+  "-size",
+  "-type",
+  "-uid",
+  "-used",
+  "-user",
+  "-wholename",
+  "-xattrname",
+  "-xtype",
+]);
+const FIND_OPTIONS_WITH_TWO_ARGUMENTS = new Set(["-fprintf"]);
+const COMMAND_SUBSTITUTION_MARKER = "\uE000";
+const DYNAMIC_EXPANSION_MARKER = "\uE001";
+const PROCESS_SUBSTITUTION_MARKER = "\uE002";
+const SHELL_STARTUP_LONG_OPTIONS = new Set(["--rcfile", "--init-file", "--login"]);
+const SHELL_STARTUP_SHORT_OPTIONS = new Set(["i", "l"]);
+const SHELL_LONG_OPTIONS_FLAG = new Set([
+  "--debugger",
+  "--dump-po-strings",
+  "--dump-strings",
+  "--help",
+  "--noediting",
+  "--noprofile",
+  "--norc",
+  "--posix",
+  "--protected",
+  "--restricted",
+  "--verbose",
+  "--version",
+]);
 const MAX_ENV_SPLIT_EXPANSIONS = 32;
 const MAX_PREFIX_CANDIDATES = 64;
 const MAX_PREFIX_STATES = 256;
 
+interface ShellRedirection {
+  descriptor: string;
+  operator: string;
+  kind: "input" | "output";
+  target?: string;
+  targetQuoted?: boolean;
+}
+
+interface ShellSegment {
+  tokens: string[];
+  redirections: ShellRedirection[];
+}
+
+interface HereDocSpec {
+  delimiter: string;
+  stripTabs: boolean;
+  expand: boolean;
+}
+
 interface TokenizedCommand {
-  segments: string[][];
+  segments: ShellSegment[];
   error?: string;
 }
 
@@ -115,16 +208,65 @@ interface WrapperSpec {
   longFlag: ReadonlySet<string>;
   longValue: ReadonlySet<string>;
   longOptionalValue?: ReadonlySet<string>;
+  outputShort?: ReadonlySet<string>;
+  outputLong?: ReadonlySet<string>;
   positional: number;
 }
 
+interface WrapperCandidate {
+  index: number;
+  outputTargets: string[];
+}
+
+const COPROC_COMPOUND_STARTERS = new Set([
+  "{",
+  "if",
+  "while",
+  "until",
+  "for",
+  "select",
+  "case",
+  "function",
+  "!",
+  "[[",
+]);
+const SHELL_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+const SHELL_PREFIX_SPEC: WrapperSpec = {
+  shortValue: new Set(),
+  longFlag: new Set(),
+  longValue: new Set(),
+  positional: 0,
+};
+
 const WRAPPER_SPECS: Record<string, WrapperSpec> = {
+  "!": SHELL_PREFIX_SPEC,
+  "{": SHELL_PREFIX_SPEC,
+  "}": SHELL_PREFIX_SPEC,
+  if: SHELL_PREFIX_SPEC,
+  then: SHELL_PREFIX_SPEC,
+  elif: SHELL_PREFIX_SPEC,
+  else: SHELL_PREFIX_SPEC,
+  fi: SHELL_PREFIX_SPEC,
+  while: SHELL_PREFIX_SPEC,
+  until: SHELL_PREFIX_SPEC,
+  for: SHELL_PREFIX_SPEC,
+  do: SHELL_PREFIX_SPEC,
+  done: SHELL_PREFIX_SPEC,
+  case: SHELL_PREFIX_SPEC,
+  in: SHELL_PREFIX_SPEC,
+  esac: SHELL_PREFIX_SPEC,
+  select: SHELL_PREFIX_SPEC,
+  function: { shortValue: new Set(), longFlag: new Set(), longValue: new Set(), positional: 1 },
+  builtin: { shortValue: new Set(), longFlag: new Set(), longValue: new Set(), positional: 0 },
   command: { shortValue: new Set(), longFlag: new Set(), longValue: new Set(), positional: 0 },
   exec: { shortValue: new Set(["a"]), longFlag: new Set(), longValue: new Set(), positional: 0 },
   time: {
     shortValue: new Set(["f", "o"]),
     longFlag: new Set(["append", "verbose", "portability", "quiet", "help", "version"]),
     longValue: new Set(["format", "output"]),
+    outputShort: new Set(["o"]),
+    outputLong: new Set(["output"]),
     positional: 0,
   },
   nohup: { shortValue: new Set(), longFlag: new Set(["help", "version"]), longValue: new Set(), positional: 0 },
@@ -189,11 +331,30 @@ interface ResolvedPrefix {
   tokens: string[];
   assignments: string[];
   errors: string[];
+  outputTargets: string[];
 }
 
 interface PrefixState extends ResolvedPrefix {
   index: number;
   envRounds: number;
+}
+
+function encodeUtf8Bytes(codePoint: number): number[] {
+  if (codePoint <= 0x7f) return [codePoint];
+  if (codePoint <= 0x7ff) return [0xc0 | (codePoint >> 6), 0x80 | (codePoint & 0x3f)];
+  if (codePoint <= 0xffff) {
+    return [
+      0xe0 | (codePoint >> 12),
+      0x80 | ((codePoint >> 6) & 0x3f),
+      0x80 | (codePoint & 0x3f),
+    ];
+  }
+  return [
+    0xf0 | (codePoint >> 18),
+    0x80 | ((codePoint >> 12) & 0x3f),
+    0x80 | ((codePoint >> 6) & 0x3f),
+    0x80 | (codePoint & 0x3f),
+  ];
 }
 
 function decodeAnsiCEscape(command: string, start: number): { value: string; nextIndex: number } {
@@ -224,7 +385,34 @@ function decodeAnsiCEscape(command: string, start: number): { value: string; nex
       return { value: '"', nextIndex: start + 1 };
     case "?":
       return { value: "?", nextIndex: start + 1 };
+    case "c": {
+      const control = command[start + 1];
+      if (control === undefined) return { value: "\\c", nextIndex: start + 1 };
+      const codePoint = command.codePointAt(start + 1) ?? 0;
+      const width = codePoint > 0xffff ? 2 : 1;
+      const bytes = encodeUtf8Bytes(codePoint);
+      const firstByte = bytes[0] ?? 0;
+      const mapped = firstByte === 0x3f ? 0x7f : (firstByte & 0x1f);
+      const remainder = bytes
+        .slice(1)
+        .map((byte) => String.fromCharCode(byte))
+        .join("");
+      return {
+        value: String.fromCharCode(mapped) + remainder,
+        nextIndex: start + 1 + width,
+      };
+    }
     case "x": {
+      if (command[start + 1] === "{") {
+        let cursor = start + 2;
+        let value = 0;
+        while (cursor < command.length && /[0-9A-Fa-f]/.test(command[cursor] ?? "")) {
+          value = (value * 16 + Number.parseInt(command[cursor] ?? "0", 16)) & 0xff;
+          cursor += 1;
+        }
+        if (command[cursor] === "}") cursor += 1;
+        return { value: String.fromCharCode(value), nextIndex: cursor };
+      }
       let cursor = start + 1;
       let digits = "";
       while (cursor < command.length && digits.length < 2 && /[0-9A-Fa-f]/.test(command[cursor] ?? "")) {
@@ -261,21 +449,29 @@ function decodeAnsiCEscape(command: string, start: number): { value: string; nex
           digits += command[cursor] ?? "";
           cursor += 1;
         }
-        return { value: String.fromCharCode(Number.parseInt(digits, 8)), nextIndex: cursor };
+        return { value: String.fromCharCode(Number.parseInt(digits, 8) & 0xff), nextIndex: cursor };
       }
       return { value: `\\${escape}`, nextIndex: start + 1 };
   }
 }
 
-function readDollarParen(
+function skipLineContinuations(value: string, start: number): number {
+  let cursor = start;
+  while (cursor + 1 < value.length && value[cursor] === "\\" && value[cursor + 1] === "\n") {
+    cursor += 2;
+  }
+  return cursor;
+}
+
+function readBraceExpansion(
   command: string,
   start: number,
 ): { nested: string; nextIndex: number; error?: string } {
-  let cursor = start + 2;
+  const openBrace = skipLineContinuations(command, start + 1);
+  let cursor = openBrace + 1;
   let depth = 1;
-  let nested = "";
+  let nested = "${";
   let quote: "'" | '"' | null = null;
-  let atWordStart = true;
   while (cursor < command.length) {
     const current = command[cursor] ?? "";
     if (quote === "'") {
@@ -286,7 +482,12 @@ function readDollarParen(
     }
     if (quote === '"') {
       if (current === "\\" && cursor + 1 < command.length) {
-        nested += current + (command[cursor + 1] ?? "");
+        const escaped = command[cursor + 1] ?? "";
+        if (escaped === "\n") {
+          cursor += 2;
+          continue;
+        }
+        nested += current + escaped;
         cursor += 2;
         continue;
       }
@@ -299,8 +500,18 @@ function readDollarParen(
         cursor = backtick.nextIndex;
         continue;
       }
-      if (current === "$" && command[cursor + 1] === "(") {
+      const following = current === "$" ? skipLineContinuations(command, cursor + 1) : cursor + 1;
+      if (current === "$" && command[following] === "(") {
         const inner = readDollarParen(command, cursor);
+        if (inner.error !== undefined) {
+          return { nested: "", nextIndex: inner.nextIndex, error: inner.error };
+        }
+        nested += command.slice(cursor, inner.nextIndex);
+        cursor = inner.nextIndex;
+        continue;
+      }
+      if (current === "$" && command[following] === "{") {
+        const inner = readBraceExpansion(command, cursor);
         if (inner.error !== undefined) {
           return { nested: "", nextIndex: inner.nextIndex, error: inner.error };
         }
@@ -314,16 +525,19 @@ function readDollarParen(
       continue;
     }
     if (current === "\\" && cursor + 1 < command.length) {
-      nested += current + (command[cursor + 1] ?? "");
+      const escaped = command[cursor + 1] ?? "";
+      if (escaped === "\n") {
+        cursor += 2;
+        continue;
+      }
+      nested += current + escaped;
       cursor += 2;
-      atWordStart = false;
       continue;
     }
     if (current === "'" || current === '"') {
       quote = current;
       nested += current;
       cursor += 1;
-      atWordStart = false;
       continue;
     }
     if (current === "`") {
@@ -333,10 +547,172 @@ function readDollarParen(
       }
       nested += command.slice(cursor, backtick.nextIndex);
       cursor = backtick.nextIndex;
+      continue;
+    }
+    const following = current === "$" ? skipLineContinuations(command, cursor + 1) : cursor + 1;
+    if (current === "$" && command[following] === "(") {
+      const inner = readDollarParen(command, cursor);
+      if (inner.error !== undefined) {
+        return { nested: "", nextIndex: inner.nextIndex, error: inner.error };
+      }
+      nested += command.slice(cursor, inner.nextIndex);
+      cursor = inner.nextIndex;
+      continue;
+    }
+    if (current === "$" && command[following] === "{") {
+      depth += 1;
+      nested += "${";
+      cursor = following + 1;
+      continue;
+    }
+    if (current === "}") {
+      depth -= 1;
+      nested += current;
+      cursor += 1;
+      if (depth === 0) return { nested, nextIndex: cursor };
+      continue;
+    }
+    nested += current;
+    cursor += 1;
+  }
+  return { nested, nextIndex: cursor, error: "unterminated parameter expansion" };
+}
+
+const UNSUPPORTED_SUBSTITUTION_COMPOUNDS = new Set([
+  "case",
+  "esac",
+  "if",
+  "then",
+  "elif",
+  "else",
+  "fi",
+  "for",
+  "while",
+  "until",
+  "do",
+  "done",
+  "select",
+  "function",
+  "coproc",
+]);
+
+function readDollarParen(
+  command: string,
+  start: number,
+): { nested: string; nextIndex: number; error?: string } {
+  const openParen = skipLineContinuations(command, start + 1);
+  let cursor = openParen + 1;
+  let depth = 1;
+  let nested = "";
+  let quote: "'" | '"' | null = null;
+  let atWordStart = true;
+  let word = "";
+  const finishWord = (): string | undefined => {
+    if (word.length === 0) return undefined;
+    const currentWord = word;
+    word = "";
+    return UNSUPPORTED_SUBSTITUTION_COMPOUNDS.has(currentWord) ? currentWord : undefined;
+  };
+  const compoundFailure = (): { nested: string; nextIndex: number; error: string } | null => {
+    const compound = finishWord();
+    return compound === undefined
+      ? null
+      : {
+          nested: "",
+          nextIndex: cursor,
+          error: `unsupported compound shell construct (${compound}) in command substitution`,
+        };
+  };
+  while (cursor < command.length) {
+    const current = command[cursor] ?? "";
+    if (quote === "'") {
+      nested += current;
+      cursor += 1;
+      if (current === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (current === "\\" && cursor + 1 < command.length) {
+        const escaped = command[cursor + 1] ?? "";
+        if (escaped === "\n") {
+          cursor += 2;
+          continue;
+        }
+        nested += current + escaped;
+        cursor += 2;
+        continue;
+      }
+      if (current === "`") {
+        const backtick = readBacktick(command, cursor);
+        if (backtick.error !== undefined) {
+          return { nested: "", nextIndex: backtick.nextIndex, error: backtick.error };
+        }
+        nested += command.slice(cursor, backtick.nextIndex);
+        cursor = backtick.nextIndex;
+        continue;
+      }
+      const following = current === "$" ? skipLineContinuations(command, cursor + 1) : cursor + 1;
+      if (current === "$" && command[following] === "(") {
+        const inner = readDollarParen(command, cursor);
+        if (inner.error !== undefined) {
+          return { nested: "", nextIndex: inner.nextIndex, error: inner.error };
+        }
+        nested += command.slice(cursor, inner.nextIndex);
+        cursor = inner.nextIndex;
+        continue;
+      }
+      if (current === "$" && command[following] === "{") {
+        const inner = readBraceExpansion(command, cursor);
+        if (inner.error !== undefined) {
+          return { nested: "", nextIndex: inner.nextIndex, error: inner.error };
+        }
+        nested += command.slice(cursor, inner.nextIndex);
+        cursor = inner.nextIndex;
+        continue;
+      }
+      nested += current;
+      cursor += 1;
+      if (current === '"') quote = null;
+      continue;
+    }
+    if (current === "\\" && cursor + 1 < command.length) {
+      const escaped = command[cursor + 1] ?? "";
+      if (escaped === "\n") {
+        cursor += 2;
+        continue;
+      }
+      const failure = compoundFailure();
+      if (failure !== null) return failure;
+      nested += current + escaped;
+      cursor += 2;
       atWordStart = false;
       continue;
     }
-    if (current === "$" && command[cursor + 1] === "(") {
+    if (current === "'" || current === '"') {
+      const failure = compoundFailure();
+      if (failure !== null) return failure;
+      quote = current;
+      nested += current;
+      cursor += 1;
+      atWordStart = false;
+      continue;
+    }
+    if (current === "`") {
+      const failure = compoundFailure();
+      if (failure !== null) return failure;
+      const backtick = readBacktick(command, cursor);
+      if (backtick.error !== undefined) {
+        return { nested: "", nextIndex: backtick.nextIndex, error: backtick.error };
+      }
+      nested += command.slice(cursor, backtick.nextIndex);
+      cursor = backtick.nextIndex;
+      atWordStart = false;
+      continue;
+    }
+    const following = current === "$" ? skipLineContinuations(command, cursor + 1) : cursor + 1;
+    if (current === "$" && command[following] === "(") {
+      const failure = compoundFailure();
+      if (failure !== null) return failure;
       const inner = readDollarParen(command, cursor);
       if (inner.error !== undefined) {
         return { nested: "", nextIndex: inner.nextIndex, error: inner.error };
@@ -346,7 +722,21 @@ function readDollarParen(
       atWordStart = false;
       continue;
     }
+    if (current === "$" && command[following] === "{") {
+      const failure = compoundFailure();
+      if (failure !== null) return failure;
+      const inner = readBraceExpansion(command, cursor);
+      if (inner.error !== undefined) {
+        return { nested: "", nextIndex: inner.nextIndex, error: inner.error };
+      }
+      nested += command.slice(cursor, inner.nextIndex);
+      cursor = inner.nextIndex;
+      atWordStart = false;
+      continue;
+    }
     if (current === "#" && atWordStart) {
+      const failure = compoundFailure();
+      if (failure !== null) return failure;
       let end = cursor;
       while (end < command.length && command[end] !== "\n") end += 1;
       nested += command.slice(cursor, end);
@@ -359,6 +749,8 @@ function readDollarParen(
       continue;
     }
     if (current === "(") {
+      const failure = compoundFailure();
+      if (failure !== null) return failure;
       depth += 1;
       nested += current;
       cursor += 1;
@@ -366,6 +758,8 @@ function readDollarParen(
       continue;
     }
     if (current === ")") {
+      const failure = compoundFailure();
+      if (failure !== null) return failure;
       depth -= 1;
       cursor += 1;
       if (depth === 0) return { nested, nextIndex: cursor };
@@ -373,16 +767,29 @@ function readDollarParen(
       atWordStart = true;
       continue;
     }
-    if (/\s/.test(current) || ";|&".includes(current)) {
+    if (/\s/.test(current)) {
+      const failure = compoundFailure();
+      if (failure !== null) return failure;
+      nested += current;
+      cursor += 1;
+      atWordStart = true;
+      continue;
+    }
+    if (";|&".includes(current)) {
+      const failure = compoundFailure();
+      if (failure !== null) return failure;
       nested += current;
       cursor += 1;
       atWordStart = true;
       continue;
     }
     nested += current;
+    word += current;
     cursor += 1;
     atWordStart = false;
   }
+  const trailing = compoundFailure();
+  if (trailing !== null) return trailing;
   return { nested, nextIndex: cursor, error: "unterminated command substitution" };
 }
 
@@ -396,7 +803,16 @@ function readBacktick(
     const current = command[cursor] ?? "";
     if (current === "`") return { nested, nextIndex: cursor + 1 };
     if (current === "\\" && cursor + 1 < command.length) {
-      nested += command[cursor + 1] ?? "";
+      const escaped = command[cursor + 1] ?? "";
+      if (escaped === "\n") {
+        cursor += 2;
+        continue;
+      }
+      if (escaped === "$" || escaped === "`" || escaped === "\\") {
+        nested += escaped;
+      } else {
+        nested += current + escaped;
+      }
       cursor += 2;
       continue;
     }
@@ -406,42 +822,192 @@ function readBacktick(
   return { nested, nextIndex: cursor, error: "unterminated backtick substitution" };
 }
 
+function redirectionKind(operator: string): "input" | "output" {
+  return operator === "<"
+    || operator === "<&"
+    || operator === "<<"
+    || operator === "<<-"
+    || operator === "<<<"
+    ? "input"
+    : "output";
+}
+
+function isDynamicVariableStart(next: string | undefined): boolean {
+  return next !== undefined && /[A-Za-z_{0-9_@#?$!*\-]/.test(next);
+}
+
+function isDynamicScriptText(script: string): boolean {
+  return script.includes(COMMAND_SUBSTITUTION_MARKER)
+    || script.includes(DYNAMIC_EXPANSION_MARKER)
+    || script.includes(PROCESS_SUBSTITUTION_MARKER);
+}
+
+function isDynamicCommandToken(token: string): boolean {
+  if (token.includes(COMMAND_SUBSTITUTION_MARKER) || token.includes(PROCESS_SUBSTITUTION_MARKER)) {
+    return true;
+  }
+  const markerIndex = token.indexOf(DYNAMIC_EXPANSION_MARKER);
+  if (markerIndex === -1) return false;
+  const boundaryIndex = token.search(/\s/);
+  return boundaryIndex === -1 || markerIndex < boundaryIndex;
+}
+
+function truncateAtNul(value: string): string {
+  const nulIndex = value.indexOf("\0");
+  return nulIndex === -1 ? value : value.slice(0, nulIndex);
+}
+
 function tokenize(command: string): TokenizedCommand {
-  const segments: string[][] = [];
+  const segments: ShellSegment[] = [];
   let tokens: string[] = [];
+  let redirections: ShellRedirection[] = [];
+  let pendingRedirection: ShellRedirection | undefined;
+  let lineHereDocs: HereDocSpec[] = [];
   let token = "";
+  let tokenQuoted = false;
   let hasToken = false;
   let error: string | undefined;
   const pushToken = (): void => {
-    if (hasToken) {
-      tokens.push(token);
-      token = "";
-      hasToken = false;
+    if (!hasToken) return;
+    const normalizedToken = truncateAtNul(token);
+    if (pendingRedirection !== undefined) {
+      if (tokenQuoted) pendingRedirection.targetQuoted = true;
+      pendingRedirection.target = normalizedToken;
+      if (pendingRedirection.operator === "<<" || pendingRedirection.operator === "<<-") {
+        lineHereDocs.push({
+          delimiter: normalizedToken,
+          stripTabs: pendingRedirection.operator === "<<-",
+          expand: !pendingRedirection.targetQuoted,
+        });
+      }
+      pendingRedirection = undefined;
+    } else {
+      tokens.push(normalizedToken);
     }
+    token = "";
+    tokenQuoted = false;
+    hasToken = false;
   };
   const endSegment = (): void => {
     pushToken();
-    if (tokens.length > 0) {
-      segments.push(tokens);
+    if (tokens.length > 0 || redirections.length > 0) {
+      segments.push({ tokens, redirections });
       tokens = [];
+      redirections = [];
     }
+    pendingRedirection = undefined;
   };
-  const absorbSubstitution = (substitution: { nested: string; nextIndex: number; error?: string }): void => {
+  const startRedirection = (descriptor: string, operator: string): void => {
+    const redirection: ShellRedirection = {
+      descriptor,
+      operator,
+      kind: redirectionKind(operator),
+    };
+    redirections.push(redirection);
+    pendingRedirection = redirection;
+  };
+  const absorbSubstitution = (
+    substitution: { nested: string; nextIndex: number; error?: string },
+    marker: string = COMMAND_SUBSTITUTION_MARKER,
+  ): void => {
     if (substitution.error !== undefined) {
       error ??= substitution.error;
       return;
     }
-    token += COMMAND_SUBSTITUTION_MARKER;
+    token += marker;
     hasToken = true;
     const nestedResult = tokenize(substitution.nested);
     if (nestedResult.error !== undefined) error ??= nestedResult.error;
     for (const segment of nestedResult.segments) segments.push(segment);
   };
+  const consumeHereDocs = (startIndex: number): number => {
+    let cursor = startIndex;
+    for (const hereDoc of lineHereDocs) {
+      const bodyStart = cursor;
+      let bodyEnd = -1;
+      let nextIndex = command.length;
+      while (cursor <= command.length) {
+        const newline = command.indexOf("\n", cursor);
+        const lineEnd = newline === -1 ? command.length : newline;
+        const rawLine = command.slice(cursor, lineEnd);
+        const candidate = hereDoc.stripTabs ? rawLine.replace(/^\t+/, "") : rawLine;
+        if (candidate === hereDoc.delimiter) {
+          bodyEnd = cursor;
+          nextIndex = newline === -1 ? lineEnd : lineEnd + 1;
+          break;
+        }
+        if (newline === -1) {
+          error ??= "unterminated here-doc";
+          bodyEnd = lineEnd;
+          nextIndex = lineEnd;
+          break;
+        }
+        cursor = newline + 1;
+      }
+      if (bodyEnd < 0) {
+        bodyEnd = command.length;
+        nextIndex = command.length;
+      }
+      if (hereDoc.expand && bodyEnd > bodyStart) {
+        const body = command.slice(bodyStart, bodyEnd);
+        let bodyIndex = 0;
+        while (bodyIndex < body.length) {
+          const current = body[bodyIndex] ?? "";
+          if (current === "\\" && bodyIndex + 1 < body.length) {
+            const escaped = body[bodyIndex + 1] ?? "";
+            if (escaped === "$" || escaped === "`" || escaped === "\\" || escaped === "\n") {
+              bodyIndex += 2;
+              continue;
+            }
+            bodyIndex += 1;
+            continue;
+          }
+          if (current === "`") {
+            const substitution = readBacktick(body, bodyIndex);
+            if (substitution.error !== undefined) {
+              error ??= substitution.error;
+            } else {
+              const nestedResult = tokenize(substitution.nested);
+              if (nestedResult.error !== undefined) error ??= nestedResult.error;
+              for (const segment of nestedResult.segments) segments.push(segment);
+            }
+            bodyIndex = substitution.nextIndex;
+            continue;
+          }
+          const following = (current === "$" || current === "<" || current === ">")
+            ? skipLineContinuations(body, bodyIndex + 1)
+            : bodyIndex + 1;
+          if (
+            (current === "$" && body[following] === "(")
+            || ((current === "<" || current === ">") && body[following] === "(")
+          ) {
+            const substitution = readDollarParen(body, bodyIndex);
+            if (substitution.error !== undefined) {
+              error ??= substitution.error;
+            } else {
+              const nestedResult = tokenize(substitution.nested);
+              if (nestedResult.error !== undefined) error ??= nestedResult.error;
+              for (const segment of nestedResult.segments) segments.push(segment);
+            }
+            bodyIndex = substitution.nextIndex;
+            continue;
+          }
+          bodyIndex += 1;
+        }
+      }
+      cursor = nextIndex;
+    }
+    lineHereDocs = [];
+    return cursor;
+  };
   let index = 0;
   while (index < command.length) {
     const character = command[index] ?? "";
+    const dollarNextIndex = character === "$" ? skipLineContinuations(command, index + 1) : index + 1;
+    const dollarNext = command[dollarNextIndex] ?? "";
     if (character === "'") {
       hasToken = true;
+      tokenQuoted = true;
       index += 1;
       let closed = false;
       while (index < command.length) {
@@ -456,9 +1022,10 @@ function tokenize(command: string): TokenizedCommand {
       if (!closed) error ??= "unterminated single quote";
       continue;
     }
-    if (character === "$" && command[index + 1] === "'") {
+    if (character === "$" && dollarNext === "'") {
       hasToken = true;
-      index += 2;
+      tokenQuoted = true;
+      index = dollarNextIndex + 1;
       let closed = false;
       while (index < command.length) {
         const current = command[index] ?? "";
@@ -479,12 +1046,13 @@ function tokenize(command: string): TokenizedCommand {
       if (!closed) error ??= "unterminated ANSI-C quote";
       continue;
     }
-    if (character === "$" && command[index + 1] === '"') {
-      index += 1;
+    if (character === "$" && dollarNext === '"') {
+      index = dollarNextIndex;
       continue;
     }
     if (character === '"') {
       hasToken = true;
+      tokenQuoted = true;
       index += 1;
       let closed = false;
       while (index < command.length) {
@@ -496,6 +1064,10 @@ function tokenize(command: string): TokenizedCommand {
         }
         if (next === "\\" && index + 1 < command.length) {
           const escaped = command[index + 1] ?? "";
+          if (escaped === "\n") {
+            index += 2;
+            continue;
+          }
           if (escaped === '"' || escaped === "\\" || escaped === "$" || escaped === "`") {
             token += escaped;
             index += 2;
@@ -508,10 +1080,18 @@ function tokenize(command: string): TokenizedCommand {
           index = substitution.nextIndex;
           continue;
         }
-        if (next === "$" && command[index + 1] === "(") {
+        const nextDollarIndex = next === "$" ? skipLineContinuations(command, index + 1) : index + 1;
+        if (next === "$" && command[nextDollarIndex] === "(") {
           const substitution = readDollarParen(command, index);
           absorbSubstitution(substitution);
           index = substitution.nextIndex;
+          continue;
+        }
+        if (next === "$" && isDynamicVariableStart(command[nextDollarIndex])) {
+          token += DYNAMIC_EXPANSION_MARKER;
+          token += next;
+          hasToken = true;
+          index += 1;
           continue;
         }
         token += next;
@@ -521,8 +1101,14 @@ function tokenize(command: string): TokenizedCommand {
       continue;
     }
     if (character === "\\" && index + 1 < command.length) {
-      token += command[index + 1] ?? "";
+      const escaped = command[index + 1] ?? "";
+      if (escaped === "\n") {
+        index += 2;
+        continue;
+      }
+      token += escaped;
       hasToken = true;
+      tokenQuoted = true;
       index += 2;
       continue;
     }
@@ -532,10 +1118,17 @@ function tokenize(command: string): TokenizedCommand {
       index = substitution.nextIndex;
       continue;
     }
-    if (character === "$" && command[index + 1] === "(") {
+    if (character === "$" && dollarNext === "(") {
       const substitution = readDollarParen(command, index);
       absorbSubstitution(substitution);
       index = substitution.nextIndex;
+      continue;
+    }
+    if (character === "$" && isDynamicVariableStart(dollarNext)) {
+      token += DYNAMIC_EXPANSION_MARKER;
+      token += character;
+      hasToken = true;
+      index += 1;
       continue;
     }
     if (character === "#" && !hasToken) {
@@ -543,17 +1136,28 @@ function tokenize(command: string): TokenizedCommand {
       while (index < command.length && command[index] !== "\n") index += 1;
       continue;
     }
+    const operatorNextIndex = (character === ">" || character === "<")
+      ? skipLineContinuations(command, index + 1)
+      : index + 1;
+    if ((character === ">" || character === "<") && command[operatorNextIndex] === "(") {
+      const substitution = readDollarParen(command, index);
+      absorbSubstitution(substitution, PROCESS_SUBSTITUTION_MARKER);
+      index = substitution.nextIndex;
+      continue;
+    }
     if (character === ">" || character === "<") {
       let descriptor = "";
-      if (hasToken && /^\d+$/.test(token)) {
-        descriptor = token;
+      const descriptorToken = truncateAtNul(token);
+      if (pendingRedirection === undefined && hasToken && !tokenQuoted && /^\d+$/.test(descriptorToken)) {
+        descriptor = descriptorToken;
         token = "";
+        tokenQuoted = false;
         hasToken = false;
       } else {
         pushToken();
       }
       let operator = character;
-      index += 1;
+      index = operatorNextIndex;
       const next = command[index] ?? "";
       if (character === ">" && (next === ">" || next === "|" || next === "&")) {
         operator += next;
@@ -561,7 +1165,7 @@ function tokenize(command: string): TokenizedCommand {
       } else if (character === "<") {
         if (next === "<") {
           operator += next;
-          index += 1;
+          index = skipLineContinuations(command, index + 1);
           const hereDocNext = command[index] ?? "";
           if (hereDocNext === "-" || hereDocNext === "<") {
             operator += hereDocNext;
@@ -572,21 +1176,31 @@ function tokenize(command: string): TokenizedCommand {
           index += 1;
         }
       }
-      tokens.push(`${descriptor}${operator}`);
+      startRedirection(descriptor, operator);
       continue;
     }
-    if (character === "&" && command[index + 1] === ">") {
+    const ampersandNextIndex = character === "&"
+      ? skipLineContinuations(command, index + 1)
+      : index + 1;
+    if (character === "&" && command[ampersandNextIndex] === ">") {
       pushToken();
       let operator = "&>";
-      index += 2;
-      if (command[index] === ">") {
+      index = ampersandNextIndex + 1;
+      const secondAngleIndex = skipLineContinuations(command, index);
+      if (command[secondAngleIndex] === ">") {
         operator = "&>>";
-        index += 1;
+        index = secondAngleIndex + 1;
       }
-      tokens.push(operator);
+      startRedirection("", operator);
       continue;
     }
-    if (";\n|&()".includes(character)) {
+    if (character === "\n") {
+      endSegment();
+      index += 1;
+      if (lineHereDocs.length > 0) index = consumeHereDocs(index);
+      continue;
+    }
+    if (";|&()".includes(character)) {
       endSegment();
       index += 1;
       continue;
@@ -610,73 +1224,106 @@ function commandName(token: string): string {
   return base.toLowerCase();
 }
 
-function wrapperOptionCandidateIndices(spec: WrapperSpec, tokens: string[], start: number): number[] | null {
-  const completed = new Set<number>();
-  let frontier = new Set<number>([start]);
+function wrapperOptionCandidateIndices(
+  spec: WrapperSpec,
+  tokens: string[],
+  start: number,
+): WrapperCandidate[] | null {
+  const completed = new Map<string, WrapperCandidate>();
+  let frontier: WrapperCandidate[] = [{ index: start, outputTargets: [] }];
   let processed = 0;
-  while (frontier.size > 0) {
-    const nextFrontier = new Set<number>();
-    for (const index of frontier) {
+  const addCompleted = (index: number, outputTargets: string[]): void => {
+    const key = JSON.stringify([index, outputTargets]);
+    if (!completed.has(key)) completed.set(key, { index, outputTargets });
+  };
+  while (frontier.length > 0) {
+    const nextFrontier = new Map<string, WrapperCandidate>();
+    const addNext = (index: number, outputTargets: string[]): void => {
+      const key = JSON.stringify([index, outputTargets]);
+      if (!nextFrontier.has(key)) nextFrontier.set(key, { index, outputTargets });
+    };
+    for (const candidate of frontier) {
       processed += 1;
       if (processed > MAX_PREFIX_CANDIDATES * 2) return null;
+      const { index, outputTargets } = candidate;
       if (index >= tokens.length) {
-        completed.add(index);
+        addCompleted(index, outputTargets);
         continue;
       }
       const token = tokens[index] ?? "";
       if (token === "--") {
-        completed.add(index + 1);
+        addCompleted(index + 1, outputTargets);
         continue;
       }
       if (!token.startsWith("-") || token === "-") {
-        completed.add(index);
+        addCompleted(index, outputTargets);
         continue;
       }
       if (token.startsWith("--")) {
-        if (token.includes("=")) {
-          nextFrontier.add(index + 1);
-          continue;
-        }
-        const option = token.slice(2);
-        const kindFor = (name: string): "flag" | "optional" | "required" | undefined => {
-          if (spec.longFlag.has(name)) return "flag";
-          if (spec.longOptionalValue?.has(name)) return "optional";
-          if (spec.longValue.has(name)) return "required";
+        const body = token.slice(2);
+        const equalsIndex = body.indexOf("=");
+        const option = equalsIndex === -1 ? body : body.slice(0, equalsIndex);
+        const hasInlineValue = equalsIndex !== -1;
+        const inlineValue = hasInlineValue ? body.slice(equalsIndex + 1) : undefined;
+        const resolveLongOption = (
+          name: string,
+        ): { option: string; kind: "flag" | "optional" | "required" } | undefined => {
+          if (spec.longFlag.has(name)) return { option: name, kind: "flag" };
+          if (spec.longOptionalValue?.has(name)) return { option: name, kind: "optional" };
+          if (spec.longValue.has(name)) return { option: name, kind: "required" };
           return undefined;
         };
-        let resolvedKind = kindFor(option);
-        if (resolvedKind === undefined) {
+        let resolved = resolveLongOption(option);
+        if (resolved === undefined) {
           const known = [
             ...spec.longFlag,
             ...spec.longValue,
             ...(spec.longOptionalValue ?? []),
           ];
           const matches = known.filter((name) => name.startsWith(option));
-          if (matches.length === 1) resolvedKind = kindFor(matches[0] ?? "");
+          if (matches.length === 1) resolved = resolveLongOption(matches[0] ?? "");
         }
-        if (resolvedKind === "flag" || resolvedKind === "optional") {
-          nextFrontier.add(index + 1);
+        const isOutput = resolved !== undefined && spec.outputLong?.has(resolved.option) === true;
+        const outputsWith = (value: string | undefined): string[] => (
+          isOutput && value !== undefined ? [...outputTargets, value] : outputTargets
+        );
+        if (hasInlineValue) {
+          addNext(index + 1, outputsWith(inlineValue));
           continue;
         }
-        if (resolvedKind === "required") {
-          nextFrontier.add(index + 2);
+        if (resolved?.kind === "flag" || resolved?.kind === "optional") {
+          addNext(index + 1, outputTargets);
           continue;
         }
-        nextFrontier.add(index + 1);
-        nextFrontier.add(index + 2);
+        if (resolved?.kind === "required") {
+          addNext(index + 2, outputsWith(tokens[index + 1]));
+          continue;
+        }
+        addNext(index + 1, outputTargets);
+        addNext(index + 2, outputTargets);
         continue;
       }
       let cursor = 1;
       let consumesNext = false;
       let tokenConsumed = false;
+      let outputValue: string | undefined;
+      let outputMatched = false;
       while (cursor < token.length) {
         const option = token[cursor] ?? "";
         if (spec.shortValue.has(option)) {
           if (cursor + 1 < token.length) {
+            if (spec.outputShort?.has(option)) {
+              outputValue = token.slice(cursor + 1);
+              outputMatched = true;
+            }
             tokenConsumed = true;
           } else {
             consumesNext = true;
             tokenConsumed = true;
+            if (spec.outputShort?.has(option)) {
+              outputValue = tokens[index + 1];
+              outputMatched = true;
+            }
           }
           break;
         }
@@ -686,24 +1333,28 @@ function wrapperOptionCandidateIndices(spec: WrapperSpec, tokens: string[], star
         }
         cursor += 1;
       }
-      if (!tokenConsumed) nextFrontier.add(index + 1);
-      else nextFrontier.add(index + (consumesNext ? 2 : 1));
+      const nextOutputs = outputMatched && outputValue !== undefined
+        ? [...outputTargets, outputValue]
+        : outputTargets;
+      if (!tokenConsumed) addNext(index + 1, outputTargets);
+      else addNext(index + (consumesNext ? 2 : 1), nextOutputs);
     }
-    frontier = nextFrontier;
+    frontier = [...nextFrontier.values()];
   }
-  const results = new Set<number>();
-  for (const completedIndex of completed) {
-    let index = completedIndex;
+  const results = new Map<string, WrapperCandidate>();
+  for (const completedCandidate of completed.values()) {
+    let index = completedCandidate.index;
     for (let positional = 0; positional < spec.positional && index < tokens.length; positional += 1) {
       if (tokens[index] === "--") {
         index += 1;
       }
       index += 1;
     }
-    results.add(index);
+    const result = { index, outputTargets: completedCandidate.outputTargets };
+    results.set(JSON.stringify([result.index, result.outputTargets]), result);
   }
   if (results.size > MAX_PREFIX_CANDIDATES) return null;
-  return [...results];
+  return [...results.values()];
 }
 
 function decodeEnvSplitEscape(escape: string): string | undefined {
@@ -997,7 +1648,7 @@ function parseEnvPrefix(tokens: string[], start: number): ParsedEnvPrefix {
 function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
   const results: ResolvedPrefix[] = [];
   const queue: PrefixState[] = [
-    { tokens: rawTokens, index: 0, assignments: [], errors: [], envRounds: 0 },
+    { tokens: rawTokens, index: 0, assignments: [], errors: [], outputTargets: [], envRounds: 0 },
   ];
   const seen = new Set<string>();
   let processed = 0;
@@ -1006,13 +1657,19 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
     if (state === undefined) break;
     processed += 1;
     if (processed > MAX_PREFIX_STATES) {
-      return [{ tokens: [], assignments: [], errors: ["ambiguous prefix options exceed guard limit"] }];
+      return [{
+        tokens: [],
+        assignments: [],
+        errors: ["ambiguous prefix options exceed guard limit"],
+        outputTargets: [],
+      }];
     }
     const key = JSON.stringify([
       state.tokens,
       state.index,
       state.assignments,
       state.errors,
+      state.outputTargets,
       state.envRounds,
     ]);
     if (seen.has(key)) continue;
@@ -1022,6 +1679,7 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
     let envRounds = state.envRounds;
     const assignments = [...state.assignments];
     const errors = [...state.errors];
+    const outputTargets = [...state.outputTargets];
     let handled = false;
     while (index < tokens.length) {
       const token = tokens[index] ?? "";
@@ -1038,6 +1696,7 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
             tokens: [],
             assignments,
             errors: [...errors, "env recursion limit exceeded"],
+            outputTargets: [...outputTargets],
           });
           handled = true;
           break;
@@ -1046,7 +1705,7 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
         assignments.push(...envPrefix.assignments);
         errors.push(...envPrefix.errors);
         if (errors.length > 0) {
-          results.push({ tokens: [], assignments, errors });
+          results.push({ tokens: [], assignments, errors, outputTargets: [...outputTargets] });
           handled = true;
           break;
         }
@@ -1054,31 +1713,60 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
         index = 0;
         continue;
       }
-      const spec = WRAPPER_SPECS[name];
-      if (spec !== undefined) {
-        const nextIndices = wrapperOptionCandidateIndices(spec, tokens, index + 1);
-        if (nextIndices === null) {
+      if (name === "coproc") {
+        let nextIndex = index + 1;
+        const possibleName = tokens[nextIndex];
+        const following = tokens[nextIndex + 1];
+        if (
+          possibleName !== undefined
+          && SHELL_NAME_PATTERN.test(possibleName)
+          && following !== undefined
+          && COPROC_COMPOUND_STARTERS.has(following)
+        ) {
+          nextIndex += 1;
+        }
+        if (nextIndex >= tokens.length) {
           results.push({
-            tokens: [],
-            assignments,
-            errors: [...errors, "ambiguous wrapper options exceed guard limit"],
+            tokens: tokens.slice(index),
+            assignments: [...assignments],
+            errors: [...errors],
+            outputTargets: [...outputTargets],
           });
           handled = true;
           break;
         }
-        for (const nextIndex of nextIndices) {
-          if (nextIndex >= tokens.length) {
+        index = nextIndex;
+        continue;
+      }
+      const spec = WRAPPER_SPECS[name];
+      if (spec !== undefined) {
+        const candidates = wrapperOptionCandidateIndices(spec, tokens, index + 1);
+        if (candidates === null) {
+          results.push({
+            tokens: [],
+            assignments,
+            errors: [...errors, "ambiguous wrapper options exceed guard limit"],
+            outputTargets: [...outputTargets],
+          });
+          handled = true;
+          break;
+        }
+        for (const candidate of candidates) {
+          const nextOutputTargets = [...outputTargets, ...candidate.outputTargets];
+          if (candidate.index >= tokens.length) {
             results.push({
               tokens: tokens.slice(index),
               assignments: [...assignments],
               errors: [...errors],
+              outputTargets: nextOutputTargets,
             });
           } else {
             queue.push({
               tokens,
-              index: nextIndex,
+              index: candidate.index,
               assignments: [...assignments],
               errors: [...errors],
+              outputTargets: nextOutputTargets,
               envRounds,
             });
           }
@@ -1089,16 +1777,16 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
       break;
     }
     if (!handled) {
-      results.push({ tokens: tokens.slice(index), assignments, errors });
+      results.push({ tokens: tokens.slice(index), assignments, errors, outputTargets });
     }
   }
   if (results.length === 0) {
-    return [{ tokens: rawTokens, assignments: [], errors: [] }];
+    return [{ tokens: rawTokens, assignments: [], errors: [], outputTargets: [] }];
   }
   return results;
 }
 
-function findSubcommand(tokens: string[], optionsWithValue: Set<string>): string | undefined {
+function findSubcommandIndex(tokens: string[], optionsWithValue: Set<string>): number | undefined {
   let index = 0;
   while (index < tokens.length) {
     const token = tokens[index] ?? "";
@@ -1116,8 +1804,13 @@ function findSubcommand(tokens: string[], optionsWithValue: Set<string>): string
     }
     break;
   }
-  const subcommand = tokens[index];
-  return subcommand === undefined ? undefined : subcommand.toLowerCase();
+  return index < tokens.length ? index : undefined;
+}
+
+function findSubcommand(tokens: string[], optionsWithValue: Set<string>): string | undefined {
+  const index = findSubcommandIndex(tokens, optionsWithValue);
+  if (index === undefined) return undefined;
+  return (tokens[index] ?? "").toLowerCase();
 }
 
 function blocked(message: string): BashGuardVerdict {
@@ -1126,16 +1819,25 @@ function blocked(message: string): BashGuardVerdict {
 
 
 function normalizeShellPathToken(token: string, home: string): string {
+  const normalizedToken = token.replaceAll(DYNAMIC_EXPANSION_MARKER, "");
   const userHome = process.env.HOME ?? homedir();
-  if (token === "$PI_KIT_HOME") return home;
-  if (token.startsWith("$PI_KIT_HOME/")) return `${home}${token.slice("$PI_KIT_HOME".length)}`;
-  if (token === "${PI_KIT_HOME}" || token === "${PI_KIT_HOME}/") return home;
-  if (token.startsWith("${PI_KIT_HOME}/")) return `${home}${token.slice("${PI_KIT_HOME}".length)}`;
-  if (token === "$HOME") return userHome;
-  if (token.startsWith("$HOME/")) return `${userHome}${token.slice("$HOME".length)}`;
-  if (token === "${HOME}") return userHome;
-  if (token.startsWith("${HOME}/")) return `${userHome}${token.slice("${HOME}".length)}`;
-  return token;
+  if (normalizedToken === "$PI_KIT_HOME") return home;
+  if (normalizedToken.startsWith("$PI_KIT_HOME/")) {
+    return `${home}${normalizedToken.slice("$PI_KIT_HOME".length)}`;
+  }
+  if (normalizedToken === "${PI_KIT_HOME}" || normalizedToken === "${PI_KIT_HOME}/") return home;
+  if (normalizedToken.startsWith("${PI_KIT_HOME}/")) {
+    return `${home}${normalizedToken.slice("${PI_KIT_HOME}".length)}`;
+  }
+  if (normalizedToken === "$HOME") return userHome;
+  if (normalizedToken.startsWith("$HOME/")) {
+    return `${userHome}${normalizedToken.slice("$HOME".length)}`;
+  }
+  if (normalizedToken === "${HOME}") return userHome;
+  if (normalizedToken.startsWith("${HOME}/")) {
+    return `${userHome}${normalizedToken.slice("${HOME}".length)}`;
+  }
+  return normalizedToken;
 }
 
 function guardedBashWriteVerdict(
@@ -1144,51 +1846,42 @@ function guardedBashWriteVerdict(
   source: string,
 ): BashGuardVerdict | null {
   if (token.length === 0 || token.startsWith("-")) return null;
-  const expanded = normalizeShellPathToken(token, context.home);
+  const hasCommandSubstitution = token.includes(COMMAND_SUBSTITUTION_MARKER);
+  const hasDynamicExpansion = token.includes(DYNAMIC_EXPANSION_MARKER);
+  const cleaned = token.replaceAll(DYNAMIC_EXPANSION_MARKER, "");
+  const expanded = normalizeShellPathToken(cleaned, context.home);
   const match = matchGuardedMemoryPath(expanded, context.home, context.sectionBudgets);
-  if (match === null) return null;
-  return blocked(
-    `Blocked by the pi-kit memory guard: ${source} writes guarded memory file ${match.relativePath} (cap ${match.cap} chars); use write/edit so content length is checked, move detail to memory/wiki/<page>.md, and mark superseded content`,
-  );
-}
-
-function redirectionOperatorKind(token: string): "input" | "output" | null {
-  const operator = token.replace(/^(?:\d+|\{[^}]+\})/, "");
-  if (
-    operator === ">"
-    || operator === ">>"
-    || operator === ">|"
-    || operator === ">&"
-    || operator === "&>"
-    || operator === "&>>"
-  ) {
-    return "output";
+  if (match !== null) {
+    return blocked(
+      `Blocked by the pi-kit memory guard: ${source} writes guarded memory file ${match.relativePath} (cap ${match.cap} chars); use write/edit so content length is checked, move detail to memory/wiki/<page>.md, and mark superseded content`,
+    );
   }
-  if (
-    operator === "<"
-    || operator === "<&"
-    || operator === "<>"
-    || operator === "<<"
-    || operator === "<<-"
-    || operator === "<<<"
-  ) {
-    return "input";
+  if (hasCommandSubstitution || (hasDynamicExpansion && expanded.includes("$"))) {
+    return blocked(
+      `Blocked by the pi-kit memory guard: ${source} writes through an unresolved dynamic path expansion; use write/edit so content length is checked, move detail to memory/wiki/<page>.md, and mark superseded content`,
+    );
   }
   return null;
 }
 
-function redirectionTargets(tokens: string[]): string[] {
-  const targets: string[] = [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const kind = redirectionOperatorKind(tokens[index] ?? "");
-    if (kind === null) continue;
-    const target = tokens[index + 1];
-    if (target === undefined) continue;
-    if (redirectionOperatorKind(target) !== null) continue;
-    index += 1;
-    if (kind === "output") targets.push(target);
+function reviewerOutputTargetVerdict(target: string | undefined): BashGuardVerdict | null {
+  if (target === "/dev/null") return null;
+  return blocked(
+    `Blocked by the pi-kit reviewer guard: output redirection to ${target === undefined ? "a missing target" : `"${target}"`} is not allowed; only read-only git commands are allowed`,
+  );
+}
+
+function reviewerOutputRedirectionVerdict(redirections: ShellRedirection[]): BashGuardVerdict | null {
+  for (const redirection of redirections) {
+    if (redirection.kind !== "output") continue;
+    const target = redirection.target;
+    if (redirection.operator === ">&" && target !== undefined && (/^\d+$/.test(target) || target === "-")) {
+      continue;
+    }
+    const verdict = reviewerOutputTargetVerdict(target);
+    if (verdict !== null) return verdict;
   }
-  return targets;
+  return null;
 }
 
 interface CopyMoveOperands {
@@ -1298,32 +1991,185 @@ function analyzeGuardedCommandWrite(
   return null;
 }
 
-function analyzeOrchestratorSegment(
-  rawTokens: string[],
+interface ParsedShellInvocation {
+  commandMode: boolean;
+  operands: string[];
+  error?: string;
+}
+
+function parseShellInvocation(args: string[]): ParsedShellInvocation {
+  let index = 0;
+  let commandMode = false;
+  while (index < args.length) {
+    const token = args[index] ?? "";
+    if (token === "--") {
+      index += 1;
+      break;
+    }
+    if (token.length < 2 || (token[0] !== "-" && token[0] !== "+") || token === "-") {
+      break;
+    }
+    if (token.startsWith("--")) {
+      const body = token.slice(2);
+      const equalsIndex = body.indexOf("=");
+      const name = `--${equalsIndex === -1 ? body : body.slice(0, equalsIndex)}`;
+      const hasInlineValue = equalsIndex !== -1;
+      if (SHELL_STARTUP_LONG_OPTIONS.has(name)) {
+        return { commandMode, operands: [], error: `shell startup/login option ${name} is not allowed` };
+      }
+      if (SHELL_LONG_OPTIONS_FLAG.has(name)) {
+        if (hasInlineValue) {
+          return { commandMode, operands: [], error: `shell option ${name} does not take a value` };
+        }
+        index += 1;
+        continue;
+      }
+      return { commandMode, operands: [], error: `unsupported shell option ${token}` };
+    }
+    let cursor = 1;
+    while (cursor < token.length) {
+      const option = token[cursor] ?? "";
+      if (SHELL_STARTUP_SHORT_OPTIONS.has(option)) {
+        return { commandMode, operands: [], error: `shell interactive/login option -${option} is not allowed` };
+      }
+      if (option === "c" && token.startsWith("-")) {
+        commandMode = true;
+        cursor += 1;
+        continue;
+      }
+      if (option === "o" || option === "O") {
+        if (cursor + 1 < token.length) {
+          cursor = token.length;
+          continue;
+        }
+        if (index + 1 >= args.length) {
+          return { commandMode, operands: [], error: `shell option -${option} requires a value` };
+        }
+        index += 1;
+        cursor = token.length;
+        continue;
+      }
+      cursor += 1;
+    }
+    index += 1;
+  }
+  return { commandMode, operands: args.slice(index) };
+}
+
+function isStdinRedirection(redirection: ShellRedirection): boolean {
+  if (redirection.descriptor !== "" && redirection.descriptor !== "0") return false;
+  return redirection.operator === "<"
+    || redirection.operator === "<&"
+    || redirection.operator === "<<"
+    || redirection.operator === "<<-"
+    || redirection.operator === "<<<"
+    || redirection.operator === "<>";
+}
+
+function analyzeOrchestratorNestedScript(
+  script: string,
+  label: string,
   context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
 ): BashGuardVerdict | null {
-  for (const target of redirectionTargets(rawTokens)) {
+  if (isDynamicScriptText(script)) {
+    return blocked(
+      `Blocked by the pi-kit orchestrator guard: dynamic ${label} shell script text is not allowed`,
+    );
+  }
+  const nestedVerdict = analyzeBashCommand(script, "orchestrator", context);
+  return nestedVerdict.blocked ? nestedVerdict : null;
+}
+
+function analyzeOrchestratorShell(
+  name: string,
+  args: string[],
+  redirections: ShellRedirection[],
+  context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+): BashGuardVerdict | null {
+  const invocation = parseShellInvocation(args);
+  if (invocation.error !== undefined) {
+    return blocked(`Blocked by the pi-kit orchestrator guard: ${invocation.error}`);
+  }
+  if (invocation.commandMode) {
+    const nested = invocation.operands[0];
+    if (nested === undefined || nested.trim() === "") {
+      return blocked(`Blocked by the pi-kit orchestrator guard: shell ${name} -c requires a command`);
+    }
+    return analyzeOrchestratorNestedScript(nested, `${name} -c`, context);
+  }
+  if (invocation.operands.length > 0) {
+    return blocked(
+      `Blocked by the pi-kit orchestrator guard: shell script execution (${invocation.operands[0]}) is not allowed; run commands directly`,
+    );
+  }
+  const stdinRedirections = redirections.filter(isStdinRedirection);
+  const lastStdin = stdinRedirections[stdinRedirections.length - 1];
+  if (lastStdin !== undefined && lastStdin.operator === "<<<") {
+    const nested = lastStdin.target;
+    if (nested === undefined) {
+      return blocked(`Blocked by the pi-kit orchestrator guard: shell ${name} here-string requires a script`);
+    }
+    return analyzeOrchestratorNestedScript(nested, `${name} here-string`, context);
+  }
+  if (lastStdin !== undefined) {
+    return blocked(
+      `Blocked by the pi-kit orchestrator guard: shell ${name} input redirection is not allowed; run commands directly`,
+    );
+  }
+  return blocked(`Blocked by the pi-kit orchestrator guard: interactive shell ${name} is not allowed`);
+}
+
+function analyzeOrchestratorSegment(
+  segment: ShellSegment,
+  context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+): BashGuardVerdict | null {
+  for (const redirection of segment.redirections) {
+    if (redirection.kind !== "output") continue;
+    const target = redirection.target;
+    if (target === undefined) continue;
     const verdict = guardedBashWriteVerdict(target, context, "output redirection");
     if (verdict !== null) return verdict;
   }
-  for (const prefix of resolvePrefixes(rawTokens)) {
+  for (const prefix of resolvePrefixes(segment.tokens)) {
+    if (prefix.errors.length > 0) {
+      return blocked(
+        `Blocked by the pi-kit orchestrator guard: ${prefix.errors[0] ?? "invalid env option"}`,
+      );
+    }
+    for (const target of prefix.outputTargets) {
+      const verdict = guardedBashWriteVerdict(target, context, "time -o");
+      if (verdict !== null) return verdict;
+    }
     const tokens = prefix.tokens;
     if (tokens.length === 0) continue;
-    const name = commandName(tokens[0] ?? "");
+    const commandToken = tokens[0] ?? "";
+    if (commandToken.includes(COMMAND_SUBSTITUTION_MARKER)) {
+      return blocked(
+        "Blocked by the pi-kit orchestrator guard: command substitution in command position is not allowed",
+      );
+    }
+    if (isDynamicCommandToken(commandToken)) {
+      return blocked(
+        "Blocked by the pi-kit orchestrator guard: dynamic variable expansion in command position is not allowed",
+      );
+    }
+    const name = commandName(commandToken);
     const args = tokens.slice(1);
-    if (SHELL_INTERPRETERS.has(name)) {
-      for (let index = 0; index < args.length; index += 1) {
-        const argument = args[index] ?? "";
-        if (argument === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(argument)) {
-          const nested = args[index + 1];
-          if (typeof nested === "string" && nested.trim() !== "") {
-            const nestedVerdict = analyzeBashCommand(nested, "orchestrator", context);
-            if (nestedVerdict.blocked) return nestedVerdict;
-          }
-          break;
-        }
-      }
+    if (name === "find") {
+      const findVerdict = analyzeFindExec(args, "orchestrator", context);
+      if (findVerdict !== null) return findVerdict;
       continue;
+    }
+    if (SHELL_INTERPRETERS.has(name)) {
+      const nestedVerdict = analyzeOrchestratorShell(name, args, segment.redirections, context);
+      if (nestedVerdict !== null) return nestedVerdict;
+      continue;
+    }
+    if (name === "eval") {
+      return blocked("Blocked by the pi-kit orchestrator guard: eval is not allowed");
+    }
+    if (name === "source" || name === ".") {
+      return blocked("Blocked by the pi-kit orchestrator guard: sourcing scripts is not allowed");
     }
     const verdict = analyzeGuardedCommandWrite(name, args, context);
     if (verdict !== null) return verdict;
@@ -1331,15 +2177,26 @@ function analyzeOrchestratorSegment(
   return null;
 }
 
+function isForbiddenGitGlobalLongOption(name: string): boolean {
+  if (name.length === 0) return false;
+  for (const option of GIT_FORBIDDEN_GLOBAL_OPTIONS) {
+    if (option.startsWith("--") && option.startsWith(`--${name}`)) return true;
+  }
+  return false;
+}
+
 function forbiddenGitGlobalOption(args: string[]): string | undefined {
   let index = 0;
   while (index < args.length) {
     const token = args[index] ?? "";
     if (token === "--" || !token.startsWith("-")) return undefined;
-    for (const option of GIT_FORBIDDEN_GLOBAL_OPTIONS) {
-      if (token === option || token.startsWith(`${option}=`) || (option === "-c" && token.startsWith("-c"))) {
-        return token;
-      }
+    if (token.startsWith("--")) {
+      const body = token.slice(2);
+      const equalsIndex = body.indexOf("=");
+      const name = equalsIndex === -1 ? body : body.slice(0, equalsIndex);
+      if (isForbiddenGitGlobalLongOption(name)) return token;
+    } else if (token.startsWith("-c")) {
+      return token;
     }
     if (GIT_OPTIONS_WITH_VALUE.has(token)) index += 2;
     else index += 1;
@@ -1347,25 +2204,113 @@ function forbiddenGitGlobalOption(args: string[]): string | undefined {
   return undefined;
 }
 
-function forbiddenReviewerOption(args: string[]): string | undefined {
-  for (const token of args) {
-    for (const option of GIT_FORBIDDEN_REVIEWER_OPTIONS) {
-      if (token === option || token.startsWith(`${option}=`)) return token;
+function isForbiddenReviewerLongOption(name: string): boolean {
+  if (name.length === 0) return false;
+  for (const option of GIT_FORBIDDEN_REVIEWER_OPTIONS) {
+    if (option.startsWith(`--${name}`)) return true;
+  }
+  return false;
+}
+
+function grepLongOptionTakesValue(name: string): boolean {
+  if (GIT_GREP_LONG_OPTIONS_WITH_VALUE.has(`--${name}`)) return true;
+  const matches = [...GIT_GREP_LONG_OPTIONS_WITH_VALUE].filter((option) => option.slice(2).startsWith(name));
+  return matches.length === 1;
+}
+
+function forbiddenReviewerOption(args: string[], subcommand: string): string | undefined {
+  const subcommandIndex = findSubcommandIndex(args, GIT_OPTIONS_WITH_VALUE);
+  if (subcommandIndex === undefined) return undefined;
+  let index = subcommandIndex + 1;
+  while (index < args.length) {
+    const token = args[index] ?? "";
+    if (token === "--") break;
+    if (token.startsWith("--")) {
+      const body = token.slice(2);
+      const equalsIndex = body.indexOf("=");
+      const name = equalsIndex === -1 ? body : body.slice(0, equalsIndex);
+      if (isForbiddenReviewerLongOption(name)) return token;
+      if (subcommand === "grep") {
+        if (equalsIndex !== -1) {
+          index += 1;
+          continue;
+        }
+        if (grepLongOptionTakesValue(name)) {
+          index += 2;
+          continue;
+        }
+        index += 1;
+        continue;
+      }
+      index += 1;
+      continue;
     }
+    if (token.startsWith("-") && token.length > 1) {
+      if (subcommand === "grep") {
+        let cursor = 1;
+        let consumesNext = false;
+        while (cursor < token.length) {
+          const option = token[cursor] ?? "";
+          if (option === "O") return token;
+          if (GIT_GREP_SHORT_OPTIONS_WITH_VALUE.has(option)) {
+            if (cursor === token.length - 1) consumesNext = true;
+            break;
+          }
+          cursor += 1;
+        }
+        index += consumesNext ? 2 : 1;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (subcommand === "grep") {
+      if (token === "(" || token === ")") {
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    index += 1;
   }
   return undefined;
 }
 
-function analyzeFindExec(args: string[], mode: BashGuardMode): BashGuardVerdict | null {
-  for (let index = 0; index < args.length; index += 1) {
-    if (!FIND_EXEC_OPTIONS.has(args[index] ?? "")) continue;
-    let end = index + 1;
-    while (end < args.length && args[end] !== ";" && args[end] !== "+") end += 1;
-    if (end > index + 1) {
-      const verdict = analyzeSegment(args.slice(index + 1, end), mode);
-      if (verdict !== null) return verdict;
+function findOptionArgumentCount(token: string): number {
+  if (FIND_OPTIONS_WITH_TWO_ARGUMENTS.has(token)) return 2;
+  if (FIND_OPTIONS_WITH_ONE_ARGUMENT.has(token)) return 1;
+  if (/^-newer[aBcm][aBcmt]$/.test(token)) return 1;
+  return 0;
+}
+
+function analyzeFindExec(
+  args: string[],
+  mode: BashGuardMode,
+  context?: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+): BashGuardVerdict | null {
+  let index = 0;
+  while (index < args.length) {
+    const token = args[index] ?? "";
+    if (FIND_EXEC_OPTIONS.has(token)) {
+      let end = index + 1;
+      while (
+        end < args.length
+        && args[end] !== ";"
+        && !(args[end] === "+" && end > index + 1 && args[end - 1] === "{}")
+      ) {
+        end += 1;
+      }
+      if (end > index + 1) {
+        const nestedTokens = args.slice(index + 1, end);
+        const verdict = mode === "orchestrator" && context !== undefined
+          ? analyzeOrchestratorSegment({ tokens: nestedTokens, redirections: [] }, context)
+          : analyzeSegment(nestedTokens, mode);
+        if (verdict !== null) return verdict;
+      }
+      index = end + 1;
+      continue;
     }
-    index = end;
+    index += 1 + findOptionArgumentCount(token);
   }
   return null;
 }
@@ -1376,15 +2321,26 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
       `Blocked by the pi-kit ${mode} guard: ${prefixes.errors[0] ?? "invalid env option"}`,
     );
   }
-  if (mode === "reviewer" && prefixes.assignments.length > 0) {
-    const assignment = prefixes.assignments[0] ?? "";
-    return blocked(`Blocked by the pi-kit reviewer guard: environment assignment "${assignment}" is not allowed`);
+  if (mode === "reviewer") {
+    for (const target of prefixes.outputTargets) {
+      const verdict = reviewerOutputTargetVerdict(target);
+      if (verdict !== null) return verdict;
+    }
+    if (prefixes.assignments.length > 0) {
+      const assignment = prefixes.assignments[0] ?? "";
+      return blocked(`Blocked by the pi-kit reviewer guard: environment assignment "${assignment}" is not allowed`);
+    }
   }
   const tokens = prefixes.tokens;
   if (tokens.length === 0) return null;
   if ((tokens[0] ?? "").includes(COMMAND_SUBSTITUTION_MARKER)) {
     return blocked(
       `Blocked by the pi-kit ${mode} guard: command substitution in command position is not allowed`,
+    );
+  }
+  if (isDynamicCommandToken(tokens[0] ?? "")) {
+    return blocked(
+      `Blocked by the pi-kit ${mode} guard: dynamic variable expansion in command position is not allowed`,
     );
   }
   const name = commandName(tokens[0] ?? "");
@@ -1396,21 +2352,27 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
   }
 
   if (SHELL_INTERPRETERS.has(name)) {
-    for (let index = 0; index < args.length; index += 1) {
-      const argument = args[index] ?? "";
-      if (argument === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(argument)) {
-        const nested = args[index + 1];
-        if (nested === undefined || nested.trim() === "") {
-          return blocked(`Blocked by the pi-kit ${mode} guard: shell ${name} -c requires a command`);
-        }
-        const nestedVerdict = analyzeBashCommand(nested, mode);
-        return nestedVerdict.blocked ? nestedVerdict : null;
+    const invocation = parseShellInvocation(args);
+    if (invocation.error !== undefined) {
+      return blocked(`Blocked by the pi-kit ${mode} guard: ${invocation.error}`);
+    }
+    if (invocation.commandMode) {
+      const nested = invocation.operands[0];
+      if (nested === undefined || nested.trim() === "") {
+        return blocked(`Blocked by the pi-kit ${mode} guard: shell ${name} -c requires a command`);
       }
-      if (!argument.startsWith("-")) {
+      if (isDynamicScriptText(nested)) {
         return blocked(
-          `Blocked by the pi-kit ${mode} guard: shell script execution (${argument}) is not allowed; run commands directly`,
+          `Blocked by the pi-kit ${mode} guard: dynamic shell -c script text is not allowed`,
         );
       }
+      const nestedVerdict = analyzeBashCommand(nested, mode);
+      return nestedVerdict.blocked ? nestedVerdict : null;
+    }
+    if (invocation.operands.length > 0) {
+      return blocked(
+        `Blocked by the pi-kit ${mode} guard: shell script execution (${invocation.operands[0]}) is not allowed; run commands directly`,
+      );
     }
     return blocked(`Blocked by the pi-kit ${mode} guard: interactive shell ${name} is not allowed`);
   }
@@ -1443,7 +2405,7 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
       );
     }
     if (mode === "reviewer") {
-      const forbiddenOption = forbiddenReviewerOption(args);
+      const forbiddenOption = forbiddenReviewerOption(args, subcommand);
       if (forbiddenOption !== undefined) {
         return blocked(
           `Blocked by the pi-kit reviewer guard: git option "${forbiddenOption}" is not read-only`,
@@ -1495,7 +2457,11 @@ export function analyzeBashCommand(
     return { blocked: false };
   }
   for (const segment of tokenized.segments) {
-    const verdict = analyzeSegment(segment, mode);
+    if (mode === "reviewer") {
+      const redirectionVerdict = reviewerOutputRedirectionVerdict(segment.redirections);
+      if (redirectionVerdict !== null) return redirectionVerdict;
+    }
+    const verdict = analyzeSegment(segment.tokens, mode);
     if (verdict !== null) return verdict;
   }
   return { blocked: false };

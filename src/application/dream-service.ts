@@ -20,7 +20,7 @@ import {
   type DreamFailureCode,
 } from "./dream-notification-producer.js";
 import type { MemoryService, MemoryCompactionResult, MemoryHealthSummary } from "./memory-service.js";
-import { MEMORY_FILE_MAX_CHARS, WIKI_INDEX_MAX_CHARS } from "./memory-service.js";
+import { DEFAULT_MEMORY_CONTEXT_SECTION_CHARS } from "./memory-service.js";
 import {
   MemoryHealthNotificationProducer,
   memoryHealthDedupeKey,
@@ -333,9 +333,9 @@ export class DreamService {
       const maintenancePending = this.#memoryNeedsMaintenance(healthSummary);
       const overflowLines = this.#overflowLines(healthSummary);
       const memoryCap = healthSummary?.context.sections.find((section) => section.key === "memory")?.budget
-        ?? MEMORY_FILE_MAX_CHARS;
+        ?? DEFAULT_MEMORY_CONTEXT_SECTION_CHARS.memory;
       const wikiCap = healthSummary?.context.sections.find((section) => section.key === "wiki")?.budget
-        ?? WIKI_INDEX_MAX_CHARS;
+        ?? DEFAULT_MEMORY_CONTEXT_SECTION_CHARS.wiki;
       if (pending.length === 0 && proposals.length === 0 && !maintenancePending) {
         const result: DreamResult = { ran: false, processed: 0, cursor };
         this.#publishCompletionOutcome(outcomeGuard, {

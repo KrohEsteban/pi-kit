@@ -554,7 +554,9 @@ management remain follow-ups that are not yet implemented.
   comments, or open pull requests.
 - `reviewer` runs a read-only invocation with a clean context per task, resumed within the same
   task across review rounds (`read,grep,find,ls,bash,web_search,web_fetch`), where `bash`
-  is restricted mechanically to read-only git commands. Its session is separate from the
+  is restricted mechanically to read-only git commands; output redirections to files or devices
+  other than `/dev/null` are rejected (fd duplication such as `2>&1` and `>/dev/null` stay allowed).
+  Its session is separate from the
   developer session even for the same task, so it sees only its own prior rounds and never
   developer history or implementer narrative. It receives the issue or request, its
   acceptance criteria, and the full change since the task's base commit (committed changes with
@@ -851,8 +853,28 @@ minimum overhead must fit `memory_context_max_chars`; config load rejects incohe
 with `invalid_memory_context_budget` and an actionable minimum instead of silently clamping. Each
 injected file cap equals its section budget (SOUL/USER/AGENTS/MEMORY and the 160-character wiki
 index), and Dream plus orchestrator `write`/`edit` guards and the orchestrator bash guard enforce
-those configured caps at write time; `memory_propose` staging and `memory/wiki/*.md` topic pages
-stay unrestricted. The legacy `wiki` key stays accepted and validated for
+those configured caps at write time; the bash guard records redirection provenance during
+tokenization so only unquoted operators count (quoted `>`/`>>`/`<` literals in arguments are not
+treated as redirects in any mode), treats read-write `<>` targets as output writes, recurses into
+shell-wrapper `-c` and here-string (`<<<`) script text, parses shell-wrapper options through `--`
+and value-taking options such as `-o pipefail` before classifying command strings or scripts,
+rejects shell startup/interactive/login options (`--rcfile`, `--init-file`, `-i`, `-l`, `--login`),
+allows here-strings only when they remain the final stdin redirection, skips leading reserved-word,
+bang, and brace prefixes, rejects `eval` (including `builtin eval`) and `source`/`.`, analyzes
+`find -exec` recursively after skipping predicate argument values so option-looking values cannot
+hide exec clauses, analyzes process substitution recursively while treating process substitution as
+argument words (treating `+` as a find terminator only after a standalone `{}`), analyzes named or unnamed
+`coproc` compound commands recursively, treats quoted descriptor-like digits such as `'0'<<<` as
+argument text, decodes ANSI-C escapes byte-for-byte like bash (brace `\x{...}` hex, octal
+modulo 256, and `\cx` from the first UTF-8 byte) and truncates ANSI-C NUL escapes, treats
+`time -o`/`--output` targets as output writes while requiring unquoted
+descriptors, rejects dynamic command-position expansions, dynamic script text, or unresolved
+dynamic guarded-path expansions, preserves backtick escapes before non-special characters,
+removes backslash-newline continuations before expansion, redirection, and heredoc classification like bash, treats quoted heredoc bodies as data (scanning
+only real expansions in unquoted heredoc bodies while tracking `${...}` braces and failing closed
+on unsupported compound constructs such as `case` in command substitutions), and keeps real output
+redirections to guarded memory paths blocked; `memory_propose` staging and
+`memory/wiki/*.md` topic pages stay unrestricted. The legacy `wiki` key stays accepted and validated for
 backward compatibility but is ignored because the retired wiki index is no longer resident; the
 pointer section always stays within its small fixed budget. Each section is truncated with its own
 `[truncated]` or `[omitted]` marker instead of starving later sections, and `pi-kit memory status`

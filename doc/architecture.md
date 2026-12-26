@@ -1027,7 +1027,9 @@ The **quality build** delegates coding work synchronously within the same chat t
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its session is separate from the developer
    session even for the same task, so it sees only its own prior rounds and never developer
    history or implementer narrative; its `bash` guard allows only read-only git
-   commands. It receives the issue or request, its acceptance criteria, and the full change since
+   commands (output redirections to files or non-`/dev/null` devices are rejected, while
+   `/dev/null` and fd duplication such as `2>&1` are allowed). It receives the issue or request,
+   its acceptance criteria, and the full change since
    the task base commit supplied by explicit `baseSha` or the durable per-task store (committed
    changes with `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and
    `git status`), without implementer narrative, never assumes `HEAD`, and its prompt always shows
@@ -1135,7 +1137,8 @@ prompts, tool allowlists, guard env flags, timeouts, artifact policy, workspace,
 supervision stay in one place. Guard profiles select the existing extension handlers without new
 environment variables: `none` registers no guard and relies on the tool allowlist, `developer`
 confines writes to the project and blocks delivery/`gh`/shell indirection, `reviewer` blocks
-write/edit and allows only read-only git bash commands, and `dream` allows writes only under
+write/edit and allows only read-only git bash commands (rejecting file or non-`/dev/null` output
+redirections while allowing `/dev/null` and fd duplication), and `dream` allows writes only under
 `memory/MEMORY.md` and `memory/wiki/`, resolving symlinks through the same path walker as the
 developer guard so symlink escapes and over-budget symlink chains fail closed.
 
@@ -1302,9 +1305,37 @@ Dream and the orchestrator enforce these caps at write time through the extensio
 guard: `write` checks resulting content length, `edit` projects `current + sum(newText - oldText)`
 for Pi's `edits` array (and the legacy single `oldText`/`newText` form) and blocks only growth past
 the cap so shrinking edits stay allowed, and orchestrator `bash` commands that write guarded paths
-through redirections, `tee`, `sed -i`, or `cp`/`mv` destinations are blocked; relative paths resolve
-through `resolveGuardedPath`, `memory_propose` staging and `memory/wiki/*.md` topic pages stay
-unrestricted, and the memory health monitor/compactor remains the backstop for out-of-band writers.
+through redirections, `tee`, `sed -i`, or `cp`/`mv` destinations are blocked. The bash guard records
+redirection provenance during tokenization: only unquoted operators count, so quoted `>`/`>>`/`<`
+literals in arguments are not treated as redirects in any mode; read-write `<>` targets are
+treated as output writes; shell wrappers parse options through `--` and value-taking options such
+as `-o pipefail` before classifying `-c` command strings or script files, reject shell
+startup/interactive/login options (`--rcfile`, `--init-file`, `-i`, `-l`, `--login`), recurse into
+`-c` and here-string (`<<<`) script text only when the here-string remains the final stdin
+redirection, skip leading reserved-word, bang, and brace prefixes, reject `eval` (including
+`builtin eval`), `source`, and `.`, analyze `find -exec` recursively after skipping predicate
+argument values so option-looking values cannot hide exec clauses, analyze process substitution
+recursively while treating process substitution as argument words (treating `+` as a find
+terminator only after a standalone `{}`),
+analyze named or unnamed `coproc` compound commands recursively, treat quoted descriptor-like
+digits such as `'0'<<<` as argument text, decode ANSI-C escapes byte-for-byte like bash (brace
+`\x{...}` hex, octal modulo 256, and `\cx` from the first UTF-8 byte) and truncate ANSI-C NUL
+escapes, treat `time -o`/`--output` targets as wrapper output
+writes, preserve backtick escapes before non-special characters, remove backslash-newline
+continuations before expansion, redirection, and heredoc classification like bash, and reject
+dynamic command-position expansions, dynamic script text,
+or unresolved dynamic guarded-path expansions. Quoted
+heredoc bodies stay data (only real expansions in unquoted heredoc bodies are scanned, tracking
+`${...}` braces and failing closed on unsupported compound constructs such as `case` in command
+substitutions), and reviewer mode rejects file or non-`/dev/null` output redirections (including
+read-write `<>`) and `time -o`/`--output` wrapper writes while allowing `/dev/null` and fd
+duplication such as `2>&1`, parses git grep option values while carrying option parsing across
+bare `(`/`)` tokens, rejects the short `-O`/`--open-files-in-pager` pager options, forbidden
+long-option prefixes and abbreviations, and forbidden diff options up to the true positional
+boundary, and rejects forbidden global git long-option prefixes and abbreviations.
+Relative paths resolve through `resolveGuardedPath`, `memory_propose` staging and
+`memory/wiki/*.md` topic pages stay unrestricted, and the memory health monitor/compactor remains
+the backstop for out-of-band writers.
 The context is refreshed at engine startup, after a successful Dream run before the cursor
 advances, and before each chat prompt when a source file changed; in that case the idle chat Pi
 process is restarted so the model receives the new context without an engine restart. `MemoryStatus`

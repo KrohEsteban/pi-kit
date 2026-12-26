@@ -30,9 +30,6 @@ export const DEFAULT_MEMORY_CONTEXT_SECTION_CHARS: MemoryContextSectionBudgets =
   wiki: 160,
 };
 
-export const MEMORY_FILE_MAX_CHARS = DEFAULT_MEMORY_CONTEXT_SECTION_CHARS.memory;
-export const WIKI_INDEX_MAX_CHARS = DEFAULT_MEMORY_CONTEXT_SECTION_CHARS.wiki;
-
 export interface MemoryContextSectionSpec {
   key: MemoryContextSectionKey;
   title: string;

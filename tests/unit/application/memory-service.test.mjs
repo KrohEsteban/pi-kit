@@ -6,11 +6,10 @@ import test from "node:test";
 import {
   composeMemoryContext,
   composeMemoryContextDetailed,
-  MEMORY_FILE_MAX_CHARS,
+  DEFAULT_MEMORY_CONTEXT_SECTION_CHARS,
   MemoryService,
   MIN_MEMORY_CONTEXT_CHARS,
   MIN_MEMORY_CONTEXT_SECTION_CHARS,
-  WIKI_INDEX_MAX_CHARS,
   WIKI_POINTER_TEXT,
 } from "../../../dist/application/memory-service.js";
 import { MemoryStore } from "../../../dist/infrastructure/memory-store.js";
@@ -37,6 +36,15 @@ function fixture(t, { budget = 8000, sectionBudgets } = {}) {
   t.after(() => rmSync(home, { recursive: true, force: true }));
   return { home, paths, store, service };
 }
+
+test("legacy operative cap constants are not exported by the memory domain or service", async () => {
+  const domain = await import("../../../dist/domain/memory.js");
+  const service = await import("../../../dist/application/memory-service.js");
+  for (const name of ["MEMORY_FILE_MAX_CHARS", "WIKI_INDEX_MAX_CHARS"]) {
+    assert.equal(name in domain, false, `${name} must not be exported from domain/memory`);
+    assert.equal(name in service, false, `${name} must not be re-exported from application/memory-service`);
+  }
+});
 
 test("seeds profile and memory files once without overwriting", (t) => {
   const { paths } = fixture(t);
@@ -146,11 +154,11 @@ test("wiki index is replaced by a pinned pointer section and reported against it
   const wikiStatus = status.indexes.find((index) => index.key === "wiki");
   assert.equal(wikiStatus.path, "memory/wiki/index.md");
   assert.equal(wikiStatus.rawChars, wikiIndex.length);
-  assert.equal(wikiStatus.maxChars, WIKI_INDEX_MAX_CHARS);
+  assert.equal(wikiStatus.maxChars, DEFAULT_MEMORY_CONTEXT_SECTION_CHARS.wiki);
   assert.equal(wikiStatus.withinCap, false);
   const memoryStatus = status.indexes.find((index) => index.key === "memory");
   assert.equal(memoryStatus.path, "memory/MEMORY.md");
-  assert.equal(memoryStatus.maxChars, MEMORY_FILE_MAX_CHARS);
+  assert.equal(memoryStatus.maxChars, DEFAULT_MEMORY_CONTEXT_SECTION_CHARS.memory);
   assert.equal(memoryStatus.maxChars, 3800);
   assert.equal(memoryStatus.withinCap, true);
 });

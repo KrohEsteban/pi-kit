@@ -374,8 +374,33 @@ default or override combination is incoherent with the default 8000 and must be 
 Each injected file cap equals its section budget (`SOUL.md`, `USER.md`, `AGENTS.md`,
 `memory/MEMORY.md`, and the 160-character `memory/wiki/index.md`), and the Dream/orchestrator
 `write`/`edit` guards plus the orchestrator bash guard enforce the configured caps at write time
-(blocking redirections, `tee`, `sed -i`, and `cp`/`mv` destinations to guarded paths) while
-`memory_propose` staging and `memory/wiki/*.md` topic pages stay unrestricted. The legacy `wiki`
+(blocking real unquoted output redirections, `tee`, `sed -i`, and `cp`/`mv` destinations to
+guarded paths) while `memory_propose` staging and `memory/wiki/*.md` topic pages stay unrestricted.
+The bash guard records redirection provenance during tokenization so quoted `>`/`>>`/`<` literals
+are not treated as redirects, treats read-write `<>` targets as output writes, parses shell-wrapper
+options through `--` and value-taking options such as `-o pipefail` before classifying command
+strings or scripts, rejects shell startup/interactive/login options (`--rcfile`, `--init-file`,
+`-i`, `-l`, `--login`), recurses into shell-wrapper `-c` and here-string (`<<<`) script text only
+when the here-string remains the final stdin redirection, skips leading reserved-word, bang, and
+brace prefixes, rejects `eval` (including `builtin eval`) and `source`/`.`, analyzes `find -exec`
+recursively after skipping predicate argument values so option-looking values cannot hide exec
+clauses, analyzes process substitution recursively while treating process substitution as argument
+words (treating `+` as a find terminator only after a standalone `{}`), analyzes named or unnamed `coproc` compound
+commands recursively, treats quoted descriptor-like digits such as `'0'<<<` as argument text,
+decodes ANSI-C escapes byte-for-byte like bash (brace `\x{...}` hex, octal modulo 256, and
+`\cx` from the first UTF-8 byte) and truncates ANSI-C NUL escapes, treats
+`time -o`/`--output` targets as wrapper output writes, preserves backtick escapes before
+non-special characters, removes backslash-newline continuations before expansion, redirection,
+and heredoc classification like bash, rejects dynamic command-position expansions, dynamic script
+text, or unresolved dynamic guarded-path expansions,
+treats quoted heredoc bodies as data while scanning
+real expansions in unquoted heredoc bodies (tracking `${...}` braces and failing closed on
+unsupported compound constructs such as `case` in command substitutions), and still blocks real
+redirections outside or after the heredoc. Reviewer mode rejects `time -o`/`--output` wrapper
+writes, parses git grep option values while carrying option parsing across bare `(`/`)` tokens,
+rejects the short `-O`/`--open-files-in-pager` pager options, forbidden long-option prefixes and
+abbreviations, and forbidden diff options up to the true positional boundary, and rejects
+forbidden global git long-option prefixes and abbreviations. The legacy `wiki`
 key stays accepted and validated but
 is ignored because the retired wiki index is no longer resident; the pointer section stays within
 its small fixed budget. Each section carries its own `[truncated]` or `[omitted]` marker instead of
@@ -947,7 +972,7 @@ the Markdown files under `roles/`:
 | Role ID | Prompt | Tools | Guard profile / env | Timeout | Artifacts and limits |
 | --- | --- | --- | --- | --- | --- |
 | `developer` | `roles/developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | 30 min | `output.md`; writes confined to project, delivery and `gh` blocked, git drift supervision |
-| `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 30 min | `output.md`; write/edit blocked, bash limited to read-only git, no drift |
+| `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 30 min | `output.md`; write/edit blocked, bash limited to read-only git with `/dev/null` and fd-dup redirections only, no drift |
 | `dream` | `roles/dream.md` | `read,write,edit,grep,find,ls,memory_search` | `PI_KIT_DREAM_MODE=1` | 15 min | `output.md`, `report.md`; writes limited to `memory/MEMORY.md` and `memory/wiki/`, appends `memory/context.md`, no git workspace/drift |
 
 All definitions use `--no-context-files`; each role's context policy (role context: `context.mode`,
@@ -1063,7 +1088,9 @@ branch only, never a shared or base branch and never a plain `--force`.
 
 Guards are mechanical over Pi tool calls, not an OS sandbox: developer blocks writes outside
 the target directory or inside `PI_KIT_HOME` and blocks git delivery commands and `gh`; reviewer
-allows only read-only git commands in `bash` and rejects write/edit. `web_search` uses the local
+allows only read-only git commands in `bash` and rejects write/edit, and rejects output
+redirections (including read-write `<>` targets) to files or non-`/dev/null` devices while allowing `/dev/null` and fd duplication
+such as `2>&1`. `web_search` uses the local
 SearXNG service; `PI_KIT_SEARXNG_URL` overrides the `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT`
 values from `PI_KIT_HOME/.env` (default `http://127.0.0.1:8888`), and rejects whitespace-only
 queries. `web_fetch` reads an `http`/`https` page into readable text with a configurable character

@@ -6,11 +6,9 @@ import { AppError } from "../domain/errors.js";
 import {
   DEFAULT_MEMORY_CONTEXT_SECTION_CHARS,
   MEMORY_CONTEXT_SECTION_SPECS,
-  MEMORY_FILE_MAX_CHARS,
   MEMORY_INDEX_SPECS,
   MIN_MEMORY_CONTEXT_SECTION_CHARS,
   resolveMemoryContextSectionBudgets,
-  WIKI_INDEX_MAX_CHARS,
   WIKI_POINTER_TEXT,
   type MemoryContextSectionBudgets,
   type MemoryContextSectionKey,
@@ -29,9 +27,7 @@ import { DreamLockManager, type DreamLease } from "./dream-lock.js";
 export {
   DEFAULT_MEMORY_CONTEXT_SECTION_CHARS,
   MEMORY_CONTEXT_SECTION_SPECS,
-  MEMORY_FILE_MAX_CHARS,
   MIN_MEMORY_CONTEXT_SECTION_CHARS,
-  WIKI_INDEX_MAX_CHARS,
   WIKI_POINTER_TEXT,
 };
 

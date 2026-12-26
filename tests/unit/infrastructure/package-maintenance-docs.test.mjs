@@ -574,6 +574,70 @@ test("docs, Dream prompt, status, and changelog pin tiered memory, caps, pointer
   }
 });
 
+test("docs and changelog pin bash guard provenance, here-strings, and reviewer redirections (issue #290)", () => {
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /quoted `>`\/`>>`\/`<` literals/i, `${label} must document quoted redirection provenance`);
+    assert.match(flat, /here-string/i, `${label} must document here-string wrapper recursion`);
+    assert.match(flat, /eval/i, `${label} must document eval rejection`);
+    assert.match(flat, /heredoc/i, `${label} must document heredoc body handling`);
+    assert.match(flat, /\/dev\/null/, `${label} must document the safe reviewer output sink`);
+    assert.match(flat, /2>&1/, `${label} must document allowed fd duplication`);
+    assert.match(flat, /read-write `<>`/i, `${label} must document read-write redirection handling`);
+    assert.match(flat, /value-taking option/i, `${label} must document shell option parsing`);
+    assert.match(flat, /final stdin redirection/i, `${label} must document here-string precedence`);
+    assert.match(flat, /dynamic script text/i, `${label} must document dynamic script rejection`);
+    assert.match(flat, /`builtin eval`/i, `${label} must document builtin eval rejection`);
+    assert.match(flat, /process substitution/i, `${label} must document process substitution handling`);
+    assert.match(flat, /reserved-word/i, `${label} must document reserved-word prefix handling`);
+    assert.match(flat, /failing closed on unsupported compound/i, `${label} must document compound fail-closed handling`);
+    assert.match(flat, /coproc/i, `${label} must document coproc compound analysis`);
+    assert.match(flat, /`\+` as a find terminator only after a standalone `\{\}`/i, `${label} must document find + terminator handling`);
+    assert.match(flat, /`'0'<<<`/, `${label} must document quoted descriptor handling`);
+    assert.match(flat, /time -o/i, `${label} must document time output handling`);
+    assert.match(flat, /ANSI-C NUL/i, `${label} must document ANSI-C NUL truncation`);
+  }
+  const reviewerRole = readFileSync(resolve("roles/reviewer.md"), "utf8");
+  assert.match(reviewerRole, /output redirections to files or non-`\/dev\/null` devices/);
+  assert.match(reviewerRole, /`-O`\/`--open-files-in-pager`/);
+  assert.match(reviewerRole, /`time -o`\/`--output`/);
+  const unreleased = section(changelog, "## [Unreleased]");
+  const entry290 = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("(issue #290)"));
+  assert.ok(entry290, "CHANGELOG must include an issue #290 entry");
+  for (const pattern of [
+    /provenance/i,
+    /quoted `>`\/`>>`\/`<` literals/,
+    /here-string/i,
+    /eval/i,
+    /heredoc/i,
+    /2>&1/,
+    /MEMORY_FILE_MAX_CHARS/,
+    /WIKI_INDEX_MAX_CHARS/,
+    /read-write \(`<>`\)/i,
+    /value-taking options/i,
+    /dynamic script text/i,
+    /`builtin eval`/i,
+    /process substitution/i,
+    /reserved-word/i,
+    /failing closed on unsupported compound/i,
+    /coproc/i,
+    /standalone `\{\}`/i,
+    /`'0'<<<`/,
+    /time -o/i,
+    /ANSI-C NUL/i,
+    /short `-O`/,
+    /no schema, dependency, or lockfile changes/i,
+  ]) {
+    assert.match(entry290, pattern, `issue #290 changelog must match ${pattern}`);
+  }
+});
+
 test("README, architecture, and runbook document memory-health notifications and cause-based dedupe rules (issues #248, #283)", () => {
   for (const [label, content] of [
     ["README.md", readme],

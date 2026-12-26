@@ -527,6 +527,385 @@ test("bash guard blocks delivery for developer and only allows read-only git for
   }
 });
 
+test("bash guard distinguishes quoted operators, recurses here-strings, and rejects reviewer output redirections", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-bash-guard-regression-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const context = { home };
+
+  for (const command of [
+    'grep ">" memory/MEMORY.md',
+    "grep '>>' memory/MEMORY.md",
+    'grep "<" memory/MEMORY.md',
+    "cat < memory/MEMORY.md",
+    "bash <<< 'echo hi'",
+    "sh -s <<< 'echo hi'",
+    "cat > /tmp/note.md <<'EOF'\nSummary mentions memory/MEMORY.md and an arrow -> to a path\nEOF",
+    "cat > /tmp/note.md <<'EOF'\ncat > memory/MEMORY.md\n> memory/MEMORY.md\nEOF",
+    "cat > /tmp/note.md <<EOF\nSummary mentions memory/MEMORY.md and an arrow -> to a path\nEOF",
+    "cat <<'EOF'\n$(echo hi > memory/MEMORY.md)\nEOF",
+  ]) {
+    const verdict = analyzeBashCommand(command, "orchestrator", context);
+    assert.equal(verdict.blocked, false, `orchestrator should allow: ${command} (${verdict.reason})`);
+  }
+  for (const command of [
+    'grep ">" memory/MEMORY.md',
+    "grep '>>' memory/MEMORY.md",
+    "git status > /tmp/out",
+    "git diff >> /tmp/out",
+    "npm test 2> /tmp/test.log",
+  ]) {
+    const verdict = analyzeBashCommand(command, "developer", context);
+    assert.equal(verdict.blocked, false, `developer should allow: ${command} (${verdict.reason})`);
+  }
+  for (const command of [
+    "echo hi > memory/MEMORY.md",
+    "echo hi >> memory/MEMORY.md",
+    "echo hi >| memory/MEMORY.md",
+    "cat > memory/MEMORY.md",
+    "cat > memory/MEMORY.md <<'EOF'\nbody\nEOF",
+    "cat > /tmp/note.md <<'EOF'\nbody\nEOF\necho hi > memory/MEMORY.md",
+    "cat <<'EOF'\nbody\nEOF\ncat > memory/MEMORY.md",
+    "cat <<EOF\n$(echo hi > memory/MEMORY.md)\nEOF",
+    "cat <<EOF\n`echo hi > memory/MEMORY.md`\nEOF",
+    "cat <<-EOF\n\t$(echo hi > memory/MEMORY.md)\n\tEOF",
+    "bash <<< 'echo hi > memory/MEMORY.md'",
+    "sh <<< 'echo hi > memory/MEMORY.md'",
+    "bash -s <<< 'echo hi > memory/MEMORY.md'",
+  ]) {
+    const verdict = analyzeBashCommand(command, "orchestrator", context);
+    assert.equal(verdict.blocked, true, `orchestrator should block: ${command}`);
+    assert.match(verdict.reason, /memory guard/);
+  }
+  const evalVerdict = analyzeBashCommand("eval 'echo hi > memory/MEMORY.md'", "orchestrator", context);
+  assert.equal(evalVerdict.blocked, true);
+  assert.match(evalVerdict.reason, /orchestrator guard/);
+
+  for (const command of [
+    "git status",
+    "git status <<'EOF'\nmemory/MEMORY.md and an arrow -> to a path\nEOF",
+    "git grep \">\" README.md",
+    "git diff > /dev/null",
+    "git diff 2>/dev/null",
+    "git diff 2>&1",
+    "git diff >&2",
+    "git diff &> /dev/null",
+    "git diff > /dev/null 2>&1",
+  ]) {
+    const verdict = analyzeBashCommand(command, "reviewer");
+    assert.equal(verdict.blocked, false, `reviewer should allow: ${command} (${verdict.reason})`);
+  }
+  for (const command of [
+    "git diff > /tmp/out",
+    "git diff >> /tmp/out",
+    "git status > out.txt",
+    "git diff 2> /tmp/err",
+    "git diff 2>> /tmp/err",
+    "git diff &> /tmp/all",
+    "git diff >& /tmp/all",
+    "git diff > /tmp/out 2>&1",
+    "bash -c 'git diff > /tmp/out'",
+  ]) {
+    const verdict = analyzeBashCommand(command, "reviewer");
+    assert.equal(verdict.blocked, true, `reviewer should block: ${command}`);
+    assert.match(verdict.reason, /reviewer guard/);
+  }
+});
+
+test("bash guard closes read-write, shell-option, heredoc, and dynamic-target bypasses (issue #290)", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-bash-guard-followup-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const context = { home };
+
+  for (const command of [
+    "bash -o pipefail <<< 'echo hi'",
+    "find . -name '*.ts'",
+    "echo hi > '$FILE'",
+    "if echo hi; then echo ok; fi",
+    "tee <(cat) /tmp/out",
+  ]) {
+    const verdict = analyzeBashCommand(command, "orchestrator", context);
+    assert.equal(verdict.blocked, false, `orchestrator should allow: ${command} (${verdict.reason})`);
+  }
+  for (const command of [
+    "echo hi 1<> memory/MEMORY.md",
+    "exec 1<> memory/MEMORY.md; echo hi",
+    "bash -c -- 'echo hi > memory/MEMORY.md'",
+    "bash -c -o pipefail 'echo hi > memory/MEMORY.md'",
+    "bash --rcfile -c /tmp/x.sh",
+    "bash -o pipefail <<< 'echo hi > memory/MEMORY.md'",
+    "bash -s <<< 'echo hi' < /tmp/x.sh",
+    "bash <<< 'echo hi' <<'EOF'\necho hi > memory/MEMORY.md\nEOF",
+    'bash <<< "$(printf \'echo hi > memory/MEMORY.md\')"',
+    'bash -c "$(printf \'echo hi > memory/MEMORY.md\')"',
+    "cmd='echo hi > memory/MEMORY.md'; bash <<< \"$cmd\"",
+    "builtin eval 'echo hi > memory/MEMORY.md'",
+    "cat <<EOF\n$(echo ${x:-)} > memory/MEMORY.md)\nEOF",
+    "echo hi > $(echo memory/MEMORY.md)",
+    "echo hi > memory/MEMORY.md$(echo '')",
+    "tee memory/MEMORY.md$(echo '')",
+    "FILE=memory/MEMORY.md; echo hi > $FILE",
+    "find . -exec bash -c 'echo hi > memory/MEMORY.md' \\;",
+    "find . -execdir tee memory/MEMORY.md \\;",
+    "source /tmp/x.sh",
+    ". /tmp/x.sh",
+    "cat <<EOF\n$(echo ok\ncase x in x) echo hi > memory/MEMORY.md;; esac)\nEOF",
+    "cat <<EOF\n$( (case x in x) echo ok;; esac); echo hi > memory/MEMORY.md )\nEOF",
+    'cat <<EOF\n$(echo "$( (case x in x) echo ok;; esac); echo hi > memory/MEMORY.md )")\nEOF',
+    'cat <<EOF\n`echo \\" > memory/MEMORY.md \\"`\nEOF',
+    "! eval 'echo hi > memory/MEMORY.md'",
+    "if bash -c 'echo hi > memory/MEMORY.md'; then :; fi",
+    "{ eval 'echo hi > memory/MEMORY.md'; }",
+    "tee >(cat) memory/MEMORY.md",
+    "cat <(echo hi > memory/MEMORY.md)",
+    "bash -c <(echo hi)",
+  ]) {
+    const verdict = analyzeBashCommand(command, "orchestrator", context);
+    assert.equal(verdict.blocked, true, `orchestrator should block: ${command}`);
+    assert.match(verdict.reason, /orchestrator guard|memory guard/);
+  }
+
+  for (const command of [
+    "bash -c -- 'npm test'",
+    "cat <<'EOF'\n$(git commit -m x)\nEOF",
+    "! git status",
+    "if echo hi; then echo ok; fi",
+  ]) {
+    const verdict = analyzeBashCommand(command, "developer");
+    assert.equal(verdict.blocked, false, `developer should allow: ${command} (${verdict.reason})`);
+  }
+  for (const command of [
+    "bash -c -- 'git commit -m x'",
+    "bash -c -o pipefail 'git commit -m x'",
+    "bash --rcfile -c /tmp/x.sh",
+    "builtin eval 'git commit -m x'",
+    "bash -c \"$(printf 'git commit -m x')\"",
+    "cat <<EOF\n$(echo ${x:-)}; git commit -m x)\nEOF",
+    "! git push",
+    "{ git push; }",
+    "if git push; then :; fi",
+  ]) {
+    const verdict = analyzeBashCommand(command, "developer");
+    assert.equal(verdict.blocked, true, `developer should block: ${command}`);
+    assert.match(verdict.reason, /developer guard/);
+  }
+
+  for (const command of [
+    "git diff 1<> /dev/null",
+    "bash -c -- 'git diff'",
+    "bash -c -o pipefail 'git diff'",
+  ]) {
+    const verdict = analyzeBashCommand(command, "reviewer");
+    assert.equal(verdict.blocked, false, `reviewer should allow: ${command} (${verdict.reason})`);
+  }
+  for (const command of [
+    "git diff 1<> /tmp/out",
+    "git diff 1<> memory/MEMORY.md",
+    "bash -c -- 'git commit -m x'",
+    "bash --rcfile -c /tmp/x.sh",
+  ]) {
+    const verdict = analyzeBashCommand(command, "reviewer");
+    assert.equal(verdict.blocked, true, `reviewer should block: ${command}`);
+    assert.match(verdict.reason, /reviewer guard/);
+  }
+});
+
+test("bash guard closes coproc, quoted-descriptor, find +, wrapper output, NUL, and short-option bypasses (issue #290)", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-bash-guard-followup2-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const context = { home };
+
+  const cases = [
+    // Named and unnamed coproc compound commands are analyzed recursively.
+    ["orchestrator", "coproc c { tee memory/MEMORY.md; }", true, /memory guard/],
+    ["orchestrator", "coproc { tee memory/MEMORY.md; }", true, /memory guard/],
+    ["orchestrator", "coproc c { eval 'echo hi > memory/MEMORY.md'; }", true, /orchestrator guard/],
+    ["orchestrator", "coproc c { source /tmp/x.sh; }", true, /orchestrator guard/],
+    ["orchestrator", "coproc c { bash -c 'echo hi > memory/MEMORY.md'; }", true, /memory guard/],
+    ["orchestrator", "coproc c { f() { tee memory/MEMORY.md; }; f; }", true, /memory guard/],
+    ["orchestrator", "coproc c if true; then tee memory/MEMORY.md; fi", true, /memory guard/],
+    ["orchestrator", "coproc c while false; do tee memory/MEMORY.md; done", true, /memory guard/],
+    ["orchestrator", "coproc c for x in a; do tee memory/MEMORY.md; done", true, /memory guard/],
+    ["orchestrator", "coproc c { echo hi; }", false],
+    ["orchestrator", "coproc c if true; then echo ok; fi", false],
+    ["developer", "coproc c { git push; }", true, /developer guard/],
+    ["developer", "coproc c { gh pr create; }", true, /developer guard/],
+    ["developer", "coproc c { git status; }", false],
+    // Quoted digits before redirection are arguments, not file descriptors.
+    ["orchestrator", "bash '0'<<< 'echo hi'", true, /orchestrator guard/],
+    ["orchestrator", "bash \"0\"<<< 'echo hi'", true, /orchestrator guard/],
+    ["orchestrator", "bash \\0<<< 'echo hi'", true, /orchestrator guard/],
+    ["orchestrator", "bash $'0'<<< 'echo hi'", true, /orchestrator guard/],
+    ["developer", "bash '0'<<< 'echo hi'", true, /developer guard/],
+    ["developer", "bash $'0'<<< 'echo hi'", true, /developer guard/],
+    // find -exec '+' terminates only after a standalone '{}' argument.
+    ["orchestrator", "printf x | find . -exec xargs -I + bash -c 'echo hi > memory/MEMORY.md' \\;", true, /memory guard/],
+    ["orchestrator", "find . -exec tee memory/MEMORY.md {} +", true, /memory guard/],
+    ["orchestrator", "find . -exec echo hi {} +", false],
+    ["developer", "find . -exec xargs -I + git push \\;", true, /developer guard/],
+    // time output options write files and follow the same reviewer/orchestrator rules.
+    ["reviewer", "time -o /tmp/out git diff", true, /reviewer guard/],
+    ["reviewer", "time --output /tmp/out git diff", true, /reviewer guard/],
+    ["reviewer", "time --output=/tmp/out git diff", true, /reviewer guard/],
+    ["reviewer", "time -o/tmp/out git diff", true, /reviewer guard/],
+    ["reviewer", "time -o /dev/null git diff", false],
+    ["reviewer", "time --output=/dev/null git diff", false],
+    ["orchestrator", "time -o memory/MEMORY.md echo hi", true, /memory guard/],
+    ["orchestrator", "time --output memory/MEMORY.md echo hi", true, /memory guard/],
+    ["orchestrator", "time --output=memory/MEMORY.md echo hi", true, /memory guard/],
+    ["orchestrator", "time -o" + "memory/MEMORY.md echo hi", true, /memory guard/],
+    ["orchestrator", "time -o /tmp/out echo hi", false],
+    ["developer", "time -o /tmp/out git status", false],
+    // ANSI-C NUL escapes truncate the word as bash does.
+    ["orchestrator", "echo hi > $'memory/MEMORY.md\\x00'", true, /memory guard/],
+    ["orchestrator", "echo hi > $'memory/MEMORY.md\\0'", true, /memory guard/],
+    ["orchestrator", "echo hi > $'memory/MEMORY.md\\u0000'", true, /memory guard/],
+    ["orchestrator", "echo hi > $'memory/MEMORY.md\\x00extra'", true, /memory guard/],
+    ["orchestrator", "tee $'memory/MEMORY.md\\x00'", true, /memory guard/],
+    ["orchestrator", "echo hi > $'/tmp/out\\x00'", false],
+    // Reviewer rejects the short --open-files-in-pager option.
+    ["reviewer", "git grep -O 'sh' TODO", true, /reviewer guard/],
+    ["reviewer", "git grep -Osh TODO", true, /reviewer guard/],
+    ["reviewer", "git grep -nOsh TODO", true, /reviewer guard/],
+    ["reviewer", "git grep --open-files-in-pager=sh TODO", true, /reviewer guard/],
+    ["reviewer", "git grep -- -O", false],
+  ];
+  for (const [mode, command, expectedBlocked, reasonPattern] of cases) {
+    const verdict = analyzeBashCommand(command, mode, context);
+    assert.equal(
+      verdict.blocked,
+      expectedBlocked,
+      `${mode} should ${expectedBlocked ? "block" : "allow"}: ${command} (${verdict.reason})`,
+    );
+    if (expectedBlocked) assert.match(verdict.reason, reasonPattern);
+  }
+});
+
+test("bash guard closes dynamic-command, reviewer option-parsing, control-escape, and line-continuation bypasses (issue #290)", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-bash-guard-followup3-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const context = { home };
+
+  const cases = [
+    // Dynamic expansion in command position is rejected even when the token contains whitespace.
+    ["orchestrator", "CMD='sh -c :>memory/MEMORY.md'; $CMD\" \"", true, /orchestrator guard|memory guard/],
+    ["developer", "CMD='git commit -m msg'; $CMD\" \"", true, /developer guard/],
+    // env -S single-quoted segments preserve dynamic provenance for command and target positions.
+    ["developer", "CMD=git; env -S \"'$CMD' push\"", true, /developer guard/],
+    ["orchestrator", "CMD=tee; echo hi | env -S \"'$CMD' memory/MEMORY.md\"", true, /orchestrator guard|memory guard/],
+    ["orchestrator", "CMD=memory/MEMORY.md; echo hi | env -S \"tee '$CMD'\"", true, /memory guard|orchestrator guard/],
+    ["developer", "env -S \"'echo ${A}'\"", false],
+    ["orchestrator", "env -S \"'echo ${A}'\"", false],
+    // git grep option values are parsed, and forbidden long options reject abbreviations as well.
+    ["reviewer", "git grep -e -- -Oecho -e pi-kit -- README.md", true, /reviewer guard/],
+    ["reviewer", "git grep --open-files-in-pag=true -e pi-kit -- README.md", true, /reviewer guard/],
+    ["reviewer", "git grep --open-files-in-pag=true -- README.md", true, /reviewer guard/],
+    ["reviewer", "git grep --max-d -- -Oecho -- README.md", true, /reviewer guard/],
+    ["reviewer", "git grep -e -O -- README.md", false],
+    ["reviewer", "git grep -e --open-files-in-pag=true -- README.md", false],
+    ["reviewer", "git grep -- --open-files-in-pager=sh README.md", false],
+    ["reviewer", "git grep --open- README.md", true, /reviewer guard/],
+    // git grep continues parsing options across bare '(' and ')' option tokens.
+    ["reviewer", "git grep -e pi-kit --and '(' '-Osh' ')'", true, /reviewer guard/],
+    ["reviewer", "git grep -e x --and '(' '--open-files-in-pager=sh' ')'", true, /reviewer guard/],
+    ["reviewer", "git grep -e x --and '(' '--open-files-in-pag=sh' ')'", true, /reviewer guard/],
+    ["reviewer", "git grep -e pi-kit -- '(' '-Osh' ')'", false],
+    // Short -O is rejected for git grep pager use, not for O letters in read-only values.
+    ["reviewer", "git grep -Osh TODO", true, /reviewer guard/],
+    ["reviewer", "git log -SFOO", false],
+    ["reviewer", "git log -GOLD", false],
+    ["reviewer", "git diff -O/tmp/order", false],
+    // Forbidden git global long options reject prefixes/abbreviations and = forms.
+    ["developer", "git --config-en=diff.external=EVIL diff", true, /developer guard/],
+    ["reviewer", "git --exec-pa=/tmp diff", true, /reviewer guard/],
+    ["reviewer", "git --upload-p=/tmp/x diff", true, /reviewer guard/],
+    ["reviewer", "git --receive-p=/tmp/x diff", true, /reviewer guard/],
+    ["reviewer", "git --exec-pa /tmp diff", true, /reviewer guard/],
+    ["reviewer", "git --no-pager diff", false],
+    // ANSI-C escapes decode byte-for-byte like bash, including NUL truncation.
+    ["orchestrator", "echo hi > $'memory/MEMORY.md\\c@'", true, /memory guard/],
+    ["orchestrator", "tee $'memory/MEMORY.md\\c@'", true, /memory guard/],
+    ["orchestrator", "echo hi > $'memory/MEMORY.md\\ca'", false],
+    ["developer", "$'\\x{67}it' push", true, /developer guard/],
+    ["developer", "$'\\547\\551\\564' push", true, /developer guard/],
+    ["developer", "$'\\x{67}it' status", false],
+    ["developer", "$'\\547\\551\\564' status", false],
+    ["orchestrator", "echo hi > $'memory/MEMORY.md\\x{00}'", true, /memory guard/],
+    ["orchestrator", "echo hi > $'memory/MEMORY.md\\x{100}'", true, /memory guard/],
+    ["orchestrator", "echo hi > $'memory/MEMORY.md\\400'", true, /memory guard/],
+    ["orchestrator", "echo hi > $'memory/MEMORY.md\\c\u0801'", true, /memory guard/],
+    ["orchestrator", "echo hi > $'/tmp/out\\x{00}'", false],
+    ["orchestrator", "echo hi > $'/tmp/out\\x{100}'", false],
+    ["orchestrator", "echo hi > $'/tmp/out\\400'", false],
+    ["orchestrator", "echo hi > $'/tmp/out\\c\u0801'", false],
+    // Backslash-newline line continuations are removed like bash.
+    ["orchestrator", "te\\\ne memory/MEMORY.md", true, /memory guard/],
+    ["orchestrator", "echo hi > \"memory/\\\nMEMORY.md\"", true, /memory guard/],
+    ["developer", "gi\\\nt push", true, /developer guard/],
+    ["developer", "te\\\ne --version", false],
+    // Continuations are removed before expansion, operator, and heredoc lookahead.
+    ["orchestrator", "FILE=memory/MEMORY.md; echo hi > $\\\nFILE", true, /memory guard/],
+    ["orchestrator", "echo hi >\\\n&memory/MEMORY.md", true, /memory guard/],
+    ["developer", "CMD=git; $\\\nCMD push", true, /developer guard/],
+    ["developer", "$\\\n(echo git) push", true, /developer guard/],
+    ["orchestrator", "cat <<EOF\n$\\\n(echo hi > memory/MEMORY.md)\nEOF", true, /memory guard/],
+    ["developer", "g\\\nit status", false],
+    ["orchestrator", "echo hi\\\n > /tmp/out", false],
+    ["orchestrator", "echo hi >\\\n&/tmp/out", false],
+    ["orchestrator", "cat <<EOF\n$\\\n(echo hi)\nEOF", false],
+  ];
+  for (const [mode, command, expectedBlocked, reasonPattern] of cases) {
+    const verdict = analyzeBashCommand(command, mode, context);
+    assert.equal(
+      verdict.blocked,
+      expectedBlocked,
+      `${mode} should ${expectedBlocked ? "block" : "allow"}: ${JSON.stringify(command)} (${verdict.reason})`,
+    );
+    if (expectedBlocked) assert.match(verdict.reason, reasonPattern);
+  }
+});
+
+test("bash guard tracks find option arguments and rejects shell startup options (issue #290)", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-bash-guard-followup4-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const context = { home };
+
+  const cases = [
+    // find predicates with arguments consume option-looking values before -exec clauses.
+    ["orchestrator", "find . -printf -exec -exec tee memory/MEMORY.md \\;", true, /memory guard/],
+    ["orchestrator", "find . -fprintf -exec -exec -exec tee memory/MEMORY.md \\;", true, /memory guard/],
+    ["orchestrator", "find . -name -exec -exec tee memory/MEMORY.md \\;", true, /memory guard/],
+    ["orchestrator", "find . -path -exec -exec tee memory/MEMORY.md \\;", true, /memory guard/],
+    ["developer", "find . -printf -exec -exec git push \\;", true, /developer guard/],
+    ["orchestrator", "find . -printf -exec -exec echo hi \\;", false],
+    ["orchestrator", "find . -name -exec -exec echo hi \\;", false],
+    // shell startup, interactive, and login options fail closed before recursing -c.
+    ["orchestrator", "bash -i --rcfile /tmp/rc -c :", true, /orchestrator guard/],
+    ["orchestrator", "bash --init-file /tmp/rc -i -c :", true, /orchestrator guard/],
+    ["orchestrator", "bash --rcfile /tmp/rc -c :", true, /orchestrator guard/],
+    ["orchestrator", "bash --init-file /tmp/rc -c :", true, /orchestrator guard/],
+    ["developer", "bash -lc 'git status'", true, /developer guard/],
+    ["developer", "bash -ic 'git status'", true, /developer guard/],
+    ["developer", "bash --login -c 'git status'", true, /developer guard/],
+    ["reviewer", "bash -i -c 'git diff'", true, /reviewer guard/],
+    // Non-startup shell option forms remain allowed.
+    ["orchestrator", "bash --noprofile --norc -c 'echo hi'", false],
+    ["orchestrator", "bash -o pipefail -c 'echo hi'", false],
+    ["orchestrator", "sh -c 'echo hi'", false],
+    ["orchestrator", "bash -s <<< 'echo hi'", false],
+    ["developer", "bash --noprofile --norc -c 'git status'", false],
+    ["reviewer", "bash --noprofile --norc -c 'git diff'", false],
+  ];
+  for (const [mode, command, expectedBlocked, reasonPattern] of cases) {
+    const verdict = analyzeBashCommand(command, mode, context);
+    assert.equal(
+      verdict.blocked,
+      expectedBlocked,
+      `${mode} should ${expectedBlocked ? "block" : "allow"}: ${JSON.stringify(command)} (${verdict.reason})`,
+    );
+    if (expectedBlocked) assert.match(verdict.reason, reasonPattern);
+  }
+});
+
 test("memory write guard follows symlinked guarded files and directories", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-memory-write-guard-symlinks-"));
   const home = join(root, "home");
@@ -748,6 +1127,17 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     "echo hi 2>> memory/MEMORY.md",
     "echo hi 2>&1>memory/MEMORY.md",
     "echo hi >|memory/MEMORY.md",
+    "echo hi 1<> memory/MEMORY.md",
+    "exec 1<> memory/MEMORY.md; echo hi",
+    "bash -c -- 'echo hi > memory/MEMORY.md'",
+    "bash -o pipefail <<< 'echo hi > memory/MEMORY.md'",
+    "bash <<< \"$(printf 'echo hi > memory/MEMORY.md')\"",
+    "builtin eval 'echo hi > memory/MEMORY.md'",
+    "cat <<EOF\n$(echo ${x:-)} > memory/MEMORY.md)\nEOF",
+    "echo hi > $(echo memory/MEMORY.md)",
+    "FILE=memory/MEMORY.md; echo hi > $FILE",
+    "find . -exec bash -c 'echo hi > memory/MEMORY.md' \\;",
+    "source /tmp/x.sh",
     `cp /tmp/MEMORY.md ${join(home, "memory")}/`,
     `cp /tmp/MEMORY.md ${join(home, "memory")}`,
     `cp /tmp/index.md ${join(home, "memory", "wiki")}/`,
@@ -755,11 +1145,25 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     `mv --target-directory=${join(home, "memory", "wiki")} /tmp/index.md`,
     "cp /tmp/index.md $PI_KIT_HOME/memory/wiki/",
     `cp /tmp/notes.md /tmp/MEMORY.md ${join(home, "memory")}/`,
+    "bash <<< 'echo hi > memory/MEMORY.md'",
+    "sh <<< 'echo hi > memory/MEMORY.md'",
+    "bash -s <<< 'echo hi > memory/MEMORY.md'",
+    "cat > memory/MEMORY.md",
+    "cat > memory/MEMORY.md <<'EOF'\nbody\nEOF",
+    "cat > /tmp/note.md <<'EOF'\nbody\nEOF\necho hi > memory/MEMORY.md",
+    "cat <<'EOF'\nbody\nEOF\ncat > memory/MEMORY.md",
+    "cat <<EOF\n$(echo hi > memory/MEMORY.md)\nEOF",
   ]) {
     const blocked = orchestratorToolCall({ toolName: "bash", input: { command } });
     assert.equal(blocked?.block, true, `orchestrator bash must block guarded write: ${command}`);
-    assert.match(blocked.reason, /memory guard/);
+    assert.match(blocked.reason, /memory guard|orchestrator guard/);
   }
+  const evalBlocked = orchestratorToolCall({
+    toolName: "bash",
+    input: { command: "eval 'echo hi > memory/MEMORY.md'" },
+  });
+  assert.equal(evalBlocked?.block, true, "orchestrator bash must block eval wrappers");
+  assert.match(evalBlocked.reason, /orchestrator guard/);
   for (const command of [
     `echo hi > ${join(home, "notes.txt")}`,
     `echo hi > ${join(home, "memory", "wiki", "topic.md")}`,
@@ -771,6 +1175,17 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     `mv -t ${join(home, "memory")} /tmp/notes.md`,
     "echo hello",
     "npm test",
+    'grep ">" memory/MEMORY.md',
+    "grep '>>' SOUL.md",
+    "grep '<' memory/wiki/index.md",
+    "bash <<< 'echo hello'",
+    "sh -s <<< 'echo hello'",
+    "bash -c 'echo hello'",
+    "bash -o pipefail <<< 'echo hello'",
+    "echo hi > '$FILE'",
+    "cat > /tmp/note.md <<'EOF'\nSummary mentions memory/MEMORY.md and an arrow -> to a path\nEOF",
+    "cat > /tmp/note.md <<'EOF'\ncat > memory/MEMORY.md\n> memory/MEMORY.md\nEOF",
+    "cat <<'EOF'\n$(echo hi > memory/MEMORY.md)\nEOF",
   ]) {
     assert.equal(
       orchestratorToolCall({ toolName: "bash", input: { command } }),
@@ -851,6 +1266,10 @@ test("extension selects role guards from definition guard profiles", { timeout: 
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff HEAD~1" } }), undefined);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git status --porcelain" } }), undefined);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git show HEAD" } }), undefined);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff > /dev/null" } }), undefined);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff 2>&1" } }), undefined);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff > /tmp/out" } }).block, true);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff 2> /tmp/err" } }).block, true);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "npm test" } }).block, true);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git commit -m x" } }).block, true);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git add README.md" } }).block, true);
