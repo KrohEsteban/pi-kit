@@ -730,7 +730,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
 | `delegation/bases.json` | Durable per-task base commit records under `PI_KIT_HOME/delegation/bases.json`: schema version 1 `{version, entries}`, bounded to 256 entries and 262144 bytes, mode 600 in a mode 700 directory; stores hashed `contextKey`/`taskFingerprint` values and no raw task, directory, or chat id |
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
-| `run/memory-health.json` | Memory-health monitor's last observed state (`healthy` or `unhealthy:<signature>`) plus a random epoch and monotonic transition counter; rewritten atomically with mode 600, and treated as unknown fail-safe (publishing unhealthy state and rewriting) when missing, corrupt, or unreadable |
+| `run/memory-health.json` | Memory-health monitor's last observed cause-class state (`healthy` or `unhealthy:<cause-class signature>`) with random epoch, transition counter, last notified state, and last-notified timestamp; rewritten atomically with mode 600 as state version 2 (legacy version 1 `unhealthy:<signature>` is migrated in place without an extra post-upgrade warning), and treated as unknown fail-safe (publishing unhealthy state and rewriting) when missing, corrupt, or unreadable |
 | `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `memory_context_section_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`, and opt-in `session_retention_days`/`agent_run_retention_days`/`memory_history_retention_days`/`artifact_retention_days` defaulting to `0` = never touch) |
 | `sessions/` | Pi session JSONL files; delegated per-task role sessions live under `sessions/delegated/<role>/` |
 | `tasks/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v8) with chat metadata, durable notifications (including `dedupe_key` unique-when-present idempotency and newest-first keyset index), scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations` with `kind` restart/update and previous/current revisions, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`) |
@@ -840,33 +840,57 @@ pointer section always stays within its small fixed budget. Each section is trun
 and truncated/omitted flags plus the composed `memory/context.md` total against the cap and raw
 `memory/MEMORY.md`/`memory/wiki/index.md` index sizes against their caps; the web `/operations`
 memory panel renders the composed chars/budget, each section's included/raw chars, budget, and
-truncated/omitted status, and the index caps; `pi-kit doctor` warns with an optional
-`memory-context` check when any section is truncated or omitted or either index exceeds its cap.
-The engine evaluates the same unhealthy rule (no `.dream_cursor` dependency) at startup, on the
-daily retention maintenance pass, and on debounced memory-context refreshes (at most one check
-every 5 seconds, with bursts coalesced into one trailing check) and publishes a bounded `warning`
-notification (`Memory context unhealthy`) with source `memory` and `ref: /operations` naming the unhealthy items (section keys
-with truncated/omitted status and included/raw/budget chars, and over-cap index paths with raw/max
-chars). The monitor persists its last observed state (`healthy` or `unhealthy:<signature>`) to
-`PI_KIT_HOME/run/memory-health.json` with mode 600 via an atomic same-directory rename; the small
-JSON state also carries a random epoch and monotonic transition counter. Repeated checks and engine
-restarts while the persisted state is unchanged publish nothing and send no duplicate notification;
-after observed recovery, a changed signature, or a returning signature across restarts, each new
-unhealthy transition publishes again under the signature-hash key
-`memory:health:<24-hex signature hash>:r<epoch>-<transition>`, so old rows with the same signature
-do not suppress it and the SQLite unique dedupe key only guards concurrent duplicate transition
-attempts. A missing, corrupt, or unreadable state file is treated as unknown fail-safe (an unhealthy
-check publishes and rewrites it); state read/write, publish, and evaluation failures are logged
-(`memory_health_state_read_failed`, `memory_health_state_write_failed`,
-`notification_publish_failed`, `memory_health_check_failed`) and never block engine startup or
-memory refresh. If a state write fails after a publish, the running monitor still advances its
-in-memory state so it does not repeat the warning until restart; a later restart may publish that
-transition once from the stale persisted state. The warning is visible in the `/notifications`
-inbox and links to the `/operations` memory panel. `memory/MEMORY.md` is a short curated core (at most 3,800 characters) and
+truncated/omitted status, and the index caps (a wiki index over cap is shown as a hygiene advisory); `pi-kit doctor` warns with an optional
+`memory-context` check when any injected section is truncated or omitted or `memory/MEMORY.md`
+exceeds its cap, while a wiki index over cap is reported there as a hygiene advisory without
+making context health fail.
+The engine evaluates context health (injected sections plus the `memory/MEMORY.md` cap, no
+`.dream_cursor` dependency) at startup, on the daily retention maintenance pass, and on debounced
+memory-context refreshes (at most one check every 5 seconds, with bursts coalesced into one
+trailing check). Before evaluating it, the monitor runs the deterministic compactor: when
+`memory/MEMORY.md` exceeds its effective cap it moves the oldest `## Topics` entry lines (dated
+`- [slug-YYYY-MM-DD](wiki/...)` entries, from the tail) verbatim into
+`memory/wiki/archive-index-<YYYY-MM-DD>.md` (created/appended with a heading, atomic mode 600) and
+leaves a single history pointer line; `memory/wiki/index.md` over its effective cap uses the same
+archive rule. The compactor is idempotent (never duplicates pointers or archive lines, no-op when
+healthy), validates the header/`## Preferences`/`## Topics` one-link-line-per-topic structure and
+skips unrecognized files without guessing (publishing one notification and letting Dream handle
+them), and never blind-truncates: if an index is still over cap after archiving (for example
+oversized Preferences), it stops and escalates. Internal memory mutations serialize with Dream
+through the existing cross-process `dream_locks` lease (skipping while a Dream run is active), and
+the compactor also runs after a successful Dream run. Operator-owned `SOUL.md`, `USER.md`, and
+`AGENTS.md` are never rewritten; if over budget they only produce one advisory.
+Unhealthy context publishes a bounded `warning` notification (`Memory context unhealthy`) with
+source `memory` and `ref: /operations` naming unhealthy items with included/raw/budget chars and
+over-cap paths with raw/max chars. The monitor dedupes by cause class (path plus
+truncated/omitted/over-cap, never exact char counts), so size drift while already over cap does not
+re-notify, and applies a 60-second cooldown across edit transitions. When memory becomes healthy
+again it publishes a `Memory context healthy` resolution notification (`info`) in `/notifications`;
+repeated healthy checks stay quiet. The monitor persists its state
+(version 2) to `PI_KIT_HOME/run/memory-health.json` with mode 600 via an atomic same-directory
+rename, carrying a random epoch, monotonic transition counter, last notified state, and last
+notified timestamp. Repeated checks and engine restarts with the same cause class publish nothing;
+new incidents and recurring incidents use the cause-class hash key
+`memory:health:<24-hex cause-class hash>:r<epoch>-<transition>`, so old rows with the same cause
+class do not suppress recurrence and the SQLite unique dedupe key only guards concurrent duplicate
+transition attempts. A legacy version 1 state is migrated in place: an existing `unhealthy:` state
+suppresses the first post-upgrade evaluation so the upgrade does not emit an unintended extra
+warning. A missing, corrupt, or unreadable state file is treated as unknown fail-safe (an unhealthy
+check publishes and rewrites it); state read/write, publish, evaluation, and compaction failures are
+logged (`memory_health_state_read_failed`, `memory_health_state_write_failed`,
+`notification_publish_failed`, `memory_health_check_failed`, `memory_compaction_failed`) and never
+block engine startup or memory refresh. If a state write fails after a publish, the running monitor
+still advances its in-memory state so it does not repeat the warning until restart; a later restart
+may publish that transition once from the stale persisted state. The warning and resolution are
+visible in the `/notifications` inbox and link to the `/operations` memory panel.
+`memory/MEMORY.md` is a short curated core (at most 3,800 characters) and
 `memory/wiki/index.md` is a one-line-per-page index (at most 160 characters) with detail in
-wiki topic pages; move or trim overflow and mark superseded content instead of deleting it. Dream
-keeps both indexes within the configured caps, and the write/edit guards reject over-cap changes
-(see [Memory](doc/runbook.md#memory) for config coherence and migration). `memory_search` is a case-insensitive tokenized ranked search
+wiki topic pages; move or trim overflow and mark superseded content instead of deleting it. The
+format contract is `# Long-term memory`, `## Preferences`, then `## Topics` with one dated link
+line per topic (`- [slug-YYYY-MM-DD](wiki/page.md)`), and `# Wiki index` with one dated
+`- [slug-YYYY-MM-DD](page.md)` line per page (oldest last). Dream keeps both indexes within the
+configured caps, finishes with every index within cap, and the write/edit guards reject over-cap
+changes (see [Memory](doc/runbook.md#memory) for config coherence and migration). `memory_search` is a case-insensitive tokenized ranked search
 over profile files and `memory/wiki/*.md`: all-token matches rank before any-token fallback matches,
 heading/title/path matches score higher, ties break deterministically by path and line, and snippets
 stay bounded. Delegated `developer` and `reviewer` runs receive no memory or identity context by
@@ -903,16 +927,17 @@ notifications:
 - Executed and interrupted scheduled jobs record one notification per run with source `job`, level
   `info` for success or `error` for failure, and `ref: /?chat=<chatId>`; key
   `job:<runId>:outcome`.
-- Memory health checks record one warning per unhealthy state with source `memory`, a bounded body
-  naming truncated/omitted sections (included/raw/budget chars) and over-cap `memory/MEMORY.md` or
-  `memory/wiki/index.md` indexes (raw/max chars), and `ref: /operations`. The monitor persists its
-  last observed state (`healthy` or `unhealthy:<signature>`) atomically in
-  `PI_KIT_HOME/run/memory-health.json` (mode 600); unchanged persisted states publish nothing, and
-  every changed unhealthy transition uses the unique key
-  `memory:health:<24-hex signature hash>:r<epoch>-<transition>` so old rows with the same signature
-  never suppress recurrence after recovery, a changed signature, or a restart. Missing, corrupt, or
-  unreadable state is treated as unknown fail-safe and rewritten; publish, evaluation, and state
-  failures log `notification_publish_failed` / `memory_health_check_failed` /
+- Memory health checks record one warning per cause class with source `memory`, a bounded body
+  naming truncated/omitted sections (included/raw/budget chars) and over-cap paths (raw/max
+  chars), and `ref: /operations`. Causes are path plus truncated/omitted/over-cap status, never exact
+  char counts, so size drift while already over cap does not re-notify; a 60-second cooldown spans
+  edit transitions. Recovery publishes a `Memory context healthy` resolution info notification in
+  `/notifications`. The monitor persists version 2 state in
+  `PI_KIT_HOME/run/memory-health.json` (mode 600) and keys transitions
+  `memory:health:<24-hex cause-class hash>:r<epoch>-<transition>`; legacy version 1 `unhealthy:`
+  state is migrated without an extra post-upgrade warning. Missing, corrupt, or unreadable state is
+  treated as unknown fail-safe and rewritten; publish, evaluation, compaction, and state failures
+  log `notification_publish_failed` / `memory_health_check_failed` / `memory_compaction_failed` /
   `memory_health_state_read_failed` / `memory_health_state_write_failed`.
 
 Inline durable chat notices (issue #133) remain chat-scoped timeline entries: host update
@@ -1058,18 +1083,22 @@ known limitation without a mechanical recursion guard. Stored notification title
 English; the `/notifications` page already localizes its own labels and controls.
 
 `/pi-kit dream` reads pending lines from `memory/history.jsonl` after `memory/.dream_cursor` plus
-pending proposals from `memory/staging/`. When there is work, it runs a separate Pi child through
-the shared RPC streaming runner with `roles/dream.md` and writes unified run artifacts under
-`PI_KIT_HOME/agent-runs/<runId>/`: `slice.jsonl` (the pending history input, removed on success),
-`prompt.md`, `output.md`, `report.md` (the Dream output report), and `meta.json` (status, cursor
-range, counts, error). A mechanical guard blocks writes outside `memory/MEMORY.md` and
-`memory/wiki/`, including through symlinks resolved outside those targets, and enforces the
-configured cap on `memory/MEMORY.md` and `memory/wiki/index.md` for `write`/`edit` while topic
-pages stay unrestricted. The cursor advances only when the Dream process settles successfully; consumed
-proposals are archived under `memory/archive/staging-<timestamp>/`, the derived slice is removed
-after success, and a failed run keeps the slice and partial `output.md`/`report.md` for retry.
-`memory/staging/` contains only pending memory proposals; `memory status` lists those staging
-files and the `.dream_cursor` position.
+pending proposals from `memory/staging/`. Pending count and the Dream skip condition also count
+unhealthy or over-cap memory, so the 2-hour timer triggers a maintenance Dream run when overflow
+exists; the prompt includes current overflow lines and a must-compact instruction. When there is
+work, it runs a separate Pi child through the shared RPC streaming runner with `roles/dream.md` and
+writes unified run artifacts under `PI_KIT_HOME/agent-runs/<runId>/`: `slice.jsonl` (the pending
+history input, removed on success), `prompt.md`, `output.md`, `report.md` (the Dream output
+report), and `meta.json` (status, cursor range, counts, error). After a successful run the engine
+verifies health, runs the deterministic compactor (if anything remains unhealthy), and publishes a
+single escalation notification when memory is still over cap. A mechanical guard blocks writes
+outside `memory/MEMORY.md` and `memory/wiki/`, including through symlinks resolved outside those
+targets, and enforces the configured cap on `memory/MEMORY.md` and `memory/wiki/index.md` for
+`write`/`edit` while topic pages stay unrestricted. The cursor advances only when the Dream process
+settles successfully; consumed proposals are archived under `memory/archive/staging-<timestamp>/`,
+the derived slice is removed after success, and a failed run keeps the slice and partial
+`output.md`/`report.md` for retry. `memory/staging/` contains only pending memory proposals;
+`memory status` lists those staging files and the `.dream_cursor` position.
 
 Dream is single-flight across every entry point — engine `POST /v1/memory/dream` (including the
 `/operations` trigger), `/pi-kit dream` in chat, `pi-kit dream` from the CLI or chat bash, and

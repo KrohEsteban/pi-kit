@@ -43,15 +43,25 @@ function memoryContextCheck(paths: RuntimePaths): DoctorCheck {
     });
     const health = service.healthSummary();
     const { context, indexes, unhealthySections: issues, overCapIndexes: overCap } = health;
+    const advisory = indexes.filter((index) => index.key === "wiki" && !index.withinCap);
     const capSummary = indexes.map((index) => (
       `${index.path} ${index.rawChars}/${index.maxChars} chars`
     )).join(", ");
+    const advisorySummary = advisory.map((index) => (
+      `${index.path}:${index.rawChars}/${index.maxChars} chars over cap (hygiene advisory)`
+    )).join(", ");
     if (health.healthy) {
+      const detail = [
+        `context ${context.chars}/${context.budget} chars`,
+        "all sections within budgets",
+        capSummary,
+        advisory.length > 0 ? `advisory: ${advisorySummary}` : null,
+      ].filter((part): part is string => part !== null).join("; ");
       return {
         name: "memory-context",
         required: false,
         ok: true,
-        detail: `context ${context.chars}/${context.budget} chars; all sections within budgets; ${capSummary}`,
+        detail,
       };
     }
     const summary = [
@@ -62,6 +72,7 @@ function memoryContextCheck(paths: RuntimePaths): DoctorCheck {
       ...overCap.map((index) => (
         `${index.path}:${index.rawChars}/${index.maxChars} chars over cap`
       )),
+      ...(advisory.length > 0 ? [`advisory: ${advisorySummary}`] : []),
     ].join(", ");
     return {
       name: "memory-context",

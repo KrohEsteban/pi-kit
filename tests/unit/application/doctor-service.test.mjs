@@ -90,8 +90,9 @@ test("doctor reports memory-context truncation as an optional warning without ch
   writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "w".repeat(161));
   const oversized = (await doctor.check()).find((check) => check.name === "memory-context");
   assert.equal(oversized.required, false);
-  assert.equal(oversized.ok, false);
-  assert.match(oversized.detail, /prune memory sources/);
+  assert.equal(oversized.ok, true, "wiki index over cap is a hygiene advisory, not context unhealthy");
+  assert.match(oversized.detail, /advisory:/);
+  assert.match(oversized.detail, /hygiene advisory/);
   assert.match(oversized.detail, /memory\/wiki\/index\.md:161\/160 chars over cap/);
 
   writeFileSync(join(paths.home, "memory", "wiki", "index.md"), "# Wiki index\n\n- one page\n");

@@ -50,6 +50,8 @@ test("operations page exposes accessible memory, doctor, and backup controls", (
   assert.match(script, /document\.createElement/);
   assert.match(script, /textContent/);
   assert.match(script, /replaceChildren/);
+  assert.match(script, /operations\.memory\.index_cap_status_advisory/);
+  assert.match(script, /index\.key === "wiki"/);
   assert.match(script, /window\.confirm/);
   assert.match(script, /operations\.memory\.dream_confirm/);
   assert.match(script, /new EventSource\("\/api\/events"\)/);
@@ -130,6 +132,7 @@ test("operations catalogs keep EN/ES parity, sidebar link, and styles", () => {
     "operations.backup.submit",
     "operations.backup.result",
     "operations.backup.error_invalid_path",
+    "operations.memory.index_cap_status_advisory",
   ]) {
     assert.ok(enKeys.includes(key), `missing EN key ${key}`);
     assert.ok(esKeys.includes(key), `missing ES key ${key}`);
