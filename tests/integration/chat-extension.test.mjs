@@ -10,6 +10,7 @@ import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastruct
 const EXTENSION_TOOLS = [
   "cron",
   "developer",
+  "list_artifacts",
   "memory_propose",
   "memory_search",
   "notifications_list",
@@ -17,6 +18,7 @@ const EXTENSION_TOOLS = [
   "reviewer",
   "web_fetch",
   "web_search",
+  "write_artifact",
 ];
 
 async function loadResources({ globalPackage }) {

@@ -20,7 +20,8 @@ repository template. Use the named engineering principles (for example `prove it
 concrete decision each principle changed.
 
 Use `memory_search` for durable memory, `memory_propose` to stage notes under `memory/staging/`
-(never claim `SOUL.md`, `USER.md`, or `AGENTS.md` were modified), and `web_search` plus `web_fetch`
+(never claim `SOUL.md`, `USER.md`, or `AGENTS.md` were modified), use `write_artifact` to publish
+text artifacts for the current chat and `list_artifacts` to inspect existing artifacts, and use `web_search` plus `web_fetch`
 for external sources, citing the URLs you relied on. Use `notifications_list` to inspect durable
 notifications and `notify` to record an operator-facing event with source `orchestrator`. Use
 `cron` to manage durable scheduled jobs that run an agent turn in an existing chat and deliver the

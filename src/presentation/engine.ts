@@ -27,7 +27,15 @@ import type {
 } from "../domain/notification.js";
 import { MAX_PROMPT_BODY_BYTES } from "../domain/attachments.js";
 import { parsePromptAttachments } from "../application/prompt-attachments.js";
+import { parseArtifactUpload } from "../application/artifacts.js";
 import type { RuntimePaths } from "../domain/config.js";
+import {
+  ARTIFACT_CSP,
+  artifactRelativeUrl,
+  artifactServeDecision,
+  validateArtifactName,
+  validateChatId,
+} from "../domain/artifacts.js";
 import {
   MAX_EXTENSION_UI_REQUEST_ID_CHARS,
   MAX_EXTENSION_UI_RESPONSE_BODY_BYTES,
@@ -35,6 +43,7 @@ import {
 } from "../domain/extension-ui.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
 import { ChatArtifacts } from "../infrastructure/chat-artifacts.js";
+import { ArtifactStore } from "../infrastructure/artifact-store.js";
 import { PromptAttachmentStore } from "../infrastructure/prompt-attachment-store.js";
 import { JobRepository } from "../infrastructure/job-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
@@ -141,6 +150,27 @@ function json(
   response.end(JSON.stringify(body));
 }
 
+function artifactJson(
+  response: ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+): void {
+  json(response, status, body, {
+    "x-content-type-options": "nosniff",
+    "content-security-policy": ARTIFACT_CSP,
+    ...extraHeaders,
+  });
+}
+
+function decodeArtifactSegment(raw: string, code: string, message: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new AppError(code, message, 400);
+  }
+}
+
 function parseAuthString(value: unknown, field: string): string {
   if (typeof value !== "string" || value.length === 0) {
     throw new AppError("invalid_auth_request", `${field} must be a non-empty string`, 400);
@@ -244,6 +274,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     new PiSessionHistory(paths),
     new PromptAttachmentStore(paths),
   );
+  const artifactStore = new ArtifactStore(paths);
   const retentionRemovals: Promise<void>[] = [];
   const retentionService = new RetentionService(paths, {
     chats: {
@@ -347,6 +378,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
 
   const server = createServer(async (request, response) => {
     const requestId = randomUUID();
+    let artifactResponse = false;
     try {
       const url = new URL(request.url ?? "/", "http://engine");
       if (url.pathname === "/healthz") return json(response, 200, { ok: true });
@@ -401,6 +433,76 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           if (!response.writableEnded) response.end();
         }
         return;
+      }
+      const artifactMatch = /^\/v1\/artifacts\/([^/]+)(?:\/([^/]+))?$/.exec(url.pathname);
+      if (artifactMatch?.[1] !== undefined) {
+        artifactResponse = true;
+        const bearer = bearerToken(request.headers.authorization);
+        const operator = bearer !== undefined
+          && (sameSecret(bearer, settings.token) || sameSecret(bearer, operatorToken));
+        const delegatedChatId = bearer === undefined || operator
+          ? undefined
+          : delegations.authorizeToken(bearer);
+        if (bearer === undefined || (!operator && delegatedChatId === undefined)) {
+          return artifactJson(response, 401, {
+            code: "unauthorized",
+            message: "Unauthorized",
+            request_id: requestId,
+          });
+        }
+        const chatId = validateChatId(
+          decodeArtifactSegment(artifactMatch[1], "invalid_chat_id", "Chat id is not valid"),
+        );
+        if (!operator && delegatedChatId !== chatId) {
+          throw new AppError(
+            "forbidden_chat_artifact",
+            "Credential is not authorized for this chat",
+            403,
+          );
+        }
+        if (repository.find(chatId) === null) {
+          throw new AppError("chat_not_found", "Chat not found", 404);
+        }
+        const rawName = artifactMatch[2];
+        if (rawName === undefined) {
+          if (request.method === "GET") {
+            return artifactJson(response, 200, { artifacts: artifactStore.list(chatId) });
+          }
+          if (request.method === "POST") {
+            const replace = url.searchParams.get("replace") === "1";
+            const input = await body(request, MAX_PROMPT_BODY_BYTES);
+            const upload = parseArtifactUpload(input);
+            const result = artifactStore.write(chatId, upload.name, upload.bytes, { replace });
+            return artifactJson(response, result.created ? 201 : 200, {
+              artifact: result.entry,
+              url: artifactRelativeUrl(chatId, result.entry.name),
+            });
+          }
+          throw new AppError("method_not_allowed", "Method not allowed", 405);
+        }
+        const name = validateArtifactName(
+          decodeArtifactSegment(rawName, "invalid_artifact_name", "Artifact name is not valid"),
+        );
+        if (request.method === "GET") {
+          const result = artifactStore.read(chatId, name);
+          const download = url.searchParams.get("download") === "1";
+          const decision = artifactServeDecision(name, download);
+          response.writeHead(200, {
+            ...decision.headers,
+            "content-type": decision.contentType,
+            "content-disposition": decision.contentDisposition,
+            "content-length": String(result.bytes.length),
+          });
+          response.end(result.bytes);
+          return;
+        }
+        if (request.method === "DELETE") {
+          if (!artifactStore.delete(chatId, name)) {
+            throw new AppError("artifact_not_found", `Artifact "${name}" was not found`, 404);
+          }
+          return artifactJson(response, 200, { deleted: true, name });
+        }
+        throw new AppError("method_not_allowed", "Method not allowed", 405);
       }
       if (!authorized(request.headers.authorization, settings.token)) {
         return json(response, 401, { code: "unauthorized", message: "Unauthorized", request_id: requestId });
@@ -645,9 +747,13 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       const appError = error instanceof AppError ? error : new AppError("internal_error", errorMessage(error), 500);
       console.error(JSON.stringify({ level: "error", request_id: requestId, code: appError.code, message: appError.message }));
       if (!response.headersSent) {
-        const extraHeaders = appError.retryAfterSeconds === undefined
+        const extraHeaders: Record<string, string> = appError.retryAfterSeconds === undefined
           ? {}
           : { "retry-after": String(appError.retryAfterSeconds) };
+        if (artifactResponse) {
+          extraHeaders["x-content-type-options"] = "nosniff";
+          extraHeaders["content-security-policy"] = ARTIFACT_CSP;
+        }
         return json(response, appError.httpStatus, { code: appError.code, message: appError.message, request_id: requestId }, extraHeaders);
       }
       response.end();

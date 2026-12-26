@@ -4,6 +4,7 @@ import {
   MAX_TOTAL_ATTACHMENT_BYTES,
 } from "../domain/attachments.js";
 import { AppError } from "../domain/errors.js";
+import { decodeBase64Payload } from "./base64-payload.js";
 
 const MAX_ATTACHMENT_MIB = MAX_ATTACHMENT_BYTES / (1024 * 1024);
 const MAX_TOTAL_MIB = MAX_TOTAL_ATTACHMENT_BYTES / (1024 * 1024);
@@ -37,17 +38,14 @@ export function parsePromptAttachments(raw: unknown): PromptAttachmentInput[] {
     if (typeof record.name !== "string" || typeof record.mimeType !== "string" || typeof record.data !== "string") {
       throw new AppError("invalid_attachment", "Each attachment needs name, mimeType, and data strings", 400);
     }
-    let data = record.data;
-    if (data.startsWith("data:")) {
-      const comma = data.indexOf(",");
-      if (comma > 0) data = data.slice(comma + 1);
-    }
-    data = data.replace(/\s+/g, "");
-    if (data.length === 0 || !/^[A-Za-z0-9+/]+=*$/.test(data)) {
+    const payload = decodeBase64Payload(record.data);
+    if (!payload.ok) {
+      if (payload.reason === "empty") {
+        throw new AppError("invalid_attachment", `Attachment "${record.name}" is empty`, 400);
+      }
       throw new AppError("invalid_attachment", `Attachment "${record.name}" is not valid base64`, 400);
     }
-    const buffer = Buffer.from(data, "base64");
-    if (buffer.length === 0) throw new AppError("invalid_attachment", `Attachment "${record.name}" is empty`, 400);
+    const { data, bytes: buffer } = payload;
     if (buffer.length > MAX_ATTACHMENT_BYTES) {
       throw new AppError("attachment_too_large", `Attachment "${record.name}" exceeds ${MAX_ATTACHMENT_MIB} MiB`, 413);
     }

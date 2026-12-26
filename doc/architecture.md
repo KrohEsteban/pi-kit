@@ -20,6 +20,7 @@ pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    ├── ~/.pi-kit/run/         local delegation credential + engine URL (mode 600 in mode 700 dir)
    ├── ~/.pi-kit/delegation/  durable per-task base commit records, bases.json (mode 600 in mode 700 dir)
    ├── ~/.pi-kit/agent-runs/   unified prompt/output/meta and Dream slice/report artifacts
+   ├── ~/.pi-kit/artifacts/    per-chat outbound artifacts directory (live files, directory-scan listing)
    ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history + hashed web sessions/login attempts + Dream lock lease (WAL, legacy path)
    └── configured project directories
 
@@ -127,11 +128,11 @@ and other in-engine callers are refused by both `Operations.rotateSecrets()` and
 
 | Layer | Responsibility |
 | --- | --- |
-| `domain/` | Chat, notification, job/cron schedule, delegation base contracts, and configuration contracts, application errors |
-| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, retention janitor, job service/scheduler, and lifecycle use cases; guards; ports for external boundaries including delegation base records |
-| `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime and delegation base store, shared SQLite database helper with chat/notification/job repositories, Docker Compose, systemd, process runner, config |
+| `domain/` | Chat, notification, job/cron schedule, artifact validation/serving decisions, delegation base contracts, and configuration contracts, application errors |
+| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, retention janitor, job service/scheduler, artifact upload parsing, and lifecycle use cases; guards; ports for external boundaries including delegation base records |
+| `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime and delegation base store, artifact file store, shared SQLite database helper with chat/notification/job repositories, Docker Compose, systemd, process runner, config |
 | `presentation/` | HTTP engine and CLI composition roots (including `job` and `prune` argument parsing) |
-| `pi/` | Pi extension registering the `/pi-kit` command, memory/web/notification/cron/delegation tools, and role guards |
+| `pi/` | Pi extension registering the `/pi-kit` command, memory/web/notification/cron/artifact/delegation tools, and role guards |
 
 ## Conversation flow
 
@@ -971,7 +972,8 @@ pass `--no-context-files`, so they never receive the orchestrator file.
 
 The operator talks only to the orchestrator in the main chat. The orchestrator has the full Pi
 toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
-`web_fetch`, `developer`, `reviewer`, `notifications_list`, and `notify`. It acts directly when the
+`web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`, and
+`list_artifacts`. It acts directly when the
 operator asks and asks the operator before decisions; only the operator defines the task and
 confirms delivery. It builds directly on the fast path or delegates a
 quality build synchronously in the same chat turn. The [workflow contract](workflow-contract.md)
@@ -1673,6 +1675,49 @@ no external delivery channels, no notification groups/threads/edit/delete, no pe
 notification SSE push (the inbox uses bounded polling), and no browser-side localization of stored
 notification bodies. Job-run notifications (#54) use this same contract without changing
 notification routes, UI, or storage semantics.
+
+## Chat artifacts
+
+`src/domain/artifacts.ts` owns the shared artifact limits (10 MiB per file, 25 MiB total per chat,
+50 files per chat), chat-id and artifact-name validation (traversal, absolute paths, dotfiles,
+separators, empty/oversized names, and control characters rejected), extension-based kind
+classification, the Content-Type allowlist with `application/octet-stream` fallback, sanitized
+Content-Disposition filenames, relative URL helpers (`/artifacts/<chatId>/<name>`), and the
+serving header decision (`X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and
+`Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'`).
+`src/infrastructure/artifact-store.ts` (`ArtifactStore`) stores flat live files at
+`PI_KIT_HOME/artifacts/<chatId>/<name>` with no versions or database metadata; listing is a
+directory scan so native `write`/`edit` and `bash` writes appear automatically, and the store
+skips/refuses symlinks so it never serves the repository or working tree. It stays separate from
+the `ChatArtifacts` cleanup class. `src/application/artifacts.ts` parses base64 JSON uploads in
+the prompt-attachment wire format (`name`, `mimeType`, `data` base64 or data URI) and enforces the
+per-file limit; the engine enforces `MAX_PROMPT_BODY_BYTES` on the request body and the store
+enforces chat total/count limits and atomic temporary-file writes.
+
+The engine exposes authenticated routes (engine bearer token used by the web BFF, the local
+operator credential, or the matching chat-scoped delegation credential; a chat-scoped credential
+cannot access another chat):
+
+- `GET /v1/artifacts/<chatId>` returns `{ artifacts: [{ name, size, mtimeMs, kind }] }` after
+  rejecting unsafe chat ids (`400 invalid_chat_id`), unknown chats (`404 chat_not_found`), and
+  unauthorized chat-scoped credentials (`403 forbidden_chat_artifact`).
+- `GET /v1/artifacts/<chatId>/<name>` returns file bytes with the serving headers above. `.md` is
+  served as `text/plain; charset=utf-8`; allowlisted HTML/text/image/JSON/CSV/PDF types are inline;
+  extensions outside the allowlist are `application/octet-stream` with
+  `Content-Disposition: attachment` (never inline); `?download=1` forces `attachment` with a
+  sanitized filename on every artifact response.
+- `POST /v1/artifacts/<chatId>` accepts `{ name, mimeType, data }`, returns `201` for a new file or
+  `200` when replacing an existing name with explicit `?replace=1`; an existing name without
+  `replace=1` returns `409 artifact_exists`, and per-file/total/count violations fail with typed
+  `413` errors (`artifact_too_large`, `artifact_chat_too_large`, `too_many_artifacts`).
+- `DELETE /v1/artifacts/<chatId>/<name>` deletes one file or returns `404 artifact_not_found`.
+
+Invalid names (traversal, absolute paths, dotfiles, separators, empty/oversized) fail with
+`400 invalid_artifact_name`. The extension registers `write_artifact({ name, content })`, which
+upserts text through the engine and returns `{ path, url }` (absolute host path plus same-origin
+relative `/artifacts/<chatId>/<name>`), and `list_artifacts({ chatId? })`, which defaults to
+`PI_KIT_CHAT_ID`; both are in `ORCHESTRATOR_TOOLS` and use the delegation channel. No absolute URL
+is built, no schema or dependency is added, and delegated role tool allowlists stay unchanged.
 
 ## Retention and artifact pruning
 

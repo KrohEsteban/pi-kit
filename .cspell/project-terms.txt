@@ -453,3 +453,10 @@ rescans
 ctty
 pgid
 procs
+nosniff
+dotfiles
+upserts
+Fescape
+Ffile
+ñandú
+noextension
