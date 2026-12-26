@@ -61,7 +61,7 @@ class FakeLiveness {
 function tempDatabase(t) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-dream-lock-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  return join(root, "tasks", "pi-kit.sqlite");
+  return join(root, "state", "pi-kit.sqlite");
 }
 
 function seedLock(path, record) {

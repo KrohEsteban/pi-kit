@@ -2145,3 +2145,65 @@ test("external terminal pi-kit update is refused without mutation while external
   assert.ok(launcher.includes(join(context.packageRoot, "bin", "pi-kit.mjs")));
   assert.equal(existsSync(join(context.home, "current")), false);
 });
+
+test("full update transaction with a legacy tasks database preserves the in-flight operation row", { timeout: 90_000 }, async (t) => {
+  const context = await setup(t);
+  const legacyPath = join(context.home, "tasks", "pi-kit.sqlite");
+  mkdirSync(join(context.home, "tasks"), { recursive: true, mode: 0o700 });
+  const operationId = "33333333-3333-4333-8333-333333333333";
+  const chats = new ChatRepository(legacyPath);
+  chats.create({
+    id: "chat-1",
+    title: "Legacy chat",
+    createdAt: "2026-12-14T12:00:00.000Z",
+    updatedAt: "2026-12-14T12:00:00.000Z",
+    busy: false,
+  });
+  chats.close();
+  const legacyUpdates = new UpdateRepository(legacyPath);
+  legacyUpdates.insertScheduled({
+    operationId,
+    kind: "update",
+    tunnel: false,
+    packageRoot: context.packageRoot,
+    chatId: "chat-1",
+    sessionId: "chat-1",
+    createdAt: "2026-12-14T12:00:00.000Z",
+  });
+  legacyUpdates.close();
+  setEngineState(context, "inactive");
+
+  const child = spawn(
+    process.execPath,
+    [join(context.packageRoot, "bin", "pi-kit.mjs"), "internal", "update-run", operationId],
+    {
+      cwd: context.root,
+      env: { ...context.env, ...inChatEnv() },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  context.children.push(child);
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+  child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+  const status = await new Promise((resolvePromise) => {
+    child.once("close", (code) => resolvePromise(code ?? 1));
+  });
+  assert.equal(status, 0, stderr || stdout);
+  assert.deepEqual(JSON.parse(stdout), {
+    exitCode: 0,
+    operationId,
+    status: "succeeded",
+  });
+  assert.equal(existsSync(legacyPath), false);
+  assert.equal(existsSync(context.paths.databaseFile), true);
+  const { updates, chats: restoredChats } = openRepositories(context);
+  t.after(() => updates.close());
+  t.after(() => restoredChats.close());
+  const operation = updates.findById(operationId);
+  assert.equal(operation.status, "succeeded");
+  assert.equal(operation.kind, "update");
+  assert.equal(operation.activeKey, null);
+  assert.equal(restoredChats.find("chat-1")?.title, "Legacy chat");
+});

@@ -155,7 +155,7 @@ test("rotate-secrets rotates three keys atomically, revokes sessions, and restar
   assert.equal(next.get("CLOUDFLARED_TOKEN"), UNRELATED_SECRET);
   assert.equal(next.get("CUSTOM_KEY"), CUSTOM_VALUE);
   assert.deepEqual(counts(context.paths), { sessions: 0, attempts: 0 });
-  for (const directory of [context.state, join(context.state, "tasks")]) {
+  for (const directory of [context.state, join(context.state, "state")]) {
     assert.equal(
       readdirSync(directory).some((entry) => entry.endsWith(".tmp")),
       false,

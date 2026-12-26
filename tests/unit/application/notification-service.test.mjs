@@ -10,7 +10,7 @@ import { NotificationRepository } from "../../../dist/infrastructure/notificatio
 
 function fixture(t, now = () => new Date("2026-12-14T12:00:00.000Z")) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-notification-test-"));
-  const service = new NotificationService(new NotificationRepository(join(root, "tasks", "pi-kit.sqlite")), now);
+  const service = new NotificationService(new NotificationRepository(join(root, "state", "pi-kit.sqlite")), now);
   t.after(() => {
     service.close();
     rmSync(root, { recursive: true, force: true });
@@ -195,7 +195,7 @@ test("marks one record read idempotently and marks all unread records globally",
 
 test("dedupe keys are idempotent within a service and across repository reopens", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-notification-dedupe-"));
-  const path = join(root, "tasks", "pi-kit.sqlite");
+  const path = join(root, "state", "pi-kit.sqlite");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   let clock = Date.parse("2026-12-14T12:00:00.000Z");
   const now = () => {
@@ -268,7 +268,7 @@ test("validates dedupe keys and never exposes them on records", (t) => {
 
 test("paginates with stable keyset cursors across equal timestamps and id tie-breaks", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-notification-keyset-"));
-  const repository = new NotificationRepository(join(root, "tasks", "pi-kit.sqlite"));
+  const repository = new NotificationRepository(join(root, "state", "pi-kit.sqlite"));
   const service = new NotificationService(repository, () => new Date("2026-12-14T12:00:00.000Z"));
   t.after(() => {
     service.close();
@@ -321,7 +321,7 @@ test("paginates with stable keyset cursors across equal timestamps and id tie-br
 
 test("concurrent inserts between pages do not create gaps or duplicates in older pages", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-notification-concurrent-"));
-  const path = join(root, "tasks", "pi-kit.sqlite");
+  const path = join(root, "state", "pi-kit.sqlite");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   let clock = Date.parse("2026-12-14T12:00:00.000Z");
   const firstService = new NotificationService(new NotificationRepository(path), () => {

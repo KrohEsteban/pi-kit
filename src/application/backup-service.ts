@@ -158,10 +158,10 @@ export class BackupService {
               },
             });
             if (snapshotTaken) {
-              const stagedTasks = join(stagedHome, "tasks");
-              mkdirSync(stagedTasks, { recursive: true, mode: 0o700 });
-              chmodSync(stagedTasks, 0o700);
-              const stagedDatabase = join(stagedTasks, basename(this.paths.databaseFile));
+              const stagedDatabase = join(stagedHome, databaseRelative);
+              const stagedDatabaseDirectory = dirname(stagedDatabase);
+              mkdirSync(stagedDatabaseDirectory, { recursive: true, mode: 0o700 });
+              chmodSync(stagedDatabaseDirectory, 0o700);
               renameSync(snapshotPath, stagedDatabase);
               chmodSync(stagedDatabase, 0o600);
             }

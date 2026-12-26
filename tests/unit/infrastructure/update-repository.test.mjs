@@ -35,7 +35,7 @@ test("fresh update databases migrate to version 6 with the update and notice tab
   const { repository, path } = openRepository(t);
   const database = new DatabaseSync(path);
   t.after(() => database.close());
-  assert.equal(database.prepare("PRAGMA user_version").get().user_version, 8);
+  assert.equal(database.prepare("PRAGMA user_version").get().user_version, 9);
   const tables = database.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
   ).all().map((row) => row.name);
@@ -121,7 +121,7 @@ test("v4 databases preserve chats, notifications, jobs, runs, sessions, and logi
   t.after(() => repository.close());
   const migrated = new DatabaseSync(path);
   t.after(() => migrated.close());
-  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 8);
+  assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 9);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 1);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM notifications").get().count, 1);
   assert.equal(migrated.prepare("SELECT COUNT(*) AS count FROM jobs").get().count, 1);

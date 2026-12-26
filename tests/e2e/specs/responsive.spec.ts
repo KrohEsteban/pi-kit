@@ -113,7 +113,7 @@ async function seedResponsiveHistory(app: Stack): Promise<{ id: string; title: s
 }
 
 function seedResponsiveNotifications(home: string): void {
-  const database = new DatabaseSync(join(home, "tasks", "pi-kit.sqlite"));
+  const database = new DatabaseSync(join(home, "state", "pi-kit.sqlite"));
   try {
     database.exec("PRAGMA busy_timeout = 2000");
     const insert = database.prepare(

@@ -180,7 +180,7 @@ test("memory health monitor logs compaction failures and still publishes health"
   const memoryFile = join(paths.home, "memory", "MEMORY.md");
   const original = validMemory(120);
   writeFileSync(memoryFile, original);
-  mkdirSync(join(paths.home, "tasks"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(paths.home, "state"), { recursive: true, mode: 0o700 });
   writeFileSync(paths.databaseFile, "not a sqlite database");
   const logs = [];
   const publisher = fakePublisher();

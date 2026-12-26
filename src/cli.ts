@@ -10,6 +10,8 @@ import { parseCommandArgs, type CommandInvocation } from "./presentation/command
 import { JOB_USAGE, parseJobArgs } from "./presentation/job-args.js";
 import { PRUNE_USAGE, parsePruneArgs } from "./presentation/prune-args.js";
 import { startEngine } from "./presentation/engine.js";
+import { migrateDatabaseLocation } from "./infrastructure/database-migration.js";
+import { resolveRuntimePaths } from "./infrastructure/runtime-config.js";
 import { AppError } from "./domain/errors.js";
 
 function runJobCommand(argv: string[]): unknown {
@@ -76,16 +78,17 @@ async function runInternalUpdateCommand(
 }
 
 async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  if (argv[0] === "serve") {
+    await startEngine();
+    return;
+  }
+  migrateDatabaseLocation(resolveRuntimePaths());
   if (
     process.argv[2] === "internal"
     && (process.argv[3] === "update-run" || process.argv[3] === "update-activate")
   ) {
     await runInternalUpdateCommand(process.argv[3], process.argv.slice(4));
-    return;
-  }
-  const argv = process.argv.slice(2);
-  if (argv[0] === "serve") {
-    await startEngine();
     return;
   }
   if (argv[0] === "job") {

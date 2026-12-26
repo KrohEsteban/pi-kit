@@ -21,7 +21,7 @@ pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    ├── ~/.pi-kit/delegation/  durable per-task base commit records, bases.json (mode 600 in mode 700 dir)
    ├── ~/.pi-kit/agent-runs/   unified prompt/output/meta and Dream slice/report artifacts
    ├── ~/.pi-kit/artifacts/    per-chat outbound artifacts directory (live files, directory-scan listing)
-   ├── ~/.pi-kit/tasks/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history + hashed web sessions/login attempts + Dream lock lease (WAL, legacy path)
+   ├── ~/.pi-kit/state/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history + hashed web sessions/login attempts + Dream lock lease (WAL)
    └── configured project directories
 
 pi-kit-engine ──► SearXNG (Docker container)
@@ -1467,7 +1467,7 @@ service install` also installs and enables `pi-kit-dream.service` and `pi-kit-dr
 
 ## Dream locking and recovery
 
-Every Dream entry point shares one cross-process lease row in `PI_KIT_HOME/tasks/pi-kit.sqlite`
+Every Dream entry point shares one cross-process lease row in `PI_KIT_HOME/state/pi-kit.sqlite`
 (`dream_locks`, SQLite migration v6): the engine `POST /v1/memory/dream` route and `/operations`
 trigger, `/pi-kit dream` in chat, `pi-kit dream` CLI/bash, and
 `pi-kit-dream.timer`/`pi-kit-dream.service`. The table holds a single row (`id = 1`) with
@@ -1593,7 +1593,7 @@ job poller.
 
 ## Notifications
 
-The notification centre shares the existing `PI_KIT_HOME/tasks/pi-kit.sqlite` database. All SQLite
+The notification centre shares the existing `PI_KIT_HOME/state/pi-kit.sqlite` database. All SQLite
 access goes through `src/infrastructure/sqlite-database.ts`: it creates the parent directory with
 mode 700, opens the database, sets `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, and
 `PRAGMA synchronous = NORMAL`, then applies hard-coded additive migrations tracked by
@@ -1612,10 +1612,22 @@ secrets), v5 adds the host update transaction tables `update_operations`, `updat
 `chat_notices` (see In-chat host update transactions), v6 adds the single-row `dream_locks`
 lease (see Dream locking and recovery), v7 adds nullable `notifications.dedupe_key` plus the
 `notifications_dedupe_key_idx` UNIQUE partial index (`WHERE dedupe_key IS NOT NULL`) and the
-`notifications_created_id_idx` keyset index on `(created_at DESC, id DESC)`, and v8 additively
+`notifications_created_id_idx` keyset index on `(created_at DESC, id DESC)`, v8 additively
 adds `kind` (`restart` default for legacy rows, or `update`), `previous_revision`, and
-`current_revision` to `update_operations`. Reopening and multiple process connections are
-idempotent and WAL-safe.
+`current_revision` to `update_operations`, and v9 drops the retired legacy `tasks` table after its
+rows are archived. Reopening and multiple process connections are idempotent and WAL-safe.
+
+Database location migration runs before any database access from engine startup, CLI dispatch,
+operations/service factories, and internal update entry points. When only the legacy
+`PI_KIT_HOME/tasks/pi-kit.sqlite` exists and the engine is stopped, it checkpoints the legacy WAL,
+verifies or removes empty legacy sidecars, and atomically renames the main file into
+`PI_KIT_HOME/state/pi-kit.sqlite` (file mode 0600 in a mode 0700 directory), then removes leftover
+legacy `-wal`/`-shm`/`-journal` sidecars. If the engine is running it fails with an actionable
+AppError instead of moving files under a live engine; both databases existing or `state` existing
+as a regular file also fail loudly. Migration archives legacy `tasks/` subdirectories containing
+`issue.json` and no `task.json` plus a JSON dump of legacy `tasks` table rows under
+`PI_KIT_HOME/archive/legacy-tasks/`, without deleting unknown subdirectories, before schema v9
+drops the `tasks` table.
 
 `NotificationRepository` uses explicit column mapping and parameterized SQL for `insert(record,
 dedupeKey)` (`ON CONFLICT(dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`, returning the
@@ -1948,7 +1960,9 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   it) is rejected with `invalid_backup_path`. It snapshots SQLite online with `VACUUM INTO` into a
   private mode-700 staging directory outside `PI_KIT_HOME`, copies the rest of the state into a
   filtered staging tree excluding the live database, its `-wal`/`-shm`/`-journal` sidecars, and
-  `*.tmp` files, then creates a hidden same-directory `.pi-kit-backup-<pid>-<uuid>.tmp` archive temp
+  `*.tmp` files, installs the snapshot at the same relative path derived from
+  `relative(home, paths.databaseFile)` (mode 600 in a mode 700 directory), then creates a hidden
+  same-directory `.pi-kit-backup-<pid>-<uuid>.tmp` archive temp
   with exclusive mode-600 file creation and descriptor permission enforcement to mode 600 before
   running portable
   `tar -czf <temp> -C <staging> <basename(PI_KIT_HOME)>`. The final target stays untouched until
@@ -2004,7 +2018,8 @@ semantics, and detached update behavior consistent.
 
 Migration v8 additively adds `kind` (default `restart` for legacy rows, or `update`),
 `previous_revision`, and `current_revision` to `update_operations`; the migration is additive and
-idempotent, and legacy rows read as `restart`.
+idempotent, and legacy rows read as `restart`. Migration v9 drops the retired legacy `tasks`
+table after its rows are archived by the database location migration.
 
 `update` is a two-phase transaction across `execve`: the old CLI prep phase stops the engine,
 runs `pi update` and lockfile reconciliation, then `reload-cli` validates the new

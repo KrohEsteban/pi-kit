@@ -48,6 +48,7 @@ export interface RuntimePaths {
   memoryDirectory: string;
   artifactsDirectory: string;
   archiveDirectory: string;
+  stateDirectory: string;
   databaseFile: string;
   serviceFile: string;
   launcherFile: string;

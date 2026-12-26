@@ -37,6 +37,7 @@ import {
 } from "../application/memory-service.js";
 import { resolveSupervisionConfig } from "../application/pi-child.js";
 import { parseEnvValues, updateEnvFileAtomic, writeEnvFileAtomic } from "./env-file.js";
+import { migrateDatabaseLocation } from "./database-migration.js";
 import { MemoryStore } from "./memory-store.js";
 
 const DEFAULT_ENGINE_PORT = 8787;
@@ -75,7 +76,8 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
     memoryDirectory: join(home, "memory"),
     artifactsDirectory: join(home, "artifacts"),
     archiveDirectory: join(home, "archive"),
-    databaseFile: join(home, "tasks", "pi-kit.sqlite"),
+    stateDirectory: join(home, "state"),
+    databaseFile: join(home, "state", "pi-kit.sqlite"),
     serviceFile: join(userHome, ".config", "systemd", "user", "pi-kit-engine.service"),
     launcherFile: join(userHome, ".local", "bin", "pi-kit"),
     runDirectory: join(home, "run"),
@@ -212,7 +214,7 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
     paths.agentRunsDirectory,
     paths.memoryDirectory,
     paths.artifactsDirectory,
-    dirname(paths.databaseFile),
+    paths.stateDirectory,
     dirname(paths.delegationBaseFile),
   ]) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -610,6 +612,7 @@ export function readRetentionConfig(paths: RuntimePaths): RetentionConfig {
 }
 
 export function loadEngineSettings(paths: RuntimePaths, env: NodeJS.ProcessEnv = process.env): EngineSettings {
+  migrateDatabaseLocation(paths);
   ensureRuntimeConfig(paths);
   readMemoryContextConfig(paths);
   const fileValues = parseEnv(readFileSync(paths.envFile, "utf8"));

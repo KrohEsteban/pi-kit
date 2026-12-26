@@ -41,7 +41,7 @@ function archiveTemps(directory) {
 
 function fixture(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-backup-test-"));
-  const home = join(root, options.homeName ?? "state");
+  const home = join(root, options.homeName ?? "home");
   const userHome = join(root, "user-home");
   const ambientHome = join(root, "ambient-home");
   mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -83,7 +83,7 @@ test("creates a tar.gz from a staged PI_KIT_HOME with an explicit or default des
   assert.equal(call.args[0], "-czf");
   assertArchiveTemp(call.args[1], target);
   assert.equal(call.args[2], "-C");
-  assert.equal(call.args[4], "state");
+  assert.equal(call.args[4], "home");
   assert.match(call.args[3], /pi-kit-backup-/);
   assert.equal(existsSync(call.args[3]), false, "staging root is removed after success");
 
@@ -143,7 +143,7 @@ test("trims surrounding whitespace from explicit destinations once", async (t) =
   assert.equal(call.args[0], "-czf");
   assertArchiveTemp(call.args[1], target);
   assert.equal(call.args[2], "-C");
-  assert.equal(call.args[4], "state");
+  assert.equal(call.args[4], "home");
   assert.equal(existsSync(call.args[3]), false);
   assert.deepEqual(archiveTemps(dirname(target)), []);
   assert.ok(existsSync(target));
@@ -176,7 +176,7 @@ test("removes staging and propagates Command aborted when the runner aborts", as
   runner.onRun = async ({ args }) => {
     stagingRoot = args[3];
     assert.ok(existsSync(stagingRoot));
-    assert.ok(existsSync(join(stagingRoot, "state", "memory", "keep.md")));
+    assert.ok(existsSync(join(stagingRoot, "home", "memory", "keep.md")));
     throw new Error("Command aborted");
   };
   const target = join(root, "runner-aborted.tar.gz");
@@ -197,7 +197,7 @@ test("preserves relative symlink targets when staging", async (t) => {
   symlinkSync("memory/keep.md", join(home, "latest.md"));
   let stagedHome;
   runner.onRun = ({ args }) => {
-    stagedHome = join(args[3], "state");
+    stagedHome = join(args[3], "home");
     const stagedLink = join(stagedHome, "latest.md");
     assert.equal(lstatSync(stagedLink).isSymbolicLink(), true);
     assert.equal(readlinkSync(stagedLink), "memory/keep.md");
@@ -210,7 +210,7 @@ test("preserves relative symlink targets when staging", async (t) => {
 
 test("stages a WAL snapshot and excludes sidecars and temp files", async (t) => {
   const { root, home, paths, runner, service } = fixture(t);
-  mkdirSync(join(home, "tasks"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(home, "state"), { recursive: true, mode: 0o700 });
   mkdirSync(join(home, "sessions"), { recursive: true, mode: 0o700 });
   mkdirSync(join(home, "uploads", "chat-1"), { recursive: true, mode: 0o700 });
   mkdirSync(join(home, "memory"), { recursive: true, mode: 0o700 });
@@ -231,13 +231,13 @@ test("stages a WAL snapshot and excludes sidecars and temp files", async (t) => 
   let stagingRoot;
   runner.onRun = async ({ args }) => {
     stagingRoot = args[3];
-    const stagedHome = join(stagingRoot, "state");
+    const stagedHome = join(stagingRoot, "home");
     assert.ok(existsSync(stagingRoot));
     assert.equal(statSync(stagingRoot).mode & 0o777, 0o700);
-    const snapshot = join(stagedHome, "tasks", "pi-kit.sqlite");
+    const snapshot = join(stagedHome, "state", "pi-kit.sqlite");
     assert.ok(existsSync(snapshot));
     assert.equal(statSync(snapshot).mode & 0o777, 0o600);
-    assert.equal(statSync(join(stagedHome, "tasks")).mode & 0o777, 0o700);
+    assert.equal(statSync(join(stagedHome, "state")).mode & 0o777, 0o700);
     for (const suffix of ["-wal", "-shm", "-journal"]) {
       assert.equal(existsSync(`${snapshot}${suffix}`), false);
     }
@@ -268,19 +268,19 @@ test("stages a WAL snapshot and excludes sidecars and temp files", async (t) => 
 
 test("excludes SQLite sidecars, journal, and temp files from the staged tree", async (t) => {
   const { root, home, paths, runner, service } = fixture(t);
-  mkdirSync(join(home, "tasks"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(home, "state"), { recursive: true, mode: 0o700 });
   for (const suffix of ["-wal", "-shm", "-journal"]) {
     writeFileSync(`${paths.databaseFile}${suffix}`, "sidecar\n");
   }
-  writeFileSync(join(home, "tasks", "pi-kit.sqlite.tmp"), "temp\n");
+  writeFileSync(join(home, "state", "pi-kit.sqlite.tmp"), "temp\n");
   let stagedHome;
   runner.onRun = ({ args }) => {
-    stagedHome = join(args[3], "state");
+    stagedHome = join(args[3], "home");
     for (const suffix of ["-wal", "-shm", "-journal"]) {
-      assert.equal(existsSync(`${join(stagedHome, "tasks", "pi-kit.sqlite")}${suffix}`), false);
+      assert.equal(existsSync(`${join(stagedHome, "state", "pi-kit.sqlite")}${suffix}`), false);
     }
-    assert.equal(existsSync(join(stagedHome, "tasks", "pi-kit.sqlite.tmp")), false);
-    assert.ok(existsSync(join(stagedHome, "tasks")));
+    assert.equal(existsSync(join(stagedHome, "state", "pi-kit.sqlite.tmp")), false);
+    assert.ok(existsSync(join(stagedHome, "state")));
   };
   const target = join(root, "sidecars.tar.gz");
   const result = await service.create(target);
@@ -298,7 +298,7 @@ test("maps staging failures to backup_failed and removes the staging directory",
     if (previousTmpdir === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = previousTmpdir;
   });
-  mkdirSync(join(home, "tasks"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(home, "state"), { recursive: true, mode: 0o700 });
   writeFileSync(paths.databaseFile, "not a sqlite database\n");
   await assert.rejects(
     () => service.create(join(root, "broken.tar.gz")),
@@ -310,20 +310,10 @@ test("maps staging failures to backup_failed and removes the staging directory",
   assert.deepEqual(archiveTemps(root), []);
 });
 
-test("maps snapshot installation failures to backup_failed", async (t) => {
-  const { root, home, paths, runner } = fixture(t);
-  const databasePath = join(home, "live.sqlite");
-  const live = openSqliteDatabase(databasePath);
-  live.prepare(
-    "INSERT INTO chats (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
-  ).run("chat-1", "Install failure", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
-  live.close();
-  writeFileSync(join(home, "tasks"), "conflicting file\n");
-  const service = new BackupService(
-    { ...paths, databaseFile: databasePath },
-    runner,
-    () => new Date("2026-12-14T12:00:00.000Z"),
-  );
+test("maps a conflicting state database path to backup_failed", async (t) => {
+  const { root, home, paths, runner, service } = fixture(t);
+  mkdirSync(paths.databaseFile, { recursive: true, mode: 0o700 });
+  writeFileSync(join(home, "state", "keep.txt"), "keep\n");
 
   await assert.rejects(
     () => service.create(join(root, "install-failure.tar.gz")),
@@ -339,13 +329,13 @@ test("maps snapshot installation failures to backup_failed", async (t) => {
 });
 
 test("does not filter out a PI_KIT_HOME whose basename ends in .tmp", async (t) => {
-  const { root, home, runner, service } = fixture(t, { homeName: "state.tmp" });
+  const { root, home, runner, service } = fixture(t, { homeName: "home.tmp" });
   mkdirSync(join(home, "memory"), { recursive: true, mode: 0o700 });
   writeFileSync(join(home, "memory", "keep.md"), "keep\n");
   writeFileSync(join(home, "memory", "partial.tmp"), "temp\n");
   let stagedHome;
   runner.onRun = ({ args }) => {
-    stagedHome = join(args[3], "state.tmp");
+    stagedHome = join(args[3], "home.tmp");
     assert.ok(existsSync(stagedHome));
     assert.equal(readFileSync(join(stagedHome, "memory", "keep.md"), "utf8"), "keep\n");
     assert.equal(existsSync(join(stagedHome, "memory", "partial.tmp")), false);
@@ -354,7 +344,7 @@ test("does not filter out a PI_KIT_HOME whose basename ends in .tmp", async (t) 
   const target = join(root, "home-tmp.tar.gz");
   const result = await service.create(target);
   assert.equal(result.path, target);
-  assert.equal(runner.calls[0].args[4], "state.tmp");
+  assert.equal(runner.calls[0].args[4], "home.tmp");
   assert.ok(stagedHome !== undefined);
 });
 

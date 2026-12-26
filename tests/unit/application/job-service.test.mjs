@@ -24,7 +24,7 @@ function expectAppError(code, httpStatus = 400) {
 
 function fixture(t, initialNow = local(2026, 12, 14, 12, 0)) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-job-service-test-"));
-  const path = join(root, "tasks", "pi-kit.sqlite");
+  const path = join(root, "state", "pi-kit.sqlite");
   const chats = new ChatRepository(path);
   chats.create({
     id: "chat-1",
@@ -291,7 +291,7 @@ test("rejects removing a running job and deletes runs with removed jobs", (t) =>
 
 test("job definitions survive closing and reopening the database", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-job-restart-test-"));
-  const path = join(root, "tasks", "pi-kit.sqlite");
+  const path = join(root, "state", "pi-kit.sqlite");
   const now = local(2026, 12, 14, 12, 0);
   t.after(() => rmSync(root, { recursive: true, force: true }));
 

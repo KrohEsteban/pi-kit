@@ -21,7 +21,7 @@ function setup(t) {
 }
 
 function dreamNotifications(home) {
-  const path = join(home, "tasks", "pi-kit.sqlite");
+  const path = join(home, "state", "pi-kit.sqlite");
   if (!existsSync(path)) return [];
   const repository = new NotificationRepository(path);
   try {
@@ -134,7 +134,7 @@ test("CLI dream processes pending history and staging once with unified artifact
 });
 
 function seedLock(home, record) {
-  const database = openSqliteDatabase(join(home, "tasks", "pi-kit.sqlite"));
+  const database = openSqliteDatabase(join(home, "state", "pi-kit.sqlite"));
   try {
     database.prepare("DELETE FROM dream_locks WHERE id = 1").run();
     database.prepare(
@@ -160,7 +160,7 @@ function seedLock(home, record) {
 }
 
 function readLock(home) {
-  const path = join(home, "tasks", "pi-kit.sqlite");
+  const path = join(home, "state", "pi-kit.sqlite");
   if (!existsSync(path)) return null;
   const database = openSqliteDatabase(path);
   try {
