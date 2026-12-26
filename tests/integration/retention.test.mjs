@@ -99,6 +99,8 @@ test("CLI prune --dry-run lists candidates without changing files", (t) => {
   const runFile = join(paths.agentRunsDirectory, "run-old", "prompt.md");
   writeOld(runFile, "old run\n");
   setTreeOld(join(paths.agentRunsDirectory, "run-old"));
+  const artifactFile = join(paths.artifactsDirectory, "chat-old", "report.md");
+  writeOld(artifactFile, "old artifact\n");
 
   const result = runCli(home, ["prune", "--older-than", "30d", "--dry-run"]);
   assert.equal(result.status, 0, result.stderr);
@@ -106,10 +108,19 @@ test("CLI prune --dry-run lists candidates without changing files", (t) => {
   assert.equal(payload.dryRun, true);
   assert.deepEqual(payload.sessions.items, ["sessions/old-chat.jsonl"]);
   assert.deepEqual(payload.agentRuns.items, ["agent-runs/run-old"]);
+  assert.deepEqual(payload.artifacts.items, ["artifacts/chat-old"]);
   assert.equal(payload.memoryHistory.records, 0);
   assert.ok(existsSync(session));
   assert.ok(existsSync(runFile));
+  assert.ok(existsSync(artifactFile));
   assert.equal(existsSync(paths.archiveDirectory), false);
+
+  const artifactsOnly = runCli(home, ["prune", "--artifacts", "--older-than", "30d", "--dry-run"]);
+  assert.equal(artifactsOnly.status, 0, artifactsOnly.stderr);
+  const artifactsPayload = JSON.parse(artifactsOnly.stdout);
+  assert.deepEqual(artifactsPayload.sessions.items, []);
+  assert.deepEqual(artifactsPayload.agentRuns.items, []);
+  assert.deepEqual(artifactsPayload.artifacts.items, ["artifacts/chat-old/report.md"]);
 });
 
 test("CLI prune archives selected old artifacts and emits one retention notification", (t) => {
@@ -120,6 +131,7 @@ test("CLI prune archives selected old artifacts and emits one retention notifica
   writeOld(join(paths.sessionsDirectory, "old-chat.jsonl"), "old session\n");
   writeOld(join(paths.agentRunsDirectory, "run-old", "prompt.md"), "old run\n");
   setTreeOld(join(paths.agentRunsDirectory, "run-old"));
+  writeOld(join(paths.artifactsDirectory, "chat-old", "report.md"), "old artifact\n");
 
   const result = runCli(home, ["prune", "--older-than", "30d"]);
   assert.equal(result.status, 0, result.stderr);
@@ -127,8 +139,14 @@ test("CLI prune archives selected old artifacts and emits one retention notifica
   assert.equal(payload.dryRun, false);
   assert.equal(payload.sessions.files, 1);
   assert.equal(payload.agentRuns.runs, 1);
+  assert.equal(payload.artifacts.files, 1);
   assert.equal(existsSync(join(paths.sessionsDirectory, "old-chat.jsonl")), false);
   assert.equal(existsSync(join(paths.agentRunsDirectory, "run-old")), false);
+  assert.equal(existsSync(join(paths.artifactsDirectory, "chat-old", "report.md")), false);
+  assert.equal(
+    gunzipSync(readFileSync(join(paths.archiveDirectory, "artifacts", "chat-old", "report.md.gz"))).toString("utf8"),
+    "old artifact\n",
+  );
   assert.equal(
     gunzipSync(readFileSync(join(paths.archiveDirectory, "sessions", "old-chat.jsonl.gz"))).toString("utf8"),
     "old session\n",
@@ -150,6 +168,72 @@ test("CLI prune archives selected old artifacts and emits one retention notifica
   }
 });
 
+test("CLI prune --sessions archives artifacts with deleted chats and keeps chats with recent artifacts", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-prune-session-artifacts-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
+  const repository = new ChatRepository(paths.databaseFile);
+  for (const id of ["chat-old", "chat-recent-artifact"]) {
+    repository.create({
+      id,
+      title: id,
+      createdAt: OLD.toISOString(),
+      updatedAt: OLD.toISOString(),
+      busy: false,
+    });
+  }
+  repository.close();
+  const oldSession = join(paths.sessionsDirectory, "2026-01-01T00-00-00-000Z_chat-old.jsonl");
+  writeOld(oldSession, "old session\n");
+  writeOld(join(paths.home, "uploads", "chat-old", "file.txt"), "old upload");
+  setTreeOld(join(paths.home, "uploads", "chat-old"));
+  const oldArtifact = join(paths.artifactsDirectory, "chat-old", "report.md");
+  writeOld(oldArtifact, "old artifact\n");
+  setTreeOld(join(paths.artifactsDirectory, "chat-old"));
+  const recentSession = join(paths.sessionsDirectory, "2026-01-01T00-00-00-000Z_chat-recent-artifact.jsonl");
+  writeOld(recentSession, "recent chat old session\n");
+  const recentArtifact = join(paths.artifactsDirectory, "chat-recent-artifact", "recent.md");
+  mkdirSync(dirname(recentArtifact), { recursive: true, mode: 0o700 });
+  writeFileSync(recentArtifact, "recent artifact\n");
+
+  const result = runCli(home, ["prune", "--sessions", "--older-than", "30d"]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.sessions.chats, 1);
+  assert.equal(payload.sessions.files, 1);
+  assert.equal(payload.artifacts.files, 1);
+  assert.equal(payload.artifacts.directories, 1);
+  assert.deepEqual(payload.artifacts.items, ["artifacts/chat-old"]);
+  assert.equal(payload.totals.items, 3);
+
+  const check = new ChatRepository(paths.databaseFile);
+  try {
+    assert.equal(check.find("chat-old"), null);
+    assert.notEqual(check.find("chat-recent-artifact"), null);
+  } finally {
+    check.close();
+  }
+  assert.equal(existsSync(oldSession), false);
+  assert.equal(existsSync(join(paths.home, "uploads", "chat-old")), false);
+  assert.equal(existsSync(join(paths.artifactsDirectory, "chat-old")), false);
+  assert.equal(
+    gunzipSync(readFileSync(join(paths.archiveDirectory, "artifacts", "chat-old", "report.md.gz"))).toString("utf8"),
+    "old artifact\n",
+  );
+  assert.ok(existsSync(recentSession));
+  assert.ok(existsSync(recentArtifact));
+
+  const notifications = new NotificationRepository(paths.databaseFile);
+  try {
+    const retention = notifications.list({ limit: 10 }).filter((record) => record.source === "retention");
+    assert.equal(retention.length, 1);
+    assert.match(retention[0].body, /Artifacts: 1 files in 1 directories, 13 bytes \(0 busy skipped\)/);
+  } finally {
+    notifications.close();
+  }
+});
+
 test("engine startup runs the configured retention janitor once and notifies", { timeout: 45_000 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-retention-engine-"));
   const home = join(root, "home");
@@ -159,6 +243,7 @@ test("engine startup runs the configured retention janitor once and notifies", {
     session_retention_days: 1,
     agent_run_retention_days: 1,
     memory_history_retention_days: 1,
+    artifact_retention_days: 1,
   }));
   const chatRepository = new ChatRepository(paths.databaseFile);
   chatRepository.create({
@@ -174,6 +259,7 @@ test("engine startup runs the configured retention janitor once and notifies", {
   setTreeOld(join(paths.agentRunsDirectory, "run-old"));
   writeOld(join(paths.home, "uploads", "orphan-upload", "data.bin"), "old upload");
   setTreeOld(join(paths.home, "uploads", "orphan-upload"));
+  writeOld(join(paths.artifactsDirectory, "old-chat", "report.md"), "old artifact\n");
   const port = 24_000 + Math.floor(Math.random() * 2_000);
   const token = "f".repeat(64);
   const child = spawn(process.execPath, [resolve("dist/cli.js"), "serve"], {
@@ -210,6 +296,11 @@ test("engine startup runs the configured retention janitor once and notifies", {
   assert.equal(existsSync(join(paths.sessionsDirectory, "old-chat.jsonl")), false);
   assert.equal(existsSync(join(paths.agentRunsDirectory, "run-old")), false);
   assert.equal(existsSync(join(paths.home, "uploads", "orphan-upload")), false);
+  assert.equal(existsSync(join(paths.artifactsDirectory, "old-chat", "report.md")), false);
+  assert.equal(
+    gunzipSync(readFileSync(join(paths.archiveDirectory, "artifacts", "old-chat", "report.md.gz"))).toString("utf8"),
+    "old artifact\n",
+  );
   assert.equal(
     gunzipSync(readFileSync(join(paths.archiveDirectory, "sessions", "old-chat.jsonl.gz"))).toString("utf8"),
     "old session\n",

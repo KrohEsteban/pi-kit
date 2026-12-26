@@ -102,10 +102,12 @@ function retentionCheck(paths: RuntimePaths, guards: RetentionCheckGuards = {}):
       `sessions ${stats.sessions.files} files/${stats.sessions.bytes}B`,
       `agent-runs ${stats.agentRuns.directories} dirs/${stats.agentRuns.bytes}B`,
       `uploads ${stats.uploads.directories} dirs/${stats.uploads.bytes}B`,
+      `artifacts ${stats.artifacts.directories} dirs/${stats.artifacts.bytes}B`,
       `memory-history ${stats.memoryHistory.records} records/${stats.memoryHistory.bytes}B`,
       `dry-run sessions ${plan.sessions.files} files/${plan.sessions.bytes}B (${plan.sessions.chats} chats, ${plan.sessions.orphanFiles} orphans, ${activeChats} active chats skipped, ${plan.sessions.skippedActiveDelegated} active delegated sessions skipped, ${plan.sessions.skippedBusy} busy skipped)`,
       `agent-runs ${plan.agentRuns.runs} runs/${plan.agentRuns.bytes}B`,
       `uploads ${plan.uploads.directories} dirs/${plan.uploads.bytes}B`,
+      `artifacts ${plan.artifacts.files} files in ${plan.artifacts.directories} dirs/${plan.artifacts.bytes}B (${plan.artifacts.skippedBusy} busy skipped)`,
       `memory-history ${plan.memoryHistory.records} records/${plan.memoryHistory.bytes}B`,
       ...(plan.agentRuns.skippedActiveDream || plan.memoryHistory.skippedActiveDream
         ? [`live-state pruning skipped while Dream lease is active/unverifiable/corrupt: ${plan.dreamLease?.reason ?? "unknown reason"}`]

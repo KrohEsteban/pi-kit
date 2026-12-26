@@ -18,7 +18,7 @@ function writeFile(path, content) {
   writeFileSync(path, content);
 }
 
-test("removes one chat's uploads directory and session JSONL files only", (t) => {
+test("removes one chat's uploads, artifacts, and session JSONL files only", (t) => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-artifacts-test-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const sessionsDirectory = join(home, "sessions");
@@ -26,6 +26,10 @@ test("removes one chat's uploads directory and session JSONL files only", (t) =>
   mkdirSync(sessionsDirectory, { recursive: true });
   mkdirSync(join(home, "uploads", "chat-1", "nested"), { recursive: true });
   mkdirSync(join(home, "uploads", "chat-2"), { recursive: true });
+  mkdirSync(join(home, "artifacts", "chat-1"), { recursive: true });
+  mkdirSync(join(home, "artifacts", "chat-2"), { recursive: true });
+  writeFile(join(home, "artifacts", "chat-1", "report.md"), "report one");
+  writeFile(join(home, "artifacts", "chat-2", "keep.png"), "keep png");
   writeFile(join(home, "uploads", "chat-1", "complete.txt"), "complete");
   writeFile(join(home, "uploads", "chat-1", "partial.txt.123.tmp"), "partial");
   writeFile(join(home, "uploads", "chat-1", "nested", "deep.bin"), "deep");
@@ -47,6 +51,8 @@ test("removes one chat's uploads directory and session JSONL files only", (t) =>
 
   assert.equal(existsSync(join(home, "uploads", "chat-1")), false);
   assert.equal(existsSync(join(home, "uploads", "chat-2", "keep.txt")), true);
+  assert.equal(existsSync(join(home, "artifacts", "chat-1")), false);
+  assert.equal(existsSync(join(home, "artifacts", "chat-2", "keep.png")), true);
   assert.equal(existsSync(join(sessionsDirectory, "2026-12-14T12-00-00-000Z_chat-1.jsonl")), false);
   assert.equal(existsSync(join(sessionsDirectory, "chat-1.jsonl")), false);
   assert.equal(existsSync(join(sessionsDirectory, "2026-12-14T12-00-00-000Z_chat-2.jsonl")), true);
@@ -56,7 +62,7 @@ test("removes one chat's uploads directory and session JSONL files only", (t) =>
   assert.equal(readFileSync(join(memoryDirectory, "MEMORY.md"), "utf8"), "dream memory\n");
 });
 
-test("is a safe no-op for missing directories, invalid ids, and symlinked session files", (t) => {
+test("is a safe no-op for missing directories, invalid ids, and symlinked paths", (t) => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-artifacts-missing-"));
   const outside = mkdtempSync(join(tmpdir(), "pi-kit-artifacts-outside-"));
   t.after(() => {
@@ -76,6 +82,8 @@ test("is a safe no-op for missing directories, invalid ids, and symlinked sessio
   symlinkSync(outsideFile, join(sessionsDirectory, "2026-12-14T12-00-00-000Z_chat-link.jsonl"));
   writeFile(join(outside, "keep.txt"), "keep");
   writeFile(join(home, "uploads", "keep.txt"), "keep upload");
+  mkdirSync(join(home, "artifacts"), { recursive: true });
+  symlinkSync(outside, join(home, "artifacts", "chat-link"));
 
   for (const invalid of ["../outside", "a/b", ".hidden", "", "chat id"]) {
     artifacts.remove(invalid);
@@ -85,5 +93,26 @@ test("is a safe no-op for missing directories, invalid ids, and symlinked sessio
   assert.equal(readFileSync(outsideFile, "utf8"), "outside");
   assert.equal(existsSync(join(outside, "keep.txt")), true);
   assert.equal(existsSync(join(home, "uploads", "keep.txt")), true);
+  assert.equal(readFileSync(join(outside, "target.txt"), "utf8"), "outside");
+  assert.equal(existsSync(join(home, "artifacts", "chat-link")), true, "symlinked artifact dirs are not followed");
   assert.equal(existsSync(join(sessionsDirectory, "2026-12-14T12-00-00-000Z_chat-link.jsonl")), true);
+});
+
+test("does not follow a symlinked artifacts root on chat cleanup", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-artifacts-root-link-"));
+  const home = join(root, "home");
+  const outside = join(root, "outside");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(home, { recursive: true });
+  mkdirSync(join(outside, "chat-1"), { recursive: true });
+  writeFile(join(outside, "chat-1", "report.md"), "outside report");
+  symlinkSync(outside, join(home, "artifacts"));
+  const artifacts = new ChatArtifacts({
+    home,
+    sessionsDirectory: join(home, "sessions"),
+    memoryDirectory: join(home, "memory"),
+  });
+  artifacts.remove("chat-1");
+  assert.equal(existsSync(join(home, "artifacts")), true);
+  assert.equal(readFileSync(join(outside, "chat-1", "report.md"), "utf8"), "outside report");
 });

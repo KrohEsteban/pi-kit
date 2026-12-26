@@ -6,26 +6,37 @@ test("parses strict prune flags and duration format", () => {
   assert.deepEqual(parsePruneArgs([]), {
     sessions: false,
     agentRuns: false,
+    artifacts: false,
     dryRun: false,
   });
   assert.deepEqual(parsePruneArgs(["--sessions", "--dry-run"]), {
     sessions: true,
     agentRuns: false,
+    artifacts: false,
     dryRun: true,
   });
   assert.deepEqual(parsePruneArgs(["--agent-runs", "--older-than", "30d"]), {
     sessions: false,
     agentRuns: true,
+    artifacts: false,
     dryRun: false,
     olderThanDays: 30,
+  });
+  assert.deepEqual(parsePruneArgs(["--artifacts", "--dry-run"]), {
+    sessions: false,
+    agentRuns: false,
+    artifacts: true,
+    dryRun: true,
   });
   assert.deepEqual(parsePruneArgs(["--older-than", "1.5d", "--dry-run"]), {
     sessions: false,
     agentRuns: false,
+    artifacts: false,
     dryRun: true,
     olderThanDays: 1.5,
   });
   assert.match(PRUNE_USAGE, /pi-kit prune/);
+  assert.match(PRUNE_USAGE, /--artifacts/);
 });
 
 test("rejects unknown flags, duplicate flags, positionals, and invalid durations", () => {

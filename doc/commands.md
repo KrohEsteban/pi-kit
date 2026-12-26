@@ -234,7 +234,7 @@ needs.
 - `pi-kit job add|list|enable|disable|remove|history` manages durable scheduled
   jobs from the CLI. The orchestrator's `cron` tool performs the same actions
   from chat; delegated roles do not receive it.
-- `pi-kit prune [--sessions] [--agent-runs] [--older-than Nd] [--dry-run]` is
+- `pi-kit prune [--sessions] [--agent-runs] [--artifacts] [--older-than Nd] [--dry-run]` is
   CLI-only. A live pruning run refuses while the engine is running
   (`prune_requires_engine_stopped`); `--dry-run` is read-only. The engine
   janitor performs automatic retention, and `pi-kit doctor` reports an optional
@@ -405,7 +405,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | MCP tools | Pi MCP extension | partial | model tool call | Available only when host MCP servers are configured; management stays terminal (`pi mcp`). |
 | `pi-kit` CLI lifecycle/operations | pi-kit CLI | partial | execute prompt | Chat equivalents exist through `/pi-kit` and #261 palette catalog; direct host CLI is out of web scope. |
 | `pi-kit job add/list/enable/disable/remove/history` | pi-kit CLI / `cron` tool | absent | not exposed | CLI-only by design plus orchestrator `cron` tool; follow-up jobs page/API if operators need UI. |
-| `pi-kit prune [--dry-run]` | pi-kit CLI | absent | not exposed | CLI-only while engine is stopped; `/operations` has no retention trigger; follow-up retention panel only if needed. |
+| `pi-kit prune [--sessions] [--agent-runs] [--artifacts] [--older-than Nd] [--dry-run]` | pi-kit CLI | absent | not exposed | CLI-only while engine is stopped; `/operations` has no retention trigger; follow-up retention panel only if needed. |
 | `pi-kit serve` | pi-kit CLI | not applicable | not exposed | Out of web scope; host foreground engine process for hosts without systemd. |
 | Pi CLI package/auth/mcp/session flags | Pi CLI | not applicable | not exposed | Out of web scope; host terminal commands. pi-kit installs/updates the package and launches its own Pi RPC children. |
 | `!shell` | Pi terminal TUI | absent | not exposed | Out of web scope; use prompt/bash tool capabilities instead of an interactive shell. |

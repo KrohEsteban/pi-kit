@@ -1,11 +1,12 @@
 import { AppError } from "../domain/errors.js";
 
 export const PRUNE_USAGE =
-  "pi-kit prune [--sessions] [--agent-runs] [--older-than Nd] [--dry-run]";
+  "pi-kit prune [--sessions] [--agent-runs] [--artifacts] [--older-than Nd] [--dry-run]";
 
 export interface PruneInvocation {
   sessions: boolean;
   agentRuns: boolean;
+  artifacts: boolean;
   olderThanDays?: number;
   dryRun: boolean;
 }
@@ -27,7 +28,7 @@ function parseOlderThan(raw: string): number {
 }
 
 export function parsePruneArgs(argv: string[]): PruneInvocation {
-  const parsed: PruneInvocation = { sessions: false, agentRuns: false, dryRun: false };
+  const parsed: PruneInvocation = { sessions: false, agentRuns: false, artifacts: false, dryRun: false };
   const seen = new Set<string>();
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
@@ -44,6 +45,11 @@ export function parsePruneArgs(argv: string[]): PruneInvocation {
     if (token === "--agent-runs") {
       seen.add(token);
       parsed.agentRuns = true;
+      continue;
+    }
+    if (token === "--artifacts") {
+      seen.add(token);
+      parsed.artifacts = true;
       continue;
     }
     if (token === "--dry-run") {

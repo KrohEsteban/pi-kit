@@ -34,6 +34,7 @@ async function runPruneCommand(argv: string[]): Promise<unknown> {
     return await operations.prune({
       sessions: invocation.sessions,
       agentRuns: invocation.agentRuns,
+      artifacts: invocation.artifacts,
       dryRun: invocation.dryRun,
       ...(invocation.olderThanDays === undefined ? {} : { olderThanDays: invocation.olderThanDays }),
     });

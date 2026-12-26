@@ -47,6 +47,7 @@ export interface RetentionServiceOptions {
 export interface PruneRequest {
   sessions?: boolean;
   agentRuns?: boolean;
+  artifacts?: boolean;
   olderThanDays?: number;
   dryRun?: boolean;
   isBusy?: (chatId: string) => boolean;
@@ -70,6 +71,7 @@ export interface RetentionResult {
     skippedActiveDelegated: number;
   };
   agentRuns: RetentionClassSummary & { runs: number; skippedActiveDream: boolean };
+  artifacts: RetentionClassSummary & { directories: number; skippedBusy: number };
   uploads: {
     files: number;
     bytes: number;
@@ -93,6 +95,7 @@ export interface RetentionResult {
 export interface RetentionStats {
   sessions: { files: number; bytes: number };
   agentRuns: { directories: number; files: number; bytes: number };
+  artifacts: { directories: number; files: number; bytes: number };
   uploads: { directories: number; files: number; bytes: number };
   memoryHistory: { records: number; bytes: number };
 }
@@ -364,6 +367,34 @@ function uploadDirectories(paths: RuntimePaths): Array<{ name: string; path: str
   return directories;
 }
 
+function isRealDirectory(path: string): boolean {
+  try {
+    const stats = lstatSync(path);
+    return stats.isDirectory() && !stats.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function artifactDirectories(paths: RuntimePaths): Array<{ name: string; path: string }> {
+  const root = paths.artifactsDirectory;
+  if (!isRealDirectory(root)) return [];
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const directories: Array<{ name: string; path: string }> = [];
+  for (const entry of entries) {
+    if (!SAFE_CHAT_ID.test(entry.name)) continue;
+    const path = join(root, entry.name);
+    if (!isRealDirectory(path)) continue;
+    directories.push({ name: entry.name, path });
+  }
+  return directories;
+}
+
 function matchSessionChat(
   file: SessionFile,
   knownIds: ReadonlySet<string>,
@@ -433,6 +464,27 @@ export class RetentionService {
       }
     }
 
+    const artifactsRoot = this.paths.artifactsDirectory;
+    let artifactDirectoriesCount = 0;
+    let artifactFiles = 0;
+    let artifactBytes = 0;
+    if (isRealDirectory(artifactsRoot)) {
+      let entries: Dirent[];
+      try {
+        entries = readdirSync(artifactsRoot, { withFileTypes: true });
+      } catch {
+        entries = [];
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        if (!SAFE_CHAT_ID.test(entry.name)) continue;
+        artifactDirectoriesCount += 1;
+        const tree = inspectTree(join(artifactsRoot, entry.name));
+        artifactFiles += tree.files.length;
+        artifactBytes += tree.bytes;
+      }
+    }
+
     const uploadsRoot = join(this.paths.home, "uploads");
     let uploadDirectories = 0;
     let uploadFiles = 0;
@@ -476,6 +528,7 @@ export class RetentionService {
         files: agentRunFiles,
         bytes: agentRunBytes,
       },
+      artifacts: { directories: artifactDirectoriesCount, files: artifactFiles, bytes: artifactBytes },
       uploads: { directories: uploadDirectories, files: uploadFiles, bytes: uploadBytes },
       memoryHistory: { records: historyRecords, bytes: historyBytes },
     };
@@ -484,13 +537,17 @@ export class RetentionService {
   public run(request: PruneRequest = {}): RetentionResult {
     const config = readRetentionConfig(this.paths);
     const dryRun = request.dryRun === true;
-    const explicitSelection = request.sessions === true || request.agentRuns === true;
+    const explicitSelection = request.sessions === true
+      || request.agentRuns === true
+      || request.artifacts === true;
     const selectSessions = explicitSelection ? request.sessions === true : true;
     const selectAgentRuns = explicitSelection ? request.agentRuns === true : true;
+    const selectArtifacts = explicitSelection ? request.artifacts === true : true;
     const selectMemoryHistory = explicitSelection ? false : true;
     const override = request.olderThanDays;
     const sessionDays = selectSessions ? (override ?? config.sessionRetentionDays) : 0;
     const agentRunDays = selectAgentRuns ? (override ?? config.agentRunRetentionDays) : 0;
+    const artifactDays = selectArtifacts ? (override ?? config.artifactRetentionDays) : 0;
     const memoryHistoryDays = selectMemoryHistory
       ? (override ?? config.memoryHistoryRetentionDays)
       : 0;
@@ -508,6 +565,7 @@ export class RetentionService {
         skippedActiveDelegated: 0,
       },
       agentRuns: { ...emptyClass(agentRunDays), runs: 0, skippedActiveDream: false },
+      artifacts: { ...emptyClass(artifactDays), directories: 0, skippedBusy: 0 },
       uploads: { files: 0, bytes: 0, directories: 0, items: [] },
       memoryHistory: {
         enabled: memoryHistoryDays > 0,
@@ -523,7 +581,7 @@ export class RetentionService {
       notification: null,
     };
 
-    if (sessionDays <= 0 && agentRunDays <= 0 && memoryHistoryDays <= 0) {
+    if (sessionDays <= 0 && agentRunDays <= 0 && memoryHistoryDays <= 0 && artifactDays <= 0) {
       return result;
     }
 
@@ -535,6 +593,7 @@ export class RetentionService {
         const known = new Set(chats.map((chat) => chat.id));
         const sortedIds = [...known].sort((left, right) => right.length - left.length);
 
+        const sessionArtifactPaths = new Set<string>();
         if (sessionDays > 0) {
           const cutoffMs = nowMs - sessionDays * DAY_MS;
           const files = sessionFiles(this.paths);
@@ -551,11 +610,16 @@ export class RetentionService {
             else list.push(file);
           }
           const uploadsByChat = new Map(uploadDirectories(this.paths).map((dir) => [dir.name, dir.path]));
+          const artifactsByChat = new Map(
+            artifactDirectories(this.paths).map((dir) => [dir.name, dir.path]),
+          );
 
           for (const chat of chats) {
             const chatFiles = filesByChat.get(chat.id) ?? [];
             const uploadDir = uploadsByChat.get(chat.id);
             const uploadTree = uploadDir === undefined ? emptyTree() : inspectTree(uploadDir);
+            const artifactDir = artifactsByChat.get(chat.id);
+            const artifactTree = artifactDir === undefined ? emptyTree() : inspectTree(artifactDir);
             if (isBusy?.(chat.id) === true) {
               result.sessions.skippedBusy += 1;
               continue;
@@ -568,13 +632,18 @@ export class RetentionService {
             let newestMs = updatedMs;
             for (const file of chatFiles) newestMs = Math.max(newestMs, file.mtimeMs);
             newestMs = Math.max(newestMs, uploadTree.newestMtimeMs);
+            for (const file of artifactTree.files) {
+              newestMs = Math.max(newestMs, Number(lstatSync(file).mtimeMs));
+            }
             if (newestMs >= cutoffMs) {
               result.sessions.skippedActive += 1;
               continue;
             }
 
             const chatSessionItems = chatFiles.map((file) => relativePosix(this.paths.home, file.path));
-            const rowOnly = chatSessionItems.length === 0 && uploadDir === undefined;
+            const rowOnly = chatSessionItems.length === 0
+              && uploadDir === undefined
+              && artifactDir === undefined;
             const nextBytes = chatFiles.reduce(
               (total, file) => total + statSync(file.path).size,
               0,
@@ -584,6 +653,13 @@ export class RetentionService {
               result.uploads.files += uploadTree.files.length;
               result.uploads.bytes += uploadTree.bytes;
               result.uploads.items.push(relativePosix(this.paths.home, uploadDir));
+            }
+            if (artifactDir !== undefined) {
+              sessionArtifactPaths.add(artifactDir);
+              result.artifacts.directories += 1;
+              result.artifacts.files += artifactTree.files.length;
+              result.artifacts.bytes += artifactTree.bytes;
+              result.artifacts.items.push(relativePosix(this.paths.home, artifactDir));
             }
             result.sessions.chats += 1;
             result.sessions.files += chatFiles.length;
@@ -603,8 +679,14 @@ export class RetentionService {
                   targets.push({ source: file, bytes: this.#archiveFile(file) });
                 }
               }
+              if (artifactDir !== undefined) {
+                for (const file of artifactTree.files) {
+                  targets.push({ source: file, bytes: this.#archiveFile(file) });
+                }
+              }
               for (const target of targets) removeTree(target.source);
               if (uploadDir !== undefined) removeTree(uploadDir);
+              if (artifactDir !== undefined) removeTree(artifactDir);
             }
           }
 
@@ -653,12 +735,61 @@ export class RetentionService {
               removeTree(directory.path);
             }
           }
+
+          for (const directory of artifactDirectories(this.paths)) {
+            if (known.has(directory.name)) continue;
+            const tree = inspectTree(directory.path);
+            const newestFileMtimeMs = tree.files.reduce(
+              (newest, file) => Math.max(newest, Number(lstatSync(file).mtimeMs)),
+              0,
+            );
+            const newestMs = tree.files.length === 0 ? tree.newestMtimeMs : newestFileMtimeMs;
+            if (newestMs >= cutoffMs) continue;
+            sessionArtifactPaths.add(directory.path);
+            result.artifacts.directories += 1;
+            result.artifacts.files += tree.files.length;
+            result.artifacts.bytes += tree.bytes;
+            result.artifacts.items.push(relativePosix(this.paths.home, directory.path));
+            if (!dryRun) {
+              for (const file of tree.files) this.#archiveFile(file);
+              removeTree(directory.path);
+            }
+          }
         }
 
         const dreamLease = agentRunDays > 0 || memoryHistoryDays > 0
           ? this.#inspectDreamLease()
           : null;
         result.dreamLease = dreamLease;
+
+        if (artifactDays > 0) {
+          const cutoffMs = nowMs - artifactDays * DAY_MS;
+          for (const directory of artifactDirectories(this.paths)) {
+            if (sessionArtifactPaths.has(directory.path)) continue;
+            if (isBusy?.(directory.name) === true) {
+              result.artifacts.skippedBusy += 1;
+              continue;
+            }
+            const tree = inspectTree(directory.path);
+            let prunedFiles = 0;
+            for (const file of tree.files) {
+              const stats = lstatSync(file);
+              if (Number(stats.mtimeMs) >= cutoffMs) continue;
+              prunedFiles += 1;
+              result.artifacts.files += 1;
+              result.artifacts.bytes += Number(stats.size);
+              result.artifacts.items.push(relativePosix(this.paths.home, file));
+              if (!dryRun) {
+                this.#archiveFile(file);
+                removeTree(file);
+              }
+            }
+            if (prunedFiles > 0) {
+              result.artifacts.directories += 1;
+              if (!dryRun && prunedFiles === tree.files.length) removeTree(directory.path);
+            }
+          }
+        }
 
         if (agentRunDays > 0) {
           if (dreamLease?.active === true) {
@@ -708,10 +839,12 @@ export class RetentionService {
 
       result.totals.items = result.sessions.items.length
         + result.uploads.items.length
+        + result.artifacts.items.length
         + result.agentRuns.items.length
         + result.memoryHistory.items.length;
       result.totals.bytes = result.sessions.bytes
         + result.uploads.bytes
+        + result.artifacts.bytes
         + result.agentRuns.bytes
         + result.memoryHistory.bytes;
 
@@ -949,9 +1082,10 @@ export class RetentionService {
   #publishNotification(result: RetentionResult): NotificationRecord | null {
     if (this.#notifications === undefined) return null;
     const lines = [
-      `Cutoff policy: sessions ${result.sessions.days}d, agent-runs ${result.agentRuns.days}d, memory-history ${result.memoryHistory.days}d`,
+      `Cutoff policy: sessions ${result.sessions.days}d, agent-runs ${result.agentRuns.days}d, memory-history ${result.memoryHistory.days}d, artifacts ${result.artifacts.days}d`,
       `Sessions: ${result.sessions.files} files, ${result.sessions.chats} inactive chats, ${result.sessions.orphanFiles} orphan files, ${result.sessions.bytes} bytes`,
       `Uploads: ${result.uploads.files} files in ${result.uploads.directories} directories, ${result.uploads.bytes} bytes`,
+      `Artifacts: ${result.artifacts.files} files in ${result.artifacts.directories} directories, ${result.artifacts.bytes} bytes (${result.artifacts.skippedBusy} busy skipped)`,
       `Agent runs: ${result.agentRuns.runs} runs (${result.agentRuns.files} files), ${result.agentRuns.bytes} bytes`,
       `Memory history: ${result.memoryHistory.records} records archived, ${result.memoryHistory.keptRecords} kept, ${result.memoryHistory.bytes} bytes`,
       `Skipped active chats: ${result.sessions.skippedActive - result.sessions.skippedActiveDelegated}, active delegated sessions: ${result.sessions.skippedActiveDelegated}, busy chats: ${result.sessions.skippedBusy}`,
