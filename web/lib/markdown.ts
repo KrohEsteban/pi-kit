@@ -1,3 +1,5 @@
+import { classifyNotificationRef } from "../../src/domain/notification-ref.js";
+
 function element(tag: string, className?: string): HTMLElement {
   const node = document.createElement(tag);
   if (className !== undefined && className !== "") node.className = className;
@@ -9,12 +11,32 @@ function appendText(parent: HTMLElement, value: string): void {
   parent.append(document.createTextNode(value));
 }
 
-function safeHref(raw: string): string | null {
+export function safeHref(raw: string): string | null {
   const candidate = raw.trim();
   if (candidate === "" || /[\u0000-\u0020\u007f]/.test(candidate)) return null;
+  const kind = classifyNotificationRef(candidate);
+  if (kind === "internal") {
+    try {
+      const parsed = new URL(candidate, "http://pi-kit.invalid");
+      if (parsed.username !== "" || parsed.password !== "") return null;
+      return candidate;
+    } catch {
+      return null;
+    }
+  }
+  if (kind === "external") {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+      if (parsed.username !== "" || parsed.password !== "") return null;
+      return candidate;
+    } catch {
+      return null;
+    }
+  }
   try {
     const parsed = new URL(candidate);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
+    if (parsed.protocol === "mailto:" && parsed.username === "" && parsed.password === "") {
       return candidate;
     }
   } catch {
@@ -41,6 +63,10 @@ interface ParsedLink {
   length: number;
 }
 
+function isMarkdownEscapable(character: string): boolean {
+  return /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(character);
+}
+
 function parseLinkAt(text: string): ParsedLink | null {
   if (text[0] !== "[") return null;
   let labelEnd = -1;
@@ -65,9 +91,12 @@ function parseLinkAt(text: string): ParsedLink | null {
     while (cursor < text.length && text[cursor] !== ">") {
       const character = text[cursor] ?? "";
       if (character === "\\" && cursor + 1 < text.length) {
-        destination += text[cursor + 1] ?? "";
-        cursor += 2;
-        continue;
+        const next = text[cursor + 1] ?? "";
+        if (isMarkdownEscapable(next)) {
+          destination += next;
+          cursor += 2;
+          continue;
+        }
       }
       if (character === "\n") return null;
       destination += character;
@@ -80,9 +109,12 @@ function parseLinkAt(text: string): ParsedLink | null {
     while (cursor < text.length) {
       const character = text[cursor] ?? "";
       if (character === "\\" && cursor + 1 < text.length) {
-        destination += text[cursor + 1] ?? "";
-        cursor += 2;
-        continue;
+        const next = text[cursor + 1] ?? "";
+        if (isMarkdownEscapable(next)) {
+          destination += next;
+          cursor += 2;
+          continue;
+        }
       }
       if (/\s/.test(character) && depth === 0) break;
       if (character === "(") {

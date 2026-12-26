@@ -1174,6 +1174,10 @@ with its metadata, restore `tasks/pi-kit.sqlite` from a backup using the
 files. For memory history, restore the archived lines by preserving timestamp order and reconcile
 `memory/.dream_cursor` (or rerun Dream from a cursor adjusted to the restored line count). Chat
 deletion never archives: it removes the chat's uploads, artifacts, and session files.
+The web chat exposes the same artifacts through the authenticated `GET /artifacts/<chatId>/<name>`
+route (including `?download=1`) and the `GET`/`POST /api/artifacts/<chatId>` and
+`DELETE /api/artifacts/<chatId>/<name>` BFF routes; HTML previews run in a sandboxed iframe with
+`frame-src 'self'` in the web CSP.
 
 ## Doctor
 
@@ -1490,6 +1494,29 @@ Dream memory (`memory/MEMORY.md`/`memory/wiki/`). There is no archive or restore
 Scheduled jobs that still target a deleted chat are intentionally left intact; their next run
 fails with the existing `chat_not_found` error and publishes an error notification, so remove those jobs
 or add replacements if they are no longer wanted.
+
+## Chat artifacts panel
+
+Select a conversation to see the `Files (N)` chip in the chat header; it counts the files in
+`PI_KIT_HOME/artifacts/<chat-id>/` from a directory scan. Clicking it opens the artifact panel,
+which lists each file's name, size, and kind with Open, Download, and Delete actions plus an Upload
+control that accepts any file type. Uploads use the same base64 JSON wire format and limits as the
+engine; an existing name returns `409 artifact_exists` and the UI asks for explicit confirmation
+before resending with `?replace=1`. Deletes confirm before removing a single file. Previews render
+Markdown with the chat renderer, HTML inside an `<iframe sandbox="allow-downloads">` (with Open and
+Download actions; scripts do not execute), images with `<img>`, text/JSON/CSV as escaped text, and
+any other type as a name/size card with Download only. There is no editing in the browser.
+
+While the panel is open and the tab is visible, the listing refreshes every 2.5 seconds; returning
+to the tab refreshes immediately. When the selected file's mtime or size changes, the preview
+reloads with a `?v=<mtimeMs>-<size>` cache-busting query. On desktop widths (`>=1024px`) the open
+panel becomes the third chat column; below `1024px` it stays a side/full-screen sheet with a visible
+Back button (`<768px` full-screen, `768px-1023px` right-side sheet), and Escape closes the open panel
+from the keyboard. Chat messages can link to artifacts with same-origin relative paths such as
+`[prototype](/artifacts/<chat-id>/prototype.html)`; those links are clickable while
+protocol-relative (`//host`), backslash-normalized, `javascript:`, data, and credentialed URLs are
+rejected. Because every URL is a relative same-origin path, links and panel requests work
+unchanged over localhost and the Cloudflare tunnel.
 
 ## Session list, deep links, and sidebar paging
 

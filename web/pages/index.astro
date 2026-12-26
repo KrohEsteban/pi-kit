@@ -12,7 +12,7 @@ const locale = await getLocale(Astro.request);
 const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
 ---
 <Base locale={locale} title="app.title" bodyClass="chat-page">
-  <div class="app-shell">
+  <div id="app-shell" class="app-shell">
     <div id="sidebar-backdrop" class="sidebar-backdrop" hidden aria-hidden="true"></div>
     <aside id="sidebar" class="sidebar" aria-label={translate(locale, "chat.sidebar_label")}>
       <header class="sidebar-header">
@@ -89,16 +89,19 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
             </p>
           </div>
         </div>
-        <p
-          id="context-usage"
-          class="context-usage"
-          role="status"
-          aria-live="polite"
-          aria-label={translate(locale, "chat.context_label")}
-          title={translate(locale, "chat.context_label")}
-          data-state="unknown"
-          hidden
-        ></p>
+        <div class="chat-header-actions">
+          <p
+            id="context-usage"
+            class="context-usage"
+            role="status"
+            aria-live="polite"
+            aria-label={translate(locale, "chat.context_label")}
+            title={translate(locale, "chat.context_label")}
+            data-state="unknown"
+            hidden
+          ></p>
+          <button id="artifacts-toggle" class="artifacts-toggle" type="button" aria-controls="artifacts-panel" aria-expanded="false" hidden>{translate(locale, "chat.files")}</button>
+        </div>
       </header>
       <InstallPrompt locale={locale} />
       <p id="connection-error" class="form-error connection-error" role="alert" hidden></p>
@@ -153,6 +156,26 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
         </form>
       </div>
     </main>
+    <aside id="artifacts-panel" class="artifacts-panel" aria-label={translate(locale, "chat.files_panel_label")} hidden>
+      <header class="artifacts-panel-header">
+        <button id="artifacts-back" class="icon-button subtle artifacts-back" type="button" title={translate(locale, "chat.files_back")} aria-label={translate(locale, "chat.files_back")}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+        </button>
+        <h2 class="artifacts-title">{translate(locale, "chat.files")}</h2>
+        <label class="artifacts-upload" title={translate(locale, "chat.files_upload")}>
+          {translate(locale, "chat.files_upload")}
+          <input id="artifact-upload-input" class="sr-only" type="file" />
+        </label>
+      </header>
+      <p id="artifacts-status" class="artifacts-status" role="status" hidden></p>
+      <p id="artifacts-error" class="form-error artifacts-error" role="alert" hidden></p>
+      <div class="artifacts-body">
+        <div id="artifacts-list" class="artifacts-list" role="list" aria-label={translate(locale, "chat.files_panel_label")}></div>
+        <section id="artifact-preview" class="artifact-preview" aria-live="polite" aria-label={translate(locale, "chat.files_panel_label")}>
+          <p class="artifacts-empty-preview">{translate(locale, "chat.files_select")}</p>
+        </section>
+      </div>
+    </aside>
   </div>
   <div id="command-palette-overlay" class="command-palette-overlay" hidden>
     <div id="command-palette" class="command-palette" role="dialog" aria-modal="true" aria-label={translate(locale, "chat.palette_label")}>

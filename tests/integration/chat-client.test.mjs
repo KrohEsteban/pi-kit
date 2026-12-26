@@ -428,6 +428,15 @@ const ELEMENT_TAGS = {
   "sidebar-close": "button",
   "chat-panel": "main",
   "logout-form": "form",
+  "app-shell": "div",
+  "artifacts-toggle": "button",
+  "artifacts-panel": "aside",
+  "artifacts-back": "button",
+  "artifact-upload-input": "input",
+  "artifacts-status": "p",
+  "artifacts-error": "p",
+  "artifacts-list": "div",
+  "artifact-preview": "section",
 };
 
 async function mountChat(t, options = {}) {
@@ -516,6 +525,19 @@ async function mountChat(t, options = {}) {
   elements["rename-chat-error"].setAttribute("role", "alert");
   elements["rename-chat-cancel"].type = "button";
   elements["extension-ui-dialog"].setAttribute("aria-labelledby", "extension-ui-title");
+  elements["artifacts-toggle"].type = "button";
+  elements["artifacts-toggle"].hidden = true;
+  elements["artifacts-toggle"].setAttribute("aria-controls", "artifacts-panel");
+  elements["artifacts-toggle"].setAttribute("aria-expanded", "false");
+  elements["artifacts-panel"].hidden = true;
+  elements["artifacts-panel"].setAttribute("aria-label", options.locale === "es" ? "Archivos de la conversación" : "Chat files");
+  elements["artifacts-back"].type = "button";
+  elements["artifact-upload-input"].type = "file";
+  elements["artifacts-status"].hidden = true;
+  elements["artifacts-status"].setAttribute("role", "status");
+  elements["artifacts-error"].hidden = true;
+  elements["artifacts-error"].setAttribute("role", "alert");
+  elements["artifacts-error"].classList.add("form-error");
 
   const documentListeners = new Map();
   const documentElement = new FakeElement("html");
@@ -584,6 +606,7 @@ async function mountChat(t, options = {}) {
       return jsonResponse({ sessions: options.sessions ?? [], nextCursor: options.nextCursor ?? null });
     }
     if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+    if (path.startsWith("/api/artifacts/")) return jsonResponse({ artifacts: [] });
     if (path.endsWith("/prompt")) return jsonResponse({ accepted: true });
     if (path.endsWith("/cancel")) return jsonResponse({ cancelled: true });
     const id = path.split("?")[0].split("/").pop();
@@ -10561,4 +10584,212 @@ test("unavailable or quota-failing composer draft storage never breaks chat", { 
   assert.equal(submitted[0].text, "in-memory draft");
   assert.equal(input.value, "");
   assert.doesNotThrow(() => chat.elements["logout-form"].dispatchEvent("submit"));
+});
+
+test("assistant Markdown renders same-origin relative links and rejects unsafe values", { timeout: 20_000 }, async (t) => {
+  const payload = [
+    "[file](/artifacts/chat-a/report.md)",
+    "[protocol](//evil.example/x)",
+    "[back](/\\evil.example)",
+    "[creds](https://user:pass@example.com/x)",
+    "[js](javascript:alert(1))",
+    "[mail](mailto:a@example.com)",
+  ].join("\n\n");
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [{ id: "assistant-links", role: "assistant", text: payload }],
+  };
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const anchor = chat.elements.messages.querySelector("a");
+  assert.ok(anchor);
+  const anchors = collectElements(chat.elements.messages, (element) => element.tagName === "a");
+  assert.equal(anchors.length, 2);
+  assert.equal(anchors[0].textContent, "file");
+  assert.equal(anchors[0].getAttribute("href"), "/artifacts/chat-a/report.md");
+  assert.equal(anchors[0].getAttribute("target"), "_blank");
+  assert.equal(anchors[0].getAttribute("rel"), "noopener noreferrer");
+  assert.equal(anchors[1].textContent, "mail");
+  assert.equal(anchors[1].getAttribute("href"), "mailto:a@example.com");
+  const text = chat.elements.messages.querySelector(".message-text").textContent;
+  assert.match(text, /protocol/);
+  assert.match(text, /back/);
+  assert.match(text, /creds/);
+  assert.match(text, /js/);
+  assert.doesNotMatch(text, /\/\/evil\.example|user:pass|javascript:/);
+});
+
+test("chat artifacts panel lists previews uploads replaces deletes and refreshes", { timeout: 20_000 }, async (t) => {
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [],
+  };
+  let entries = [
+    { name: "report.md", size: 17, mtimeMs: 1000, kind: "markdown" },
+    { name: "demo.html", size: 20, mtimeMs: 1100, kind: "html" },
+    { name: "img.png", size: 4, mtimeMs: 1200, kind: "image" },
+    { name: "data.json", size: 11, mtimeMs: 1300, kind: "json" },
+    { name: "blob.bin", size: 5, mtimeMs: 1400, kind: "other" },
+  ];
+  let reportText = "# Report\n\n**bold**";
+  const previewRequests = [];
+  const uploadBodies = [];
+  const deletes = [];
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    confirm: () => true,
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/artifacts/chat-a" && method === "GET") {
+        return jsonResponse({ artifacts: entries });
+      }
+      if (path === "/api/artifacts/chat-a" && method === "POST") {
+        uploadBodies.push({ path, body: JSON.parse(init.body) });
+        return jsonResponse({ code: "artifact_exists", message: "exists" }, false, 409);
+      }
+      if (path === "/api/artifacts/chat-a?replace=1" && method === "POST") {
+        const body = JSON.parse(init.body);
+        uploadBodies.push({ path, body });
+        entries = [
+          ...entries.filter((entry) => entry.name !== body.name),
+          { name: body.name, size: Buffer.from(body.data, "base64").length, mtimeMs: 2000, kind: "markdown" },
+        ];
+        return jsonResponse({ artifact: entries.at(-1), url: `/artifacts/chat-a/${body.name}` });
+      }
+      if (path.startsWith("/api/artifacts/chat-a/") && method === "DELETE") {
+        const name = decodeURIComponent(path.slice("/api/artifacts/chat-a/".length));
+        deletes.push(name);
+        entries = entries.filter((entry) => entry.name !== name);
+        return jsonResponse({ deleted: true, name });
+      }
+      if (path.startsWith("/artifacts/chat-a/")) {
+        previewRequests.push(path);
+        if (path.startsWith("/artifacts/chat-a/report.md")) return textResponse(reportText, true, 200);
+        if (path.startsWith("/artifacts/chat-a/data.json")) return textResponse('{"ok":true}', true, 200);
+        if (path.startsWith("/artifacts/chat-a/uploaded.md")) return textResponse("uploaded body", true, 200);
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  const toggle = chat.elements["artifacts-toggle"];
+  const panel = chat.elements["artifacts-panel"];
+  assert.equal(toggle.hidden, false);
+  assert.equal(toggle.textContent, "Files (5)");
+  assert.equal(panel.hidden, true);
+
+  toggle.click();
+  await flush(20);
+  assert.equal(panel.hidden, false);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(chat.windowStub.document, undefined);
+  assert.equal(chat.elements["app-shell"].dataset.artifactsOpen, "true");
+  const items = chat.elements["artifacts-list"].querySelectorAll(".artifact-item");
+  assert.equal(items.length, 5);
+
+  const itemByName = (name) => chat.elements["artifacts-list"].querySelectorAll(".artifact-item")
+    .find((item) => item.dataset.name === name);
+  itemByName("report.md").querySelector(".artifact-select").click();
+  await flush(20);
+  const markdownPreview = chat.elements["artifact-preview"].querySelector(".artifact-preview-markdown");
+  assert.ok(markdownPreview);
+  assert.equal(markdownPreview.querySelector("h1").textContent, "Report");
+  assert.equal(markdownPreview.querySelector("strong").textContent, "bold");
+  assert.match(previewRequests.at(-1), /\/artifacts\/chat-a\/report\.md\?v=1000-17$/);
+  const openLink = itemByName("report.md").querySelector(".artifact-open");
+  assert.equal(openLink.getAttribute("href"), "/artifacts/chat-a/report.md");
+  assert.equal(openLink.getAttribute("target"), "_blank");
+  assert.equal(openLink.getAttribute("rel"), "noopener noreferrer");
+  const downloadLink = itemByName("report.md").querySelector(".artifact-download");
+  assert.equal(downloadLink.getAttribute("href"), "/artifacts/chat-a/report.md?download=1");
+
+  itemByName("demo.html").querySelector(".artifact-select").click();
+  await flush();
+  const frame = chat.elements["artifact-preview"].querySelector("iframe");
+  assert.ok(frame);
+  assert.equal(frame.getAttribute("sandbox"), "allow-downloads");
+  assert.equal(frame.getAttribute("src"), "/artifacts/chat-a/demo.html?v=1100-20");
+  assert.equal(
+    chat.elements["artifact-preview"].querySelector(".artifact-preview-actions").querySelector(".artifact-open").getAttribute("href"),
+    "/artifacts/chat-a/demo.html",
+  );
+
+  itemByName("img.png").querySelector(".artifact-select").click();
+  await flush();
+  const image = chat.elements["artifact-preview"].querySelector("img");
+  assert.ok(image);
+  assert.equal(image.getAttribute("src"), "/artifacts/chat-a/img.png?v=1200-4");
+  assert.equal(image.getAttribute("alt"), "img.png");
+
+  itemByName("data.json").querySelector(".artifact-select").click();
+  await flush(20);
+  const pre = chat.elements["artifact-preview"].querySelector("pre");
+  assert.ok(pre);
+  assert.equal(pre.textContent, '{"ok":true}');
+
+  itemByName("blob.bin").querySelector(".artifact-select").click();
+  await flush();
+  const binaryCard = chat.elements["artifact-preview"].querySelector(".artifact-binary-card");
+  assert.ok(binaryCard);
+  assert.equal(binaryCard.querySelector(".artifact-name").textContent, "blob.bin");
+  assert.equal(binaryCard.querySelector(".artifact-download").getAttribute("href"), "/artifacts/chat-a/blob.bin?download=1");
+  assert.equal(chat.elements["artifact-preview"].querySelector("iframe"), null);
+  assert.equal(chat.elements["artifact-preview"].querySelector("pre"), null);
+
+  itemByName("report.md").querySelector(".artifact-select").click();
+  await flush(20);
+  entries = entries.map((entry) => entry.name === "report.md" ? { ...entry, size: 18, mtimeMs: 2000 } : entry);
+  reportText = "# Updated\n\nnew body";
+  chat.setVisibility("visible");
+  await flush(20);
+  assert.match(previewRequests.at(-1), /\/artifacts\/chat-a\/report\.md\?v=2000-18$/);
+  assert.equal(chat.elements["artifact-preview"].querySelector("h1").textContent, "Updated");
+
+  entries = entries.map((entry) => entry.name === "report.md" ? { ...entry, size: 19, mtimeMs: 3000 } : entry);
+  reportText = "# Polled\n\npolled body";
+  await delay(2700);
+  await flush(30);
+  assert.match(previewRequests.at(-1), /\/artifacts\/chat-a\/report\.md\?v=3000-19$/);
+  assert.equal(chat.elements["artifact-preview"].querySelector("h1").textContent, "Polled");
+  assert.equal(toggle.textContent, "Files (5)");
+
+  const uploadInput = chat.elements["artifact-upload-input"];
+  uploadInput.files = [makeAttachmentFile("uploaded.md", { type: "text/markdown", text: "upload body" })];
+  uploadInput.dispatchEvent("change");
+  await flush(30);
+  assert.equal(uploadBodies.length, 2);
+  assert.equal(uploadBodies[0].path, "/api/artifacts/chat-a");
+  assert.equal(uploadBodies[0].body.name, "uploaded.md");
+  assert.equal(uploadBodies[0].body.data, Buffer.from("upload body").toString("base64"));
+  assert.equal(uploadBodies[1].path, "/api/artifacts/chat-a?replace=1");
+  assert.ok(chat.confirmCalls.includes('"uploaded.md" already exists. Replace it?'));
+  assert.equal(toggle.textContent, "Files (6)");
+  assert.equal(chat.elements["artifact-upload-input"].value, "");
+  await flush(20);
+  assert.equal(chat.elements["artifact-preview"].querySelector(".artifact-preview-markdown").textContent.includes("uploaded body"), true);
+  assert.equal(chat.elements["artifact-preview"].querySelector("pre"), null);
+
+  itemByName("report.md").querySelector(".artifact-delete").click();
+  await flush(20);
+  assert.deepEqual(deletes, ["report.md"]);
+  assert.ok(chat.confirmCalls.includes('Delete "report.md"?'));
+  assert.equal(toggle.textContent, "Files (5)");
+  assert.equal(itemByName("report.md"), undefined);
+
+  toggle.click();
+  assert.equal(panel.hidden, true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(chat.elements["app-shell"].dataset.artifactsOpen, "false");
 });
