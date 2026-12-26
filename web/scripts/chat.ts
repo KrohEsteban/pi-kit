@@ -6,6 +6,7 @@ import {
   extractClipboardFiles,
   screenAttachmentBatch,
 } from "../lib/attachment-input.js";
+import { createComposerDraftStore } from "../lib/composer-draft.js";
 import {
   MAX_CHAT_TITLE_CHARS,
   validateChatTitle,
@@ -296,6 +297,7 @@ const sidebarBackdrop = requiredElement<HTMLElement>("#sidebar-backdrop");
 const sidebarToggle = requiredElement<HTMLButtonElement>("#sidebar-toggle");
 const sidebarClose = requiredElement<HTMLButtonElement>("#sidebar-close");
 const chatPanel = requiredElement<HTMLElement>("#chat-panel");
+const logoutForm = requiredElement<HTMLFormElement>("#logout-form");
 const notificationBadge = document.querySelector<HTMLElement>("#notification-badge");
 const notificationBadgeLabel = document.querySelector<HTMLElement>("#notification-badge-label");
 
@@ -355,6 +357,7 @@ interface ComposerDraftState {
 }
 const LANDING_COMPOSER_KEY = "__landing__";
 const composerDrafts = new Map<string, ComposerDraftState>();
+const composerDraftStore = createComposerDraftStore();
 const deletedChatIds = new Set<string>();
 let activeComposerKey = LANDING_COMPOSER_KEY;
 
@@ -365,10 +368,11 @@ function composerKey(chatId: string | null): string {
 function composerDraft(key: string): ComposerDraftState {
   let state = composerDrafts.get(key);
   if (state === undefined) {
+    const persisted = composerDraftStore.read(key);
     state = {
       key,
-      text: "",
-      height: "",
+      text: persisted?.text ?? "",
+      height: persisted?.height ?? "",
       selectionStart: null,
       selectionEnd: null,
       attachments: [],
@@ -392,6 +396,11 @@ function draftForChat(chatId: string): ComposerDraftState {
   return composerDraft(composerKey(chatId));
 }
 
+function persistComposerDraft(state: ComposerDraftState): void {
+  if (deletedChatIds.has(state.key)) return;
+  composerDraftStore.write(state.key, { text: state.text, height: state.height });
+}
+
 function readComposerSelection(): { start: number | null; end: number | null } {
   const start = typeof (promptInput as HTMLTextAreaElement).selectionStart === "number"
     ? (promptInput as HTMLTextAreaElement).selectionStart ?? null
@@ -411,6 +420,7 @@ function syncActiveDraftFromComposer(options: { bumpRevision?: boolean } = {}): 
   state.selectionEnd = selection.end;
   state.error = composerError.hidden ? null : composerError.textContent ?? "";
   if (options.bumpRevision === true) state.revision += 1;
+  persistComposerDraft(state);
 }
 
 function saveActiveDraftFromComposer(): void {
@@ -438,6 +448,14 @@ function restoreActiveDraft(key: string): void {
   const state = composerDraft(key);
   promptInput.value = state.text;
   promptInput.style.height = state.height.length > 0 ? state.height : "auto";
+  if (state.text.length > 0 && promptInput.scrollHeight > 0) {
+    const fitted = `${Math.min(promptInput.scrollHeight, 200)}px`;
+    promptInput.style.height = fitted;
+    if (state.height !== fitted) {
+      state.height = fitted;
+      persistComposerDraft(state);
+    }
+  }
   if (
     state.selectionStart !== null
     && typeof (promptInput as HTMLTextAreaElement).setSelectionRange === "function"
@@ -2126,6 +2144,7 @@ function clearComposerTextForPalette(): void {
   state.selectionStart = null;
   state.selectionEnd = null;
   state.revision += 1;
+  persistComposerDraft(state);
   promptInput.value = "";
   promptInput.style.height = "auto";
 }
@@ -2140,6 +2159,7 @@ function clearActiveComposerDraft(): void {
   state.attachments.length = 0;
   state.error = null;
   state.revision += 1;
+  persistComposerDraft(state);
   promptInput.value = "";
   promptInput.style.height = "auto";
   fileInput.value = "";
@@ -3776,6 +3796,7 @@ function removeDraftForChat(chatId: string): void {
   const state = composerDrafts.get(key);
   if (state !== undefined) invalidateDraftIngestion(state);
   composerDrafts.delete(key);
+  composerDraftStore.remove(key);
 }
 
 function settlePendingPromptsForChat(chatId: string): void {
@@ -3987,6 +4008,7 @@ function clearUncertainPromptState(pending: PendingPrompt): void {
       if (index >= 0) state.attachments.splice(index, 1);
     }
     pending.uncertainAttachmentsRestored = [];
+    persistComposerDraft(state);
     if (key === activeComposerKey) {
       promptInput.value = "";
       promptInput.style.height = "auto";
@@ -4033,6 +4055,7 @@ function restorePendingDraftIntoState(
   for (const attachment of pending.attachments) {
     if (!state.attachments.includes(attachment)) state.attachments.push(attachment);
   }
+  persistComposerDraft(state);
   if (key === activeComposerKey) {
     promptInput.value = state.text;
     promptInput.style.height = state.height.length > 0 ? state.height : "auto";
@@ -4669,6 +4692,7 @@ function submitExistingChatPrompt(): void {
   state.selectionStart = null;
   state.selectionEnd = null;
   state.attachments.length = 0;
+  persistComposerDraft(state);
   promptInput.value = "";
   promptInput.style.height = "auto";
   fileInput.value = "";
@@ -5266,6 +5290,8 @@ promptForm.addEventListener("submit", (event) => {
       const landingState = composerDrafts.get(landingKey);
       if (landingState !== undefined) invalidateDraftIngestion(landingState);
       composerDrafts.delete(landingKey);
+      composerDraftStore.remove(landingKey);
+      persistComposerDraft(target);
       if (activeComposerKey === targetKey) {
         promptInput.value = text;
         promptInput.style.height = draftHeight.length > 0 ? draftHeight : "auto";
@@ -5289,6 +5315,7 @@ promptForm.addEventListener("submit", (event) => {
           targetState.selectionStart = null;
           targetState.selectionEnd = null;
           targetState.attachments.length = 0;
+          persistComposerDraft(targetState);
           if (activeComposerKey === targetKey) {
             promptInput.value = "";
             promptInput.style.height = "auto";
@@ -5362,6 +5389,7 @@ for (const target of [promptForm, messages]) {
 }
 
 newChatButton.addEventListener("click", () => { void createChat().catch(showError); });
+logoutForm.addEventListener("submit", () => { composerDraftStore.clearAll(); });
 renameChatForm.addEventListener("submit", (event) => {
   event.preventDefault();
   void submitRenameChatDialog();
@@ -5639,6 +5667,7 @@ if (typeof document.addEventListener === "function") {
 syncViewportState();
 
 async function initialize(): Promise<void> {
+  restoreActiveDraft(LANDING_COMPOSER_KEY);
   await loadSessions();
   const chatId = chatIdFromLocation();
   if (chatId !== null) {

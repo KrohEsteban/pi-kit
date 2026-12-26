@@ -291,7 +291,9 @@ Verified in `web/pages/index.astro`, `web/pages/notifications.astro`,
 - **Chat transcript:** structured history with collapsible thinking, tool
   cards, compaction summaries, typed notice cards, sanitized Markdown, load
   older pages, reverse scroll, and jump-latest.
-- **Composer:** per-chat drafts, image/file attachments through file input,
+- **Composer:** per-chat persisted text drafts (browser `localStorage` key
+  `pi_kit_composer_drafts_v1`, cleared on send/delete/logout; attachments remain
+  in-memory per chat), image/file attachments through file input,
   paste, and drag/drop, attachment chips, `/` command palette button opening the
   accessible modal `#command-palette` (`role="dialog"`, `aria-modal`, combobox
   search input, grouped `role="listbox"` options, focus trap/return, mobile

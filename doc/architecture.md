@@ -383,7 +383,17 @@ delayed rejection or cancel. Composer drafts are stored per chat id plus the lan
 caret, height, attachments, ingestion queue/busy state, error, and revision): switching saves and
 restores them, reset saves the previous chat and restores the landing draft, and delete removes the
 chat's draft, pending records, tracks, probes, and lock, leaving no ghost in the landing or another
-chat. Late responses and rejections are bounded to their original chat id, restore the exact draft
+chat. Draft text and textarea height are additionally persisted by `web/lib/composer-draft.ts`
+under the namespaced `localStorage` key `pi_kit_composer_drafts_v1` (a JSON map keyed by chat id
+plus `__landing__`, text capped at `MAX_PROMPT_CHARS`, height validated to `auto` or px, all
+reads/writes/removals no-throw on blocked or quota-failing storage): typing persists immediately,
+initial load hydrates the active chat or landing draft and restores auto-height, the landing submit
+handoff removes `__landing__` and writes the created chat key, and successful sends, chat deletion,
+and logout (the `#logout-form` submit listener and login-page script clear the whole key) remove
+persisted drafts. Pending attachments are explicitly out of scope for persistence: `File`/`Blob`
+objects are not serializable and base64 payloads would bloat quota and persist secrets, so
+attachments remain per-chat in memory across client-side switches and disappear on full
+navigation/reload while restored draft text stays usable. Late responses and rejections are bounded to their original chat id, restore the exact draft
 and attachments once in the originating chat only when its revision is untouched, and never
 overwrite another chat's selection, DOM, error, or draft. Reset and delete clean up pending prompt
 records and locks across non-current/reset chats; other-chat pending settlement/SSE never mutates the

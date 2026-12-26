@@ -835,6 +835,26 @@ test("mobile web install prompt component, controller, and in-flow styles are wi
   assert.match(css, /\.install-prompt-description, \.install-prompt-ios \{[^}]*overflow-wrap: anywhere;/s);
 });
 
+test("persisted composer drafts are namespaced, capped, and cleared on logout and login", () => {
+  const draft = readFileSync(resolve("web/lib/composer-draft.ts"), "utf8");
+  const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+  const loginScript = readFileSync(resolve("web/scripts/login.ts"), "utf8");
+  const index = readFileSync(resolve("web/pages/index.astro"), "utf8");
+  const login = readFileSync(resolve("web/pages/login.astro"), "utf8");
+
+  assert.match(draft, /COMPOSER_DRAFTS_STORAGE_KEY = "pi_kit_composer_drafts_v1"/);
+  assert.match(draft, /MAX_PROMPT_CHARS/);
+  assert.match(draft, /clearPersistedComposerDrafts/);
+  assert.doesNotMatch(draft, /innerHTML|eval\(/);
+  assert.match(script, /createComposerDraftStore/);
+  assert.match(script, /function persistComposerDraft/);
+  assert.match(script, /composerDraftStore\.clearAll\(\)/);
+  assert.match(script, /composerDraftStore\.remove\(landingKey\)/);
+  assert.match(index, /id="logout-form"[^>]*action="\/api\/logout"/);
+  assert.match(loginScript, /clearPersistedComposerDrafts\(\)/);
+  assert.match(login, /import "\.\.\/scripts\/login"/);
+});
+
 test("optimistic chat prompts, cancel guards, safe API/SSE parsing, tool validation, and localization contracts are wired", () => {
   const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
   const css = readFileSync(resolve("web/styles/app.css"), "utf8");

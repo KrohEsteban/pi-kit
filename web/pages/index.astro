@@ -67,7 +67,7 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9m0-18C9.5 5.5 8.5 8.5 8.5 12s1 6.5 3.5 9M3 12h18" /></svg>
           </button>
         </form>
-        <form method="post" action="/api/logout">
+        <form id="logout-form" method="post" action="/api/logout">
           <button type="submit" class="icon-button subtle" title={translate(locale, "auth.logout")} aria-label={translate(locale, "auth.logout")}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 8l-4 4 4 4M6 12h9" /></svg>
           </button>

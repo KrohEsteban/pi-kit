@@ -281,6 +281,22 @@ function deferred() {
   return { promise, resolve };
 }
 
+function memoryStorage(initial = {}) {
+  const values = new Map(Object.entries(initial));
+  return {
+    values,
+    getItem(key) {
+      return values.has(key) ? values.get(key) : null;
+    },
+    setItem(key, value) {
+      values.set(key, String(value));
+    },
+    removeItem(key) {
+      values.delete(key);
+    },
+  };
+}
+
 const SLASH_SKILL_NAMES = [
   "architecture",
   "build-project",
@@ -411,6 +427,7 @@ const ELEMENT_TAGS = {
   "sidebar-toggle": "button",
   "sidebar-close": "button",
   "chat-panel": "main",
+  "logout-form": "form",
 };
 
 async function mountChat(t, options = {}) {
@@ -666,11 +683,19 @@ async function mountChat(t, options = {}) {
     fetch: globalThis.fetch,
     window: globalThis.window,
     navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
+    localStorage: Object.getOwnPropertyDescriptor(globalThis, "localStorage"),
   };
   globalThis.document = document;
   globalThis.EventSource = FakeEventSource;
   globalThis.fetch = fetchStub;
   globalThis.window = windowStub;
+  if (options.storage !== undefined) {
+    windowStub.localStorage = options.storage;
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: options.storage,
+    });
+  }
   if (typeof options.maxTouchPoints === "number") {
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
@@ -687,6 +712,8 @@ async function mountChat(t, options = {}) {
     else globalThis.window = previous.window;
     if (previous.navigator === undefined) delete globalThis.navigator;
     else Object.defineProperty(globalThis, "navigator", previous.navigator);
+    if (previous.localStorage === undefined) delete globalThis.localStorage;
+    else Object.defineProperty(globalThis, "localStorage", previous.localStorage);
   });
 
   const jiti = createJiti(import.meta.url, { moduleCache: false });
@@ -10313,4 +10340,225 @@ test("slash-prefixed prompt on the landing sends through single-flight creation 
   assert.equal(promptBodies.length, 1);
   assert.equal(promptBodies[0].text, "/etc/hosts explanation");
   assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-new");
+});
+
+test("persisted composer drafts restore on reload and stay isolated per chat plus landing", { timeout: 20_000 }, async (t) => {
+  const storage = memoryStorage({
+    "pi_kit_composer_drafts_v1": JSON.stringify({
+      __landing__: { text: "landing draft", height: "auto" },
+      "chat-a": { text: "chat A line 1\nchat A line 2", height: "60px" },
+    }),
+  });
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    storage,
+    location: "http://localhost/?chat=chat-a",
+    fetch: async (path) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions });
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: sessions[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ summary: sessions[1], messages: [] });
+      }
+      return undefined;
+    },
+  });
+  await flush(20);
+  const input = chat.elements["prompt-input"];
+  assert.equal(input.value, "chat A line 1\nchat A line 2", "loading a chat URL restores its persisted draft");
+  assert.equal(input.style.height, "60px", "loading a chat URL restores the stored auto-height");
+  assert.equal(
+    JSON.parse(storage.getItem("pi_kit_composer_drafts_v1")).__landing__.text,
+    "landing draft",
+    "opening a chat URL does not overwrite the persisted landing draft",
+  );
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  assert.equal(input.value, "", "chat B has its own empty draft");
+  input.value = "chat B draft";
+  input.dispatchEvent("input");
+  assert.equal(JSON.parse(storage.getItem("pi_kit_composer_drafts_v1"))["chat-b"].text, "chat B draft");
+
+  chat.locationStub.href = "http://localhost/";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
+  assert.equal(input.value, "landing draft", "back navigation to the landing restores its persisted draft");
+
+  chat.locationStub.href = "http://localhost/?chat=chat-b";
+  chat.dispatchWindowEvent("popstate");
+  await flush();
+  assert.equal(input.value, "chat B draft", "forward navigation restores chat B's persisted draft");
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(input.value, "chat A line 1\nchat A line 2");
+  assert.equal(input.style.height, "60px");
+});
+
+test("landing submit handoff persists the draft on the created chat and clears landing storage", { timeout: 20_000 }, async (t) => {
+  const storage = memoryStorage();
+  const created = { id: "chat-new", title: "New chat", busy: false };
+  let isCreated = false;
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    storage,
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions" && (init.method ?? "GET") === "POST") {
+        isCreated = true;
+        return jsonResponse({ session: created });
+      }
+      if (path === "/api/sessions") return jsonResponse({ sessions: isCreated ? [created] : [] });
+      if (path === "/api/sessions/chat-new?limit=30") return jsonResponse({ summary: created, messages: [] });
+      if (path === "/api/sessions/chat-new/prompt") {
+        return jsonResponse({ code: "invalid_prompt", message: "bad prompt" }, false, 400);
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  input.value = "created draft";
+  input.dispatchEvent("input");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(40);
+  assert.equal(new URL(chat.locationStub.href).searchParams.get("chat"), "chat-new");
+  assert.equal(input.value, "created draft", "a failed prompt keeps the draft attached to the created chat");
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  const persisted = JSON.parse(storage.getItem("pi_kit_composer_drafts_v1"));
+  assert.equal(persisted["chat-new"].text, "created draft");
+  assert.equal(Object.hasOwn(persisted, "__landing__"), false, "the landing key is removed after handoff");
+});
+
+test("successful send, delete, and logout clear persisted drafts while rollback restores them", { timeout: 20_000 }, async (t) => {
+  const storage = memoryStorage();
+  let sessionsList = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  let promptCalls = 0;
+  const chat = await mountChat(t, {
+    sessions: sessionsList,
+    locale: "en",
+    storage,
+    location: "http://localhost/?chat=chat-a",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions") return jsonResponse({ sessions: sessionsList });
+      if (path === "/api/sessions/chat-a?limit=30" && method === "GET") {
+        return jsonResponse({ summary: sessionsList[0], messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30" && method === "GET") {
+        return jsonResponse({ summary: sessionsList[1], messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/prompt") {
+        promptCalls += 1;
+        if (promptCalls === 1) {
+          return jsonResponse({ code: "invalid_prompt", message: "bad" }, false, 400);
+        }
+        return jsonResponse({ accepted: true });
+      }
+      if (path === "/api/sessions/chat-a" && method === "DELETE") {
+        sessionsList = sessionsList.filter((session) => session.id !== "chat-a");
+        return jsonResponse({ deleted: true, id: "chat-a" });
+      }
+      return undefined;
+    },
+  });
+  await flush();
+  const input = chat.elements["prompt-input"];
+
+  input.value = "rejected draft";
+  input.dispatchEvent("input");
+  assert.equal(JSON.parse(storage.getItem("pi_kit_composer_drafts_v1"))["chat-a"].text, "rejected draft");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(30);
+  assert.equal(chat.elements["composer-error"].hidden, false);
+  assert.equal(input.value, "rejected draft");
+  assert.equal(
+    JSON.parse(storage.getItem("pi_kit_composer_drafts_v1"))["chat-a"].text,
+    "rejected draft",
+    "rollback restores the persisted draft",
+  );
+
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(30);
+  assert.equal(input.value, "");
+  assert.equal(chat.elements["composer-error"].hidden, true);
+  assert.equal(
+    Object.hasOwn(JSON.parse(storage.getItem("pi_kit_composer_drafts_v1") ?? "{}"), "chat-a"),
+    false,
+    "successful send clears the persisted draft",
+  );
+
+  input.value = "delete me";
+  input.dispatchEvent("input");
+  assert.equal(JSON.parse(storage.getItem("pi_kit_composer_drafts_v1"))["chat-a"].text, "delete me");
+  const rowA = chat.elements["session-list"].querySelectorAll(".session-row")
+    .find((row) => row.dataset.sessionId === "chat-a");
+  assert.ok(rowA !== undefined);
+  rowA.querySelector(".session-delete").click();
+  await flush(30);
+  assert.equal(
+    Object.hasOwn(JSON.parse(storage.getItem("pi_kit_composer_drafts_v1") ?? "{}"), "chat-a"),
+    false,
+    "deleting a chat clears its persisted draft",
+  );
+
+  input.value = "logout secret";
+  input.dispatchEvent("input");
+  assert.ok(storage.getItem("pi_kit_composer_drafts_v1") !== null);
+  chat.elements["logout-form"].dispatchEvent("submit");
+  assert.equal(storage.getItem("pi_kit_composer_drafts_v1"), null, "logout clears every persisted draft");
+});
+
+test("unavailable or quota-failing composer draft storage never breaks chat", { timeout: 20_000 }, async (t) => {
+  const throwingStorage = {
+    getItem() { throw new Error("blocked"); },
+    setItem() { throw new Error("quota"); },
+    removeItem() { throw new Error("blocked"); },
+  };
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+  ];
+  const submitted = [];
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    storage: throwingStorage,
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions });
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: sessions[0], messages: [] });
+      if (path === "/api/sessions/chat-b?limit=30") return jsonResponse({ summary: sessions[1], messages: [] });
+      if (path === "/api/sessions/chat-a/prompt") {
+        submitted.push(JSON.parse(init.body));
+        return jsonResponse({ accepted: true });
+      }
+      return undefined;
+    },
+  });
+  const input = chat.elements["prompt-input"];
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  input.value = "in-memory draft";
+  input.dispatchEvent("input");
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush();
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  assert.equal(input.value, "in-memory draft", "in-memory per-chat drafts still work without storage");
+  chat.elements["prompt-form"].requestSubmit();
+  await flush(30);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].text, "in-memory draft");
+  assert.equal(input.value, "");
+  assert.doesNotThrow(() => chat.elements["logout-form"].dispatchEvent("submit"));
 });
