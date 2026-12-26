@@ -11,7 +11,11 @@ sessions (clean context per task, resumed within the same task). This is a
 documentation and instruction decision record; the runtime now uses
 orchestrator-owned review loops with single-pass read-only reviewer invocations.
 Issue #285 collapses the former blocking/non-blocking split into Findings and
-Notes with orchestrator-owned scope decisions.
+Notes with orchestrator-owned scope decisions. The review contract now has three
+categories in the order `## Findings`, `## Follow-ups`, `## Notes`: Findings are
+real in-scope defects looped to zero and blocking merge, Follow-ups are real
+out-of-scope defects or risks that do not block this PR but must be recorded
+before ready, and Notes are style/taste/speculation only.
 
 ## Principles
 
@@ -86,7 +90,8 @@ Notes with orchestrator-owned scope decisions.
   task starts fresh, and developer and reviewer sessions never share. Every
   Finding must demonstrate a concrete failure mechanism or scenario with expected
   versus actual behavior and the violated acceptance criterion; any concrete
-  failure mechanism is a Finding, never a Note, and speculation goes to Notes.
+  failure mechanism is a Finding (in-scope) or a Follow-up (out-of-scope), never a
+  Note, and speculation without a concrete failure mechanism goes to Notes.
 
 ## Memory and context handoff
 
@@ -153,8 +158,8 @@ knowledge; report the missing skill coverage.
 
 When a finding targets lines the diff did not add or modify, use `git blame` to
 establish provenance. A Finding introduced by the PR stays in scope; a
-pre-existing finding goes to Notes with the blamed commit instead of becoming a
-Finding.
+pre-existing finding goes to Follow-ups with the blamed commit instead of
+becoming a Finding.
 
 ## Review and merge authority
 
@@ -186,8 +191,9 @@ conditions.
   surface with evidence; `reviewer` is a single-pass read-only check of the full
   change since the base with the task and acceptance criteria (no implementer
   narrative); Findings loop back to `developer` with the orchestrator owning the
-  loop and round count until zero Findings remain, Notes are relayed but never
-  looped or escalated, and the soft cap of 10 escalates to the operator.
+  loop and round count until zero Findings remain, Follow-ups are relayed and
+  registered by the orchestrator before ready and never looped, Notes are relayed
+  but never looped or escalated, and the soft cap of 10 escalates to the operator.
   Delivery options of this same flow:
   working tree/local, local branch + single commit, draft PR -> ready -> merge
   (the published delivery option), and service deploy/restart/update.
@@ -209,23 +215,35 @@ conditions.
   surfaces. Every Finding must include a `file:line`
   reference, a concrete failure mechanism or scenario, expected versus actual
   behavior, the violated criterion, and reproduction or evidence when runtime
-  proof is needed; any concrete failure mechanism must be a Finding, never a
-  Note. Findings are looped to zero before merge.
-- **Notes** are non-actionable or out-of-scope items: pre-existing findings on
-  unmodified lines with the blamed commit (`git blame` traceability), hardening
-  beyond the touched surfaces, expanding coverage to unrelated files,
-  speculative future risk, and style or taste. Notes never trigger rework, never
-  block ready or merge, and never escalate; the orchestrator relays them in the
-  pull request comment and final message, folds a Note that is a concrete defect
-  at the root cause of a real contradiction into the same small pull request or
-  tracks it in a follow-up issue so nothing is lost, and never loops Notes.
+  proof is needed. Findings are looped to zero before merge.
+- **Follow-ups** are real defects or risks outside this PR's scope: pre-existing
+  defects on unmodified lines with the blamed commit (`git blame` traceability),
+  adjacent variants beyond the declared threat model, and hardening with a
+  concrete failure mechanism. Each Follow-up bullet starts with a severity tag
+  (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
+  Follow-ups do not block this PR and are never looped, but the orchestrator
+  relays them in the pull request comment and must register every Follow-up
+  before marking the PR ready (open a follow-up issue when the project uses
+  issues, or fold a small same-surface Follow-up into the same PR when it stays
+  small); unrecorded Follow-ups block ready.
+- **Notes** are style/taste/speculation only without a concrete failure
+  mechanism: style, taste, naming polish, or speculative future risk. Notes never
+  trigger rework, never block ready or merge, and never escalate; the orchestrator
+  relays them in the pull request comment and final message, never loops them,
+  and never sends them to the developer.
+- Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up
+  (out-of-scope), never a Note; Notes are style/taste/speculation only. Findings
+  are looped to zero before merge; Follow-ups are never looped; Notes are never
+  looped.
 - The reviewer output contract is `VERDICT: APPROVE` only when Findings is
   `None.` and `VERDICT: REQUEST CHANGES` when Findings exist, plus an optional
-  `SCOPE: OK | SPLIT <one-line reason>` line (default `OK`) and the `## Findings`
-  and `## Notes` sections. `SCOPE: SPLIT` means the change is too large or mixes
-  unrelated responsibilities to review safely; the orchestrator decides the
-  split (creates issues or pull requests, queues them, keeps `Part of`/`Closes`
-  references) and continues, never stopping for the operator.
+  `SCOPE: OK | SPLIT <one-line reason>` line (default `OK`) and the `## Findings`,
+  `## Follow-ups`, and `## Notes` sections in that order. `APPROVE` with no
+  Findings is `approved` even when Follow-ups or Notes are present. `SCOPE: SPLIT`
+  means the change is too large or mixes unrelated responsibilities to review
+  safely; the orchestrator decides the split (creates issues or pull requests,
+  queues them, keeps `Part of`/`Closes` references) and continues, never stopping
+  for the operator.
 - There is no routine `VERDICT: COMMENT`: the reviewer must conclude. If
   requirements are genuinely ambiguous or contradictory, it reports an explicit
   `QUESTION:` line as `review.question`. `review.action` is `approved` (APPROVE
@@ -234,7 +252,7 @@ conditions.
   `review.question`, a missing or invalid verdict after the orchestrator's one
   format re-prompt to the reviewer in the same task, or the soft round cap.
   `review.question` is only for real operator decisions, never for format slips,
-  Notes, or scope splits. A verdict that contradicts Findings (`APPROVE` with
+  Follow-ups, Notes, or scope splits. A verdict that contradicts Findings (`APPROVE` with
   Findings, or `REQUEST CHANGES` with no Findings) violates the output contract
   and is treated as an invalid verdict on the format-slip path, never
   `approved`. `SCOPE: SPLIT` is an orchestrator scope signal and does not by
@@ -256,8 +274,8 @@ conditions.
 
 - **Mechanical rules**: irreversible actions, secret exposure, real read-only
   reviewer enforcement, and publication gates.
-- **Instructions and checklists**: judgment, style, Notes triage, and
-  status cadence.
+- **Instructions and checklists**: judgment, style, Follow-up and Notes
+  triage, and status cadence.
 
 ## Local service target (not implemented)
 
@@ -287,7 +305,7 @@ policy, not engine-enforced settings.
 
 Follow-ups not yet implemented:
 
-- engine enforcement and configuration of reviewer Findings/Notes policy and
+- engine enforcement and configuration of reviewer Findings/Follow-ups/Notes policy and
   the soft review-round cap;
 - per-project workflow policy configuration;
 - optional task notes;

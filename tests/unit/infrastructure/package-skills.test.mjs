@@ -345,9 +345,12 @@ test("AC-3: create-pr documents the quality-build published PR delivery, finding
   assert.match(content, /no review loop/i);
   assertNoRetiredWorkflowWording(content, { label: "create-pr" });
   assert.match(content, /Findings/i);
+  assert.match(content, /Follow-ups/i);
   assert.match(content, /Notes/i);
   assert.match(content, /Findings are looped to zero/i);
+  assert.match(content, /Follow-ups are recorded by the orchestrator before\s+ready and never looped/i);
   assert.match(content, /Notes are explicitly not\s+looped/i);
+  assert.match(content, /unrecorded Follow-ups block ready/i);
   assert.match(content, /SCOPE: SPLIT/i);
   assert.match(content, /verdict that contradicts Findings/i);
   assert.match(content, /revise\s+scope\s+or\s+task/i);
@@ -381,8 +384,11 @@ test("issue #253 and #285: code-review and create-pr pin the Findings/Notes bar 
   assert.match(flatCodeReview, /stale wording of the model the change replaces remains in a file the change already modifies/i);
   assert.match(flatCodeReview, /docs or changelog misdescribe what changed, including omitting coverage it adds/i);
   assert.match(flatCodeReview, /duplicated logic that can drift, dead code, swallowed errors, unbounded growth, guard\/test coverage holes, and docs drift in touched surfaces/i);
-  assert.match(flatCodeReview, /pre-existing findings on unmodified lines with the blamed commit/i);
-  assert.match(flatCodeReview, /hardening beyond the touched surfaces, expanding coverage to unrelated files, speculative future risk/i);
+  assert.match(flatCodeReview, /pre-existing defects on unmodified lines with the blamed commit/i);
+  assert.match(flatCodeReview, /adjacent variants beyond the declared threat model/i);
+  assert.match(flatCodeReview, /hardening with a concrete failure mechanism/i);
+  assert.match(flatCodeReview, /Notes\*{0,2} are style\/taste\/speculation/i);
+  assert.match(flatCodeReview, /unrecorded Follow-ups block ready/i);
   assert.doesNotMatch(flatCodeReview, /zero-comment review/i);
 });
 
@@ -432,7 +438,9 @@ test("ci-cd and quality-gates align on create-pr and the required QA and Guard c
   assert.match(ciCd, /project\/operator-configured\s+soft\s+review[-\s]round\s+cap/i);
   assert.match(ciCd, /same commit SHA/i);
   assert.match(ciCd, /Findings are looped to zero/i);
+  assert.match(ciCd, /Follow-ups are registered before ready and\s+never looped/i);
   assert.match(ciCd, /Notes are never looped/i);
+  assert.match(ciCd, /any concrete failure\s+mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a\s+Note/i);
   assert.doesNotMatch(ciCd, /zero-comment|blocking findings|non-blocking findings|out-of-scope findings|grouped advisory/i);
   assert.match(ciCd, /operator approves/);
   for (const content of [ciCd, qualityGates]) {
@@ -448,8 +456,10 @@ test("AC-3: code-review is read-only and matches the reviewer verdict and sectio
   assert.match(content, /strictly read-only/i);
   assert.match(content, /never call `gh`/i);
   assert.match(content, /Findings/i);
+  assert.match(content, /Follow-ups/i);
   assert.match(content, /Notes/i);
   assert.match(content, /Findings are looped to zero/i);
+  assert.match(content, /Follow-ups are recorded by the orchestrator\s+before ready and never looped/i);
   assert.match(content, /Notes are explicitly not\s+looped/i);
   assert.match(content, /project\/operator-configured\s+soft\s+review[-\s]round\s+cap/i);
   assert.match(content, /revise\s+scope\s+or\s+task/i);
@@ -470,12 +480,12 @@ test("AC-3: code-review is read-only and matches the reviewer verdict and sectio
   assert.match(content, /file:line/);
   assert.match(content, /Evidence and playbook/i);
   assert.match(content, /matching task playbook's\s+evidence rules and mandatory reply shape/i);
-  assert.match(content, /Pre-existing unrelated problems belong in Notes as one line/i);
+  assert.match(content, /Pre-existing unrelated problems belong in Follow-ups as one line/i);
   assert.match(content, /Structural correction/i);
   assert.match(content, /rule-to-enforcement row/i);
   assert.match(content, /self-correction/i);
 
-  const sections = ["## Findings", "## Notes"];
+  const sections = ["## Findings", "## Follow-ups", "## Notes"];
   let previous = -1;
   for (const section of sections) {
     const index = content.indexOf(section);

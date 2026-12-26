@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: How to review code and pull requests well — read-only local diff technique, freshness against the base branch, a quality/security/correctness checklist, severity levels, and a structured verdict with actionable Findings and Notes returned to the orchestrator. Use when reviewing a branch or pull request before merge, or when acting as the read-only reviewer subagent.
+description: How to review code and pull requests well — read-only local diff technique, freshness against the base branch, a quality/security/correctness checklist, severity levels, and a structured verdict with actionable Findings, Follow-ups, and Notes returned to the orchestrator. Use when reviewing a branch or pull request before merge, or when acting as the read-only reviewer subagent.
 ---
 
 # Code Review
@@ -9,7 +9,7 @@ description: How to review code and pull requests well — read-only local diff 
 
 Define a rigorous, respectful review process that finds real problems and is
 actionable. The reviewer never edits code and never writes to git or GitHub; it
-may use read-only git commands and returns Findings and Notes with specific
+may use read-only git commands and returns Findings, Follow-ups, and Notes with specific
 references to the orchestrator.
 
 ## When to use me
@@ -25,7 +25,8 @@ references to the orchestrator.
   a fix.
 - Assume good intent; focus on the code, never the author.
 - Approve when it is good enough and correct; every real in-scope defect is a
-  Finding, and non-actionable or out-of-scope observations are Notes.
+  Finding, real out-of-scope defects or risks with a concrete failure mechanism
+  are Follow-ups, and style/taste/speculation observations are Notes.
 
 ## Authority and read-only boundary
 
@@ -43,8 +44,8 @@ references to the orchestrator.
   merge-after-review, the orchestrator may squash-merge the pull request once
   the reviewer returns APPROVE with no remaining Findings and all required
   checks are green on the same commit SHA, without another operator confirmation
-  round. The orchestrator posts every Finding and Note as one pull request
-  comment, drives the Findings loop to zero under the
+  round. The orchestrator posts every Finding, Follow-up, and Note as one pull
+  request comment, drives the Findings loop to zero under the
   project/operator-configured soft review-round cap, and escalates to the
   operator at the cap with status and options (continue, revise scope or task,
   stop), and never cuts the flow mid-way. The orchestrator never automatically
@@ -63,20 +64,27 @@ references to the orchestrator.
   violated acceptance criterion or task requirement, and a concrete
   reproduction or evidence when runtime proof is needed. Reviewers are read-only
   and cannot execute tests, so evidence may be a demonstrable code path from the
-  diff or a reproduction for the orchestrator/developer; any concrete failure
-  mechanism must be a Finding, never a Note, and speculation without evidence is
-  a Note. Findings go back to the developer
-  in the working tree through the orchestrator and are looped to zero before
-  merge.
-- **Notes** are non-actionable or out-of-scope items: pre-existing findings on
-  unmodified lines with the blamed commit (`git blame` traceability), hardening
-  beyond the touched surfaces, expanding coverage to unrelated files,
-  speculative future risk, and style or taste. Notes never trigger rework, never
-  block ready or merge, and never escalate; the orchestrator relays them in the
-  pull request comment and final message. If a Note is a concrete defect that is
-  the root cause of a real contradiction and the change stays small, the
-  orchestrator folds it into the same pull request; otherwise it opens or
-  updates a follow-up issue so nothing is lost. Notes are explicitly not looped.
+  diff or a reproduction for the orchestrator/developer. Any concrete failure
+  mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a
+  Note; speculation without evidence is a Note only when it is
+  style/taste/speculation without a concrete failure mechanism. Findings go back
+  to the developer in the working tree through the orchestrator and are looped
+  to zero before merge.
+- **Follow-ups** are real defects or risks outside this PR's scope: pre-existing
+  defects on unmodified lines with the blamed commit (`git blame` traceability),
+  adjacent variants beyond the declared threat model, and hardening with a
+  concrete failure mechanism. Each Follow-up is one bullet starting with a
+  severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
+  Follow-ups do not block this PR and are never looped, but the orchestrator
+  must relay them in the pull request comment and register every Follow-up before
+  marking the PR ready (open a follow-up issue when the project uses issues, or
+  fold a small same-surface Follow-up into the same PR when it stays small);
+  unrecorded Follow-ups block ready.
+- **Notes** are style/taste/speculation only — style, taste, naming polish, or
+  speculative future risk without a concrete failure mechanism. Notes never
+  trigger rework, never block ready or merge, and never escalate; the orchestrator
+  relays them in the pull request comment and final message, never loops them,
+  and never sends them to the developer. Notes are explicitly not looped.
 - `SCOPE: SPLIT <one-line reason>` means the change is too large or mixes
   unrelated responsibilities to review safely. The orchestrator decides the
   split (creates issues or pull requests, queues them, keeps `Part of`/`Closes`
@@ -143,8 +151,8 @@ knowledge; report the missing skill coverage.
 
 When a finding targets lines the diff did not add or modify, use `git blame` to
 establish provenance. A Finding introduced by the PR stays in scope; a
-pre-existing finding goes to Notes with the blamed commit instead of becoming a
-Finding.
+pre-existing finding goes to Follow-ups with the blamed commit instead of
+becoming a Finding.
 
 ## Checklist
 
@@ -196,7 +204,7 @@ Within them:
   feature-to-evidence map, check that changed flows have matching entries and
   that evidence matches the captured output; report stale or missing coverage as
   a Finding only with the concrete broken flow or acceptance criterion.
-  Pre-existing unrelated problems belong in Notes as one line,
+  Pre-existing unrelated problems belong in Follow-ups as one line,
   not as Findings.
 - **Operations**: migrations are backward-compatible, config documented, secrets
   externalized, healthcheck intact.
@@ -206,15 +214,18 @@ Within them:
 | Level | Meaning |
 | --- | --- |
 | Finding | every real in-scope defect that must be fixed before merge: bugs, security risks, unmet acceptance criteria, failing checks, or the change's own stated purpose left incomplete on the surfaces it touches — a guard or contract that misses a variant of the case it exists to reject, stale replaced-model wording in a modified file, docs/changelog that misdescribe the change or omit coverage it adds — plus root-cause classes: duplicated logic that can drift, dead code, swallowed errors, unbounded growth, guard/test coverage holes, and docs drift in touched surfaces |
-| Note | non-actionable or out-of-scope item: pre-existing findings on unmodified lines with the blamed commit (`git blame` traceability), hardening beyond the touched surfaces, expanding coverage to unrelated files, speculative future risk, or style or taste — never triggers rework, never blocks ready or merge, never escalates, and is never looped |
+| Follow-up | real defect or risk outside this PR's scope: pre-existing defect on unmodified lines with the blamed commit (`git blame` traceability), adjacent variant beyond the declared threat model, or hardening with a concrete failure mechanism — starts with a severity tag (`high`, `medium`, or `low`), never blocks this PR, is never looped, and must be relayed and registered by the orchestrator before ready (unrecorded Follow-ups block ready) |
+| Note | style/taste/speculation only without a concrete failure mechanism: style, taste, naming polish, or speculative future risk — never triggers rework, never blocks ready or merge, never escalates, and is never looped |
 
 A workaround or suppression is a Finding when it hides a failure, bypasses a
 required check or fail-closed control, or lacks an approved expiring exception;
 a mere preference for a different design remains a Note and is never promoted to
 a Finding.
 
-Any concrete failure mechanism must be a Finding, never a Note. Never bury a
-risk in Notes and never mix out-of-scope items into Findings.
+Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up
+(out-of-scope), never a Note; Notes are style/taste/speculation only. Never bury a
+risk in Notes and never mix out-of-scope concrete failure mechanisms into
+Findings.
 
 ## Output format
 
@@ -238,26 +249,37 @@ Then use these exact sections in this order:
 ```markdown
 ## Findings
 
+## Follow-ups
+
 ## Notes
 ```
 
-Write `None.` under any section with no items. Every Finding is one bullet
-with a `file:line` reference, the concrete failure mechanism or scenario,
-expected versus actual behavior, the violated criterion, and the action to take.
+Write `None.` under any section with no items (`no follow-ups` also closes
+Follow-ups). Every Finding is one bullet with a `file:line` reference, the
+concrete failure mechanism or scenario, expected versus actual behavior, the
+violated criterion, and the action to take. Every Follow-up starts with a
+severity tag:
+
+```markdown
+- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence
+```
 
 - Use `VERDICT: APPROVE` only when Findings is `None.`.
 - Use `VERDICT: REQUEST CHANGES` when Findings exist.
+- `APPROVE` with no Findings is `approved` even when Follow-ups or Notes are
+  present; Follow-ups and Notes never change the verdict.
 - There is no routine `VERDICT: COMMENT`: the reviewer must conclude. If
   requirements are genuinely ambiguous or contradictory and the reviewer cannot
   conclude, emit one top-level `QUESTION: <operator question>` line so the
   structured result carries that as `review.question`; do not emit a question for
-  format slips, Notes, or scope splits.
+  format slips, Follow-ups, Notes, or scope splits.
 - Never report `APPROVE` together with Findings; never request changes without
   Findings. A verdict that contradicts Findings is an invalid verdict on the
   format-slip path, never `approved`; `SCOPE: SPLIT` does not by itself prevent
   approval when the verdict is `APPROVE` with no Findings.
-- List only real in-scope defects under Findings; non-actionable or out-of-scope
-  items belong under Notes.
+- List only real in-scope defects under Findings; real out-of-scope concrete
+  failure mechanisms belong under Follow-ups; Notes are style/taste/speculation
+  only without a concrete failure mechanism.
 
 ## Merge discipline
 
@@ -265,8 +287,9 @@ This section applies to the orchestrator or the operator, not the read-only
 reviewer.
 
 - Follow the merge-after-review opt-in policy above: merge only when required
-  checks are truly green (a skipped required check is not a pass) and no
-  remaining Findings exist on the same commit SHA that was reviewed; otherwise
+  checks are truly green (a skipped required check is not a pass), no
+  remaining Findings exist on the same commit SHA that was reviewed, and every
+  Follow-up is recorded before the pull request is marked ready; otherwise
   wait for the operator.
 - Distinguish transient/infra CI failures from failures caused by the change.
 - Respect the project's merge strategy; do not force-push shared branches.
@@ -276,5 +299,6 @@ reviewer.
 - Never modify files during review; report and let the author fix.
 - Every Finding references `file:line` and is actionable.
 - Do not expand scope: review what the change does, not what you would have done.
-- Findings are looped to zero; Notes are never looped, never block, and never
+- Findings are looped to zero; Follow-ups are recorded by the orchestrator
+  before ready and never looped; Notes are never looped, never block, and never
   escalate.

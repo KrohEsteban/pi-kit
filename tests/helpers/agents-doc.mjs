@@ -114,11 +114,15 @@ export function assertDraftPrFirstContract(content, { label = "document" } = {})
   assert.match(flat, /published delivery/i, `${label} must name PR delivery as the published quality-build option`);
   assert.match(flat, /service deploy|deploy\/restart\/update/i, `${label} must document service delivery`);
   assert.match(flat, /no review loop|without a review loop/i, `${label} must document the fast build has no review loop`);
-  assert.match(flat, /relays? reviewer findings and notes as a (?:pull request|PR) comment/i, `${label} must relay reviewer Findings and Notes as a pull request comment`);
+  assert.match(flat, /relays? reviewer findings, follow-ups, and notes as a (?:pull request|PR) comment/i, `${label} must relay reviewer Findings, Follow-ups, and Notes as a pull request comment`);
   assert.match(flat, /findings/i, `${label} must name Findings`);
+  assert.match(flat, /follow-ups/i, `${label} must name Follow-ups`);
   assert.match(flat, /notes/i, `${label} must name Notes`);
   assert.match(flat, /findings are looped to zero/i, `${label} must loop Findings to zero`);
+  assert.match(flat, /follow-ups[^.]{0,120}never looped/i, `${label} must never loop Follow-ups`);
   assert.match(flat, /notes are (?:explicitly )?(?:not|never) looped|never loops notes/i, `${label} must never loop Notes`);
+  assert.match(flat, /any concrete failure mechanism must be a finding \(in-scope\) or a follow-up \(out-of-scope\), never a note/i, `${label} must keep concrete failure mechanisms out of Notes`);
+  assert.match(flat, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
   assert.match(flat, /SCOPE: SPLIT/i, `${label} must document the SCOPE: SPLIT contract`);
   assert.match(flat, /orchestrator decides the split/i, `${label} must leave scope splits to the orchestrator`);
   assert.match(
@@ -223,8 +227,12 @@ export function assertCurrentRuntimeGuidance(content, { label = "src/pi/extensio
   assert.match(content, /never calls developer and never auto-reworks/i, `${label} must state the reviewer does not call developer`);
   assert.match(content, /You own the review loop and round count/i, `${label} must assign loop ownership to the orchestrator`);
   assert.match(content, /If review\.action is request_changes/i, `${label} must document the request_changes flow`);
-  assert.match(content, /relay reviewer findings and notes as a pull request comment/i, `${label} must keep the current runtime relay guidance`);
+  assert.match(content, /relay reviewer findings, follow-ups, and notes as a pull request comment/i, `${label} must keep the current runtime relay guidance`);
   assert.match(content, /findings are looped to zero/i, `${label} must loop Findings to zero`);
+  assert.match(content, /follow-ups are real out-of-scope defects or risks/i, `${label} must define Follow-ups`);
+  assert.match(content, /record every follow-up before marking the pr ready/i, `${label} must record Follow-ups before ready`);
+  assert.match(content, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
+  assert.match(content, /any concrete failure mechanism must be a finding \(in-scope\) or a follow-up \(out-of-scope\), never a note/i, `${label} must keep concrete failure mechanisms out of Notes`);
   assert.match(content, /notes are relayed in the pull request comment (?:and|or) final message/i, `${label} must relay Notes without looping them`);
   assert.match(content, /SCOPE: SPLIT/i, `${label} must document SCOPE: SPLIT`);
   assert.match(content, /orchestrator decides the split/i, `${label} must leave scope splits to the orchestrator`);
@@ -374,20 +382,25 @@ export function assertReviewerBlockingBarContract(content, { label = "document" 
     /reproduction or (?:verification command|evidence)/i,
     `${label} must require reproduction or evidence when runtime proof is needed`,
   );
-  assert.match(flat, /any concrete failure mechanism must be a finding, never a note/i, `${label} must keep concrete failure mechanisms out of Notes`);
-  assert.match(flat, /notes\*{0,2} are non-actionable or out-of-scope/i, `${label} must define Notes as non-actionable or out-of-scope`);
-  assert.match(flat, /pre-existing findings on unmodified lines/i, `${label} must route pre-existing unmodified-line findings to Notes`);
-  assert.match(flat, /blamed commit/i, `${label} must keep blame traceability for pre-existing Notes`);
-  assert.match(flat, /hardening beyond the touched surfaces/i, `${label} must list hardening beyond touched surfaces as a Note`);
-  assert.match(
-    flat,
-    /expanding coverage to unrelated files/i,
-    `${label} must list unrelated coverage expansion as a Note`,
-  );
+  assert.match(flat, /any concrete failure mechanism must be a finding \(in-scope\) or a follow-up \(out-of-scope\), never a note/i, `${label} must keep concrete failure mechanisms out of Notes`);
+  assert.match(flat, /follow-ups\*{0,2} are real defects or risks outside this pr's scope/i, `${label} must define Follow-ups as real out-of-scope defects or risks`);
+  assert.match(flat, /pre-existing defects? on unmodified lines/i, `${label} must route pre-existing unmodified-line findings to Follow-ups`);
+  assert.match(flat, /blamed commit/i, `${label} must keep blame traceability for pre-existing Follow-ups`);
+  assert.match(flat, /adjacent variants? beyond the declared threat model/i, `${label} must include adjacent variants beyond the threat model`);
+  assert.match(flat, /hardening with a concrete failure mechanism/i, `${label} must include hardening with a concrete failure mechanism`);
+  assert.match(flat, /severity tag/i, `${label} must require a Follow-up severity tag`);
+  assert.match(flat, /\[high\|medium\|low\]/i, `${label} must document the Follow-up severity tag`);
+  assert.match(flat, /mechanism\/expected-vs-actual\/violated criterion\/evidence/i, `${label} must document the Follow-up bullet format`);
+  assert.match(flat, /follow-ups do not block this pr and are never looped/i, `${label} must keep Follow-ups non-blocking and never looped`);
+  assert.match(flat, /registers? every follow-up before marking the pr ready/i, `${label} must register Follow-ups before ready`);
+  assert.match(flat, /follow-up issue when the project uses issues/i, `${label} must record Follow-ups as issues when the project uses issues`);
+  assert.match(flat, /fold a small same-surface follow-up into the same pr when it stays small/i, `${label} must allow folding a small same-surface Follow-up`);
+  assert.match(flat, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
+  assert.match(flat, /notes\*{0,2} are style\/taste\/speculation/i, `${label} must define Notes as style/taste/speculation only`);
   assert.match(flat, /speculative future risk/i, `${label} must list speculative future risk as a Note`);
-  assert.match(flat, /style or taste/i, `${label} must list style/taste as a Note`);
   assert.match(flat, /notes never trigger rework, never block ready or merge, and never escalate/i, `${label} must keep Notes non-blocking and non-escalating`);
   assert.match(flat, /findings are looped to zero/i, `${label} must loop Findings to zero`);
+  assert.match(flat, /follow-ups[^.]{0,120}never looped/i, `${label} must never loop Follow-ups`);
   assert.match(flat, /notes are (?:explicitly )?(?:not|never) looped|never loops notes/i, `${label} must never loop Notes`);
   assert.match(flat, /SCOPE: SPLIT/i, `${label} must document the SCOPE: SPLIT contract`);
   assert.match(flat, /orchestrator decides the split/i, `${label} must leave scope splits to the orchestrator`);
@@ -396,6 +409,8 @@ export function assertReviewerBlockingBarContract(content, { label = "document" 
     /blocking findings/i,
     /non-blocking findings/i,
     /out-of-scope findings/i,
+    /non-actionable or out-of-scope/i,
+    /any concrete failure mechanism must be a finding, never a note/i,
     /never.{0,40}(?:promote|promoted) (?:advisory findings )?(?:to )?blocking/i,
     /do not (?:require )?(?:chase|chasing) zero comments/i,
     /stop after at most 2 rounds/i,
@@ -479,8 +494,8 @@ export function assertReviewProtocolContract(content, { label = "document" } = {
   );
   assert.match(
     flat,
-    /pre-existing finding goes to Notes with the blamed commit/i,
-    `${label} must move pre-existing unmodified-line findings to Notes with the blamed commit`,
+    /pre-existing finding goes to follow-ups with the blamed commit/i,
+    `${label} must move pre-existing unmodified-line findings to Follow-ups with the blamed commit`,
   );
 }
 
@@ -652,10 +667,12 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /Finding must include a concrete failure mechanism/i);
   assert.match(flat, /inconclusive/i);
   assert.match(flat, /gh pr ready/);
-  assert.match(flat, /findings/i);
+  assert.match(flat, /follow-ups/i);
   assert.match(flat, /notes/i);
   assert.match(flat, /findings are looped to zero/i);
+  assert.match(flat, /Follow-ups are never looped/i);
   assert.match(flat, /Notes are never looped|Notes are explicitly not looped/i);
+  assert.match(flat, /any concrete failure mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a Note/i);
   assert.match(flat, /SCOPE: SPLIT/i);
   assert.match(flat, /orchestrator decides the split/i);
   assert.match(flat, /same commit SHA/i);
@@ -663,7 +680,7 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /(?:escalate|escalates|escalating) to the operator/i);
   assert.match(flat, /never cut the flow mid-way/i);
   assert.match(flat, /never automatically marks?[^.]{0,80}ready or merges?/i);
-  assert.match(flat, /relays? reviewer findings and notes as a pull request comment/i);
+  assert.match(flat, /relays? reviewer findings, follow-ups, and notes as a pull request comment/i);
   assert.match(flat, /reviewer.*read-only/i);
   assert.match(flat, /never commit, push, post comments, or call `gh`/i);
   assertReviewMergeAuthorityContract(instructions, { label: "roles/AGENTS.md" });
@@ -718,8 +735,12 @@ export function assertNoHardcodedNumericReviewCap(content, { label = "skill" } =
 export function assertGenericSkillPolicyWording(content, { label = "skill" } = {}) {
   const flat = content.replace(/\s+/g, " ");
   assert.match(flat, /findings/i, `${label} must name Findings`);
+  assert.match(flat, /follow-ups/i, `${label} must name Follow-ups`);
   assert.match(flat, /notes/i, `${label} must name Notes`);
   assert.match(flat, /findings are looped to zero/i, `${label} must loop Findings to zero`);
+  assert.match(flat, /follow-ups[^.]{0,100}never looped/i, `${label} must never loop Follow-ups`);
+  assert.match(flat, /any concrete failure mechanism must be a finding \(in-scope\) or a follow-up \(out-of-scope\), never a note/i, `${label} must keep concrete failure mechanisms out of Notes`);
+  assert.match(flat, /notes are style\/taste\/speculation/i, `${label} must define Notes as style/taste/speculation only`);
   assert.match(
     flat,
     /notes are (?:explicitly )?not looped|notes are never looped|never loops notes/i,
@@ -878,10 +899,14 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /unmet acceptance criteria/i, `${label} must list unmet acceptance criteria as blocking`);
   assert.match(flat, /failing checks/i, `${label} must list failing checks as blocking`);
   assert.match(flat, /findings\*{0,2} are every real in-scope defect/i, `${label} must define Findings`);
-  assert.match(flat, /notes\*{0,2} are non-actionable or out-of-scope/i, `${label} must define Notes`);
+  assert.match(flat, /follow-ups\*{0,2} are real defects or risks outside this PR's scope/i, `${label} must define Follow-ups`);
+  assert.match(flat, /notes\*{0,2} are style\/taste\/speculation/i, `${label} must define Notes`);
   assert.match(flat, /notes never trigger rework, never block ready or merge, and never escalate/i, `${label} must keep Notes non-blocking and non-escalating`);
   assert.match(flat, /findings are looped to zero before merge/i, `${label} must loop Findings to zero`);
-  assert.match(flat, /notes are explicitly not looped|never loops notes/i, `${label} must never loop Notes`);
+  assert.match(flat, /follow-ups[^.]{0,120}never looped/i, `${label} must never loop Follow-ups`);
+  assert.match(flat, /notes are (?:explicitly )?(?:not|never) looped|never loops notes/i, `${label} must never loop Notes`);
+  assert.match(flat, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
+  assert.match(flat, /APPROVE` with no Findings is `approved` even when Follow-ups or Notes are present/i, `${label} must keep approval driven only by Findings`);
   assert.match(flat, /SCOPE: SPLIT/i, `${label} must document SCOPE: SPLIT`);
   assert.match(flat, /orchestrator decides the split/i, `${label} must leave scope splits to the orchestrator`);
   assert.match(flat, /There is no routine `VERDICT: COMMENT`/i, `${label} must drop routine VERDICT: COMMENT`);
@@ -940,7 +965,7 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /no runtime `review_rework_rounds` limit/i, `${label} must state the runtime rework limit was removed`);
   assert.doesNotMatch(flat, /engine auto-rework loop/i, `${label} must not document an engine auto-rework loop`);
   assert.match(flat, /Follow-ups not yet implemented/i, `${label} must list follow-ups not yet implemented`);
-  assert.match(flat, /engine enforcement and configuration of reviewer Findings\/Notes policy/i, `${label} must list reviewer policy enforcement as follow-up`);
+  assert.match(flat, /engine enforcement and configuration of reviewer Findings\/Follow-ups\/Notes policy/i, `${label} must list reviewer policy enforcement as follow-up`);
   assert.match(flat, /per-project workflow policy configuration/i, `${label} must list per-project workflow policy config as follow-up`);
   assert.match(flat, /optional task notes/i, `${label} must list optional task notes as follow-up`);
   assert.match(flat, /local service management/i, `${label} must list local service management as follow-up`);

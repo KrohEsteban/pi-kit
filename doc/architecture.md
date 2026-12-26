@@ -1034,18 +1034,21 @@ The **quality build** delegates coding work synchronously within the same chat t
    `Base commit: <sha>`. The first non-empty line must be a verdict (`VERDICT: APPROVE` only when
    Findings is `None.`, or `VERDICT: REQUEST CHANGES` when Findings exist;
    `REQUEST_CHANGES` and case/markdown emphasis normalized), plus an optional
-   `SCOPE: OK | SPLIT <one-line reason>` line (default `OK`), followed by `## Findings` and
-   `## Notes` sections. Within a section only bullet lines are collected; `None.` closes the
-   section, and trailing prose is ignored. Every Finding must demonstrate a concrete failure
+   `SCOPE: OK | SPLIT <one-line reason>` line (default `OK`), followed by `## Findings`,
+   `## Follow-ups`, and `## Notes` sections in that order. Within a section only bullet lines are
+   collected; `None.` closes the section (`no follow-ups` also closes Follow-ups), and trailing
+   prose is ignored. Every Finding must demonstrate a concrete failure
    mechanism or scenario with a `file:line` reference, expected versus actual behavior, the
    violated acceptance criterion or task requirement, and a reproduction or evidence when runtime
    proof is needed; because reviewers are read-only, evidence may be a demonstrable code path from
    the diff or a reproduction command for the orchestrator/developer. Any concrete failure
-   mechanism must be a Finding, never a Note; speculation without evidence is a Note. The review is
+   mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a Note; speculation
+   without evidence is a Note only when it is style/taste/speculation without a concrete failure
+   mechanism. The review is
    gated in three phases (architecture and design alignment; contracts, interfaces, and
    correctness; implementation details), stops at the first phase with a Finding, loads each
    changed file type's governing packaged skill before judging it, and uses `git blame` to place
-   pre-existing unmodified-line findings in Notes with the blamed commit.
+   pre-existing unmodified-line findings in Follow-ups with the blamed commit.
 4. The reviewer delegation call performs one read-only review pass (resuming its own per-task
    session within the same task) and returns a structured `review` object; it does not call
    `developer` and never auto-reworks. The orchestrator owns the
@@ -1056,13 +1059,14 @@ The **quality build** delegates coding work synchronously within the same chat t
    contradictory requirements with an explicit `review.question` (`QUESTION:` line), a missing or
    invalid verdict after the orchestrator's one format re-prompt to the reviewer in the same task,
    or the soft round cap; escalation returns an explicit `review.question` only for a real operator
-   decision (never for format slips, Notes, or scope splits), and the orchestrator asks that
+   decision (never for format slips, Follow-ups, Notes, or scope splits), and the orchestrator asks that
    question in chat instead of retrying or failing silently. There is no routine
    `VERDICT: COMMENT`; the reviewer must conclude. A verdict that contradicts Findings (`APPROVE`
    with Findings, or `REQUEST CHANGES` with no Findings) violates the output contract and is
    treated as an invalid verdict on the format-slip path, never `approved`. `SCOPE: SPLIT` is an
    orchestrator scope signal and does not by itself prevent approval when the verdict is `APPROVE`
-   with no Findings. Reviewer policy: Findings are every real
+   with no Findings; `APPROVE` with no Findings is `approved` even when Follow-ups or Notes are
+   present. Reviewer policy: Findings are every real
    in-scope defect that must be fixed before merge — bugs, security risks, unmet acceptance
    criteria, failing checks, or the change's own stated purpose left incomplete on the surfaces it
    touches (for example, a guard or contract the change adds does not reject a variant of the case
@@ -1072,14 +1076,21 @@ The **quality build** delegates coding work synchronously within the same chat t
    dead code, swallowed errors, unbounded growth, guard/test coverage holes, and docs drift in
    touched surfaces. Every Finding must include a `file:line` reference, a concrete failure
    mechanism or scenario, expected versus actual behavior, the violated criterion, and reproduction
-   or evidence when runtime proof is needed. Notes are non-actionable or out-of-scope items:
-   pre-existing findings on unmodified lines with the blamed commit (`git blame` traceability),
-   hardening beyond the touched surfaces, expanding coverage to unrelated files, speculative future
-   risk, and style or taste. Notes never trigger rework, never block ready or merge, and never
-   escalate; the orchestrator relays them in the pull request comment and final message, folds a
-   Note that is a concrete defect at the root cause of a real contradiction into the same small
-   pull request, or tracks it in a follow-up issue so nothing is lost. Findings are looped to zero
-   before merge; Notes are explicitly not looped. `SCOPE: SPLIT <reason>` means the change is too
+   or evidence when runtime proof is needed. Findings are looped to zero before merge.
+   Follow-ups are real defects or risks outside this PR's scope: pre-existing defects on unmodified
+   lines with the blamed commit (`git blame` traceability), adjacent variants beyond the declared
+   threat model, and hardening with a concrete failure mechanism. Each Follow-up bullet starts
+   with a severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
+   Follow-ups do not block this PR and are never looped, but the orchestrator relays them in the
+   pull request comment and must register every Follow-up before marking the PR ready (open a
+   follow-up issue when the project uses issues, or fold a small same-surface Follow-up into the
+   same PR when it stays small); unrecorded Follow-ups block ready. Notes are
+   style/taste/speculation only without a concrete failure mechanism: style, taste, naming polish,
+   or speculative future risk. Notes never trigger rework, never block ready or merge, and never
+   escalate; the orchestrator relays them in the pull request comment and final message, never
+   loops them, and never sends them to the developer. Any concrete failure mechanism must be a
+   Finding (in-scope) or a Follow-up (out-of-scope), never a Note. Findings are looped to zero
+   before merge; Follow-ups are never looped; Notes are explicitly not looped. `SCOPE: SPLIT <reason>` means the change is too
    large or mixes unrelated responsibilities; the orchestrator decides the split (creates issues or
    pull requests, queues them, keeps `Part of`/`Closes` references) and continues, never stopping
    for the operator. Routine review bookkeeping and trivial scope decisions are orchestrator
@@ -1089,13 +1100,16 @@ The **quality build** delegates coding work synchronously within the same chat t
    applies (historical max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3
    margin rounded to 10); at the cap escalate to the operator with status and options (continue,
    revise scope or task, stop), never cut the flow mid-way. On `request_changes`, the orchestrator
-   relays reviewer Findings and Notes as a pull request comment, sends Findings and their evidence
-   and reproduction back to `developer` with feedback (same `task` text, deltas in `feedback`) to
-   fix in the working tree, updates the draft PR branch with `git commit --amend` and a lease push,
-   and calls `reviewer` again until APPROVE with no remaining Findings; Notes are relayed in the
-   pull request comment and final message but never sent as required feedback. Checks and review
+   relays reviewer Findings, Follow-ups, and Notes as a pull request comment, sends Findings and
+   their evidence and reproduction back to `developer` with feedback (same `task` text, deltas in
+   `feedback`) to fix in the working tree, updates the draft PR branch with `git commit --amend`
+   and a lease push, and calls `reviewer` again until APPROVE with no remaining Findings;
+   Follow-ups are relayed in the pull request comment and registered before ready; Notes are
+   relayed in the pull request comment and final message but never sent as required feedback,
+   never looped, and never block ready or merge. Checks and review
    target the same commit SHA that is later marked ready.
-5. Only after review.action is approved with no remaining Findings and required checks are green on
+5. Only after review.action is approved with no remaining Findings, every Follow-up is recorded,
+   and required checks are green on
    that same commit SHA, the orchestrator marks the PR ready with `gh pr ready`. Default (operator-only) path: stop and
    ask the operator to review and merge. With a repository or task merge-after-review opt-in,
    follow the [review and merge authority](workflow-contract.md#review-and-merge-authority) to

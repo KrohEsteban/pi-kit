@@ -94,21 +94,23 @@ Required on the default branch:
 - The branch must be up to date with its base before merge; rebase, do not merge
   back the base.
 - Merge only after required checks are green on the same commit SHA that was
-  reviewed, the `create-pr` Findings review loop is complete under the
-  project/operator-configured soft review-round cap (escalating to the operator at
-  the cap without cutting the flow mid-way), and the pull request is ready.
-  The reviewer is the independent read-only gate and never merges. Default
-  (operator-only) path: the orchestrator stops and asks the operator to review
-  and merge, and only merges when the operator approves. With a repository/task
-  merge-after-review opt-in, the orchestrator owns delivery and may squash-merge
-  once the reviewer returns APPROVE with no remaining Findings and all
-  required checks are green on the same commit SHA, without another operator
-  confirmation round. Never automatically mark the pull request ready or merge
-  outside those conditions. After merge, delete the branch (see the `create-pr`
-  post-merge cleanup). Findings are looped to zero; Notes are never looped,
-  never block ready or merge, and never escalate. The pull request already
-  arrives as one commit, so the merge method does not change the shape of the
-  history.
+  reviewed, the `create-pr` Findings review loop is complete, every Follow-up is
+  recorded, and the pull request is ready under the project/operator-configured
+  soft review-round cap (escalating to the operator at the cap without cutting
+  the flow mid-way). The reviewer is the independent read-only gate and never
+  merges. Default (operator-only) path: the orchestrator stops and asks the
+  operator to review and merge, and only merges when the operator approves. With
+  a repository/task merge-after-review opt-in, the orchestrator owns delivery and
+  may squash-merge once the reviewer returns APPROVE with no remaining Findings,
+  every Follow-up is recorded, and all required checks are green on the same
+  commit SHA, without another operator confirmation round. Never automatically
+  mark the pull request ready or merge outside those conditions. After merge,
+  delete the branch (see the `create-pr` post-merge cleanup). Any concrete failure
+  mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a
+  Note; Findings are looped to zero, Follow-ups are registered before ready and
+  never looped, and Notes are style/taste/speculation only; Notes are never looped,
+  never block ready or merge, and never escalate. The pull request already arrives as
+  one commit, so the merge method does not change the shape of the history.
 
 ## Releases
 

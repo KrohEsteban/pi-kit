@@ -77,6 +77,162 @@ test("parseReview collects only bullets in Findings and Notes, with None closing
   assert.deepEqual(none.notes, ["`src/style.ts:3` style note"]);
 });
 
+test("parseReview collects Follow-ups with and without severity tags and accepts aliases and None/no follow-ups", () => {
+  const parsed = parseReview([
+    "VERDICT: APPROVE",
+    "SCOPE: OK",
+    "## Findings",
+    "None.",
+    "## Follow-ups",
+    "- [high] `src/a.ts:42` pre-existing null dereference (blame abc1234) — mechanism/expected/actual/criterion/evidence",
+    "- `src/b.ts:9` adjacent variant beyond the threat model without a severity tag",
+    "## Notes",
+    "- `src/style.ts:1` naming polish",
+  ].join("\n"));
+  assert.deepEqual(parsed.findings, []);
+  assert.deepEqual(parsed.followups, [
+    "[high] `src/a.ts:42` pre-existing null dereference (blame abc1234) — mechanism/expected/actual/criterion/evidence",
+    "`src/b.ts:9` adjacent variant beyond the threat model without a severity tag",
+  ]);
+  assert.deepEqual(parsed.notes, ["`src/style.ts:1` naming polish"]);
+  assert.deepEqual(evaluateReview(parsed), { action: "approved", reason: null });
+
+  for (const heading of ["## Followups", "## FOLLOW-UPS", "## Follow-ups:", "> ## Follow-ups", "**Follow-ups:**"]) {
+    const alias = parseReview([
+      "VERDICT: APPROVE",
+      "## Findings",
+      "None.",
+      heading,
+      "- [low] `a.ts:1` out-of-scope hardening",
+      "## Notes",
+      "None.",
+    ].join("\n"));
+    assert.deepEqual(alias.followups, ["[low] `a.ts:1` out-of-scope hardening"], heading);
+  }
+
+  for (const noneLine of [
+    "None.",
+    "no follow-ups",
+    "No Follow-ups",
+    "> None.",
+    "**None.**",
+    "`None.`",
+    "> **None.**",
+    "**no follow-ups**",
+  ]) {
+    const none = parseReview([
+      "VERDICT: APPROVE",
+      "## Findings",
+      "None.",
+      "## Follow-ups",
+      noneLine,
+      "- [high] `src/ignored.ts:1` ignored after section close",
+      "## Notes",
+      "None.",
+    ].join("\n"));
+    assert.deepEqual(none.followups, [], noneLine);
+  }
+
+  const inlineNone = parseReview("VERDICT: APPROVE\n## Findings\nNone.\n## Follow-ups: None.\n## Notes\nNone.");
+  assert.deepEqual(inlineNone.followups, []);
+  const inlineItem = parseReview("VERDICT: APPROVE\n## Findings\nNone.\n## Follow-ups: - [medium] `a.ts:1` item\n");
+  assert.deepEqual(inlineItem.followups, ["[medium] a.ts:1 item"]);
+});
+
+test("parseReview parses metadata inside and after Follow-ups and keeps verdicts driven only by Findings", () => {
+  const metadataInside = parseReview([
+    "VERDICT: APPROVE",
+    "## Findings",
+    "None.",
+    "## Follow-ups",
+    "- [medium] `src/a.ts:1` pre-existing defect (blame abc1234)",
+    "SCOPE: SPLIT follow-up cleanup",
+    "QUESTION: Which API shape should the follow-up use?",
+    "## Notes",
+    "None.",
+  ].join("\n"));
+  assert.equal(metadataInside.scope, "split");
+  assert.equal(metadataInside.question, "Which API shape should the follow-up use?");
+  assert.deepEqual(metadataInside.followups, ["[medium] `src/a.ts:1` pre-existing defect (blame abc1234)"]);
+  assert.deepEqual(evaluateReview(metadataInside), { action: "escalate", reason: "question" });
+
+  const metadataAfter = parseReview([
+    "VERDICT: REQUEST CHANGES",
+    "## Findings",
+    "- `a.ts:1` broken",
+    "## Follow-ups",
+    "- [high] `b.ts:2` pre-existing crash (blame def5678)",
+    "## Notes",
+    "- `c.ts:3` style",
+    "SCOPE: SPLIT unrelated cleanup",
+    "QUESTION: Which behavior is required?",
+  ].join("\n"));
+  assert.equal(metadataAfter.scope, "split");
+  assert.equal(metadataAfter.question, "Which behavior is required?");
+  assert.equal(metadataAfter.findings.length, 1);
+  assert.equal(metadataAfter.followups.length, 1);
+  assert.equal(metadataAfter.notes.length, 1);
+  assert.deepEqual(evaluateReview(metadataAfter), { action: "escalate", reason: "question" });
+
+  const approveWithFollowups = buildReviewDecision([
+    "VERDICT: APPROVE",
+    "## Findings",
+    "None.",
+    "## Follow-ups",
+    "- [high] `a.ts:1` pre-existing defect (blame abc1234)",
+    "## Notes",
+    "- `b.ts:2` style",
+  ].join("\n"));
+  assert.equal(approveWithFollowups.action, "approved");
+  assert.equal(approveWithFollowups.escalationReason, null);
+  assert.deepEqual(approveWithFollowups.followups, ["[high] `a.ts:1` pre-existing defect (blame abc1234)"]);
+  assert.deepEqual(approveWithFollowups.notes, ["`b.ts:2` style"]);
+
+  assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\n## Findings\n- `a.ts:1` broken\n## Follow-ups\n- [high] `b.ts:2` pre-existing\n"), {
+    action: "request_changes",
+    reason: null,
+  });
+  assert.deepEqual(evaluate("VERDICT: REQUEST CHANGES\n## Findings\nNone.\n## Follow-ups\n- [high] `b.ts:2` pre-existing\n"), {
+    action: "escalate",
+    reason: "invalid_verdict",
+  });
+  assert.deepEqual(evaluate("VERDICT: APPROVE\n## Findings\n- `a.ts:1` broken\n## Follow-ups\n- [high] `b.ts:2` pre-existing\n"), {
+    action: "escalate",
+    reason: "invalid_verdict",
+  });
+
+  function evaluate(text) {
+    return evaluateReview(parseReview(text));
+  }
+});
+
+test("parseReview keeps sections ordered and tolerates output without a Follow-ups section", () => {
+  const ordered = parseReview([
+    "VERDICT: REQUEST CHANGES",
+    "## Findings",
+    "- `a.ts:1` finding",
+    "## Follow-ups",
+    "- [high] `b.ts:2` follow-up",
+    "## Notes",
+    "- `c.ts:3` note",
+  ].join("\n"));
+  assert.deepEqual(ordered.findings, ["`a.ts:1` finding"]);
+  assert.deepEqual(ordered.followups, ["[high] `b.ts:2` follow-up"]);
+  assert.deepEqual(ordered.notes, ["`c.ts:3` note"]);
+
+  const legacy = parseReview([
+    "VERDICT: APPROVE",
+    "## Findings",
+    "None.",
+    "## Notes",
+    "- `c.ts:3` style",
+  ].join("\n"));
+  assert.deepEqual(legacy.followups, []);
+  const decision = buildReviewDecision("VERDICT: APPROVE\n## Findings\nNone.\n## Notes\n- `c.ts:3` style");
+  assert.deepEqual(decision.followups, []);
+  assert.equal(decision.action, "approved");
+});
+
 test("parseReview ignores confirmation prose after None and ends sections at headings and rules", () => {
   const approved = parseReview([
     "VERDICT: APPROVE",
