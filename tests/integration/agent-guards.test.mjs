@@ -1006,27 +1006,34 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(reviewer, /verification recipe or feature-to-evidence map/i);
   assert.match(reviewer, /concrete broken flow/i);
   assert.match(reviewer, /predicate, decision log, and final stop reason/i);
-  assert.match(reviewer, /weakening the goal or checks is a blocking finding/i);
+  assert.match(reviewer, /weakening the goal or checks is a Finding/i);
   assert.match(reviewer, /fresh, independent, and read-only/i);
   assert.match(reviewer, /issue or request/i);
   assert.match(reviewer, /acceptance criteria/i);
   assert.doesNotMatch(reviewer, /approved plan/i);
   assert.match(reviewer, /without implementer narrative/i);
-  assert.match(reviewer, /blocking findings are bugs, security risks, unmet acceptance criteria, or failing checks/i);
+  assert.match(reviewer, /Findings\*{0,2} are every real in-scope defect/i);
+  assert.match(reviewer, /bugs, security risks, unmet acceptance criteria,? (?:or )?failing checks/i);
   assert.match(reviewer, /concrete failure mechanism or scenario/i);
   assert.match(reviewer, /expected versus actual behavior/i);
-  assert.match(reviewer, /reproduction or verification command/i);
-  assert.match(reviewer, /speculation without evidence is advisory/i);
-  assert.match(reviewer, /advisory and grouped/i);
-  assert.match(reviewer, /never promoted to blocking/i);
-  assert.match(reviewer, /do not require chasing zero comments/i);
+  assert.match(reviewer, /reproduction or evidence/i);
+  assert.match(reviewer, /any concrete failure mechanism must be a Finding, never a Note/i);
+  assert.match(reviewer, /speculation without evidence is a Note/i);
+  assert.match(reviewer, /Notes\*{0,2} are non-actionable or out-of-scope/i);
+  assert.match(reviewer, /Notes never trigger rework, never block ready or merge, and never escalate/i);
+  assert.match(reviewer, /Findings are looped to zero/i);
+  assert.match(reviewer, /Notes are explicitly not looped/i);
+  assert.match(reviewer, /SCOPE: OK/);
+  assert.match(reviewer, /SCOPE: SPLIT <one-line reason>/);
   assert.match(reviewer, /same commit SHA/i);
   assert.match(reviewer, /VERDICT: APPROVE/);
   assert.match(reviewer, /VERDICT: REQUEST CHANGES/);
-  assert.match(reviewer, /## Blocking findings/);
-  assert.match(reviewer, /## Non-blocking findings/);
-  assert.match(reviewer, /## Out-of-scope findings/);
-  assert.match(reviewer, /out-of-scope findings/i);
+  assert.match(reviewer, /There is no routine `VERDICT: COMMENT`/i);
+  assert.match(reviewer, /## Findings/);
+  assert.match(reviewer, /## Notes/);
+  assert.match(reviewer, /QUESTION: <operator question>/);
+  assert.match(reviewer, /review\.question/);
+  assert.doesNotMatch(reviewer, /blocking findings|non-blocking findings|out-of-scope findings/i);
   assert.match(reviewer, /read-only/i);
   assert.match(reviewer, /git diff <base>\.\.HEAD/);
   assert.match(reviewer, /git diff <base>/);
@@ -1198,7 +1205,7 @@ test("retired workflow wording detection covers lightweight-default and opt-in r
   }
   for (const sample of [
     "The fast build prioritizes speed and has no reviewer, no plan approval, and no review loop; the quality build prioritizes quality with a developer and single-pass reviewer.",
-    "For the published PR option, open a draft pull request before review and mark it ready only after blocking findings are resolved on the same commit SHA.",
+    "For the published PR option, open a draft pull request before review and mark it ready only after review.action is approved with no remaining Findings and required checks are green on the same commit SHA.",
   ]) {
     assert.doesNotThrow(
       () => assertNoRetiredWorkflowWording(sample, { label: "sample" }),

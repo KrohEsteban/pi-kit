@@ -769,7 +769,7 @@ test("reviewer returns request_changes without auto-rework and developer progres
   writeFileSync(join(context.project, "untracked-notes.txt"), "scratch\n");
   const outputsFile = join(context.root, "review-outputs.json");
   writeFileSync(outputsFile, JSON.stringify([
-    "VERDICT: REQUEST CHANGES\n\nBlocking findings:\n- `src/a.ts:1` fix the bug\n\nNon-blocking findings: none.\nOut-of-scope findings: none.\n",
+    "VERDICT: REQUEST CHANGES\n\n## Findings\n- `src/a.ts:1` fix the bug\n\n## Notes\nNone.\n",
   ]));
   const counters = join(context.root, "counters");
   mkdirSync(counters, { recursive: true });

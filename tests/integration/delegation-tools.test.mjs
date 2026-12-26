@@ -50,23 +50,21 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
           baseSha: "abc1234",
           artifactDirectory: "/tmp/agent-runs/run-1",
           output: escalation
-            ? "VERDICT: COMMENT\n\nBlocking findings:\n- `src/a.ts:1` unclear\n"
+            ? "VERDICT: REQUEST CHANGES\nQUESTION: Should the migration keep legacy rows?\n\n## Findings\nNone.\n\n## Notes\nNone.\n"
             : body.role === "reviewer"
-              ? "VERDICT: APPROVE\n\nBlocking findings: none.\n"
+              ? "VERDICT: APPROVE\nSCOPE: OK\n\n## Findings\nNone.\n\n## Notes\n- `src/a.ts:12` consider a clearer name\n"
               : "implemented and verified\n",
           review: body.role === "reviewer"
             ? {
-              verdict: escalation ? "COMMENT" : "APPROVE",
+              verdict: escalation ? "REQUEST CHANGES" : "APPROVE",
               parseStatus: "valid",
-              verdictLine: escalation ? "VERDICT: COMMENT" : "VERDICT: APPROVE",
-              blocking: escalation ? ["`src/a.ts:1` unclear"] : [],
-              nonBlocking: [],
-              outOfScope: [],
+              verdictLine: escalation ? "VERDICT: REQUEST CHANGES" : "VERDICT: APPROVE",
+              scope: "ok",
+              findings: [],
+              notes: escalation ? [] : ["`src/a.ts:12` consider a clearer name"],
               action: escalation ? "escalate" : "approved",
-              escalationReason: escalation ? "comment" : null,
-              question: escalation
-                ? "The reviewer returned VERDICT: COMMENT. How do you want to proceed: approve, request changes, or stop?"
-                : null,
+              escalationReason: escalation ? "question" : null,
+              question: escalation ? "Should the migration keep legacy rows?" : null,
             }
             : null,
         };
@@ -134,11 +132,12 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
     { directory: "/projects/demo", task: "escalate" },
   );
   assert.match(escalated.content[0].text, /Structured review:/);
+  assert.match(escalated.content[0].text, /Scope: ok/);
   assert.match(escalated.content[0].text, /Action: escalate/);
-  assert.match(escalated.content[0].text, /Escalation reason: comment/);
-  assert.match(escalated.content[0].text, /Question for operator: The reviewer returned VERDICT: COMMENT/);
+  assert.match(escalated.content[0].text, /Escalation reason: question/);
+  assert.match(escalated.content[0].text, /Question for operator: Should the migration keep legacy rows\?/);
   assert.equal(escalated.details.review.action, "escalate");
-  assert.equal(escalated.details.review.escalationReason, "comment");
+  assert.equal(escalated.details.review.escalationReason, "question");
 
   const buildWithBase = await tools.get("developer").execute(
     "call-2c",

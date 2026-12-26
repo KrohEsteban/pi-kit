@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: How to review code and pull requests well — read-only local diff technique, freshness against the base branch, a quality/security/correctness checklist, severity levels, and a structured verdict with actionable findings returned to the orchestrator. Use when reviewing a branch or pull request before merge, or when acting as the read-only reviewer subagent.
+description: How to review code and pull requests well — read-only local diff technique, freshness against the base branch, a quality/security/correctness checklist, severity levels, and a structured verdict with actionable Findings and Notes returned to the orchestrator. Use when reviewing a branch or pull request before merge, or when acting as the read-only reviewer subagent.
 ---
 
 # Code Review
@@ -9,8 +9,8 @@ description: How to review code and pull requests well — read-only local diff 
 
 Define a rigorous, respectful review process that finds real problems and is
 actionable. The reviewer never edits code and never writes to git or GitHub; it
-may use read-only git commands and returns findings with specific references to
-the orchestrator.
+may use read-only git commands and returns Findings and Notes with specific
+references to the orchestrator.
 
 ## When to use me
 
@@ -24,7 +24,8 @@ the orchestrator.
 - Be constructive and specific: point at file and line, explain the risk, propose
   a fix.
 - Assume good intent; focus on the code, never the author.
-- Approve when it is good enough and correct; do not block on nits.
+- Approve when it is good enough and correct; every real in-scope defect is a
+  Finding, and non-actionable or out-of-scope observations are Notes.
 
 ## Authority and read-only boundary
 
@@ -40,35 +41,50 @@ the orchestrator.
   opt-in, the orchestrator stops and asks the operator to review and merge.
   Merge-after-review opt-in: when the repository or task policy opts into
   merge-after-review, the orchestrator may squash-merge the pull request once
-  the reviewer returns APPROVE with no blocking in-scope findings and all
-  required checks are green on the same commit SHA, without another operator
-  confirmation round. The orchestrator relays the reviewer's findings as pull
-  request comments, drives the finding loop under the project/operator-configured
-  soft review-round cap, and escalates to the operator at the cap with status
-  and options (continue, revise scope or task, stop), and never cuts the flow
-  mid-way. The orchestrator never automatically marks the pull request ready or
-  merges outside those conditions.
-- Blocking findings are bugs, security risks, unmet acceptance criteria, or
-  failing checks, or the change's own stated purpose left incomplete on the
-  surfaces it touches — for example, a guard or contract the change adds does
-  not reject a variant of the case it exists to reject, stale wording of the
-  model the change replaces remains in a file the change already modifies, or
-  the change's own docs or changelog misdescribe what changed, including
-  omitting coverage it adds; they go back to the developer in the working tree
-  through the orchestrator and are re-reviewed. A blocking finding must
-  demonstrate a concrete failure mechanism or scenario, with a `file:line`
-  reference, expected versus actual behavior, the violated acceptance criterion
-  or task requirement, and a concrete reproduction or verification command when
-  runtime proof is needed. Reviewers are read-only and cannot execute tests, so
-  evidence may be a demonstrable code path from the diff or a reproduction for
-  the orchestrator/developer; speculation without evidence is advisory, or
-  escalated when the reviewer cannot conclude.
-- Non-blocking advisory findings are grouped — hardening beyond the touched
-  surfaces, expanding coverage to unrelated files, speculative future risk,
-  pre-existing issues (Out-of-scope findings on unmodified lines per blame
-  traceability), and style or taste — never promoted to blocking, and do not
-  require chasing zero comments. When only advisory findings remain, stop and
-  return them to the operator instead of looping.
+  the reviewer returns APPROVE with no remaining Findings and all required
+  checks are green on the same commit SHA, without another operator confirmation
+  round. The orchestrator posts every Finding and Note as one pull request
+  comment, drives the Findings loop to zero under the
+  project/operator-configured soft review-round cap, and escalates to the
+  operator at the cap with status and options (continue, revise scope or task,
+  stop), and never cuts the flow mid-way. The orchestrator never automatically
+  marks the pull request ready or merges outside those conditions.
+- **Findings** are every real in-scope defect that must be fixed before merge:
+  bugs, security risks, unmet acceptance criteria, failing checks, or the
+  change's own stated purpose left incomplete on the surfaces it touches — for
+  example, a guard or contract the change adds does not reject a variant of the
+  case it exists to reject, stale wording of the model the change replaces
+  remains in a file the change already modifies, or the change's own docs or
+  changelog misdescribe what changed, including omitting coverage it adds — plus
+  root-cause classes: duplicated logic that can drift, dead code, swallowed
+  errors, unbounded growth, guard/test coverage holes, and docs drift in touched
+  surfaces. Every Finding must demonstrate a concrete failure mechanism or
+  scenario, with a `file:line` reference, expected versus actual behavior, the
+  violated acceptance criterion or task requirement, and a concrete
+  reproduction or evidence when runtime proof is needed. Reviewers are read-only
+  and cannot execute tests, so evidence may be a demonstrable code path from the
+  diff or a reproduction for the orchestrator/developer; any concrete failure
+  mechanism must be a Finding, never a Note, and speculation without evidence is
+  a Note. Findings go back to the developer
+  in the working tree through the orchestrator and are looped to zero before
+  merge.
+- **Notes** are non-actionable or out-of-scope items: pre-existing findings on
+  unmodified lines with the blamed commit (`git blame` traceability), hardening
+  beyond the touched surfaces, expanding coverage to unrelated files,
+  speculative future risk, and style or taste. Notes never trigger rework, never
+  block ready or merge, and never escalate; the orchestrator relays them in the
+  pull request comment and final message. If a Note is a concrete defect that is
+  the root cause of a real contradiction and the change stays small, the
+  orchestrator folds it into the same pull request; otherwise it opens or
+  updates a follow-up issue so nothing is lost. Notes are explicitly not looped.
+- `SCOPE: SPLIT <one-line reason>` means the change is too large or mixes
+  unrelated responsibilities to review safely. The orchestrator decides the
+  split (creates issues or pull requests, queues them, keeps `Part of`/`Closes`
+  references) and continues; it never stops for the operator. Routine review
+  bookkeeping and trivial scope decisions are orchestrator decisions recorded in
+  the pull request comment; operator escalation is reserved for ambiguous or
+  contradictory requirements, irreversible or operator-only decisions, and the
+  soft review-round cap.
 - Required checks and review target the same commit SHA that is later marked
   ready.
 
@@ -91,10 +107,10 @@ the orchestrator.
 ## Review phases (gates)
 
 Acceptance criteria come first: a clean diff that misses an acceptance criterion
-is a blocking finding. Then review in three ordered phases, each a gate. If a
-blocking finding exists at a phase, stop at that phase and report it; lower
-phases are not reviewed until blocking issues at that phase are resolved. State
-which phase was reached.
+is a Finding. Then review in three ordered phases, each a gate. If a Finding
+exists at a phase, stop at that phase and report it; lower phases are not
+reviewed until Findings at that phase are resolved. State which phase was
+reached.
 
 1. **Phase 1 — Architecture and design alignment**: task and
    acceptance-criteria fit, design consistency, layering, dependency direction,
@@ -126,14 +142,14 @@ knowledge; report the missing skill coverage.
 ## Blame traceability for unmodified lines
 
 When a finding targets lines the diff did not add or modify, use `git blame` to
-establish provenance. A finding introduced by the PR stays in scope (blocking or
-advisory); a pre-existing finding goes to Out-of-scope findings with the blamed
-commit instead of blocking the PR.
+establish provenance. A Finding introduced by the PR stays in scope; a
+pre-existing finding goes to Notes with the blamed commit instead of becoming a
+Finding.
 
 ## Checklist
 
 **Acceptance criteria first**: the task's AC-1..N are the first dimension — a
-clean diff that misses one is a blocking finding. Then apply the review phases
+clean diff that misses one is a Finding. Then apply the review phases
 above, and judge each item against the governing file-type skill(s).
 
 Within them:
@@ -179,9 +195,9 @@ Within them:
   a concrete decision? When the project keeps a verification recipe or
   feature-to-evidence map, check that changed flows have matching entries and
   that evidence matches the captured output; report stale or missing coverage as
-  a blocking finding only with the concrete broken flow or acceptance criterion.
-  Pre-existing unrelated problems belong in Out-of-scope findings as one line,
-  not as blocking findings.
+  a Finding only with the concrete broken flow or acceptance criterion.
+  Pre-existing unrelated problems belong in Notes as one line,
+  not as Findings.
 - **Operations**: migrations are backward-compatible, config documented, secrets
   externalized, healthcheck intact.
 
@@ -189,17 +205,16 @@ Within them:
 
 | Level | Meaning |
 | --- | --- |
-| blocking | bugs, security risks, unmet acceptance criteria or failing checks, or the change's own stated purpose left incomplete on the surfaces it touches — a guard or contract that misses a variant of the case it exists to reject, stale replaced-model wording in a modified file, or docs/changelog that misdescribe the change or omit coverage it adds — must be resolved before merge |
-| non-blocking | grouped advisory finding: hardening beyond the touched surfaces, expanding coverage to unrelated files, speculative future risk, pre-existing issues (Out-of-scope findings on unmodified lines per blame traceability), or style or taste — never promoted to blocking and never a reason to loop |
+| Finding | every real in-scope defect that must be fixed before merge: bugs, security risks, unmet acceptance criteria, failing checks, or the change's own stated purpose left incomplete on the surfaces it touches — a guard or contract that misses a variant of the case it exists to reject, stale replaced-model wording in a modified file, docs/changelog that misdescribe the change or omit coverage it adds — plus root-cause classes: duplicated logic that can drift, dead code, swallowed errors, unbounded growth, guard/test coverage holes, and docs drift in touched surfaces |
+| Note | non-actionable or out-of-scope item: pre-existing findings on unmodified lines with the blamed commit (`git blame` traceability), hardening beyond the touched surfaces, expanding coverage to unrelated files, speculative future risk, or style or taste — never triggers rework, never blocks ready or merge, never escalates, and is never looped |
 
-A workaround or suppression is blocking when it hides a failure, bypasses a
+A workaround or suppression is a Finding when it hides a failure, bypasses a
 required check or fail-closed control, or lacks an approved expiring exception;
-a mere preference for a different design remains advisory and is never promoted
-to blocking.
+a mere preference for a different design remains a Note and is never promoted to
+a Finding.
 
-Findings outside the task scope and acceptance criteria are out-of-scope, not blocking.
-Never promote a nit to blocking, never bury a risk in non-blocking, and never
-mix out-of-scope findings into blocking findings.
+Any concrete failure mechanism must be a Finding, never a Note. Never bury a
+risk in Notes and never mix out-of-scope items into Findings.
 
 ## Output format
 
@@ -209,29 +224,40 @@ before it:
 ```text
 VERDICT: APPROVE
 VERDICT: REQUEST CHANGES
-VERDICT: COMMENT
+```
+
+Then optionally one scope line (default `OK` when omitted):
+
+```text
+SCOPE: OK
+SCOPE: SPLIT <one-line reason>
 ```
 
 Then use these exact sections in this order:
 
 ```markdown
-## Blocking findings
+## Findings
 
-## Non-blocking findings
-
-## Out-of-scope findings
+## Notes
 ```
 
-Write `None.` under any section with no findings. Every finding is one bullet
-with a `file:line` reference, the problem, and the action to take.
+Write `None.` under any section with no items. Every Finding is one bullet
+with a `file:line` reference, the concrete failure mechanism or scenario,
+expected versus actual behavior, the violated criterion, and the action to take.
 
-- Use `VERDICT: APPROVE` only when no blocking finding remains.
-- Use `VERDICT: REQUEST CHANGES` when in-scope blocking findings exist.
-- Use `VERDICT: COMMENT` when nothing blocks but you cannot conclude.
-- Never report `APPROVE` together with blocking findings, and never request
-  changes with only non-blocking findings.
-- Only in-scope blocking findings belong under Blocking findings; findings
-  outside the task scope belong under Out-of-scope findings.
+- Use `VERDICT: APPROVE` only when Findings is `None.`.
+- Use `VERDICT: REQUEST CHANGES` when Findings exist.
+- There is no routine `VERDICT: COMMENT`: the reviewer must conclude. If
+  requirements are genuinely ambiguous or contradictory and the reviewer cannot
+  conclude, emit one top-level `QUESTION: <operator question>` line so the
+  structured result carries that as `review.question`; do not emit a question for
+  format slips, Notes, or scope splits.
+- Never report `APPROVE` together with Findings; never request changes without
+  Findings. A verdict that contradicts Findings is an invalid verdict on the
+  format-slip path, never `approved`; `SCOPE: SPLIT` does not by itself prevent
+  approval when the verdict is `APPROVE` with no Findings.
+- List only real in-scope defects under Findings; non-actionable or out-of-scope
+  items belong under Notes.
 
 ## Merge discipline
 
@@ -239,15 +265,16 @@ This section applies to the orchestrator or the operator, not the read-only
 reviewer.
 
 - Follow the merge-after-review opt-in policy above: merge only when required
-  checks are truly green (a skipped required check is not a pass) and blocking
-  findings are resolved on the same commit SHA that was reviewed; otherwise wait
-  for the operator.
+  checks are truly green (a skipped required check is not a pass) and no
+  remaining Findings exist on the same commit SHA that was reviewed; otherwise
+  wait for the operator.
 - Distinguish transient/infra CI failures from failures caused by the change.
 - Respect the project's merge strategy; do not force-push shared branches.
 
 ## Rules
 
 - Never modify files during review; report and let the author fix.
-- Every finding references `file:line` and is actionable.
+- Every Finding references `file:line` and is actionable.
 - Do not expand scope: review what the change does, not what you would have done.
-- Do not chase zero comments or promote advisory findings to blocking.
+- Findings are looped to zero; Notes are never looped, never block, and never
+  escalate.

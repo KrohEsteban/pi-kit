@@ -108,107 +108,185 @@ function reviewRequest(context, task = "Implement the feature.") {
   });
 }
 
-test("APPROVE with non-blocking findings returns one structured review without developer calls", { timeout: 30_000 }, async (t) => {
+test("APPROVE with Notes returns one structured review without developer calls", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
-    "**VERDICT: APPROVE**\n\n## Blocking findings\nNone.\n\n## Non-blocking findings\n- `src/a.ts:12` consider a clearer name\n\n## Out-of-scope findings\nNone.\n",
+    "**VERDICT: APPROVE**\n\n## Findings\nNone.\nConfirmation prose after None is ignored.\n\n## Notes\n- `src/a.ts:12` consider a clearer name\n",
   ]);
   const result = await context.runtime.run("chat-approve", reviewRequest(context));
   assert.equal(result.output.includes("VERDICT: APPROVE"), true);
   assert.equal(result.review.action, "approved");
   assert.equal(result.review.verdict, "APPROVE");
   assert.equal(result.review.parseStatus, "valid");
+  assert.equal(result.review.scope, "ok");
   assert.equal(result.review.escalationReason, null);
   assert.equal(result.review.question, null);
-  assert.deepEqual(result.review.blocking, []);
-  assert.deepEqual(result.review.nonBlocking, ["`src/a.ts:12` consider a clearer name"]);
-  assert.deepEqual(result.review.outOfScope, []);
+  assert.deepEqual(result.review.findings, []);
+  assert.deepEqual(result.review.notes, ["`src/a.ts:12` consider a clearer name"]);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
   assert.equal(existsSync(join(context.project, "delegated-feature.txt")), false);
 });
 
-test("REQUEST CHANGES returns request_changes findings without spawning developer rework", { timeout: 30_000 }, async (t) => {
+test("REQUEST CHANGES returns request_changes Findings without spawning developer rework", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
-    "**VERDICT: REQUEST_CHANGES**\n\n**Blocking findings:**\n- `src/a.ts:1` fix the bug\n\n**Non-blocking findings:** None.\n**Out-of-scope findings:** None.\n",
+    "**VERDICT: REQUEST_CHANGES**\n\n**Findings:**\n- `src/a.ts:1` fix the bug\n\n**Notes:** None.\n",
   ]);
   const result = await context.runtime.run("chat-request-changes", reviewRequest(context));
   assert.equal(result.review.action, "request_changes");
   assert.equal(result.review.verdict, "REQUEST CHANGES");
   assert.equal(result.review.parseStatus, "valid");
+  assert.equal(result.review.scope, "ok");
   assert.equal(result.review.escalationReason, null);
   assert.equal(result.review.question, null);
-  assert.deepEqual(result.review.blocking, ["`src/a.ts:1` fix the bug"]);
+  assert.deepEqual(result.review.findings, ["`src/a.ts:1` fix the bug"]);
+  assert.deepEqual(result.review.notes, []);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
   assert.equal(context.prompts().length, 1);
   assert.equal(existsSync(join(context.project, "delegated-feature.txt")), false);
   assert.equal(result.baseSha, context.initialSha);
 });
 
-test("COMMENT escalates to the operator with an explicit question and no developer calls", { timeout: 30_000 }, async (t) => {
+test("REQUEST CHANGES with no Findings is an invalid verdict without an operator question", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
-    "VERDICT: COMMENT\n\n## Blocking findings\n- `src/a.ts:1` unclear requirement\n\n## Non-blocking findings\nNone.\n\n## Out-of-scope findings\nNone.\n",
+    "VERDICT: REQUEST CHANGES\n\n## Findings\nNone.\n\n## Notes\n- `src/a.ts:3` naming suggestion\n",
   ]);
-  const result = await context.runtime.run("chat-comment", reviewRequest(context));
+  const result = await context.runtime.run("chat-notes-only", reviewRequest(context));
   assert.equal(result.review.action, "escalate");
-  assert.equal(result.review.verdict, "COMMENT");
-  assert.equal(result.review.escalationReason, "comment");
-  assert.deepEqual(result.review.blocking, ["`src/a.ts:1` unclear requirement"]);
-  assert.match(result.review.question, /VERDICT: COMMENT/);
-  assert.match(result.review.question, /\?/);
+  assert.equal(result.review.verdict, "REQUEST CHANGES");
+  assert.equal(result.review.parseStatus, "valid");
+  assert.equal(result.review.escalationReason, "invalid_verdict");
+  assert.equal(result.review.question, null);
+  assert.deepEqual(result.review.findings, []);
+  assert.deepEqual(result.review.notes, ["`src/a.ts:3` naming suggestion"]);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
 });
 
-test("missing and invalid verdicts escalate explicitly without matching later lines", { timeout: 30_000 }, async (t) => {
+test("APPROVE with Findings is an invalid verdict without an operator question", { timeout: 30_000 }, async (t) => {
+  const context = setup(t);
+  context.setOutputs([
+    "VERDICT: APPROVE\n\n## Findings\n- `src/a.ts:1` fix the bug\n\n## Notes\nNone.\n",
+  ]);
+  const result = await context.runtime.run("chat-approve-with-findings", reviewRequest(context));
+  assert.equal(result.review.action, "escalate");
+  assert.equal(result.review.verdict, "APPROVE");
+  assert.equal(result.review.parseStatus, "valid");
+  assert.equal(result.review.escalationReason, "invalid_verdict");
+  assert.equal(result.review.question, null);
+  assert.deepEqual(result.review.findings, ["`src/a.ts:1` fix the bug"]);
+  assert.deepEqual(context.roles(), ["reviewer.md"]);
+});
+
+test("Notes alongside Findings do not escalate and do not hide request_changes", { timeout: 30_000 }, async (t) => {
+  const context = setup(t);
+  context.setOutputs([
+    "VERDICT: REQUEST CHANGES\n\n## Findings\n- `src/a.ts:1` fix the bug\n\n## Notes\n- `docs/other.md:3` pre-existing unrelated rewrite (blame abc1234)\n",
+  ]);
+  const result = await context.runtime.run("chat-notes-with-findings", reviewRequest(context));
+  assert.equal(result.review.action, "request_changes");
+  assert.equal(result.review.verdict, "REQUEST CHANGES");
+  assert.equal(result.review.escalationReason, null);
+  assert.equal(result.review.question, null);
+  assert.deepEqual(result.review.findings, ["`src/a.ts:1` fix the bug"]);
+  assert.deepEqual(result.review.notes, ["`docs/other.md:3` pre-existing unrelated rewrite (blame abc1234)"]);
+  assert.deepEqual(context.roles(), ["reviewer.md"]);
+});
+
+test("SCOPE: SPLIT is carried in the structured review without escalation", { timeout: 30_000 }, async (t) => {
+  const context = setup(t);
+  context.setOutputs([
+    "VERDICT: APPROVE\nSCOPE: SPLIT mixes two unrelated features\n\n## Findings\nNone.\n\n## Notes\nNone.\n",
+  ]);
+  const result = await context.runtime.run("chat-scope-split", reviewRequest(context));
+  assert.equal(result.review.action, "approved");
+  assert.equal(result.review.scope, "split");
+  assert.equal(result.review.escalationReason, null);
+  assert.equal(result.review.question, null);
+  assert.deepEqual(result.review.findings, []);
+  assert.deepEqual(context.roles(), ["reviewer.md"]);
+});
+
+test("explicit QUESTION escalates with the reviewer question and no developer calls", { timeout: 30_000 }, async (t) => {
+  const context = setup(t);
+  context.setOutputs([
+    "VERDICT: REQUEST CHANGES\nQUESTION: Should the migration keep legacy rows or delete them?\n\n## Findings\n- `src/a.ts:1` unclear requirement\n\n## Notes\nNone.\n",
+  ]);
+  const result = await context.runtime.run("chat-question", reviewRequest(context));
+  assert.equal(result.review.action, "escalate");
+  assert.equal(result.review.verdict, "REQUEST CHANGES");
+  assert.equal(result.review.escalationReason, "question");
+  assert.equal(result.review.question, "Should the migration keep legacy rows or delete them?");
+  assert.deepEqual(result.review.findings, ["`src/a.ts:1` unclear requirement"]);
+  assert.deepEqual(context.roles(), ["reviewer.md"]);
+});
+
+test("missing and invalid verdicts escalate without an operator question", { timeout: 30_000 }, async (t) => {
   const missing = setup(t);
-  missing.setOutputs(["Blocking findings:\n- `src/a.ts:1` issue\n\nVERDICT: APPROVE\n"]);
+  missing.setOutputs(["## Findings\n- `src/a.ts:1` issue\n\nVERDICT: APPROVE\n"]);
   const missingResult = await missing.runtime.run("chat-missing", reviewRequest(missing));
   assert.equal(missingResult.review.action, "escalate");
   assert.equal(missingResult.review.verdict, null);
   assert.equal(missingResult.review.parseStatus, "missing");
   assert.equal(missingResult.review.escalationReason, "missing_verdict");
-  assert.match(missingResult.review.question, /verdict line/);
+  assert.equal(missingResult.review.question, null);
   assert.deepEqual(missing.roles(), ["reviewer.md"]);
 
   const invalid = setup(t);
-  invalid.setOutputs(["VERDICT: LGTM\n\nBlocking findings: none.\n"]);
+  invalid.setOutputs(["VERDICT: LGTM\n\n## Findings\nNone.\n"]);
   const invalidResult = await invalid.runtime.run("chat-invalid", reviewRequest(invalid));
   assert.equal(invalidResult.review.action, "escalate");
   assert.equal(invalidResult.review.verdict, null);
   assert.equal(invalidResult.review.parseStatus, "invalid");
   assert.equal(invalidResult.review.escalationReason, "invalid_verdict");
-  assert.match(invalidResult.review.question, /unrecognized verdict/);
+  assert.equal(invalidResult.review.question, null);
   assert.deepEqual(invalid.roles(), ["reviewer.md"]);
+
+  const comment = setup(t);
+  comment.setOutputs(["VERDICT: COMMENT\n\n## Findings\n- `src/a.ts:1` maybe\n\n## Notes\nNone.\n"]);
+  const commentResult = await comment.runtime.run("chat-comment", reviewRequest(comment));
+  assert.equal(commentResult.review.action, "escalate");
+  assert.equal(commentResult.review.verdict, null);
+  assert.equal(commentResult.review.escalationReason, "invalid_verdict");
+  assert.equal(commentResult.review.question, null);
+  assert.deepEqual(comment.roles(), ["reviewer.md"]);
 });
 
-test("non-blocking-only REQUEST CHANGES escalates as disagreement without developer calls", { timeout: 30_000 }, async (t) => {
+test("trailing top-level QUESTION after a non-empty section escalates with the question", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
-    "VERDICT: REQUEST CHANGES\n\n## Blocking findings\nNone.\n\n## Non-blocking findings\n- `src/a.ts:3` naming suggestion\n\n## Out-of-scope findings\nNone.\n",
+    "VERDICT: REQUEST CHANGES\n\n## Findings\n- `a.ts:1` broken\n\n## Notes\n- `b.ts:2` note\nQUESTION: Which API shape?",
   ]);
-  const result = await context.runtime.run("chat-non-blocking", reviewRequest(context));
+  const result = await context.runtime.run("chat-trailing-question", reviewRequest(context));
   assert.equal(result.review.action, "escalate");
   assert.equal(result.review.verdict, "REQUEST CHANGES");
-  assert.equal(result.review.escalationReason, "disagreement");
-  assert.deepEqual(result.review.blocking, []);
-  assert.deepEqual(result.review.nonBlocking, ["`src/a.ts:3` naming suggestion"]);
-  assert.match(result.review.question, /conflicts with its findings/);
+  assert.equal(result.review.parseStatus, "valid");
+  assert.equal(result.review.escalationReason, "question");
+  assert.equal(result.review.question, "Which API shape?");
+  assert.equal(result.review.scope, "ok");
+  assert.deepEqual(result.review.findings, ["`a.ts:1` broken"]);
+  assert.deepEqual(result.review.notes, ["`b.ts:2` note"]);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
 });
 
-test("out-of-scope findings escalate without developer calls", { timeout: 30_000 }, async (t) => {
+test("metadata-like bullets inside Findings and Notes stay content without escalating", { timeout: 30_000 }, async (t) => {
   const context = setup(t);
   context.setOutputs([
-    "VERDICT: REQUEST CHANGES\n\n## Blocking findings\n- `src/a.ts:1` fix the bug\n\n## Non-blocking findings\nNone.\n\n## Out-of-scope findings\n- Blocking: `docs/other.md:3` unrelated rewrite\n",
+    "VERDICT: REQUEST CHANGES\n\n## Findings\n- `SCOPE: SPLIT` is misdocumented at `src/a.ts:1`\n- `VERDICT: APPROVE` contradicts the diff at `src/b.ts:2`\n\n## Notes\n- `QUESTION: should this be uppercase?` style only\n- `SCOPE: SPLIT` note wording\n",
   ]);
-  const result = await context.runtime.run("chat-out-of-scope", reviewRequest(context));
-  assert.equal(result.review.action, "escalate");
-  assert.equal(result.review.verdict, "REQUEST CHANGES");
-  assert.equal(result.review.escalationReason, "out_of_scope");
-  assert.deepEqual(result.review.blocking, ["`src/a.ts:1` fix the bug"]);
-  assert.deepEqual(result.review.outOfScope, ["Blocking: `docs/other.md:3` unrelated rewrite"]);
-  assert.match(result.review.question, /outside the task scope/);
+  const result = await context.runtime.run("chat-metadata-bullets", reviewRequest(context));
+  assert.equal(result.review.action, "request_changes");
+  assert.equal(result.review.scope, "ok");
+  assert.equal(result.review.escalationReason, null);
+  assert.equal(result.review.question, null);
+  assert.deepEqual(result.review.findings, [
+    "`SCOPE: SPLIT` is misdocumented at `src/a.ts:1`",
+    "`VERDICT: APPROVE` contradicts the diff at `src/b.ts:2`",
+  ]);
+  assert.deepEqual(result.review.notes, [
+    "`QUESTION: should this be uppercase?` style only",
+    "`SCOPE: SPLIT` note wording",
+  ]);
   assert.deepEqual(context.roles(), ["reviewer.md"]);
 });
 
@@ -217,7 +295,7 @@ test("cancelling a chat during reviewer execution releases the directory without
   const pidFile = join(context.root, "reviewer.pid");
   setEnv(t, "FAKE_ROLE_HANG", "1");
   setEnv(t, "FAKE_DELEGATE_PID_FILE", pidFile);
-  context.setOutputs(["VERDICT: APPROVE\n\nBlocking findings: none.\n"]);
+  context.setOutputs(["VERDICT: APPROVE\nSCOPE: OK\n## Findings\nNone.\n"]);
 
   const pending = context.runtime.run("chat-review-cancel", reviewRequest(context));
   const startDeadline = Date.now() + 10_000;

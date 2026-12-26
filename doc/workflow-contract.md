@@ -10,6 +10,8 @@ local-verification completion rule, and by issue #254 with per-task delegated
 sessions (clean context per task, resumed within the same task). This is a
 documentation and instruction decision record; the runtime now uses
 orchestrator-owned review loops with single-pass read-only reviewer invocations.
+Issue #285 collapses the former blocking/non-blocking split into Findings and
+Notes with orchestrator-owned scope decisions.
 
 ## Principles
 
@@ -30,7 +32,7 @@ orchestrator-owned review loops with single-pass read-only reviewer invocations.
   in instructions and checklists.
 - **Evidence-first**: verify behavior on the real surface, report the commands
   and observed results or artifacts, and require a concrete failure mechanism
-  for blocking review findings rather than speculation. Both flows keep the
+  for review Findings rather than speculation. Both flows keep the
   shared evidence rule and the root-cause rule for bugs.
 - **Shared working contract**: every role follows the compact contract in
   `skills/conventions/SKILL.md` — no extra approval gates above the stated
@@ -81,9 +83,10 @@ orchestrator-owned review loops with single-pass read-only reviewer invocations.
   narrative, and returns findings to the orchestrator. The reviewer's own
   session resumes within the same task across re-review rounds (keeping only its
   own prior rounds, never developer history or implementer narrative); a new
-  task starts fresh, and developer and reviewer sessions never share. A blocking finding must demonstrate
-  a concrete failure mechanism or scenario with expected versus actual behavior
-  and the violated acceptance criterion; speculation is advisory or escalated.
+  task starts fresh, and developer and reviewer sessions never share. Every
+  Finding must demonstrate a concrete failure mechanism or scenario with expected
+  versus actual behavior and the violated acceptance criterion; any concrete
+  failure mechanism is a Finding, never a Note, and speculation goes to Notes.
 
 ## Memory and context handoff
 
@@ -114,10 +117,10 @@ retention window and archive/remove policy (including the active-run guard).
 ## Review protocol
 
 Acceptance criteria come first: a clean diff that misses an acceptance criterion
-is a blocking finding. Then review in three ordered phases, each a gate. If a
-blocking finding exists at a phase, stop at that phase and report it; lower
-phases are not reviewed until blocking issues at that phase are resolved. State
-which phase was reached.
+is a Finding. Then review in three ordered phases, each a gate. If a Finding
+exists at a phase, stop at that phase and report it; lower phases are not
+reviewed until Findings at that phase are resolved. State which phase was
+reached.
 
 1. **Phase 1 — Architecture and design alignment**: task and acceptance-criteria
    fit, design consistency, layering, dependency direction, module boundaries,
@@ -149,9 +152,9 @@ knowledge; report the missing skill coverage.
 ### Blame traceability for unmodified lines
 
 When a finding targets lines the diff did not add or modify, use `git blame` to
-establish provenance. A finding introduced by the PR stays in scope (blocking or
-advisory); a pre-existing finding goes to Out-of-scope findings with the blamed
-commit instead of blocking the PR.
+establish provenance. A Finding introduced by the PR stays in scope; a
+pre-existing finding goes to Notes with the blamed commit instead of becoming a
+Finding.
 
 ## Review and merge authority
 
@@ -162,7 +165,7 @@ delivery as the delivery authority (the TL-equivalent role). Default
 the orchestrator stops and asks the operator to review and merge.
 Merge-after-review opt-in: when the repository or task policy opts into
 merge-after-review, the orchestrator may squash-merge the pull request once the
-reviewer returns APPROVE with no blocking in-scope findings and all required
+reviewer returns APPROVE with no remaining Findings and all required
 checks are green on the same commit SHA, without another operator confirmation
 round. Never automatically mark a pull request ready or merge outside those
 conditions.
@@ -182,9 +185,10 @@ conditions.
   review. `developer` inspects first, implements and verifies on the real
   surface with evidence; `reviewer` is a single-pass read-only check of the full
   change since the base with the task and acceptance criteria (no implementer
-  narrative); blocking findings loop back to `developer` with the orchestrator
-  owning the loop and round count (grouped advisory notes, no zero-comment
-  chase, soft cap of 10 then escalate). Delivery options of this same flow:
+  narrative); Findings loop back to `developer` with the orchestrator owning the
+  loop and round count until zero Findings remain, Notes are relayed but never
+  looped or escalated, and the soft cap of 10 escalates to the operator.
+  Delivery options of this same flow:
   working tree/local, local branch + single commit, draft PR -> ready -> merge
   (the published delivery option), and service deploy/restart/update.
 - **Decision rule**: ephemeral/MVP/probe -> fast; durable code or an existing app
@@ -193,23 +197,52 @@ conditions.
 
 ## Reviewer policy
 
-- **Blocking findings** are bugs, security risks, unmet acceptance criteria, or
-  failing checks, or the change's own stated purpose left incomplete on the
-  surfaces it touches — for example, a guard or contract the change adds does
-  not reject a variant of the case it exists to reject, stale wording of the
-  model the change replaces remains in a file the change already modifies, or
-  the change's own docs or changelog misdescribe what changed, including
-  omitting coverage it adds. A blocking finding must still include a `file:line`
-  reference, expected versus actual behavior, the violated criterion, and
-  reproduction or evidence when runtime proof is needed. Resolve blocking
-  findings before marking a quality-build pull request ready.
-- **Non-blocking findings** are advisory, grouped into one summary — hardening
+- **Findings** are every real in-scope defect that must be fixed before merge:
+  bugs, security risks, unmet acceptance criteria, failing checks, or the
+  change's own stated purpose left incomplete on the surfaces it touches — for
+  example, a guard or contract the change adds does not reject a variant of the
+  case it exists to reject, stale wording of the model the change replaces
+  remains in a file the change already modifies, or the change's own docs or
+  changelog misdescribe what changed, including omitting coverage it adds — plus
+  root-cause classes: duplicated logic that can drift, dead code, swallowed
+  errors, unbounded growth, guard/test coverage holes, and docs drift in touched
+  surfaces. Every Finding must include a `file:line`
+  reference, a concrete failure mechanism or scenario, expected versus actual
+  behavior, the violated criterion, and reproduction or evidence when runtime
+  proof is needed; any concrete failure mechanism must be a Finding, never a
+  Note. Findings are looped to zero before merge.
+- **Notes** are non-actionable or out-of-scope items: pre-existing findings on
+  unmodified lines with the blamed commit (`git blame` traceability), hardening
   beyond the touched surfaces, expanding coverage to unrelated files,
-  speculative future risk, pre-existing issues (Out-of-scope findings on
-  unmodified lines per blame traceability), and style or taste — never promoted
-  to blocking. Do not chase zero comments.
-- When only non-blocking advisory findings remain, stop after at most 2 rounds
-  and return to the operator instead of continuing to loop.
+  speculative future risk, and style or taste. Notes never trigger rework, never
+  block ready or merge, and never escalate; the orchestrator relays them in the
+  pull request comment and final message, folds a Note that is a concrete defect
+  at the root cause of a real contradiction into the same small pull request or
+  tracks it in a follow-up issue so nothing is lost, and never loops Notes.
+- The reviewer output contract is `VERDICT: APPROVE` only when Findings is
+  `None.` and `VERDICT: REQUEST CHANGES` when Findings exist, plus an optional
+  `SCOPE: OK | SPLIT <one-line reason>` line (default `OK`) and the `## Findings`
+  and `## Notes` sections. `SCOPE: SPLIT` means the change is too large or mixes
+  unrelated responsibilities to review safely; the orchestrator decides the
+  split (creates issues or pull requests, queues them, keeps `Part of`/`Closes`
+  references) and continues, never stopping for the operator.
+- There is no routine `VERDICT: COMMENT`: the reviewer must conclude. If
+  requirements are genuinely ambiguous or contradictory, it reports an explicit
+  `QUESTION:` line as `review.question`. `review.action` is `approved` (APPROVE
+  with no Findings), `request_changes` (REQUEST CHANGES with Findings), or
+  `escalate` only for ambiguous or contradictory requirements with an explicit
+  `review.question`, a missing or invalid verdict after the orchestrator's one
+  format re-prompt to the reviewer in the same task, or the soft round cap.
+  `review.question` is only for real operator decisions, never for format slips,
+  Notes, or scope splits. A verdict that contradicts Findings (`APPROVE` with
+  Findings, or `REQUEST CHANGES` with no Findings) violates the output contract
+  and is treated as an invalid verdict on the format-slip path, never
+  `approved`. `SCOPE: SPLIT` is an orchestrator scope signal and does not by
+  itself prevent approval when the verdict is `APPROVE` with no Findings.
+- Routine review bookkeeping and trivial scope decisions are orchestrator
+  decisions recorded in the pull request comment; operator escalation is
+  reserved for ambiguous or contradictory requirements, irreversible or
+  operator-only decisions, and the soft review-round cap.
 - In the quality build's published PR delivery option, the soft review-round
   cap of 10 completed rounds applies. Rationale: across 36 merged PRs the
   historical maximum was 7 rounds, median and mode were 2, and the mean was
@@ -223,7 +256,7 @@ conditions.
 
 - **Mechanical rules**: irreversible actions, secret exposure, real read-only
   reviewer enforcement, and publication gates.
-- **Instructions and checklists**: judgment, style, advisory grouping, and
+- **Instructions and checklists**: judgment, style, Notes triage, and
   status cadence.
 
 ## Local service target (not implemented)
@@ -254,7 +287,7 @@ policy, not engine-enforced settings.
 
 Follow-ups not yet implemented:
 
-- engine enforcement and configuration of reviewer blocking/advisory policy and
+- engine enforcement and configuration of reviewer Findings/Notes policy and
   the soft review-round cap;
 - per-project workflow policy configuration;
 - optional task notes;
