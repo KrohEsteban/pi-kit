@@ -1090,7 +1090,8 @@ stay mutable, and `resolved` cannot transition out.
 
 Authenticated engine routes are chat-scoped and use the engine bearer token, the local operator
 credential, or a chat delegation credential (engine/operator tokens can access any chat; a chat
-delegation token can only access its own chat, returning `403` cross-chat): `GET`/`POST
+delegation token can only access its own chat, returning `403` cross-chat; unknown or deleted chats
+return `404 chat_not_found` before the task store is touched): `GET`/`POST
 /v1/tasks/<chatId>` list deterministic task summaries or create a draft (`201`),
 `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>` read `{ task, brief, preview }`, edit draft or
 mutable fields/status, or delete the task (`{ deleted: true, id }`). The old global `/v1/tasks`

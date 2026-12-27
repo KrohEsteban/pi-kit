@@ -537,6 +537,9 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
             403,
           );
         }
+        if (repository.find(chatId) === null) {
+          throw new AppError("chat_not_found", "Chat not found", 404);
+        }
         const rawId = taskMatch[2];
         if (rawId === undefined) {
           if (request.method === "GET") {
