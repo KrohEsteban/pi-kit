@@ -36,6 +36,8 @@ import {
   assertDelegationTimeoutRecoveryContract,
   assertReviewMergeAuthorityContract,
   assertReviewProtocolContract,
+  assertRepeatedClassBrakeContract,
+  assertThreatModelBoundaryContract,
   assertWorkflowContractDoc,
   assertDynamicSkillUsageRule,
   hasQualifiedForcePushBan,
@@ -1000,6 +1002,10 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assertSharedWorkingContract(reviewer, { label: "roles/reviewer.md" });
   assertReviewProtocolContract(reviewer, { label: "roles/reviewer.md" });
   assertReviewMergeAuthorityContract(reviewer, { label: "roles/reviewer.md" });
+  assertRepeatedClassBrakeContract(reviewer, { label: "roles/reviewer.md" });
+  assertThreatModelBoundaryContract(reviewer, { label: "roles/reviewer.md" });
+  assert.match(reviewer, /must not emit another same-class variant silently/i);
+  assert.match(reviewer, /outside the declared supported subset where the guard fails closed/i);
   assert.match(reviewer, /task playbook/i);
   assert.match(reviewer, /mandatory reply shape/i);
   assert.match(reviewer, /structural fix is needed/i);

@@ -330,6 +330,80 @@ export function assertSafeForcePushReworkRule(content, { label = "document" } = 
   assertNoUnqualifiedForcePushBans(content, label);
 }
 
+export function assertRepeatedClassBrakeContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /Repeated-class loop brake/i, `${label} must name the repeated-class loop brake`);
+  assert.match(flat, /two consecutive review rounds/i, `${label} must trigger the brake on two consecutive review rounds`);
+  assert.match(flat, /Findings of the same class/i, `${label} must trigger the brake on same-class Findings`);
+  assert.match(flat, /same subsystem or same failure family/i, `${label} must define the same-class scope`);
+  assert.match(flat, /shell-syntax variants of one parser/i, `${label} must give the same-class example`);
+  assert.match(flat, /roughly twice the scope\/brief intent/i, `${label} must trigger the brake on roughly twice the scope/brief intent`);
+  assert.match(flat, /stops patching round by round/i, `${label} must stop round-by-round patching`);
+  assert.match(flat, /before the (?:project\/operator-configured )?soft review-round cap/i, `${label} must apply the brake before the soft review-round cap`);
+  assert.match(flat, /escalates a design decision to the operator/i, `${label} must escalate a design decision to the operator`);
+  assert.match(flat, /repeated class/i, `${label} must show the repeated class`);
+  assert.match(flat, /current Findings/i, `${label} must show the current Findings`);
+  assert.match(flat, /explicit options/i, `${label} must present explicit options`);
+  assert.match(
+    flat,
+    /declare or limit the threat model, re-scope or split, redesign or set a fail-closed policy, or stop/i,
+    `${label} must list the design-decision options`,
+  );
+  assert.match(flat, /reviewer must not emit another same-class variant silently/i, `${label} must forbid silent same-class variants`);
+  assert.match(flat, /variant of an unbounded or incomplete guarantee/i, `${label} must name unbounded/incomplete guarantee variants`);
+  assert.match(flat, /`SCOPE: SPLIT <reason>`\/`QUESTION:`/, `${label} must let the reviewer flag SCOPE: SPLIT or QUESTION`);
+  assert.match(flat, /concrete in-scope mechanisms remain Findings/i, `${label} must keep concrete in-scope mechanisms as Findings`);
+}
+
+export function assertBatchRepeatedClassBrakeContract(content, { label = "prompts/pi-kit-batch.md" } = {}) {
+  assertRepeatedClassBrakeContract(content, { label });
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(
+    flat,
+    /records? the task as `blocked`(?: \(status-only update\))? with the repeated class, current Findings, and (?:its )?pending operator decision\/question/i,
+    `${label} must record a brake task as blocked with its pending operator decision/question`,
+  );
+  assert.match(flat, /continues? with the next task rather than halting the batch/i, `${label} must continue the batch instead of halting`);
+}
+
+export function assertThreatModelBoundaryContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(
+    flat,
+    /guard or parser task's frozen brief Threat model declares the exact guaranteed property/i,
+    `${label} must define the guard/parser Threat model declaration`,
+  );
+  assert.match(flat, /supported subset\/constructs/i, `${label} must require the supported subset/constructs`);
+  assert.match(flat, /fail-closed policy for everything else/i, `${label} must require the fail-closed policy for everything else`);
+  assert.match(flat, /outside the declared supported subset/i, `${label} must cover out-of-subset counterexamples`);
+  assert.match(
+    flat,
+    /fails closed \(rejects or blocks instead of allowing\)/i,
+    `${label} must define fail-closed guard behavior`,
+  );
+  assert.match(
+    flat,
+    /Follow-up or a Note about subset boundary\/documentation, not a Finding/i,
+    `${label} must route out-of-subset fail-closed counterexamples to Follow-up/Note, not Finding`,
+  );
+  assert.match(flat, /inside the declared supported subset/i, `${label} must cover inside-subset counterexamples`);
+  assert.match(
+    flat,
+    /fails open \(allows what the declared guarantee says it blocks\)/i,
+    `${label} must define fail-open guard behavior`,
+  );
+  assert.match(
+    flat,
+    /counterexample inside the declared supported subset, or any case where the guard fails open \(allows what the declared guarantee says it blocks\), is a Finding/i,
+    `${label} must keep inside-subset or fail-open counterexamples as Findings`,
+  );
+  assert.match(
+    flat,
+    /No declared threat model in the brief means the default in-scope(?: Findings)? bar applies/i,
+    `${label} must fall back to the default in-scope bar with no declared threat model`,
+  );
+}
+
 export function assertReviewerBlockingBarContract(content, { label = "document" } = {}) {
   const flat = content.replace(/\s+/g, " ");
   assert.match(
@@ -406,6 +480,8 @@ export function assertReviewerBlockingBarContract(content, { label = "document" 
   assert.match(flat, /SCOPE: SPLIT/i, `${label} must document the SCOPE: SPLIT contract`);
   assert.match(flat, /orchestrator decides the split/i, `${label} must leave scope splits to the orchestrator`);
   assert.match(flat, /Part of.*Closes|Part of`\/`Closes/i, `${label} must keep Part of/Closes references for splits`);
+  assertThreatModelBoundaryContract(content, { label });
+  assertRepeatedClassBrakeContract(content, { label });
   for (const retired of [
     /blocking findings/i,
     /non-blocking findings/i,
@@ -442,8 +518,9 @@ export function assertTaskBriefTemplateContract(content, { label = "roles/AGENTS
   }
   assert.match(flat, /acceptance criteria numbered `AC-1`/i, `${label} must document numbered AC-n criteria`);
   assert.match(flat, /threatModel[^.]*guards and parsers/i, `${label} must require threat model for guards/parsers`);
-  assert.match(flat, /supported subset/i, `${label} must document supported-subset threat model guidance`);
-  assert.match(flat, /fail-closed/i, `${label} must document the fail-closed policy guidance`);
+  assert.match(flat, /exact guaranteed property/i, `${label} must document the exact guaranteed property`);
+  assert.match(flat, /supported subset\/constructs/i, `${label} must document supported subset/constructs threat model guidance`);
+  assert.match(flat, /fail-closed policy for everything else/i, `${label} must document the fail-closed policy guidance`);
   assert.match(flat, /exact commands|verification recipe/i, `${label} must document exact verification commands or recipe`);
   assert.match(flat, /brief-bearing fields are edited only while the task is in `draft`|editable only while `?draft`?/i, `${label} must restrict brief edits to draft`);
   assert.match(flat, /transition the task to `ready`/i, `${label} must require transitioning to ready`);

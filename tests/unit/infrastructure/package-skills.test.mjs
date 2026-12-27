@@ -15,9 +15,11 @@ import {
   assertNoHardcodedNumericReviewCap,
   assertNoRetiredWorkflowWording,
   assertPostMergeCleanupContract,
+  assertRepeatedClassBrakeContract,
   assertReviewMergeAuthorityContract,
   assertReviewProtocolContract,
   assertReviewerBlockingBarContract,
+  assertThreatModelBoundaryContract,
 } from "../../helpers/agents-doc.mjs";
 
 const SKILLS_ROOT = resolve("skills");
@@ -398,6 +400,22 @@ test("issue #253 and #285: code-review and create-pr pin the Findings/Notes bar 
   assert.match(flatCodeReview, /unrecorded Follow-ups block ready/i);
   assert.match(flatCodeReview, /child task in the loop-task store with `parentTaskId`/i);
   assert.doesNotMatch(flatCodeReview, /zero-comment review/i);
+});
+
+test("T5: code-review and create-pr pin the repeated-class brake and threat-model boundary", () => {
+  for (const name of ["code-review", "create-pr"]) {
+    const content = readSkill(name);
+    assertRepeatedClassBrakeContract(content, { label: name });
+    assertThreatModelBoundaryContract(content, { label: name });
+  }
+  const flatCodeReview = readSkill("code-review").replace(/\s+/g, " ");
+  assert.match(flatCodeReview, /two consecutive review rounds return Findings of the same class/i);
+  assert.match(flatCodeReview, /roughly twice the scope\/brief intent/i);
+  assert.match(flatCodeReview, /escalates a design decision to the operator/i);
+  assert.match(flatCodeReview, /reviewer must not emit another same-class variant silently/i);
+  assert.match(flatCodeReview, /outside the declared supported subset where the guard fails closed.*Follow-up or a Note about subset boundary\/documentation, not a Finding/i);
+  assert.match(flatCodeReview, /counterexample inside the declared supported subset, or any case where the guard fails open.*is a Finding/i);
+  assert.match(flatCodeReview, /No declared threat model in the brief means the default in-scope Findings bar applies/i);
 });
 
 test("issue #233: code-review and create-pr pin review phases, file-type skill coverage, blame traceability, authority, and post-merge cleanup", () => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { assertDelegatedMemoryHandoffContract, assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertReviewerBlockingBarContract, assertWorkflowContractDoc, extractRolePromptGuidelines } from "../../helpers/agents-doc.mjs";
+import { assertBatchRepeatedClassBrakeContract, assertDelegatedMemoryHandoffContract, assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertRepeatedClassBrakeContract, assertReviewerBlockingBarContract, assertThreatModelBoundaryContract, assertWorkflowContractDoc, extractRolePromptGuidelines } from "../../helpers/agents-doc.mjs";
 
 const readme = readFileSync(resolve("README.md"), "utf8");
 const runbook = readFileSync(resolve("doc/runbook.md"), "utf8");
@@ -970,6 +970,74 @@ test("issue #253 and #285: workflow contract, roles, and docs pin the Findings/N
   assert.match(findingsEntry, /SCOPE: OK \| SPLIT/i);
   assert.match(findingsEntry, /root-cause classes/i);
   assert.match(findingsEntry, /no new dependencies, schema, or lockfile changes/i);
+});
+
+test("T5: roles, skills, prompt, and docs pin the repeated-class loop brake and threat-model boundary", () => {
+  const surfaces = [
+    ["doc/workflow-contract.md", workflowContract],
+    ["roles/reviewer.md", readFileSync(resolve("roles/reviewer.md"), "utf8")],
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+    ["README.md", readme],
+    ["doc/runbook.md", runbook],
+    ["doc/architecture.md", architecture],
+  ];
+  for (const [label, content] of surfaces) {
+    assertRepeatedClassBrakeContract(content, { label });
+    assertThreatModelBoundaryContract(content, { label });
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /two consecutive review rounds/i, `${label} must pin the consecutive same-class trigger`);
+    assert.match(flat, /roughly twice the scope\/brief intent/i, `${label} must pin the scope-growth trigger`);
+    assert.doesNotMatch(
+      flat,
+      /operator escalation is reserved for ambiguous or contradictory requirements, irreversible or operator-only decisions, and the soft review-round cap/i,
+      `${label} must not keep stale escalation wording that omits the brake`,
+    );
+  }
+  const actionEscalationSurfaces = [
+    ["doc/workflow-contract.md", workflowContract],
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+    ["README.md", readme],
+    ["doc/runbook.md", runbook],
+    ["doc/architecture.md", architecture],
+  ];
+  for (const [label, content] of actionEscalationSurfaces) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(
+      flat,
+      /(?:`escalate` only for|escalate to the operator only for) ambiguous or contradictory requirements[\s\S]{0,700}?repeated-class loop brake applied by the orchestrator[\s\S]{0,400}?soft (?:review-)?round cap/i,
+      `${label} must include the repeated-class loop brake in the review.action escalation list`,
+    );
+  }
+  const batch = readFileSync(resolve("prompts/pi-kit-batch.md"), "utf8");
+  assertBatchRepeatedClassBrakeContract(batch, { label: "prompts/pi-kit-batch.md" });
+  const flatBatch = batch.replace(/\s+/g, " ");
+  assert.match(flatBatch, /records the task as `blocked` \(status-only update\) with the repeated class, current Findings, and its pending operator decision\/question/i);
+  assert.match(flatBatch, /continues with the next task rather than halting the batch/i);
+  assert.match(flatBatch, /Guard\/parser threat-model boundary/i);
+  assert.match(flatBatch, /outside the declared supported subset where the guard fails closed.*Follow-up or a Note about subset boundary\/documentation, not a Finding/i);
+  assert.match(flatBatch, /inside the declared supported subset, or any case where the guard fails open.*is a Finding/i);
+  assert.match(flatBatch, /No declared threat model in the brief means the default in-scope Findings bar applies/i);
+
+  assert.throws(
+    () => assertRepeatedClassBrakeContract("No brake here.", { label: "stale brake" }),
+    /Repeated-class loop brake/i,
+    "the brake helper must reject a surface without the repeated-class brake",
+  );
+  assert.throws(
+    () => assertThreatModelBoundaryContract("No boundary here.", { label: "stale boundary" }),
+    /guard\/parser Threat model declaration/i,
+    "the boundary helper must reject a surface without the threat-model boundary rule",
+  );
+
+  const unreleased = section(changelog, "## [Unreleased]");
+  const entry = unreleased
+    .split(/\n(?=- )/)
+    .find((candidate) => candidate.includes("repeated-class review-loop brake"));
+  assert.ok(entry, "CHANGELOG must include the repeated-class loop brake entry");
+  assert.match(entry, /guard\/parser threat-model boundary/i);
+  assert.match(entry, /roles\/AGENTS\.md/);
+  assert.match(entry, /prompts\/pi-kit-batch\.md/);
+  assert.match(entry, /No review parser, runtime schema, engine enforcement, delegation tool, dependency, or lockfile changes/i);
 });
 
 test("README, architecture, runbook, roles, and workflow contract describe the two-flow contract", () => {

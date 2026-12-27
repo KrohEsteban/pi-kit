@@ -96,8 +96,8 @@ instead of copying it):
 - `acceptanceCriteria` — plain acceptance criterion entries, rendered as acceptance criteria numbered `AC-1`, `AC-2`, ... (`AC-n`); pass plain criterion text without an `AC-n:` prefix.
 - `scope.in` / `scope.out` — in-scope and out-of-scope boundaries.
 - `decisions` — settled decisions and constraints.
-- `threatModel` — required for guards and parsers; state the supported subset and the fail-closed
-  policy.
+- `threatModel` — required for guards and parsers; declare the exact guaranteed property, the
+  supported subset/constructs, and the fail-closed policy for everything else.
 - `verification` — exact commands or the project-local verification recipe.
 - `deliverable` — expected artifact or behavior.
 
@@ -177,25 +177,47 @@ before the first delegation; pass its frozen brief text verbatim as the `task` (
    marking the PR ready (create a child task in the loop-task store with `parentTaskId` on the
    child and its id in the parent's `followups`, and open a follow-up issue when the project uses
    issues and link the issue in the child task and PR comment, or fold a small same-surface
-   Follow-up into the same PR when it stays small); unrecorded Follow-ups block ready. Notes are style/taste/speculation only without a concrete failure mechanism (style,
+   Follow-up into the same PR when it stays small); unrecorded Follow-ups block ready.
+   Guard/parser threat-model boundary: a guard or parser task's frozen brief Threat model declares
+   the exact guaranteed property, the supported subset/constructs, and the fail-closed policy for
+   everything else. A concrete counterexample outside the declared supported subset where the
+   guard fails closed (rejects or blocks instead of allowing) is a Follow-up or a Note about
+   subset boundary/documentation, not a Finding; a counterexample inside the declared supported
+   subset, or any case where the guard fails open (allows what the declared guarantee says it
+   blocks), is a Finding. No declared threat model in the brief means the default in-scope
+   Findings bar applies. Notes are style/taste/speculation only without a concrete failure mechanism (style,
    taste, naming polish, or speculative future risk); Notes never
    trigger rework, never block ready or merge, and never escalate; the orchestrator relays them in
    the pull request comment and final message, never loops them, and never sends them to the
    developer. Findings are looped to zero before merge; Follow-ups are never looped; Notes are
-   never looped. `SCOPE: SPLIT <reason>` means the
+   never looped.
+   Repeated-class loop brake: if two consecutive review rounds return Findings of the same class
+   (same subsystem or same failure family, for example shell-syntax variants of one parser) or the
+   change grows beyond roughly twice the scope/brief intent, the orchestrator stops patching round
+   by round before the soft review-round cap, shows the repeated class and current Findings, and
+   escalates a design decision to the operator with explicit options: declare or limit the threat
+   model, re-scope or split, redesign or set a fail-closed policy, or stop. The reviewer must not
+   emit another same-class variant silently: when a Finding is a variant of an unbounded or
+   incomplete guarantee, the reviewer says so in the Finding or emits `SCOPE: SPLIT <reason>`/`QUESTION:`
+   so the orchestrator can apply the brake; concrete in-scope mechanisms remain Findings.
+   `SCOPE: SPLIT <reason>` means the
    change is too large or mixes unrelated responsibilities to review safely; the orchestrator
    decides the split (creates child tasks in the loop-task store queued in the batch, creates
    issues or pull requests when needed, keeps `Part of`/`Closes` references) and continues, never
    stopping for the operator. Routine review bookkeeping and
    trivial scope decisions are orchestrator decisions recorded in the pull request comment;
    operator escalation is reserved for ambiguous or contradictory requirements, irreversible or
-   operator-only decisions, and the soft review-round cap. In the quality build's published PR
-   delivery option the soft review-round cap of 10 completed rounds applies; at the cap escalate
+   operator-only decisions, the repeated-class loop brake before the cap, and the soft
+   review-round cap. In the quality build's published PR
+   delivery option the soft review-round cap of 10 completed rounds applies, with the
+   repeated-class loop brake escalating non-converging classes as a design decision before it
+   does; at the cap escalate
    to the operator with status and options (continue, revise scope or task, stop), never cut the
    flow mid-way. If `review.action` is `escalate`, stop and ask the operator the returned
-   `review.question`; escalate only for ambiguous or contradictory requirements with an explicit
-   `QUESTION:`/`review.question`, a missing or invalid verdict after one format re-prompt to the
-   reviewer in the same task, or the soft review-round cap; never widen scope, retry, or deliver
+   `review.question`; escalate to the operator only for ambiguous or contradictory requirements with
+   an explicit `QUESTION:`/`review.question`, the repeated-class loop brake applied by the
+   orchestrator, a missing or invalid verdict after one format re-prompt to the reviewer in the
+   same task, or the soft review-round cap; never widen scope, retry, or deliver
    on your own, and never create an operator question for format slips beyond the re-prompt,
    Follow-ups, Notes, or scope splits. A verdict that contradicts Findings (`APPROVE` with
    Findings, or `REQUEST CHANGES` with no Findings) violates the output contract and is treated as

@@ -799,7 +799,8 @@ result; it does not call `developer` and never auto-reworks. The orchestrator ow
 and round count. `review.action` is `approved` (APPROVE with no Findings),
 `request_changes` (REQUEST CHANGES with Findings), or `escalate` only for ambiguous or
 contradictory requirements with an explicit `review.question` (`QUESTION:` line), a missing or
-invalid verdict after the orchestrator's one format re-prompt to the reviewer in the same task, or
+invalid verdict after the orchestrator's one format re-prompt to the reviewer in the same task,
+the repeated-class loop brake applied by the orchestrator, or
 the soft round cap; escalation returns an explicit `review.question` only for a real operator
 decision (never for format slips, Follow-ups, Notes, or scope splits), and the orchestrator asks that question
 in chat and never widens scope, retries, or delivers on its own. There is no routine
@@ -818,7 +819,14 @@ plus root-cause classes: duplicated logic that can drift, dead code, swallowed e
 growth, guard/test coverage holes, and docs drift in touched surfaces. Every Finding must include a
 `file:line` reference, a concrete failure mechanism or scenario, expected versus actual behavior,
 the violated criterion, and reproduction or evidence when runtime proof is needed. Findings are
-looped to zero before merge. Follow-ups are real defects or risks outside this PR's scope:
+looped to zero before merge. Guard/parser threat-model boundary: a guard or parser task's frozen
+brief Threat model declares the exact guaranteed property, the supported subset/constructs, and
+the fail-closed policy for everything else. A concrete counterexample outside the declared
+supported subset where the guard fails closed (rejects or blocks instead of allowing) is a
+Follow-up or a Note about subset boundary/documentation, not a Finding; a counterexample inside
+the declared supported subset, or any case where the guard fails open (allows what the declared
+guarantee says it blocks), is a Finding. No declared threat model in the brief means the default
+in-scope Findings bar applies. Follow-ups are real defects or risks outside this PR's scope:
 pre-existing defects on unmodified lines with the blamed commit (`git blame` traceability),
 adjacent variants beyond the declared threat model, and hardening with a concrete failure
 mechanism. Each Follow-up bullet starts with a severity tag
@@ -834,16 +842,28 @@ trigger rework, never block ready or merge, and never escalate; the orchestrator
 pull request comment and final message, never loops them, and never sends them to the developer.
 Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a
 Note; Findings are looped to zero before merge, Follow-ups are never looped, and Notes are
-explicitly not looped.
+explicitly not looped. Repeated-class loop brake: if two consecutive review rounds return
+Findings of the same class (same subsystem or same failure family, for example shell-syntax
+variants of one parser) or the change grows beyond roughly twice the scope/brief intent, the
+orchestrator stops patching round by round before the soft review-round cap, shows the repeated
+class and current Findings, and escalates a design decision to the operator with explicit
+options: declare or limit the threat model, re-scope or split, redesign or set a fail-closed
+policy, or stop. The reviewer must not emit another same-class variant silently: when a Finding
+is a variant of an unbounded or incomplete guarantee, the reviewer says so in the Finding or
+emits `SCOPE: SPLIT <reason>`/`QUESTION:` so the orchestrator can apply the brake; concrete
+in-scope mechanisms remain Findings.
 `SCOPE: SPLIT <reason>` means the change is too large or mixes unrelated responsibilities; the
 orchestrator decides the split (creates child tasks in the loop-task store queued in the batch,
 creates issues or pull requests when needed, keeps `Part of`/`Closes` references) and continues,
 never stopping for the operator. Routine review
 bookkeeping and trivial scope decisions are orchestrator decisions recorded in the pull request
 comment; operator escalation is reserved for ambiguous or contradictory requirements,
-irreversible or operator-only decisions, and the soft review-round cap. In the quality build's
+irreversible or operator-only decisions, the repeated-class loop brake before the cap, and the
+soft review-round cap. In the quality build's
 published PR delivery option, the soft review-round cap of 10 completed rounds applies (historical
-max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3 margin rounded to 10); at the cap
+max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3 margin rounded to 10), with the
+repeated-class loop brake escalating non-converging classes as a design decision before it does;
+at the cap
 escalate to the operator with status and options (continue, revise scope or task, stop), never cut
 the flow mid-way. On `request_changes`, the orchestrator relays reviewer Findings, Follow-ups, and
 Notes as a PR comment, sends Findings and their evidence and reproduction back to `developer` with
@@ -1076,7 +1096,12 @@ escalate; Findings are looped to zero, Follow-ups are never looped, and Notes ar
 looped. `SCOPE: SPLIT <reason>` is an orchestrator decision that creates child tasks queued in the
 batch (with `parentTaskId` on the child and its id in the parent's `followups`, creating issues or
 pull requests when the project uses them and keeping `Part of`/`Closes` references) and continues
-without stopping for the operator. In the quality build's published PR delivery option,
+without stopping for the operator. The guard/parser threat-model boundary routes out-of-subset
+fail-closed counterexamples to Follow-ups or Notes about subset boundary/documentation and
+inside-subset or fail-open counterexamples to Findings, with the default in-scope bar when the
+brief declares no threat model; the repeated-class loop brake escalates two consecutive
+same-class rounds or roughly twice the scope/brief intent as a design decision before the cap.
+In the quality build's published PR delivery option,
 the soft review-round cap of 10 completed rounds applies; at the cap escalate to the operator with
 status and options (continue, revise scope or task, stop), never cut the flow mid-way. Checks and
 review target the same commit SHA that is later marked ready. Only after review.action is
@@ -1137,7 +1162,7 @@ with the engine bearer token, local operator credential, or chat delegation toke
      "acceptanceCriteria": ["observable result"],
      "scope": { "in": ["changed surface"], "out": ["unrelated work"] },
      "decisions": ["settled decision"],
-     "threatModel": "supported subset and fail-closed policy when guards/parsers are in scope",
+     "threatModel": "exact guaranteed property, supported subset/constructs, and fail-closed policy for everything else when guards/parsers are in scope",
      "verification": ["make check"],
      "deliverable": "expected behavior or artifact"
    }
