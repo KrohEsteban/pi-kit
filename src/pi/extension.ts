@@ -683,7 +683,9 @@ export default function registerPiKit(pi: ExtensionAPI): void {
           }
           return;
         }
-        const operations = createOperations(operationsEnvironment(harness));
+        const operations = createOperations(operationsEnvironment(harness), {
+          migrateDatabase: command !== "restart" && command !== "update",
+        });
         let result: unknown;
         try {
           if (command === "start") result = await operations.start(tunnel);

@@ -22,6 +22,11 @@ import {
   type ExternalUpdateRestartEvent,
 } from "./update-notification-producer.js";
 
+export interface LegacyDatabaseMigration {
+  pending: () => boolean;
+  migrate: () => void;
+}
+
 export class Operations {
   readonly #externalUpdateProducer = new ExternalUpdateNotificationProducer();
 
@@ -39,6 +44,7 @@ export class Operations {
     private readonly notifications?: NotificationPublisher,
     private readonly retentionService?: RetentionService,
     private readonly engineRunning?: () => Promise<boolean>,
+    private readonly legacyDatabaseMigration?: LegacyDatabaseMigration,
   ) {}
 
   public close(): void {
@@ -80,8 +86,18 @@ export class Operations {
     const invocationId = randomUUID();
     let engineRestarted = false;
     try {
-      const engine = await this.systemd.restartEngine();
-      engineRestarted = engine.restarted;
+      let engine: { restarted: boolean };
+      if (this.legacyDatabaseMigration?.pending() === true) {
+        const stopped = await this.systemd.stopEngine();
+        this.legacyDatabaseMigration.migrate();
+        this.systemd.refreshLinks();
+        engineRestarted = stopped.stopped;
+        if (stopped.stopped) await this.systemd.startEngineOnly();
+        engine = { restarted: engineRestarted };
+      } else {
+        engine = await this.systemd.restartEngine();
+        engineRestarted = engine.restarted;
+      }
       const compose = await this.compose.start(tunnel);
       this.#publishExternal({
         invocationId,

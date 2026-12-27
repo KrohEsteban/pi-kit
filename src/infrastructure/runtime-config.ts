@@ -613,8 +613,16 @@ export function readRetentionConfig(paths: RuntimePaths): RetentionConfig {
   };
 }
 
-export function loadEngineSettings(paths: RuntimePaths, env: NodeJS.ProcessEnv = process.env): EngineSettings {
-  migrateDatabaseLocation(paths);
+export interface EngineSettingsLoadOptions {
+  migrateDatabase?: boolean;
+}
+
+export function loadEngineSettings(
+  paths: RuntimePaths,
+  env: NodeJS.ProcessEnv = process.env,
+  options: EngineSettingsLoadOptions = {},
+): EngineSettings {
+  if (options.migrateDatabase !== false) migrateDatabaseLocation(paths);
   ensureRuntimeConfig(paths);
   readMemoryContextConfig(paths);
   const fileValues = parseEnv(readFileSync(paths.envFile, "utf8"));

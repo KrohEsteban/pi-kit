@@ -11,7 +11,7 @@ import { SecretRotationService } from "../application/secret-rotation-service.js
 import { RetentionService } from "../application/retention-service.js";
 import { isInEngineScope } from "../application/engine-scope.js";
 import { probeProcessStatus } from "../application/dream-lock.js";
-import type { ProcessLiveness } from "../application/ports.js";
+import type { ProcessLiveness, UpdateStore } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { detectUpdateOrigin } from "../application/update-origin.js";
 import {
@@ -24,7 +24,10 @@ import { isTerminalUpdateStatus } from "../domain/update.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import { AppError } from "../domain/errors.js";
 import { ChatRepository } from "../infrastructure/chat-repository.js";
-import { migrateDatabaseLocation } from "../infrastructure/database-migration.js";
+import {
+  legacyDatabasePath,
+  migrateDatabaseLocation,
+} from "../infrastructure/database-migration.js";
 import { ComposeManager } from "../infrastructure/compose-manager.js";
 import { JobRepository } from "../infrastructure/job-repository.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
@@ -100,10 +103,169 @@ export function createEngineRunning(
   };
 }
 
-export function createOperations(env: NodeJS.ProcessEnv = process.env): Operations {
+export interface CreateOperationsOptions {
+  migrateDatabase?: boolean;
+}
+
+const LEGACY_PATH_SCHEMA_VERSION = 8;
+
+function runtimeDatabaseTarget(paths: RuntimePaths): {
+  path: string;
+  maxSchemaVersion: number | undefined;
+} {
+  const legacyPath = legacyDatabasePath(paths);
+  const useLegacy = !existsSync(paths.databaseFile) && existsSync(legacyPath);
+  return {
+    path: useLegacy ? legacyPath : paths.databaseFile,
+    // v9 drops the legacy tasks table, which only the location migration may archive first.
+    maxSchemaVersion: useLegacy ? LEGACY_PATH_SCHEMA_VERSION : undefined,
+  };
+}
+
+function runtimeUpdateDatabaseExists(paths: RuntimePaths): boolean {
+  return existsSync(paths.databaseFile) || existsSync(legacyDatabasePath(paths));
+}
+
+function openRuntimeUpdateRepository(paths: RuntimePaths): UpdateRepository {
+  const target = runtimeDatabaseTarget(paths);
+  return new UpdateRepository(target.path,
+    target.maxSchemaVersion === undefined
+      ? {}
+      : { maxSchemaVersion: target.maxSchemaVersion });
+}
+
+function openRuntimeChatRepository(paths: RuntimePaths): ChatRepository {
+  const target = runtimeDatabaseTarget(paths);
+  return new ChatRepository(target.path,
+    target.maxSchemaVersion === undefined
+      ? {}
+      : { maxSchemaVersion: target.maxSchemaVersion });
+}
+
+class DatabaseMigrationUpdateStore implements UpdateStore {
+  #current: UpdateRepository;
+  readonly #open: () => UpdateRepository;
+
+  public constructor(current: UpdateRepository, open: () => UpdateRepository) {
+    this.#current = current;
+    this.#open = open;
+  }
+
+  public reload(migrate: () => void): void {
+    this.#current.close();
+    try {
+      migrate();
+    } catch (error) {
+      this.#current = this.#open();
+      throw error;
+    }
+    this.#current = this.#open();
+  }
+
+  public close(): void {
+    this.#current.close();
+  }
+
+  public findById(operationId: Parameters<UpdateStore["findById"]>[0]) {
+    return this.#current.findById(operationId);
+  }
+
+  public latestOperation() {
+    return this.#current.latestOperation();
+  }
+
+  public listSteps(operationId: Parameters<UpdateStore["listSteps"]>[0]) {
+    return this.#current.listSteps(operationId);
+  }
+
+  public insertScheduled(input: Parameters<UpdateStore["insertScheduled"]>[0]): void {
+    this.#current.insertScheduled(input);
+  }
+
+  public setRevisions(
+    operationId: Parameters<UpdateStore["setRevisions"]>[0],
+    input: Parameters<UpdateStore["setRevisions"]>[1],
+  ): void {
+    this.#current.setRevisions(operationId, input);
+  }
+
+  public markRunning(
+    operationId: Parameters<UpdateStore["markRunning"]>[0],
+    runner: Parameters<UpdateStore["markRunning"]>[1],
+    startedAt: Parameters<UpdateStore["markRunning"]>[2],
+  ): boolean {
+    return this.#current.markRunning(operationId, runner, startedAt);
+  }
+
+  public setCurrentStep(
+    operationId: Parameters<UpdateStore["setCurrentStep"]>[0],
+    step: Parameters<UpdateStore["setCurrentStep"]>[1],
+  ): void {
+    this.#current.setCurrentStep(operationId, step);
+  }
+
+  public startStep(
+    operationId: Parameters<UpdateStore["startStep"]>[0],
+    name: Parameters<UpdateStore["startStep"]>[1],
+    startedAt: Parameters<UpdateStore["startStep"]>[2],
+  ): void {
+    this.#current.startStep(operationId, name, startedAt);
+  }
+
+  public finishStep(
+    operationId: Parameters<UpdateStore["finishStep"]>[0],
+    name: Parameters<UpdateStore["finishStep"]>[1],
+    input: Parameters<UpdateStore["finishStep"]>[2],
+  ): void {
+    this.#current.finishStep(operationId, name, input);
+  }
+
+  public skipPendingSteps(
+    operationId: Parameters<UpdateStore["skipPendingSteps"]>[0],
+    finishedAt: Parameters<UpdateStore["skipPendingSteps"]>[1],
+    summary: Parameters<UpdateStore["skipPendingSteps"]>[2],
+  ): void {
+    this.#current.skipPendingSteps(operationId, finishedAt, summary);
+  }
+
+  public skipRunningAndPendingSteps(
+    operationId: Parameters<UpdateStore["skipRunningAndPendingSteps"]>[0],
+    finishedAt: Parameters<UpdateStore["skipRunningAndPendingSteps"]>[1],
+    summary: Parameters<UpdateStore["skipRunningAndPendingSteps"]>[2],
+  ): void {
+    this.#current.skipRunningAndPendingSteps(operationId, finishedAt, summary);
+  }
+
+  public finishOperation(
+    operationId: Parameters<UpdateStore["finishOperation"]>[0],
+    input: Parameters<UpdateStore["finishOperation"]>[1],
+  ): void {
+    this.#current.finishOperation(operationId, input);
+  }
+
+  public listInFlight() {
+    return this.#current.listInFlight();
+  }
+
+  public listPendingDelivery(limit: Parameters<UpdateStore["listPendingDelivery"]>[0]) {
+    return this.#current.listPendingDelivery(limit);
+  }
+
+  public markNoticeDelivery(
+    operationId: Parameters<UpdateStore["markNoticeDelivery"]>[0],
+    delivery: Parameters<UpdateStore["markNoticeDelivery"]>[1],
+  ): void {
+    this.#current.markNoticeDelivery(operationId, delivery);
+  }
+}
+
+export function createOperations(
+  env: NodeJS.ProcessEnv = process.env,
+  options: CreateOperationsOptions = {},
+): Operations {
   const packageRoot = findPackageRoot();
   const paths = resolveRuntimePaths(env);
-  migrateDatabaseLocation(paths);
+  if (options.migrateDatabase !== false) migrateDatabaseLocation(paths);
   const runner = new SystemProcessRunner();
   const compose = new ComposeManager(packageRoot, paths, runner);
   const systemd = new SystemdManager(packageRoot, paths, runner);
@@ -158,11 +320,11 @@ export function createOperations(env: NodeJS.ProcessEnv = process.env): Operatio
   let updateRepository: UpdateRepository | null = null;
   let chatRepository: ChatRepository | null = null;
   const openUpdates = (): UpdateRepository => {
-    updateRepository ??= new UpdateRepository(paths.databaseFile);
+    updateRepository ??= openRuntimeUpdateRepository(paths);
     return updateRepository;
   };
   const openChats = (): ChatRepository => {
-    chatRepository ??= new ChatRepository(paths.databaseFile);
+    chatRepository ??= openRuntimeChatRepository(paths);
     return chatRepository;
   };
   const closeResources = (): void => {
@@ -201,6 +363,10 @@ export function createOperations(env: NodeJS.ProcessEnv = process.env): Operatio
     notifications,
     retention,
     engineRunning,
+    {
+      pending: () => existsSync(legacyDatabasePath(paths)),
+      migrate: () => migrateDatabaseLocation(paths),
+    },
   );
 }
 
@@ -210,6 +376,7 @@ function createUpdateTransactionHost(
   compose: ComposeManager,
   systemd: SystemdManager,
   packageUpdate: PackageUpdateRunner,
+  migrateBeforeRestart?: () => void | Promise<void>,
 ): UpdateTransactionHost {
   return {
     refreshLinks: () => systemd.refreshLinks(),
@@ -218,6 +385,19 @@ function createUpdateTransactionHost(
     },
     engineUnitActive: () => systemd.engineActive(),
     restartEngine: async (runSignal) => {
+      if (migrateBeforeRestart !== undefined) {
+        const stopped = await systemd.stopEngine(runSignal);
+        if (!stopped.stopped) {
+          throw new AppError(
+            "systemd_restart_failed",
+            "pi-kit-engine.service is not active; start it with pi-kit service install or run pi-kit restart from an external terminal",
+            500,
+          );
+        }
+        await migrateBeforeRestart();
+        await systemd.startEngineOnly(runSignal);
+        return;
+      }
       const result = await systemd.restartEngineOnly(runSignal);
       if (!result.restarted) {
         throw new AppError(
@@ -245,11 +425,14 @@ export async function runInternalUpdateTransaction(
   signal: AbortSignal,
 ): Promise<UpdateTransactionResult> {
   const paths = resolveRuntimePaths();
-  migrateDatabaseLocation(paths);
-  if (!existsSync(paths.databaseFile)) {
+  if (!runtimeUpdateDatabaseExists(paths)) {
     throw new AppError("update_operation_not_found", "Update operation not found", 404);
   }
-  const store = new UpdateRepository(paths.databaseFile);
+  const legacyDatabasePending = existsSync(legacyDatabasePath(paths));
+  const store = new DatabaseMigrationUpdateStore(
+    openRuntimeUpdateRepository(paths),
+    () => openRuntimeUpdateRepository(paths),
+  );
   try {
     const operation = store.findById(operationId);
     if (operation === null) {
@@ -265,23 +448,34 @@ export async function runInternalUpdateTransaction(
         409,
       );
     }
+    const migrateLegacy = legacyDatabasePending
+      ? () => store.reload(() => migrateDatabaseLocation(paths))
+      : undefined;
     const packageRoot = findPackageRoot();
     const runner = new SystemProcessRunner();
     const compose = new ComposeManager(packageRoot, paths, runner);
     const systemd = new SystemdManager(packageRoot, paths, runner);
-    const settings = loadEngineSettings(paths);
+    const settings = loadEngineSettings(paths, process.env, { migrateDatabase: false });
     const probe = new SystemUpdateReadinessProbe(packageRoot, paths, settings, runner);
     const liveness = new SystemProcessLiveness();
     const packageUpdate = new PackageUpdateRunner(packageRoot, paths, runner);
     const transaction = new UpdateTransaction({
       store,
       probe,
-      host: createUpdateTransactionHost(packageRoot, paths, compose, systemd, packageUpdate),
+      host: createUpdateTransactionHost(
+        packageRoot,
+        paths,
+        compose,
+        systemd,
+        packageUpdate,
+        migrateLegacy,
+      ),
       selfIdentity: () => ({
         pid: process.pid,
         starttime: liveness.selfStarttime(),
         bootId: liveness.currentBootId(),
       }),
+      ...(migrateLegacy === undefined ? {} : { afterEngineStopped: migrateLegacy }),
     });
     return await transaction.run(operationId, signal);
   } finally {
@@ -294,11 +488,14 @@ export async function runInternalUpdateActivation(
   signal: AbortSignal,
 ): Promise<UpdateTransactionResult> {
   const paths = resolveRuntimePaths();
-  migrateDatabaseLocation(paths);
-  if (!existsSync(paths.databaseFile)) {
+  if (!runtimeUpdateDatabaseExists(paths)) {
     throw new AppError("update_operation_not_found", "Update operation not found", 404);
   }
-  const store = new UpdateRepository(paths.databaseFile);
+  const legacyDatabasePending = existsSync(legacyDatabasePath(paths));
+  const store = new DatabaseMigrationUpdateStore(
+    openRuntimeUpdateRepository(paths),
+    () => openRuntimeUpdateRepository(paths),
+  );
   try {
     const liveness = new SystemProcessLiveness();
     const identity = {
@@ -312,7 +509,11 @@ export async function runInternalUpdateActivation(
     const runner = new SystemProcessRunner();
     const compose = new ComposeManager(packageRoot, paths, runner);
     const systemd = new SystemdManager(packageRoot, paths, runner);
-    const settings = loadEngineSettings(paths);
+    if (legacyDatabasePending) {
+      await systemd.stopEngine(signal);
+      store.reload(() => migrateDatabaseLocation(paths));
+    }
+    const settings = loadEngineSettings(paths, process.env, { migrateDatabase: false });
     const probe = new SystemUpdateReadinessProbe(packageRoot, paths, settings, runner);
     const packageUpdate = new PackageUpdateRunner(packageRoot, paths, runner);
     const transaction = new UpdateTransaction({

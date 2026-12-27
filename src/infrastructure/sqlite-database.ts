@@ -203,13 +203,13 @@ function currentVersion(database: DatabaseSync): number {
   return Number(row?.user_version ?? 0);
 }
 
-function migrate(database: DatabaseSync): void {
+function migrate(database: DatabaseSync, maxVersion = MIGRATIONS.length): void {
   let version = currentVersion(database);
   if (version > MIGRATIONS.length) {
     throw new Error(`Unsupported database schema version ${version}`);
   }
   for (const migration of MIGRATIONS) {
-    if (migration.version <= version) continue;
+    if (migration.version <= version || migration.version > maxVersion) continue;
     database.exec("BEGIN IMMEDIATE");
     try {
       // Another process may have migrated while this connection waited for the lock.
@@ -233,6 +233,7 @@ function migrate(database: DatabaseSync): void {
 
 export interface OpenSqliteDatabaseOptions {
   busyTimeoutMs?: number;
+  maxSchemaVersion?: number;
 }
 
 export const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5_000;
@@ -242,13 +243,21 @@ export function openSqliteDatabase(path: string, options: OpenSqliteDatabaseOpti
   if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs <= 0) {
     throw new RangeError("busyTimeoutMs must be a positive integer");
   }
+  const maxSchemaVersion = options.maxSchemaVersion ?? MIGRATIONS.length;
+  if (
+    !Number.isSafeInteger(maxSchemaVersion)
+    || maxSchemaVersion < 0
+    || maxSchemaVersion > MIGRATIONS.length
+  ) {
+    throw new RangeError(`maxSchemaVersion must be an integer between 0 and ${MIGRATIONS.length}`);
+  }
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const database = new DatabaseSync(path);
   try {
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
     database.exec("PRAGMA journal_mode = WAL");
     database.exec("PRAGMA synchronous = NORMAL");
-    migrate(database);
+    migrate(database, maxSchemaVersion);
     return database;
   } catch (error) {
     database.close();
