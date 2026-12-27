@@ -234,7 +234,7 @@ test("artifact UI markup and CSP wiring expose the panel and same-origin iframes
   assert.match(page, /id="artifacts-toggle"[^>]*aria-controls="artifacts-panel"[^>]*aria-expanded="false"/);
   assert.match(page, /id="artifacts-panel"/);
   assert.match(page, /id="artifacts-back"/);
-  assert.match(page, /id="artifact-upload-input"[^>]*type="file"/);
+  assert.match(page, /id="artifact-upload-input"[^>]*type="file"[^>]*multiple/);
   assert.match(page, /id="artifacts-list"/);
   assert.match(page, /id="artifact-preview"/);
   assert.match(script, /ARTIFACT_POLL_INTERVAL_MS = 2_500/);
