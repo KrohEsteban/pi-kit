@@ -177,7 +177,10 @@ what the web wrapper currently calls, including `new_session`,
   expands to operational status instructions and references `/pi-kit status`
   and `/pi-kit doctor`) and `/pi-kit-batch` (from `prompts/pi-kit-batch.md`,
   runs the quality-build published-PR batch loop with merge-after-review
-  opt-in for multi-task batches only).
+  opt-in for multi-task batches only, accepting stored task ids (UUIDs, e.g.
+  `tasks: <id> [more ids]`) in addition to issue numbers/URLs, file paths,
+  http(s) URLs, and inline text, and tracking work in the durable loop-task
+  store).
 - **Skills:** fifteen packaged skills under `skills/<name>/SKILL.md`, exposed as
   `/skill:<name>`: `architecture`, `autonomous-run`, `build-project`, `ci-cd`,
   `code-review`, `conventions`, `create-pr`, `docker`, `pi-kit-maintenance`,
@@ -432,7 +435,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/pi-kit rotate-secrets` | Extension/CLI host-only | absent | not exposed | Out of web scope; refused in web chat and engine scope (`secret_rotation_requires_host_terminal`); #261 palette hides it. |
 | `/pi-kit service install` | Extension/CLI host-oriented | partial | execute prompt | Callable through the chat extension but rewrites and enables host systemd units; keep host-terminal operational guidance and do not add a web button; #261 palette hides it. |
 | `/pi-kit-status` | Prompt template | available | insert text / execute prompt | #261 palette entry inserts `/pi-kit-status` plus a space; Pi expands the template on submit. |
-| `/pi-kit-batch` | Prompt template | available | insert text / execute prompt | Returned by `get_commands` and available through the web slash menu/command palette only after a new chat, a full page reload, or invalidation of that chat's command cache (reconnect resync of the selected chat or chat deletion); server-side chat Pi child respawn from idle reap or context change alone does not refresh an already-cached palette, while an engine restart refreshes the currently selected chat through SSE reconnect resync and `invalidateCommands`; cached chats remain stale until a full page reload or until selected for a reconnect resync, a new chat only populates its own fresh cache entry, and deletion only drops that chat's cache entry; inserted text executes on submit and Pi expands the batch template. |
+| `/pi-kit-batch` | Prompt template | available | insert text / execute prompt | Intake accepts stored task ids (UUIDs, `tasks: <id> [more ids]`) in addition to issue numbers/URLs, file paths, http(s) URLs, and inline text, and the batch creates/readies stored tasks, passes frozen briefs as `task`, tracks statuses/links, registers Follow-ups as child tasks, and marks skipped tasks `blocked`; returned by `get_commands` and available through the web slash menu/command palette only after a new chat, a full page reload, or invalidation of that chat's command cache (reconnect resync of the selected chat or chat deletion); server-side chat Pi child respawn from idle reap or context change alone does not refresh an already-cached palette, while an engine restart refreshes the currently selected chat through SSE reconnect resync and `invalidateCommands`; cached chats remain stale until a full page reload or until selected for a reconnect resync, a new chat only populates its own fresh cache entry, and deletion only drops that chat's cache entry; inserted text executes on submit and Pi expands the batch template. |
 | `/skill:<name>` (15 skills) | Skills | available | insert text / execute prompt | #261 palette entries insert `/skill:<name>` plus a space; submit loads skill instructions. |
 | `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | Pi built-in tools | available | model tool call | Out of web scope; model-facing tools invoked during turns, not composer commands. |
 | `codemode`, `tool_search` | Pi built-in extension tools | absent | not exposed | Out of web scope; off by default and not configured for chat. |

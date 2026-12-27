@@ -1009,10 +1009,16 @@ The **quality build** delegates coding work synchronously within the same chat t
    to split or clarify the task for the orchestrator to take back to the operator. The guard blocks
    writes outside that directory or inside `PI_KIT_HOME` and blocks delivery commands
    (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases/unknown git subcommands),
-   `gh`, and shell indirection. It finishes with the root cause, changes, and exact verification
-   commands and observed results or artifacts, or `inconclusive` with the reason when the
-   verification surface cannot be reached; it fixes primary causes and patterns rather than
-   symptoms and verifies the shared premise when repeated fixes fail the same check.
+   `gh`, and shell indirection. It finishes with the mandatory developer reply template from
+   `roles/developer.md` (`## Changes`, `## Verification`, `## Out of scope`, `## Risks`), listing
+   exact verification commands and observed results or artifacts, or `inconclusive` with the reason
+   when the verification surface cannot be reached; it fixes primary causes and patterns rather
+   than symptoms and verifies the shared premise when repeated fixes fail the same check. Before
+   delegating step 1, the orchestrator creates the durable loop task in `draft` with `origin` and
+   `directory`, fills the canonical task-brief template in `roles/AGENTS.md`, and transitions it
+   to `ready` so `brief.md`/`briefSha256` freeze; the frozen brief text is passed verbatim as the
+   delegation `task` and never changed across review rounds or rework (deltas go in `feedback`),
+   and `status`/`links`/`followups` are updated as the loop and batch progress.
 2. After the build finishes, the orchestrator shows the result and waits for explicit operator
    confirmation. The quality build's delivery options are working tree/local, local branch + single
    commit, draft PR -> ready -> merge (the published delivery option), and service
@@ -1083,18 +1089,20 @@ The **quality build** delegates coding work synchronously within the same chat t
    threat model, and hardening with a concrete failure mechanism. Each Follow-up bullet starts
    with a severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
    Follow-ups do not block this PR and are never looped, but the orchestrator relays them in the
-   pull request comment and must register every Follow-up before marking the PR ready (open a
-   follow-up issue when the project uses issues, or fold a small same-surface Follow-up into the
-   same PR when it stays small); unrecorded Follow-ups block ready. Notes are
+   pull request comment and must register every Follow-up before marking the PR ready (create a
+   child task in the loop-task store with `parentTaskId` on the child and its id in the parent's
+   `followups`, or open a follow-up issue when the project uses issues and link the issue in the
+   child task and PR comment, or fold a small same-surface Follow-up into the same PR when it
+   stays small); unrecorded Follow-ups block ready. Notes are
    style/taste/speculation only without a concrete failure mechanism: style, taste, naming polish,
    or speculative future risk. Notes never trigger rework, never block ready or merge, and never
    escalate; the orchestrator relays them in the pull request comment and final message, never
    loops them, and never sends them to the developer. Any concrete failure mechanism must be a
    Finding (in-scope) or a Follow-up (out-of-scope), never a Note. Findings are looped to zero
    before merge; Follow-ups are never looped; Notes are explicitly not looped. `SCOPE: SPLIT <reason>` means the change is too
-   large or mixes unrelated responsibilities; the orchestrator decides the split (creates issues or
-   pull requests, queues them, keeps `Part of`/`Closes` references) and continues, never stopping
-   for the operator. Routine review bookkeeping and trivial scope decisions are orchestrator
+   large or mixes unrelated responsibilities; the orchestrator decides the split (creates child
+   tasks in the loop-task store queued in the batch, creates issues or pull requests when needed,
+   keeps `Part of`/`Closes` references) and continues, never stopping for the operator. Routine review bookkeeping and trivial scope decisions are orchestrator
    decisions recorded in the pull request comment; operator escalation is reserved for ambiguous or
    contradictory requirements, irreversible or operator-only decisions, and the soft review-round
    cap. In the quality build's published PR delivery option, the soft review-round cap of 10 completed rounds
@@ -1874,11 +1882,22 @@ task summaries, `POST /v1/tasks` creates a draft (`201`), `GET /v1/tasks/:id` re
 bounded by `MAX_TASK_BODY_BYTES`; invalid ids/bodies/shapes and frozen edits map to typed JSON
 errors. The orchestrator extension registers `task_create`, `task_list`, `task_get`, and
 `task_update` (all in `ORCHESTRATOR_TOOLS`) calling those routes with concise text and structured
-`details`; delegated developer/reviewer role allowlists do not include them. The task store is not a
-retention category — pruning never counts or touches `tasks/`, and tasks are cleaned explicitly by
-status `done`/`dropped` or manual removal. Backups include `tasks/` because the whole `PI_KIT_HOME`
-is staged, and `pi-kit doctor` adds an optional read-only `task-store` check that verifies the
-tasks directory is readable and writable and reports corrupt `task.json` paths.
+`details`; delegated developer/reviewer role allowlists do not include them. The task store is the
+unit of work for the quality-build loop and `/pi-kit-batch`: before work starts the orchestrator
+creates a task in `draft` with `origin` (`issue` URL/number as an optional reference, `chat`,
+`brief` file path, or `manual`) and `directory`, fills the canonical task-brief template
+documented in `roles/AGENTS.md`, and transitions it to `ready` before the first delegation so
+`brief.md`/`briefSha256` freeze; the frozen brief text is passed verbatim as
+the delegation `task` across review rounds and rework with deltas in `feedback`, preserving the
+per-task delegation session and base fingerprint. The loop and batch update `status` (`ready` ->
+`in-progress` -> `review` -> `done`/`blocked`/`dropped`), `links` (`pr`, `branch`, `issueUrl`,
+`chatIds`), and follow-up child tasks (`parentTaskId` on the child and its id in the parent's
+`followups`; issues when the project tracks them), and mark the task `done` after merge. The task
+store is not a retention category — pruning never counts or touches `tasks/`, and tasks are
+cleaned explicitly by status `done`/`dropped` or manual removal. Backups include `tasks/` because
+the whole `PI_KIT_HOME` is staged, and `pi-kit doctor` adds an optional read-only `task-store`
+check that verifies the tasks directory is readable and writable and reports corrupt `task.json`
+paths.
 
 ## Retention and artifact pruning
 

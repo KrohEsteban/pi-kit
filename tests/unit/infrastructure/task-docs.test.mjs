@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
+import {
+  assertDeveloperReplyTemplateContract,
+  assertTaskBriefTemplateContract,
+} from "../../helpers/agents-doc.mjs";
 
 const readme = readFileSync(resolve("README.md"), "utf8");
 const commands = readFileSync(resolve("doc/commands.md"), "utf8");
@@ -56,4 +60,19 @@ test("docs document the durable task store inventory, lifecycle, routes, retenti
   assert.match(unreleased, /task_create`, `task_list`, `task_get`, and `task_update`/);
   assert.match(unreleased, /task_brief_frozen/);
   assert.match(unreleased, /No new dependencies, database schema, or lockfile changes/);
+});
+
+test("contract: canonical task brief template and developer reply template cover the loop task store", () => {
+  const agents = readFileSync(resolve("roles/AGENTS.md"), "utf8");
+  const developer = readFileSync(resolve("roles/developer.md"), "utf8");
+  const createPr = readFileSync(resolve("skills/create-pr/SKILL.md"), "utf8");
+  const batch = readFileSync(resolve("prompts/pi-kit-batch.md"), "utf8");
+
+  assertTaskBriefTemplateContract(agents, { label: "roles/AGENTS.md" });
+  assertDeveloperReplyTemplateContract(developer, { label: "roles/developer.md" });
+  assert.match(createPr, /canonical task brief template in `roles\/AGENTS\.md`/i);
+  assert.match(batch, /canonical task-brief template defined in `roles\/AGENTS\.md`/i);
+  assert.match(agents, /child task in the loop-task store with `parentTaskId`/i);
+  const reviewContract = readFileSync(resolve("roles/reviewer.md"), "utf8");
+  assert.match(reviewContract, /child task in the loop-task store with `parentTaskId`/i);
 });

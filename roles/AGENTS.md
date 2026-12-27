@@ -80,6 +80,37 @@ re-run Dream or let the next scheduled run continue instead of passing `feedback
 git worktree. Never treat a Dream timeout as success or silently discard partial work. Keep the
 single-pass reviewer and the orchestrator-owned review loop unchanged.
 
+## Stored loop tasks
+
+Before starting quality-build work (including the `create-pr` published-PR flow and
+`/pi-kit-batch`), create a durable task in the loop-task store with `task_create`, `origin` (`issue`
+with an issue URL or number, `chat`, `brief` with a brief file path, or `manual`), and `directory`
+(absolute project path). An issue is only an optional origin reference: never required, and never
+create an issue in a third-party repository unless the operator asks.
+
+Canonical task brief template (single source; `create-pr` and `/pi-kit-batch` reference this section
+instead of copying it):
+
+- `title` — short task name.
+- `objective` — what to achieve and why.
+- `acceptanceCriteria` — plain acceptance criterion entries, rendered as acceptance criteria numbered `AC-1`, `AC-2`, ... (`AC-n`); pass plain criterion text without an `AC-n:` prefix.
+- `scope.in` / `scope.out` — in-scope and out-of-scope boundaries.
+- `decisions` — settled decisions and constraints.
+- `threatModel` — required for guards and parsers; state the supported subset and the fail-closed
+  policy.
+- `verification` — exact commands or the project-local verification recipe.
+- `deliverable` — expected artifact or behavior.
+
+Brief-bearing fields are edited only while the task is in `draft`; transition the task to `ready`
+before the first delegation, which validates the required fields, renders `brief.md`, and records
+`briefSha256`. Pass the frozen brief text verbatim as the delegation `task` for every `developer`
+and `reviewer` call and never change it across review rounds or rework; put deltas, Findings, and
+continuation context in `feedback` so the per-task delegation session and base fingerprint stay
+intact. After ready, track progress through `status` (`ready` -> `in-progress` -> `review` ->
+`done`/`blocked`/`dropped`) and update `links` (`pr`, `branch`, `issueUrl`, `chatIds`),
+`parentTaskId`, and `followups` only. Finish with `done` after merge or `dropped` when abandoned
+instead of deleting.
+
 Use one of two flows with the same spine. Pick the flow with the decision rule:
 ephemeral/MVP/probe -> fast; durable code or an existing app -> quality; the operator can force
 either; when in doubt in an existing app, choose quality.
@@ -94,6 +125,10 @@ rule (state what you ran and observed) and the root-cause rule for bugs still ap
 **Quality build (developer + reviewer)** — priority: quality and not breaking the rest. For real
 project code, changes to an existing app, production features or bugs, multi-file work, regression
 risk, or when the operator wants review, delegate instead of editing code yourself:
+
+For each quality-build task, create and ready the stored task as described in `## Stored loop tasks`
+before the first delegation; pass its frozen brief text verbatim as the `task` (deltas in
+`feedback`).
 
 1. Call `developer` with the directory, task, optional operator feedback, and the task's captured
    `baseSha` when available. The developer inspects first and either implements and verifies a
@@ -110,7 +145,9 @@ risk, or when the operator wants review, delegate instead of editing code yourse
    open a draft pull request with `gh pr create --draft`. Restore the original branch if pull
    request creation fails. If the operator requests a PR from a fast build, deliver it the same
    way on confirmation without a review loop. `developer` and `reviewer` never commit, push, post
-   comments, or call `gh`.
+   comments, or call `gh`. Before delivery, check that the developer reply contains the mandatory
+   reply template sections in `roles/developer.md` (`## Changes`, `## Verification`,
+   `## Out of scope`, `## Risks`) and post the reply as a pull request comment.
 3. For a quality build, call `reviewer` read-only on the full change since the task's base commit
    with the task, acceptance criteria, and the task's captured `baseSha` when available, without
    implementer narrative. `reviewer` remains a separate read-only process with its own per-task
@@ -137,17 +174,19 @@ risk, or when the operator wants review, delegate instead of editing code yourse
    severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated
    criterion/evidence`). Follow-ups do not block this PR and are never looped, but the
    orchestrator relays them in the pull request comment and registers every Follow-up before
-   marking the PR ready (open a follow-up issue when the project uses issues, or fold a small
-   same-surface Follow-up into the same PR when it stays small); unrecorded Follow-ups block
-   ready. Notes are style/taste/speculation only without a concrete failure mechanism (style,
+   marking the PR ready (create a child task in the loop-task store with `parentTaskId` on the
+   child and its id in the parent's `followups`, and open a follow-up issue when the project uses
+   issues and link the issue in the child task and PR comment, or fold a small same-surface
+   Follow-up into the same PR when it stays small); unrecorded Follow-ups block ready. Notes are style/taste/speculation only without a concrete failure mechanism (style,
    taste, naming polish, or speculative future risk); Notes never
    trigger rework, never block ready or merge, and never escalate; the orchestrator relays them in
    the pull request comment and final message, never loops them, and never sends them to the
    developer. Findings are looped to zero before merge; Follow-ups are never looped; Notes are
    never looped. `SCOPE: SPLIT <reason>` means the
    change is too large or mixes unrelated responsibilities to review safely; the orchestrator
-   decides the split (creates issues or pull requests, queues them, keeps `Part of`/`Closes`
-   references) and continues, never stopping for the operator. Routine review bookkeeping and
+   decides the split (creates child tasks in the loop-task store queued in the batch, creates
+   issues or pull requests when needed, keeps `Part of`/`Closes` references) and continues, never
+   stopping for the operator. Routine review bookkeeping and
    trivial scope decisions are orchestrator decisions recorded in the pull request comment;
    operator escalation is reserved for ambiguous or contradictory requirements, irreversible or
    operator-only decisions, and the soft review-round cap. In the quality build's published PR

@@ -77,9 +77,11 @@ requested explicitly and has no review loop.
   (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
   Follow-ups do not block this PR and are never looped, but the orchestrator must
   relay them in the pull request comment and register every Follow-up before
-  marking the PR ready (open a follow-up issue when the project uses issues, or
-  fold a small same-surface Follow-up into the same PR when it stays small);
-  unrecorded Follow-ups block ready.
+  marking the PR ready (create a child task in the loop-task store with
+  `parentTaskId` on the child and its id in the parent's `followups`, or open a
+  follow-up issue when the project uses issues and link the issue in the child
+  task and PR comment, or fold a small same-surface Follow-up into the same PR
+  when it stays small); unrecorded Follow-ups block ready.
 - **Notes** are style/taste/speculation only without a concrete failure
   mechanism: style, taste, naming polish, or speculative future risk. Notes never
   trigger rework, never block ready or merge, and never escalate; the orchestrator
@@ -89,10 +91,10 @@ requested explicitly and has no review loop.
   (out-of-scope), never a Note; Notes are style/taste/speculation only.
 - `SCOPE: SPLIT <one-line reason>` means the change is too large or mixes
   unrelated responsibilities to review safely. The orchestrator decides the
-  split (creates issues or pull requests, queues them, keeps `Part of`/`Closes`
-  references) and continues; it never stops for the operator, and the scope
-  signal does not by itself prevent approval when the verdict is `APPROVE` with
-  no Findings. Routine review
+  split (creates child tasks in the loop-task store queued in the batch, creates
+  issues or pull requests when needed, keeps `Part of`/`Closes` references) and
+  continues; it never stops for the operator, and the scope signal does not by
+  itself prevent approval when the verdict is `APPROVE` with no Findings. Routine review
   bookkeeping and trivial scope decisions are orchestrator decisions recorded in
   the pull request comment; operator escalation is reserved for ambiguous or
   contradictory requirements, irreversible or operator-only decisions, and the
@@ -100,6 +102,20 @@ requested explicitly and has no review loop.
 
 ## Before you start
 
+- For quality-build loop work (local branch, published PR, service delivery, or
+  batch), a stored task exists in the durable loop-task store (tools
+  `task_create`/`task_get`/`task_update`).
+  Create it in `draft` with `origin` (`issue`, `chat`, `brief`, or `manual`;
+  issue is an optional origin reference, never required and never created in a
+  third-party repository unless the operator asks) and `directory`, fill the
+  canonical task brief template in `roles/AGENTS.md`, and transition it to
+  `ready` before the first delegation so `brief.md` and `briefSha256` freeze.
+  Pass the frozen brief text verbatim as `task` for every developer and reviewer
+  call and never rewrite it across review rounds or rework: put deltas and
+  Findings in `feedback` so the per-task delegation session and base fingerprint
+  stay intact. Update `status`, `links` (`pr`, `branch`, `issueUrl`, `chatIds`),
+  `parentTaskId`, and `followups` as work progresses, and mark the task `done`
+  after merge (or `dropped` when abandoned).
 - One logical change per pull request. If the work covers two unrelated changes,
   split it into two pull requests.
 - The branch starts from an up-to-date `base` — the repository's default branch,
@@ -131,6 +147,12 @@ requested explicitly and has no review loop.
      --title "<commit subject>" --body-file <body.md>
    gh pr edit <number> --title "<commit subject>" --body-file <body.md>
    ```
+
+   Post the developer reply as a pull request comment before delivery after
+   checking it contains the mandatory reply template sections in
+   `roles/developer.md` (`## Changes`, `## Verification`, `## Out of scope`,
+   `## Risks`). Update the stored task's `status` and `links` (`pr`, `branch`,
+   `issueUrl`, `chatIds`) as the branch, PR, and review rounds progress.
 
    The title equals the commit subject verbatim. The body shape has one source: when
    `.github/pull_request_template.md` exists it is authoritative — fill its
@@ -181,7 +203,9 @@ requested explicitly and has no review loop.
 10. Confirm `git log --oneline <base>..HEAD` shows exactly one commit of its own
     (plus the parent's commits when the task is stacked) and that the changed
     files match the description.
-11. After a successful merge, perform the post-merge cleanup below.
+11. After a successful merge, mark the stored task `done` and finalize its
+    `links` (or mark it `dropped` when abandoned), then perform the post-merge
+    cleanup below.
 
 ## Post-merge cleanup
 
