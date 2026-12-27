@@ -10853,3 +10853,235 @@ test("chat artifacts panel lists previews uploads replaces deletes and refreshes
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.equal(chat.elements["app-shell"].dataset.artifactsOpen, "false");
 });
+
+test("chat artifacts uploads multiple files sequentially with per-file conflicts and failures", { timeout: 20_000 }, async (t) => {
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [],
+  };
+  let entries = [
+    { name: "keep.txt", size: 4, mtimeMs: 1000, kind: "text" },
+    { name: "replace.txt", size: 3, mtimeMs: 1001, kind: "text" },
+  ];
+  const uploads = [];
+  const listRequests = [];
+  let activeUploads = 0;
+  let maxActiveUploads = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    confirm: (message) => !message.includes('"keep.txt"'),
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/artifacts/chat-a" && method === "GET") {
+        listRequests.push(path);
+        return jsonResponse({ artifacts: entries });
+      }
+      if ((path === "/api/artifacts/chat-a" || path === "/api/artifacts/chat-a?replace=1") && method === "POST") {
+        const body = JSON.parse(init.body);
+        activeUploads += 1;
+        maxActiveUploads = Math.max(maxActiveUploads, activeUploads);
+        uploads.push({ path, name: body.name });
+        await delay(2);
+        activeUploads -= 1;
+        if (path === "/api/artifacts/chat-a" && (body.name === "keep.txt" || body.name === "replace.txt")) {
+          return jsonResponse({ code: "artifact_exists", message: "exists" }, false, 409);
+        }
+        if (body.name === "reject.txt") {
+          return jsonResponse({ code: "artifact_too_large", message: "too large" }, false, 413);
+        }
+        const content = Buffer.from(body.data, "base64");
+        entries = [
+          ...entries.filter((entry) => entry.name !== body.name),
+          {
+            name: body.name,
+            size: content.byteLength,
+            mtimeMs: 3000 + uploads.length,
+            kind: body.name.endsWith(".md") ? "markdown" : "text",
+          },
+        ];
+        return jsonResponse({ artifact: entries.at(-1), url: `/artifacts/chat-a/${body.name}` });
+      }
+      if (path.startsWith("/artifacts/chat-a/last.md")) return textResponse("# Last\n\nlast body", true, 200);
+      if (path.startsWith("/artifacts/chat-a/")) return textResponse("body", true, 200);
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  const toggle = chat.elements["artifacts-toggle"];
+  const panel = chat.elements["artifacts-panel"];
+  toggle.click();
+  await flush(20);
+  assert.equal(panel.hidden, false);
+
+  const uploadInput = chat.elements["artifact-upload-input"];
+  uploadInput.files = [
+    makeAttachmentFile("first.txt", { text: "first" }),
+    makeAttachmentFile("keep.txt", { text: "keep-new" }),
+    makeAttachmentFile("replace.txt", { text: "replaced" }),
+    makeAttachmentFile("reject.txt", { text: "rejected" }),
+    makeAttachmentFile("last.md", { type: "text/markdown", text: "# Last" }),
+  ];
+  const listBefore = listRequests.length;
+  uploadInput.dispatchEvent("change");
+  await delay(100);
+  await flush(40);
+
+  assert.equal(maxActiveUploads, 1);
+  assert.deepEqual(
+    uploads.map((upload) => upload.name),
+    ["first.txt", "keep.txt", "replace.txt", "replace.txt", "reject.txt", "last.md"],
+  );
+  assert.equal(uploads[3].path, "/api/artifacts/chat-a?replace=1");
+  assert.deepEqual(chat.confirmCalls, [
+    '"keep.txt" already exists. Replace it?',
+    '"replace.txt" already exists. Replace it?',
+  ]);
+  assert.equal(listRequests.length, listBefore + 1);
+  assert.deepEqual(entries.map((entry) => entry.name).sort(), ["first.txt", "keep.txt", "last.md", "replace.txt"]);
+  assert.equal(entries.find((entry) => entry.name === "keep.txt").size, 4);
+  assert.equal(entries.find((entry) => entry.name === "replace.txt").size, Buffer.byteLength("replaced"));
+  assert.equal(toggle.textContent, "Files (4)");
+  assert.equal(uploadInput.value, "");
+  assert.equal(chat.elements["artifacts-status"].hidden, true);
+  assert.equal(chat.elements["artifacts-status"].textContent, "");
+  assert.equal(chat.elements["artifacts-error"].hidden, false);
+  assert.equal(chat.elements["artifacts-error"].textContent, "Could not upload the file. Try again.");
+  const lastItem = chat.elements["artifacts-list"].querySelectorAll(".artifact-item")
+    .find((item) => item.dataset.name === "last.md");
+  assert.ok(lastItem);
+  assert.equal(lastItem.dataset.selected, "true");
+  const preview = chat.elements["artifact-preview"].querySelector(".artifact-preview-markdown");
+  assert.ok(preview);
+  assert.equal(preview.querySelector("h1").textContent, "Last");
+});
+
+test("chat artifacts batch upload guards overlapping selections until the whole batch finishes", { timeout: 20_000 }, async (t) => {
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [],
+  };
+  let entries = [];
+  const gate = deferred();
+  const uploads = [];
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/artifacts/chat-a" && method === "GET") return jsonResponse({ artifacts: entries });
+      if (path === "/api/artifacts/chat-a" && method === "POST") {
+        const body = JSON.parse(init.body);
+        uploads.push(body.name);
+        if (body.name === "one.txt") await gate.promise;
+        const content = Buffer.from(body.data, "base64");
+        entries = [
+          ...entries.filter((entry) => entry.name !== body.name),
+          { name: body.name, size: content.byteLength, mtimeMs: 2000 + uploads.length, kind: "text" },
+        ];
+        return jsonResponse({ artifact: entries.at(-1), url: `/artifacts/chat-a/${body.name}` });
+      }
+      if (path.startsWith("/artifacts/chat-a/")) return textResponse("body", true, 200);
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  chat.elements["artifacts-toggle"].click();
+  await flush(20);
+
+  const uploadInput = chat.elements["artifact-upload-input"];
+  uploadInput.files = [
+    makeAttachmentFile("one.txt", { text: "one" }),
+    makeAttachmentFile("two.txt", { text: "two" }),
+  ];
+  uploadInput.dispatchEvent("change");
+  await flush(20);
+  assert.deepEqual(uploads, ["one.txt"]);
+  assert.equal(chat.elements["artifacts-status"].hidden, false);
+  assert.equal(chat.elements["artifacts-status"].textContent, "Uploading…");
+
+  uploadInput.files = [makeAttachmentFile("three.txt", { text: "three" })];
+  uploadInput.value = "three.txt";
+  uploadInput.dispatchEvent("change");
+  assert.equal(uploadInput.value, "");
+  assert.deepEqual(uploads, ["one.txt"]);
+
+  gate.resolve();
+  await flush(50);
+  assert.deepEqual(uploads, ["one.txt", "two.txt"]);
+  assert.equal(chat.elements["artifacts-toggle"].textContent, "Files (2)");
+  assert.equal(uploadInput.value, "");
+  assert.equal(chat.elements["artifacts-status"].hidden, true);
+  const twoItem = chat.elements["artifacts-list"].querySelectorAll(".artifact-item")
+    .find((item) => item.dataset.name === "two.txt");
+  assert.ok(twoItem);
+  assert.equal(twoItem.dataset.selected, "true");
+});
+
+test("chat artifacts batch upload stops remaining files when the chat switches", { timeout: 20_000 }, async (t) => {
+  const gate = deferred();
+  const uploads = [];
+  let entriesA = [];
+  const chat = await mountChat(t, {
+    sessions: [
+      { id: "chat-a", title: "Chat A", busy: false },
+      { id: "chat-b", title: "Chat B", busy: false },
+    ],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-b?limit=30") {
+        return jsonResponse({ summary: { id: "chat-b", title: "Chat B", busy: false }, messages: [] });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/artifacts/chat-a" && method === "GET") return jsonResponse({ artifacts: entriesA });
+      if (path === "/api/artifacts/chat-b" && method === "GET") return jsonResponse({ artifacts: [] });
+      if (path === "/api/artifacts/chat-a" && method === "POST") {
+        const body = JSON.parse(init.body);
+        uploads.push(body.name);
+        if (body.name === "first.txt") await gate.promise;
+        const content = Buffer.from(body.data, "base64");
+        entriesA = [
+          ...entriesA.filter((entry) => entry.name !== body.name),
+          { name: body.name, size: content.byteLength, mtimeMs: 2000 + uploads.length, kind: "text" },
+        ];
+        return jsonResponse({ artifact: entriesA.at(-1), url: `/artifacts/chat-a/${body.name}` });
+      }
+      if (path.startsWith("/artifacts/chat-a/")) return textResponse("body", true, 200);
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  chat.elements["artifacts-toggle"].click();
+  await flush(20);
+  const uploadInput = chat.elements["artifact-upload-input"];
+  uploadInput.files = [
+    makeAttachmentFile("first.txt", { text: "first" }),
+    makeAttachmentFile("second.txt", { text: "second" }),
+  ];
+  uploadInput.dispatchEvent("change");
+  await flush(20);
+  assert.deepEqual(uploads, ["first.txt"]);
+
+  chat.elements["session-list"].querySelectorAll(".session-item")[1].click();
+  await flush(30);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  gate.resolve();
+  await flush(50);
+
+  assert.deepEqual(uploads, ["first.txt"]);
+  assert.equal(chat.elements["artifacts-toggle"].textContent, "Files (0)");
+  assert.equal(chat.elements["artifacts-error"].hidden, true);
+  assert.equal(chat.elements["artifacts-status"].hidden, true);
+  assert.equal(uploadInput.value, "");
+});

@@ -171,7 +171,7 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
           <h2 class="artifacts-title">{translate(locale, "chat.files")}</h2>
           <label class="artifacts-upload" title={translate(locale, "chat.files_upload")}>
             {translate(locale, "chat.files_upload")}
-            <input id="artifact-upload-input" class="sr-only" type="file" />
+            <input id="artifact-upload-input" class="sr-only" type="file" multiple />
           </label>
         </header>
         <p id="artifacts-status" class="artifacts-status" role="status" hidden></p>

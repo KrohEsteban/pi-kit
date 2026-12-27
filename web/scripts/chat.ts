@@ -1483,46 +1483,70 @@ function fileToBase64(file: { arrayBuffer(): Promise<ArrayBuffer> }): Promise<st
   });
 }
 
-async function uploadArtifactFile(file: { name: string; type: string; arrayBuffer(): Promise<ArrayBuffer> }): Promise<void> {
+type ArtifactUploadFile = { name: string; type: string; arrayBuffer(): Promise<ArrayBuffer> };
+
+async function uploadArtifactFile(chatId: string, file: ArtifactUploadFile): Promise<boolean> {
+  const data = await fileToBase64(file);
+  const payload = {
+    name: file.name,
+    mimeType: typeof file.type === "string" && file.type.length > 0 ? file.type : "application/octet-stream",
+    data,
+  };
+  const upload = (replace: boolean) => api<{ artifact: ArtifactEntry }>(
+    `/api/artifacts/${encodeURIComponent(chatId)}${replace ? "?replace=1" : ""}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  try {
+    await upload(false);
+  } catch (error) {
+    const code = error instanceof Error ? (error as Error & { code?: string }).code : undefined;
+    const status = error instanceof Error ? (error as Error & { status?: number }).status : undefined;
+    if (code === "artifact_exists" || status === 409) {
+      const confirmed = typeof window !== "undefined"
+        && typeof window.confirm === "function"
+        && window.confirm(formatMessage("chat.files_conflict", { name: file.name }));
+      if (!confirmed) return false;
+      await upload(true);
+    } else {
+      throw error;
+    }
+  }
+  return true;
+}
+
+async function uploadArtifactFiles(files: ArtifactUploadFile[]): Promise<void> {
   const chatId = artifactsChatId;
-  if (chatId === null || artifactsUploadInFlight) return;
+  if (chatId === null || artifactsUploadInFlight || files.length === 0) return;
   artifactsUploadInFlight = true;
   setArtifactsError(null);
   setArtifactsStatus(t("chat.files_uploading"));
+  let lastUploadedName: string | null = null;
+  let uploadFailed = false;
   try {
-    const data = await fileToBase64(file);
-    const payload = {
-      name: file.name,
-      mimeType: typeof file.type === "string" && file.type.length > 0 ? file.type : "application/octet-stream",
-      data,
-    };
-    const upload = (replace: boolean) => api<{ artifact: ArtifactEntry }>(
-      `/api/artifacts/${encodeURIComponent(chatId)}${replace ? "?replace=1" : ""}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      },
-    );
-    try {
-      await upload(false);
-    } catch (error) {
-      const code = error instanceof Error ? (error as Error & { code?: string }).code : undefined;
-      const status = error instanceof Error ? (error as Error & { status?: number }).status : undefined;
-      if (code === "artifact_exists" || status === 409) {
-        const confirmed = typeof window !== "undefined"
-          && typeof window.confirm === "function"
-          && window.confirm(formatMessage("chat.files_conflict", { name: file.name }));
-        if (!confirmed) return;
-        await upload(true);
-      } else {
-        throw error;
+    for (const file of files) {
+      if (artifactsChatId !== chatId) break;
+      try {
+        const uploaded = await uploadArtifactFile(chatId, file);
+        if (artifactsChatId !== chatId) break;
+        if (uploaded) lastUploadedName = file.name;
+      } catch {
+        if (artifactsChatId !== chatId) break;
+        uploadFailed = true;
+        setArtifactsError(t("chat.files_upload_error"));
       }
     }
     if (artifactsChatId !== chatId) return;
-    await refreshArtifacts({ selectName: file.name, quiet: true });
-  } catch {
-    if (artifactsChatId === chatId) setArtifactsError(t("chat.files_upload_error"));
+    await refreshArtifacts(
+      lastUploadedName === null
+        ? { quiet: true }
+        : { selectName: lastUploadedName, quiet: true },
+    );
+    if (artifactsChatId !== chatId) return;
+    if (uploadFailed) setArtifactsError(t("chat.files_upload_error"));
   } finally {
     artifactsUploadInFlight = false;
     setArtifactsStatus(null);
@@ -6523,8 +6547,12 @@ taskActionResolve.addEventListener("click", () => { void transitionSelectedTask(
 taskActionDelete.addEventListener("click", () => { void deleteSelectedTask(); });
 artifactsUploadInput.addEventListener("change", () => {
   const files = Array.from(artifactsUploadInput.files ?? []);
-  const file = files[0];
-  if (file !== undefined) void uploadArtifactFile(file);
+  if (files.length === 0) return;
+  if (artifactsUploadInFlight || artifactsChatId === null) {
+    artifactsUploadInput.value = "";
+    return;
+  }
+  void uploadArtifactFiles(files);
 });
 cancelButton.addEventListener("click", () => {
   if (currentChatId === null) return;

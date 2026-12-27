@@ -132,6 +132,53 @@ test("artifacts panel previews edits uploads replaces downloads deletes and rend
   await popup.close();
 });
 
+test("artifacts panel uploads multiple selected files with per-file conflict confirmation", async ({ page, app }) => {
+  const chat = await app.createChat("Batch artifacts");
+  writeArtifact(app.home, chat.id, "keep.md", "# Keep original");
+  writeArtifact(app.home, chat.id, "replace.md", "# Replace original");
+  app.writeHistory(chat.id, [
+    { role: "user", text: "Upload several files" },
+    { role: "assistant", text: "Ready" },
+  ]);
+  await signIn(page, app);
+  await page.locator(`#session-list .session-row[data-session-id="${chat.id}"] .session-item`).click();
+  await expect(page.locator("#chat-title")).toHaveText("Batch artifacts");
+  const toggle = page.locator("#artifacts-toggle");
+  const panel = page.locator("#artifacts-panel");
+  await expect(toggle).toHaveText("Files (2)");
+  await toggle.click();
+  await expect(panel).toBeVisible();
+
+  const dialogMessages: string[] = [];
+  page.on("dialog", (dialog) => {
+    dialogMessages.push(dialog.message());
+    if (dialog.message().includes('"replace.md"')) void dialog.accept();
+    else void dialog.dismiss();
+  });
+  const uploadInput = page.locator("#artifact-upload-input");
+  await uploadInput.setInputFiles([
+    { name: "first.txt", mimeType: "text/plain", buffer: Buffer.from("first body") },
+    { name: "keep.md", mimeType: "text/markdown", buffer: Buffer.from("# Keep changed") },
+    { name: "replace.md", mimeType: "text/markdown", buffer: Buffer.from("# Replaced\n\nnew body") },
+    { name: "last.txt", mimeType: "text/plain", buffer: Buffer.from("last body") },
+  ]);
+
+  await expect(toggle).toHaveText("Files (4)");
+  await expect(page.locator("#artifacts-status")).toBeHidden();
+  await expect(page.locator("#artifacts-error")).toBeHidden();
+  await expect(page.locator("#artifact-preview .artifact-preview-pre")).toHaveText("last body");
+  await expect(page.locator('#artifacts-list .artifact-item[data-name="last.txt"]')).toHaveAttribute("data-selected", "true");
+  expect(await uploadInput.evaluate((element: HTMLInputElement) => element.value)).toBe("");
+  expect(dialogMessages).toEqual([
+    '"keep.md" already exists. Replace it?',
+    '"replace.md" already exists. Replace it?',
+  ]);
+  expect(readFileSync(artifactPath(app.home, chat.id, "first.txt"), "utf8")).toBe("first body");
+  expect(readFileSync(artifactPath(app.home, chat.id, "keep.md"), "utf8")).toBe("# Keep original");
+  expect(readFileSync(artifactPath(app.home, chat.id, "replace.md"), "utf8")).toContain("# Replaced");
+  expect(readFileSync(artifactPath(app.home, chat.id, "last.txt"), "utf8")).toBe("last body");
+});
+
 test("artifacts panel at tablet width has a visible Back control and Escape closes it", async ({ page, app }) => {
   await page.setViewportSize({ width: 900, height: 800 });
   const chat = await app.createChat("Tablet artifacts");

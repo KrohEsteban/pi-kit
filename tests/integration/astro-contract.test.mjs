@@ -1155,7 +1155,7 @@ test("chat artifacts routes, panel markup, relative links, and CSP iframe suppor
   assert.match(page, /aria-controls="artifacts-panel"/);
   assert.match(page, /id="artifacts-panel"/);
   assert.match(page, /id="artifacts-back"/);
-  assert.match(page, /id="artifact-upload-input"[^>]*type="file"/);
+  assert.match(page, /id="artifact-upload-input"[^>]*type="file"[^>]*multiple/);
   assert.match(page, /id="artifacts-list"/);
   assert.match(page, /id="artifact-preview"/);
   assert.match(script, /ARTIFACT_POLL_INTERVAL_MS = 2_500/);
