@@ -1666,15 +1666,21 @@ adds `kind` (`restart` default for legacy rows, or `update`), `previous_revision
 `current_revision` to `update_operations`, and v9 drops the retired legacy `tasks` table after its
 rows are archived. Reopening and multiple process connections are idempotent and WAL-safe.
 
-Database location migration runs before any database access from engine startup, CLI dispatch,
-operations/service factories, and internal update entry points. When only the legacy
-`PI_KIT_HOME/tasks/pi-kit.sqlite` exists and the engine is stopped, it checkpoints the legacy WAL,
-verifies or removes empty legacy sidecars, and atomically renames the main file into
+Database location migration runs while the engine is stopped: engine startup (`pi-kit serve` keeps
+self-start detection), direct CLI dispatch and operations/service factories (which refuse with an
+actionable AppError while an engine runs against a legacy database), and internal update entry
+points. Commands whose first job is to stop the engine defer it: the detached update transaction
+migrates after `stop-engine` and before package mutation, the detached restart transaction stops,
+migrates, and starts during `restart-engine`, and external `pi-kit restart` stops the active engine
+before migrating and starts it again; external `pi-kit update` still refuses with
+`update_requires_host_pi_cli` before migration, and in-chat update/restart scheduling applies the
+additive schema migrations through v8 to the active legacy database before writing the scheduled
+row; the file move and v9 `tasks` archive/drop still wait for engine stop. Migration checkpoints the
+legacy WAL, verifies or removes empty legacy sidecars, and atomically renames the main file into
 `PI_KIT_HOME/state/pi-kit.sqlite` (file mode 0600 in a mode 0700 directory), then removes leftover
-legacy `-wal`/`-shm`/`-journal` sidecars. If the engine is running it fails with an actionable
-AppError instead of moving files under a live engine; both databases existing or `state` existing
-as a regular file also fail loudly. Migration archives legacy `tasks/` subdirectories containing
-`issue.json` and no `task.json` plus a JSON dump of legacy `tasks` table rows under
+legacy `-wal`/`-shm`/`-journal` sidecars. Both databases existing or `state` existing as a regular
+file fail loudly. Migration archives legacy `tasks/` subdirectories containing `issue.json` and no
+`task.json` plus a JSON dump of legacy `tasks` table rows under
 `PI_KIT_HOME/archive/legacy-tasks/`, without deleting unknown subdirectories, before schema v9
 drops the `tasks` table. New durable task directories contain `task.json` and are left untouched
 by legacy task directory archiving.
@@ -2202,7 +2208,9 @@ rejected); each step records start/end/exit/summary and updates `current_step`. 
 `refresh-links` (runtime config, launcher embedding the package entrypoint, shared
 instructions), `compose-up`
 (Docker Compose `up -d --build`, preserving tunnel profile when requested), `restart-engine`
-(requires an active unit and runs `systemctl --user restart pi-kit-engine.service`), then
+(requires an active unit; normally runs `systemctl --user restart pi-kit-engine.service`, while
+for a legacy `tasks/pi-kit.sqlite` database it stops the unit, migrates the database to
+`state/pi-kit.sqlite` after the engine is inactive, and starts the unit again), then
 `verify` (bounded polling that always requires the active engine unit, engine `/healthz`, Compose
 reporting the `web` service running, and web `/healthz`; Compose web-service status is probed once
 and then at a coarser interval, web health is skipped only until Compose confirms web running,
@@ -2211,8 +2219,9 @@ reported distinctly from not-running/not-listed and unhealthy HTTP responses, an
 timeout uses `update_verify_failed` with bounded sanitized diagnostics).
 
 `update` is a two-phase transaction across `execve`. The old CLI prep phase runs `stop-engine`
-(stops the active unit and waits for inactivity; failure `systemd_stop_failed`, leaving the engine
-running and performing no package mutation), `package-update` (records `previous_revision`, runs
+(stops the active unit and waits for inactivity, then migrates any legacy `tasks/pi-kit.sqlite`
+database to `state/pi-kit.sqlite` while the engine is stopped; failure `systemd_stop_failed`,
+leaving the engine running and performing no package mutation), `package-update` (records `previous_revision`, runs
 `pi update git:github.com/KrohEsteban/pi-kit` only, never `--all` or Pi core, in `PI_KIT_HOME`
 with only the four fixed runtime variables (`PATH`, `HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`)
 plus optional non-secret systemd user-bus variables (`XDG_RUNTIME_DIR`,

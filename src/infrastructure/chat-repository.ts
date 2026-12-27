@@ -58,11 +58,18 @@ export interface ChatListPageResult {
   hasMore: boolean;
 }
 
+export interface ChatRepositoryOptions {
+  maxSchemaVersion?: number;
+}
+
 export class ChatRepository {
   readonly #database: DatabaseSync;
 
-  public constructor(path: string) {
-    this.#database = openSqliteDatabase(path);
+  public constructor(path: string, options: ChatRepositoryOptions = {}) {
+    this.#database = openSqliteDatabase(path,
+      options.maxSchemaVersion === undefined
+        ? {}
+        : { maxSchemaVersion: options.maxSchemaVersion });
   }
 
   public create(summary: ChatSummary): void {

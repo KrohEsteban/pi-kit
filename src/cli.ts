@@ -83,12 +83,16 @@ async function main(): Promise<void> {
     await startEngine();
     return;
   }
-  migrateDatabaseLocation(resolveRuntimePaths());
-  if (
-    process.argv[2] === "internal"
-    && (process.argv[3] === "update-run" || process.argv[3] === "update-activate")
-  ) {
-    await runInternalUpdateCommand(process.argv[3], process.argv.slice(4));
+  const internalCommand = argv[0] === "internal"
+    && (argv[1] === "update-run" || argv[1] === "update-activate")
+    ? argv[1]
+    : null;
+  const defersMigration = internalCommand !== null
+    || argv[0] === "restart"
+    || argv[0] === "update";
+  if (!defersMigration) migrateDatabaseLocation(resolveRuntimePaths());
+  if (internalCommand !== null) {
+    await runInternalUpdateCommand(internalCommand, argv.slice(2));
     return;
   }
   if (argv[0] === "job") {
@@ -137,7 +141,7 @@ async function main(): Promise<void> {
     throw error;
   }
   const { command, subcommand, tunnel, recoverLock, destination } = invocation;
-  const operations = createOperations();
+  const operations = createOperations(process.env, { migrateDatabase: !defersMigration });
   let result: unknown;
   try {
     if (command === "start") result = await operations.start(tunnel);

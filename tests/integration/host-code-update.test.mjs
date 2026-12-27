@@ -34,6 +34,7 @@ import { SystemdManager } from "../../dist/infrastructure/systemd-manager.js";
 import { readEnvValues, writeEnvFileAtomic } from "../../dist/infrastructure/env-file.js";
 import { UpdateRepository } from "../../dist/infrastructure/update-repository.js";
 import { SystemUpdateReadinessProbe } from "../../dist/infrastructure/update-probe.js";
+import { openSqliteDatabase } from "../../dist/infrastructure/sqlite-database.js";
 import {
   CODE_UPDATE_STEPS,
   UPDATE_RUNNER_MARKER,
@@ -2206,4 +2207,191 @@ test("full update transaction with a legacy tasks database preserves the in-flig
   assert.equal(operation.kind, "update");
   assert.equal(operation.activeKey, null);
   assert.equal(restoredChats.find("chat-1")?.title, "Legacy chat");
+});
+
+test("detached in-chat update on a legacy database stops the active engine before migrating and preserves the scheduled operation", { timeout: 90_000 }, async (t) => {
+  const context = await setup(t);
+  const legacyPath = join(context.home, "tasks", "pi-kit.sqlite");
+  mkdirSync(join(context.home, "tasks"), { recursive: true, mode: 0o700 });
+  const chats = new ChatRepository(legacyPath);
+  chats.create({
+    id: "chat-legacy",
+    title: "Legacy chat",
+    createdAt: "2026-12-14T12:00:00.000Z",
+    updatedAt: "2026-12-14T12:00:00.000Z",
+    busy: false,
+  });
+  chats.close();
+  setEngineState(context, "active");
+
+  const result = runPackageCli(context, ["update"], inChatEnv());
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const response = JSON.parse(result.stdout);
+  assert.equal(response.scheduled, true);
+
+  await waitFor(
+    () => existsSync(context.paths.databaseFile) && !existsSync(legacyPath),
+    "legacy database migration during detached update",
+  );
+  const { updates, chats: restoredChats } = openRepositories(context);
+  t.after(() => updates.close());
+  t.after(() => restoredChats.close());
+  const operation = await waitForTerminal(updates, response.operationId);
+  assert.equal(operation.status, "succeeded", JSON.stringify({
+    errorCode: operation.errorCode,
+    errorMessage: operation.errorMessage,
+    steps: updates.listSteps(response.operationId),
+  }));
+  assert.equal(operation.kind, "update");
+  assert.equal(operation.activeKey, null);
+  assert.equal(restoredChats.find("chat-legacy")?.title, "Legacy chat");
+  const events = readEvents(context);
+  const stopIndex = findEventIndex(events, (event) => (
+    event.kind === "systemctl" && event.args.includes("stop")
+  ));
+  const piIndex = findEventIndex(events, (event) => (
+    event.kind === "pi" && event.args[0] === "update"
+  ));
+  assert.ok(stopIndex >= 0 && piIndex > stopIndex, JSON.stringify(events, null, 2));
+});
+
+test("detached update migrates a schema v7 legacy database after scheduling and stopping the active engine", { timeout: 90_000 }, async (t) => {
+  const context = await setup(t);
+  const legacyPath = join(context.home, "tasks", "pi-kit.sqlite");
+  mkdirSync(join(context.home, "tasks"), { recursive: true, mode: 0o700 });
+  const legacy = openSqliteDatabase(legacyPath, { maxSchemaVersion: 7 });
+  legacy.close();
+  const seed = new DatabaseSync(legacyPath);
+  seed.exec("PRAGMA journal_mode = WAL");
+  seed.exec("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL)");
+  seed.prepare("INSERT INTO tasks (id, title, status) VALUES (?, ?, ?)").run(
+    "task-v7",
+    "Legacy v7 task",
+    "open",
+  );
+  seed.prepare(
+    "INSERT INTO chats (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+  ).run(
+    "chat-v7",
+    "Legacy v7 chat",
+    "2026-12-14T12:00:00.000Z",
+    "2026-12-14T12:00:00.000Z",
+  );
+  assert.equal(seed.prepare("PRAGMA user_version").get().user_version, 7);
+  const columns = seed.prepare("PRAGMA table_info(update_operations)").all().map((row) => row.name);
+  assert.ok(!columns.includes("kind"), "schema v7 update_operations must not have v8 columns");
+  seed.close();
+  setEngineState(context, "active");
+
+  const result = runPackageCli(context, ["update"], inChatEnv());
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const response = JSON.parse(result.stdout);
+  assert.equal(response.scheduled, true);
+
+  await waitFor(
+    () => existsSync(context.paths.databaseFile) && !existsSync(legacyPath),
+    "schema v7 legacy migration during detached update",
+  );
+  const { updates, chats } = openRepositories(context);
+  t.after(() => updates.close());
+  t.after(() => chats.close());
+  const operation = await waitForTerminal(updates, response.operationId);
+  assert.equal(operation.status, "succeeded", JSON.stringify({
+    errorCode: operation.errorCode,
+    errorMessage: operation.errorMessage,
+    steps: updates.listSteps(response.operationId),
+  }));
+  assert.equal(operation.kind, "update");
+  assert.equal(operation.activeKey, null);
+  assert.equal(chats.find("chat-v7")?.title, "Legacy v7 chat");
+  const archive = join(context.home, "archive", "legacy-tasks", "tasks-table.json");
+  assert.deepEqual(JSON.parse(readFileSync(archive, "utf8")), [{
+    id: "task-v7",
+    title: "Legacy v7 task",
+    status: "open",
+  }]);
+  const migrated = new DatabaseSync(context.paths.databaseFile);
+  try {
+    assert.equal(migrated.prepare("PRAGMA user_version").get().user_version, 9);
+    assert.equal(
+      migrated.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").get(),
+      undefined,
+    );
+  } finally {
+    migrated.close();
+  }
+});
+
+test("external restart stops the active engine, migrates a legacy database, and restarts", { timeout: 60_000 }, async (t) => {
+  const context = await setup(t);
+  const legacyPath = join(context.home, "tasks", "pi-kit.sqlite");
+  mkdirSync(join(context.home, "tasks"), { recursive: true, mode: 0o700 });
+  const chats = new ChatRepository(legacyPath);
+  chats.create({
+    id: "chat-legacy",
+    title: "Legacy chat",
+    createdAt: "2026-12-14T12:00:00.000Z",
+    updatedAt: "2026-12-14T12:00:00.000Z",
+    busy: false,
+  });
+  chats.close();
+  setEngineState(context, "active");
+
+  const restarted = runExternalPackageCli(context, ["restart", "--tunnel"]);
+  assert.equal(restarted.status, 0, restarted.stderr || restarted.stdout);
+  const payload = JSON.parse(restarted.stdout);
+  assert.equal(payload.started, true);
+  assert.equal(payload.tunnel, true);
+  assert.deepEqual(payload.engine, { restarted: true });
+  assert.equal(existsSync(legacyPath), false);
+  assert.equal(existsSync(context.paths.databaseFile), true);
+  const events = readEvents(context);
+  const stopIndex = findEventIndex(events, (event) => (
+    event.kind === "systemctl" && event.args.includes("stop")
+  ));
+  const startIndex = findEventIndex(events, (event) => (
+    event.kind === "systemctl" && event.args.includes("start")
+  ));
+  const composeIndex = findEventIndex(events, (event) => event.kind === "docker-up");
+  assert.ok(stopIndex >= 0 && startIndex > stopIndex && composeIndex > startIndex, JSON.stringify(events, null, 2));
+  const restoredChats = new ChatRepository(context.paths.databaseFile);
+  t.after(() => restoredChats.close());
+  assert.equal(restoredChats.find("chat-legacy")?.title, "Legacy chat");
+  const published = notifications(context);
+  assert.equal(published.length, 1);
+  assert.equal(published[0].source, "update");
+  assert.equal(published[0].title, "Host update succeeded");
+});
+
+test("direct CLI commands keep refusing a legacy migration while the engine is active", { timeout: 60_000 }, async (t) => {
+  const context = await setup(t);
+  const legacyPath = join(context.home, "tasks", "pi-kit.sqlite");
+  mkdirSync(join(context.home, "tasks"), { recursive: true, mode: 0o700 });
+  const chats = new ChatRepository(legacyPath);
+  chats.create({
+    id: "chat-legacy",
+    title: "Legacy chat",
+    createdAt: "2026-12-14T12:00:00.000Z",
+    updatedAt: "2026-12-14T12:00:00.000Z",
+    busy: false,
+  });
+  chats.close();
+  setEngineState(context, "active");
+
+  for (const args of [["status"], ["doctor"], ["start"]]) {
+    const refused = runPackageCli(context, args);
+    assert.equal(refused.status, 1, `${args.join(" ")} must fail`);
+    const error = JSON.parse(refused.stderr);
+    assert.equal(error.code, "database_migration_requires_engine_stopped", args.join(" "));
+    assert.match(error.message, /Stop pi-kit-engine\.service and restart it \(or restart the host\) to migrate/);
+    assert.equal(existsSync(legacyPath), true);
+    assert.equal(existsSync(context.paths.databaseFile), false);
+  }
+
+  const externalUpdate = runExternalPackageCli(context, ["update"]);
+  assert.equal(externalUpdate.status, 1);
+  const externalError = JSON.parse(externalUpdate.stderr);
+  assert.equal(externalError.code, "update_requires_host_pi_cli");
+  assert.equal(existsSync(legacyPath), true);
+  assert.equal(existsSync(context.paths.databaseFile), false);
 });

@@ -1231,16 +1231,26 @@ outcome or leaving the previous target replaced.
 
 The runtime SQLite database lives at `PI_KIT_HOME/state/pi-kit.sqlite`. On first startup after
 upgrading from a release that stored it at `PI_KIT_HOME/tasks/pi-kit.sqlite`, migration runs
-before any database access while the engine is stopped (or during the detached update transaction
-after `stop-engine`): it checkpoints the legacy WAL, verifies/removes empty legacy sidecars,
-atomically renames the main file into `state/` (mode 0600 in a mode 0700 directory), and removes
-leftover legacy `-wal`/`-shm`/`-journal` sidecars. It archives legacy `tasks/` subdirectories that
-contain `issue.json` and no `task.json`, plus rows from the retired legacy `tasks` table, under
-`PI_KIT_HOME/archive/legacy-tasks/` before schema v9 drops that table; unknown subdirectories are
-left untouched. If the engine is running, migration refuses instead of moving files under a live
-engine: stop `pi-kit-engine.service` and restart it (or restart the host) to migrate. Both the
-legacy and new database existing at once, or `state` existing as a regular file, fail loudly for
-manual resolution.
+while the engine is stopped: it checkpoints the legacy WAL, verifies/removes empty legacy
+sidecars, atomically renames the main file into `state/` (mode 0600 in a mode 0700 directory),
+and removes leftover legacy `-wal`/`-shm`/`-journal` sidecars. It archives legacy `tasks/`
+subdirectories that contain `issue.json` and no `task.json`, plus rows from the retired legacy
+`tasks` table, under `PI_KIT_HOME/archive/legacy-tasks/` before schema v9 drops that table;
+unknown subdirectories are left untouched.
+
+Pre-v8 legacy databases receive the additive schema migrations through v8 when an in-chat
+update/restart is scheduled while the old engine is still active; the file move into `state/`
+and the legacy `tasks` archive/drop by schema v9 always wait for the engine to be stopped.
+Commands that stop the engine themselves defer the location migration until it is inactive: the detached
+update transaction migrates after `stop-engine`, and external `pi-kit restart` (as well as the
+detached restart transaction's `restart-engine` step) stops the engine before migrating and then
+starts or restarts it. `pi-kit serve` keeps its self-start detection so its own startup can
+migrate without treating itself as a running engine. Direct read-only and other CLI commands,
+including `pi-kit start`, refuse while the engine is running with
+`database_migration_requires_engine_stopped`: stop `pi-kit-engine.service` and restart it (or
+restart the host) to migrate. An external `pi-kit update` is still refused with
+`update_requires_host_pi_cli` before any migration. Both the legacy and new database existing at
+once, or `state` existing as a regular file, fail loudly for manual resolution.
 
 ### How the backup is built
 
@@ -2020,8 +2030,10 @@ The durable operation has `kind = update` and eight ordered steps in `~/.pi-kit/
 table):
 
 1. `stop-engine` stops the active `pi-kit-engine.service` unit and waits until systemd reports it
-   inactive. A stop error or an active unit past the timeout fails with `systemd_stop_failed`
-   before any package mutation.
+   inactive. If only the legacy `tasks/pi-kit.sqlite` database exists, it then migrates it to
+   `state/pi-kit.sqlite` while the engine is stopped, preserving the in-flight operation row,
+   before any package mutation. A stop error or an active unit past the timeout fails with
+   `systemd_stop_failed` before migration or package mutation.
 2. `package-update` records the previous revision, then runs `pi update
    git:github.com/KrohEsteban/pi-kit` only (never `--all`, `--self`, or Pi core) with working
    directory `PI_KIT_HOME` and an explicit sanitized environment containing only `PATH`, `HOME`,
@@ -2146,7 +2158,10 @@ From an external terminal it runs synchronously: it refreshes runtime config, th
 (embedding the package entrypoint), and shared instructions; restarts the active
 `pi-kit-engine.service` unit when its unit is installed and active; then starts the Compose
 services from the current package with `up -d --build`, including the tunnel profile when
-requested. When the unit is inactive or missing, the returned `warning` and warning notification
+requested. When only the legacy `tasks/pi-kit.sqlite` database exists, the restart stops the
+active engine first, migrates the database while it is stopped, refreshes runtime links, and then
+starts the engine instead of issuing a direct restart, so migration never moves files under a
+live engine. When the unit is inactive or missing, the returned `warning` and warning notification
 tell the operator to run `pi-kit service install`, `systemctl --user start pi-kit-engine.service`,
 or `pi-kit start`. If the optional `package-lock` check in `pi-kit doctor` reports a modified lockfile
 after a Pi update, follow [Package-lock check and recovery](#package-lock-check-and-recovery).
@@ -2173,7 +2188,8 @@ once per notice id) rather than in the Pi session transcript. Requirements and s
   `refresh-links` (runtime config, launcher embedding the package entrypoint, shared
   instructions), `compose-up`
   (`docker compose up -d --build` plus the tunnel profile when requested), `restart-engine`
-  (`systemctl --user restart pi-kit-engine.service`), and `verify` (bounded polling that always
+  (`systemctl --user restart pi-kit-engine.service`, or for a legacy database first stopping the
+  engine, migrating it to `state/pi-kit.sqlite`, and starting it again), and `verify` (bounded polling that always
   requires the active engine unit, engine `/healthz`, Compose reporting the `web` service running,
   and web `/healthz`; no web check is skipped, probe errors (Compose failures and unreachable,
   timed-out, or non-JSON health endpoints) are distinct from not-running/not-listed and unhealthy

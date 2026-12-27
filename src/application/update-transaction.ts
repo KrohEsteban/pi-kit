@@ -53,6 +53,7 @@ export interface UpdateTransactionOptions {
   webProbeIntervalMs?: number;
   engineStopTimeoutMs?: number;
   engineStopPollIntervalMs?: number;
+  afterEngineStopped?: () => void | Promise<void>;
 }
 
 export interface UpdateTransactionResult {
@@ -194,6 +195,7 @@ export class UpdateTransaction {
   readonly #webProbeIntervalMs: number;
   readonly #engineStopTimeoutMs: number;
   readonly #engineStopPollIntervalMs: number;
+  readonly #afterEngineStopped: (() => void | Promise<void>) | undefined;
 
   public constructor(options: UpdateTransactionOptions) {
     this.#store = options.store;
@@ -211,6 +213,7 @@ export class UpdateTransaction {
     this.#engineStopTimeoutMs = options.engineStopTimeoutMs ?? UPDATE_ENGINE_STOP_TIMEOUT_MS;
     this.#engineStopPollIntervalMs = options.engineStopPollIntervalMs
       ?? UPDATE_ENGINE_STOP_POLL_INTERVAL_MS;
+    this.#afterEngineStopped = options.afterEngineStopped;
   }
 
   public async run(
@@ -386,6 +389,7 @@ export class UpdateTransaction {
           signal,
         );
       }
+      await this.#afterEngineStopped?.();
       return result?.stopped === true ? "Engine stopped" : "Engine already inactive";
     }
     if (step === "package-update") {

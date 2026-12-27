@@ -116,11 +116,18 @@ export interface FinishOperationInput {
   finishedAt: string;
 }
 
+export interface UpdateRepositoryOptions {
+  maxSchemaVersion?: number;
+}
+
 export class UpdateRepository {
   readonly #database: DatabaseSync;
 
-  public constructor(path: string) {
-    this.#database = openSqliteDatabase(path);
+  public constructor(path: string, options: UpdateRepositoryOptions = {}) {
+    this.#database = openSqliteDatabase(path,
+      options.maxSchemaVersion === undefined
+        ? {}
+        : { maxSchemaVersion: options.maxSchemaVersion });
   }
 
   public findById(operationId: string): UpdateOperationRecord | null {
