@@ -87,11 +87,10 @@ references to the orchestrator.
   severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
   Follow-ups do not block this PR and are never looped, but the orchestrator
   must relay them in the pull request comment and register every Follow-up before
-  marking the PR ready (create a child task in the loop-task store with
-  `parentTaskId` on the child and its id in the parent's `followups`, or open a
-  follow-up issue when the project uses issues and link the issue in the child
-  task and PR comment, or fold a small same-surface Follow-up into the same PR
-  when it stays small); unrecorded Follow-ups block ready.
+  marking the PR ready (open a follow-up issue when the project uses issues and
+  link the issue in the PR comment, record it in the pull request comment, or
+  fold a small same-surface Follow-up into the same PR when it stays small);
+  unrecorded Follow-ups block ready.
 - **Notes** are style/taste/speculation only — style, taste, naming polish, or
   speculative future risk without a concrete failure mechanism. Notes never
   trigger rework, never block ready or merge, and never escalate; the orchestrator
@@ -111,9 +110,9 @@ references to the orchestrator.
   brake; concrete in-scope mechanisms remain Findings.
 - `SCOPE: SPLIT <one-line reason>` means the change is too large or mixes
   unrelated responsibilities to review safely. The orchestrator decides the
-  split (creates child tasks in the loop-task store queued in the batch, creates
-  issues or pull requests when needed, keeps `Part of`/`Closes` references) and
-  continues; it never stops for the operator. Routine review
+  split (creates independent tasks in the loop-task store queued in the batch,
+  creates issues or pull requests when needed, keeps `Part of`/`Closes`
+  references) and continues; it never stops for the operator. Routine review
   bookkeeping and trivial scope decisions are orchestrator decisions recorded in
   the pull request comment; operator escalation is reserved for ambiguous or
   contradictory requirements, irreversible or operator-only decisions, the

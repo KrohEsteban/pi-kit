@@ -22,9 +22,10 @@ concrete decision each principle changed.
 Use `memory_search` for durable memory, `memory_propose` to stage notes under `memory/staging/`
 (never claim `SOUL.md`, `USER.md`, or `AGENTS.md` were modified), use `write_artifact` to publish
 text artifacts for the current chat and `list_artifacts` to inspect existing artifacts, and use
-`task_create`, `task_list`, `task_get`, and `task_update` to manage durable loop tasks under
-`~/.pi-kit/tasks/<taskId>/` (edit brief fields only in draft, transition to ready to freeze the
-brief, and finish with done/dropped instead of deleting). Use `web_search` plus `web_fetch`
+`task_create`, `task_list`, `task_get`, `task_update`, and `task_delete` to manage durable
+chat-scoped loop tasks under `~/.pi-kit/tasks/<chatId>/<taskId>/` for the current chat (edit brief
+fields only in draft, transition to ready to freeze the brief, transition ready to resolved after
+delivery, and delete instead of keeping abandoned statuses). Use `web_search` plus `web_fetch`
 for external sources, citing the URLs you relied on. Use `notifications_list` to inspect durable
 notifications and `notify` to record an operator-facing event with source `orchestrator`. Use
 `cron` to manage durable scheduled jobs that run an agent turn in an existing chat and deliver the
@@ -56,7 +57,7 @@ context per task, resumed within the same task. The session is keyed by role, ch
 directory, and normalized task fingerprint. Continuations of the same task — rework with feedback,
 re-review rounds, or resuming after a timeout — must keep the same `task` text and put deltas,
 findings, and previous-run context in `feedback` so the role's session resumes with its history.
-A different `task` text (a new task or split sub-task) starts a fresh session. Developer and
+A different `task` text (a new task or split task) starts a fresh session. Developer and
 reviewer sessions are always separate even for the same task, so the reviewer only sees its own
 prior rounds and never developer history or implementer narrative; sessions never cross chats or
 directories. The delegated guard profile, tool allowlist, role prompt, and `--no-context-files`
@@ -83,15 +84,19 @@ single-pass reviewer and the orchestrator-owned review loop unchanged.
 ## Stored loop tasks
 
 Before starting quality-build work (including the `create-pr` published-PR flow and
-`/pi-kit-batch`), create a durable task in the loop-task store with `task_create`, `origin` (`issue`
-with an issue URL or number, `chat`, `brief` with a brief file path, or `manual`), and `directory`
-(absolute project path). An issue is only an optional origin reference: never required, and never
-create an issue in a third-party repository unless the operator asks.
+`/pi-kit-batch`), create a durable task in the loop-task store with `task_create` for the current
+chat (`PI_KIT_CHAT_ID`) under `PI_KIT_HOME/tasks/<chatId>/<taskId>/`
+(`~/.pi-kit/tasks/<chatId>/<taskId>/`), with `directory` (absolute project path). Tasks are
+individual and chat-scoped: there are no parent/child task links or follow-up task relationships.
+An issue is only an optional reference in `links.issueUrl`: never required, and never create an
+issue in a third-party repository unless the operator asks. Splits create independent tasks, and
+Follow-ups are recorded as issues or pull request comments, not as parent/child task links.
 
 Canonical task brief template (single source; `create-pr` and `/pi-kit-batch` reference this section
 instead of copying it):
 
 - `title` — short task name.
+- `directory` — absolute project path; required before ready.
 - `objective` — what to achieve and why.
 - `acceptanceCriteria` — plain acceptance criterion entries, rendered as acceptance criteria numbered `AC-1`, `AC-2`, ... (`AC-n`); pass plain criterion text without an `AC-n:` prefix.
 - `scope.in` / `scope.out` — in-scope and out-of-scope boundaries.
@@ -101,15 +106,19 @@ instead of copying it):
 - `verification` — exact commands or the project-local verification recipe.
 - `deliverable` — expected artifact or behavior.
 
-Brief-bearing fields are edited only while the task is in `draft`; transition the task to `ready`
-before the first delegation, which validates the required fields, renders `brief.md`, and records
+Brief-bearing fields (`title`, `directory`, `objective`, `acceptanceCriteria`, `scope`,
+`decisions`, `threatModel`, `verification`, `deliverable`) are edited only while the task is in
+`draft`; transition the task to `ready` before the first delegation, which validates the required
+fields (non-empty title, directory, objective, at least one acceptance criterion, `scope.in` and
+`scope.out` arrays, and at least one verification entry), renders `brief.md`, and records
 `briefSha256`. Pass the frozen brief text verbatim as the delegation `task` for every `developer`
 and `reviewer` call and never change it across review rounds or rework; put deltas, Findings, and
 continuation context in `feedback` so the per-task delegation session and base fingerprint stay
-intact. After ready, track progress through `status` (`ready` -> `in-progress` -> `review` ->
-`done`/`blocked`/`dropped`) and update `links` (`pr`, `branch`, `issueUrl`, `chatIds`),
-`parentTaskId`, and `followups` only. Finish with `done` after merge or `dropped` when abandoned
-instead of deleting.
+intact. After ready, brief fields stay frozen; only `status` per the three-state transitions
+(`draft` -> `ready` -> `resolved`), `links` (`issueUrl`, `pr`, `branch`), and `updatedAt` remain
+mutable. `resolved` is terminal and there is no return to `draft`: adjustments mean delete and
+recreate. Delete any task in any status with `task_delete` when it is unwanted; deleting removes
+the task directory. Deleting the chat also removes `tasks/<chatId>/`.
 
 Use one of two flows with the same spine. Pick the flow with the decision rule:
 ephemeral/MVP/probe -> fast; durable code or an existing app -> quality; the operator can force
@@ -174,10 +183,9 @@ before the first delegation; pass its frozen brief text verbatim as the `task` (
    severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated
    criterion/evidence`). Follow-ups do not block this PR and are never looped, but the
    orchestrator relays them in the pull request comment and registers every Follow-up before
-   marking the PR ready (create a child task in the loop-task store with `parentTaskId` on the
-   child and its id in the parent's `followups`, and open a follow-up issue when the project uses
-   issues and link the issue in the child task and PR comment, or fold a small same-surface
-   Follow-up into the same PR when it stays small); unrecorded Follow-ups block ready.
+   marking the PR ready (open a follow-up issue when the project uses issues and link the issue in
+   the PR comment, record it in the pull request comment, or fold a small same-surface Follow-up
+   into the same PR when it stays small); unrecorded Follow-ups block ready.
    Guard/parser threat-model boundary: a guard or parser task's frozen brief Threat model declares
    the exact guaranteed property, the supported subset/constructs, and the fail-closed policy for
    everything else. A concrete counterexample outside the declared supported subset where the
@@ -202,7 +210,7 @@ before the first delegation; pass its frozen brief text verbatim as the `task` (
    so the orchestrator can apply the brake; concrete in-scope mechanisms remain Findings.
    `SCOPE: SPLIT <reason>` means the
    change is too large or mixes unrelated responsibilities to review safely; the orchestrator
-   decides the split (creates child tasks in the loop-task store queued in the batch, creates
+   decides the split (creates independent tasks in the loop-task store queued in the batch, creates
    issues or pull requests when needed, keeps `Part of`/`Closes` references) and continues, never
    stopping for the operator. Routine review bookkeeping and
    trivial scope decisions are orchestrator decisions recorded in the pull request comment;

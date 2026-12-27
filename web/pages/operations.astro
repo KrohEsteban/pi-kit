@@ -15,9 +15,6 @@ const locale = await getLocale(Astro.request);
           <a class="nav-link" href="/">{translate(locale, "operations.back")}</a>
           <h1 class="operations-title">{translate(locale, "operations.title")}</h1>
         </div>
-        <nav class="page-nav" aria-label={translate(locale, "nav.tasks")}>
-          <a class="nav-link" href="/tasks">{translate(locale, "nav.tasks")}</a>
-        </nav>
       </header>
       <p id="operations-error" class="form-error" role="alert" hidden></p>
 

@@ -515,8 +515,8 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         }
         throw new AppError("method_not_allowed", "Method not allowed", 405);
       }
-      const taskMatch = /^\/v1\/tasks(?:\/([^/]+))?$/.exec(url.pathname);
-      if (taskMatch !== null) {
+      const taskMatch = /^\/v1\/tasks\/([^/]+)(?:\/([^/]+))?$/.exec(url.pathname);
+      if (taskMatch?.[1] !== undefined) {
         const { bearer, operator, delegatedChatId } = sharedCredential(
           request.headers.authorization,
         );
@@ -527,15 +527,25 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
             request_id: requestId,
           });
         }
-        const rawId = taskMatch[1];
+        const chatId = validateChatId(
+          decodeArtifactSegment(taskMatch[1], "invalid_chat_id", "Chat id is not valid"),
+        );
+        if (!operator && delegatedChatId !== chatId) {
+          throw new AppError(
+            "forbidden_chat_task",
+            "Credential is not authorized for this chat",
+            403,
+          );
+        }
+        const rawId = taskMatch[2];
         if (rawId === undefined) {
           if (request.method === "GET") {
-            return json(response, 200, { tasks: taskStore.list() });
+            return json(response, 200, { tasks: taskStore.list(chatId) });
           }
           if (request.method === "POST") {
             const input = await body(request, MAX_TASK_BODY_BYTES);
-            const task = taskStore.create(input);
-            return json(response, 201, taskStore.readWithBrief(task.id));
+            const task = taskStore.create(chatId, input);
+            return json(response, 201, taskStore.readWithBrief(chatId, task.id));
           }
           throw new AppError("method_not_allowed", "Method not allowed", 405);
         }
@@ -543,12 +553,16 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           decodeArtifactSegment(rawId, "invalid_task_id", "Task id is not valid"),
         );
         if (request.method === "GET") {
-          return json(response, 200, taskStore.readWithBrief(id));
+          return json(response, 200, taskStore.readWithBrief(chatId, id));
         }
         if (request.method === "PATCH") {
           const input = await body(request, MAX_TASK_BODY_BYTES);
-          const task = taskStore.update(id, input);
-          return json(response, 200, taskStore.readWithBrief(task.id));
+          const task = taskStore.update(chatId, id, input);
+          return json(response, 200, taskStore.readWithBrief(chatId, task.id));
+        }
+        if (request.method === "DELETE") {
+          taskStore.delete(chatId, id);
+          return json(response, 200, { deleted: true, id });
         }
         throw new AppError("method_not_allowed", "Method not allowed", 405);
       }

@@ -169,7 +169,6 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
     "web/scripts/install-prompt.ts",
     "web/scripts/notifications.ts",
     "web/scripts/operations.ts",
-    "web/scripts/tasks.ts",
   ];
   const forbidden = [
     "TÚ",
@@ -270,7 +269,6 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
     "web/pages/login.astro",
     "web/pages/notifications.astro",
     "web/pages/operations.astro",
-    "web/pages/tasks.astro",
   ]) {
     const source = read(page);
     assert.match(source, /await getLocale\(Astro\.request\)/, `${page} must await getLocale`);

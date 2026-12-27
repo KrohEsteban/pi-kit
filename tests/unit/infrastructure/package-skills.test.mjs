@@ -353,12 +353,15 @@ test("AC-3: create-pr documents the quality-build published PR delivery, finding
   assert.match(content, /Follow-ups are recorded by the orchestrator before\s+ready and never looped/i);
   assert.match(content, /Notes are explicitly not\s+looped/i);
   assert.match(content, /unrecorded Follow-ups block ready/i);
-  assert.match(content, /child task in the loop-task store with\s+`parentTaskId`/i);
-  assert.match(content, /stored task exists in the (?:durable )?loop-task store/i);
+  assert.match(content, /open a follow-up issue when the project uses issues/i);
+  assert.match(content, /tasks are individual with no parent\/child links/i);
+  assert.match(content, /stored task exists in the chat-scoped durable loop-task store/i);
   assert.match(content, /Create it in `draft`[\s\S]*?transition it to\s+`ready` before the first delegation/i);
   assert.match(content, /frozen brief text verbatim as `task`/i);
   assert.match(content, /never\s+rewrite it across review rounds or rework/i);
-  assert.match(content, /Update `status`, `links`[^.]*mark the task `done`\s+after merge/i);
+  assert.match(content, /Update\s+`status` through `draft` -> `ready` -> `resolved`[\s\S]*?Mark the task `resolved` after merge/i);
+  assert.match(content, /task_delete/);
+  assert.doesNotMatch(content, /parentTaskId|followups|chatIds|in-progress/i);
   assert.match(content, /mandatory reply template sections in\s+`roles\/developer\.md`/i);
   assert.match(content, /SCOPE: SPLIT/i);
   assert.match(content, /verdict that contradicts Findings/i);
@@ -398,7 +401,9 @@ test("issue #253 and #285: code-review and create-pr pin the Findings/Notes bar 
   assert.match(flatCodeReview, /hardening with a concrete failure mechanism/i);
   assert.match(flatCodeReview, /Notes\*{0,2} are style\/taste\/speculation/i);
   assert.match(flatCodeReview, /unrecorded Follow-ups block ready/i);
-  assert.match(flatCodeReview, /child task in the loop-task store with `parentTaskId`/i);
+  assert.match(flatCodeReview, /open a follow-up issue when the project uses issues/i);
+  assert.match(flatCodeReview, /independent tasks/i);
+  assert.doesNotMatch(flatCodeReview, /parentTaskId|followups|chatIds|in-progress/i);
   assert.doesNotMatch(flatCodeReview, /zero-comment review/i);
 });
 

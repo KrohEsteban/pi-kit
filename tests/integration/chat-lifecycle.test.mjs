@@ -156,6 +156,12 @@ function writeUpload(home, chatId, name, content) {
   writeFileSync(join(directory, name), content);
 }
 
+function writeTask(home, chatId, taskId, content) {
+  const directory = join(home, "tasks", chatId, taskId);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  writeFileSync(join(directory, "task.json"), content, { mode: 0o600 });
+}
+
 function writeSession(home, name, content) {
   const directory = join(home, "sessions");
   mkdirSync(directory, { recursive: true });
@@ -242,6 +248,8 @@ test("creates, validates, renames, and deletes chats with full artifact cleanup"
   writeSession(home, `${cleanupChat.id}.jsonl`, "legacy session one\n");
   writeSession(home, `2026-12-14T12-00-00-000Z_${keepChat.id}.jsonl`, "session keep\n");
   writeUpload(home, keepChat.id, "keep.txt", "keep upload");
+  writeTask(home, cleanupChat.id, "11111111-1111-4111-8111-111111111111", "{\"version\":2}\n");
+  writeTask(home, keepChat.id, "22222222-2222-4222-8222-222222222222", "{\"version\":2}\n");
   const memoryDirectory = join(home, "memory");
   await waitFor(
     () => readFileSync(join(memoryDirectory, "history.jsonl"), "utf8").trim().split("\n").filter(Boolean).length >= 2,
@@ -265,6 +273,11 @@ test("creates, validates, renames, and deletes chats with full artifact cleanup"
   assert.equal(existsSync(join(home, "sessions", `${cleanupChat.id}.jsonl`)), false);
   assert.equal(existsSync(join(home, "uploads", keepChat.id, "keep.txt")), true);
   assert.equal(existsSync(join(home, "sessions", `2026-12-14T12-00-00-000Z_${keepChat.id}.jsonl`)), true);
+  assert.equal(existsSync(join(home, "tasks", cleanupChat.id)), false);
+  assert.equal(
+    existsSync(join(home, "tasks", keepChat.id, "22222222-2222-4222-8222-222222222222", "task.json")),
+    true,
+  );
   assert.equal(readFileSync(join(memoryDirectory, "history.jsonl"), "utf8"), historyBefore);
   assert.equal(readFileSync(join(memoryDirectory, "MEMORY.md"), "utf8"), memoryBefore);
 

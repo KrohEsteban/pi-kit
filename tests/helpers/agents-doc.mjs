@@ -360,8 +360,8 @@ export function assertBatchRepeatedClassBrakeContract(content, { label = "prompt
   const flat = content.replace(/\s+/g, " ");
   assert.match(
     flat,
-    /records? the task as `blocked`(?: \(status-only update\))? with the repeated class, current Findings, and (?:its )?pending operator decision\/question/i,
-    `${label} must record a brake task as blocked with its pending operator decision/question`,
+    /records? the task in the skipped list with the repeated class, current Findings, and (?:its )?pending operator decision\/question/i,
+    `${label} must record a brake task in the skipped list with its pending operator decision/question`,
   );
   assert.match(flat, /continues? with the next task rather than halting the batch/i, `${label} must continue the batch instead of halting`);
 }
@@ -468,7 +468,9 @@ export function assertReviewerBlockingBarContract(content, { label = "document" 
   assert.match(flat, /follow-ups do not block this pr and are never looped/i, `${label} must keep Follow-ups non-blocking and never looped`);
   assert.match(flat, /registers? every follow-up before marking the pr ready/i, `${label} must register Follow-ups before ready`);
   assert.match(flat, /follow-up issue when the project uses issues/i, `${label} must record Follow-ups as issues when the project uses issues`);
-  assert.match(flat, /child task in the loop-task store with `parentTaskId`/i, `${label} must allow registering Follow-ups as child tasks`);
+  assert.match(flat, /open a follow-up issue when the project uses issues/i, `${label} must record Follow-ups as issues when the project uses issues`);
+  assert.match(flat, /record it in the pull request comment/i, `${label} must allow recording Follow-ups in the pull request comment`);
+  assert.doesNotMatch(flat, /child task in the loop-task store/i, `${label} must not register Follow-ups as child tasks`);
   assert.match(flat, /fold a small same-surface follow-up into the same pr when it stays small/i, `${label} must allow folding a small same-surface Follow-up`);
   assert.match(flat, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
   assert.match(flat, /notes\*{0,2} are style\/taste\/speculation/i, `${label} must define Notes as style/taste/speculation only`);
@@ -502,6 +504,7 @@ export function assertTaskBriefTemplateContract(content, { label = "roles/AGENTS
   assert.match(flat, /Canonical task brief template/i, `${label} must name the canonical task brief template`);
   for (const field of [
     "title",
+    "directory",
     "objective",
     "acceptanceCriteria",
     "scope.in",
@@ -522,14 +525,17 @@ export function assertTaskBriefTemplateContract(content, { label = "roles/AGENTS
   assert.match(flat, /supported subset\/constructs/i, `${label} must document supported subset/constructs threat model guidance`);
   assert.match(flat, /fail-closed policy for everything else/i, `${label} must document the fail-closed policy guidance`);
   assert.match(flat, /exact commands|verification recipe/i, `${label} must document exact verification commands or recipe`);
-  assert.match(flat, /brief-bearing fields are edited only while the task is in `draft`|editable only while `?draft`?/i, `${label} must restrict brief edits to draft`);
+  assert.match(flat, /brief-bearing fields[^.]*edited only while the task is in `draft`|editable only while `?draft`?/i, `${label} must restrict brief edits to draft`);
   assert.match(flat, /transition the task to `ready`/i, `${label} must require transitioning to ready`);
   assert.match(flat, /brief\.md/, `${label} must reference frozen brief.md`);
   assert.match(flat, /briefSha256/, `${label} must reference briefSha256`);
   assert.match(flat, /frozen brief text verbatim/i, `${label} must pass the frozen brief verbatim`);
   assert.match(flat, /`feedback`/, `${label} must route deltas through feedback`);
-  assert.match(flat, /`origin`/i, `${label} must document task origin`);
-  assert.match(flat, /issue is only an optional origin reference/i, `${label} must make issue an optional origin reference`);
+  assert.match(flat, /chat-scoped/i, `${label} must document chat-scoped tasks`);
+  assert.match(flat, /issue is only an optional (?:origin )?reference/i, `${label} must make issue an optional reference`);
+  assert.match(flat, /`draft` -> `ready` -> `resolved`/i, `${label} must document the three-state transitions`);
+  assert.match(flat, /resolved` is terminal/i, `${label} must make resolved terminal`);
+  assert.match(flat, /task_delete/i, `${label} must document task deletion`);
 }
 
 export function assertDeveloperReplyTemplateContract(content, { label = "roles/developer.md" } = {}) {

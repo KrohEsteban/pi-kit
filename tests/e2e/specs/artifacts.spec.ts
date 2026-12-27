@@ -174,7 +174,7 @@ test("artifacts panel at tablet width has a visible Back control and Escape clos
   await expect(toggle).toBeFocused();
 });
 
-test("artifacts panel switches to a full-screen mobile sheet with a back button", async ({ page, app }) => {
+test("artifacts panel switches to a full-screen mobile sheet with tabs and a back button", async ({ page, app }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const chat = await app.createChat("Mobile artifacts");
   writeArtifact(app.home, chat.id, "report.md", "# Mobile report");
@@ -186,14 +186,21 @@ test("artifacts panel switches to a full-screen mobile sheet with a back button"
   await page.locator("#sidebar-toggle").click();
   await page.locator(`#session-list .session-row[data-session-id="${chat.id}"] .session-item`).click();
   await expect(page.locator("#chat-title")).toHaveText("Mobile artifacts");
-  const toggle = page.locator("#artifacts-toggle");
-  await expect(toggle).toHaveText("Files (1)");
+  const chip = page.locator("#artifacts-toggle");
+  await expect(chip).toBeHidden();
+  const toggle = page.locator("#chat-panel-toggle");
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveText("Files & tasks");
   await toggle.click();
+  const sheet = page.locator("#chat-side-panels");
   const panel = page.locator("#artifacts-panel");
+  await expect(sheet).toHaveAttribute("data-open", "true");
+  await expect(page.locator("#chat-panel-tabs")).toBeVisible();
+  await expect(page.locator('[data-chat-panel-tab="files"]')).toHaveAttribute("aria-selected", "true");
   await expect(panel).toBeVisible();
   const back = page.locator("#artifacts-back");
   await expect(back).toBeVisible();
-  const geometry = await panel.evaluate((element) => {
+  const geometry = await sheet.evaluate((element) => {
     const rect = element.getBoundingClientRect();
     return {
       left: rect.left,
@@ -213,6 +220,7 @@ test("artifacts panel switches to a full-screen mobile sheet with a back button"
   await expect(page.locator("#artifact-preview .artifact-preview-markdown h1")).toHaveText("Mobile report");
   await back.click();
   await expect(panel).toBeHidden();
+  await expect(sheet).not.toHaveAttribute("data-open", "true");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(page.locator("#chat-title")).toBeVisible();
 });

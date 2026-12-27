@@ -42,7 +42,6 @@ import {
 } from "../domain/job.js";
 import {
   TASK_CREATE_FIELDS,
-  TASK_ORIGIN_KINDS,
   TASK_STATUSES,
   TASK_UPDATE_FIELDS,
   validateTaskId,
@@ -171,7 +170,7 @@ function delegationRequestPayload(
 }
 
 async function engineRequest(
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   payload: unknown,
   signal: AbortSignal | undefined,
@@ -596,7 +595,7 @@ function pickTaskFields(
 
 function taskDetailFromEngine(result: unknown): TaskDetail {
   if (typeof result === "object" && result !== null && !Array.isArray(result)) {
-    const record = result as { task?: unknown; brief?: unknown };
+    const record = result as { task?: unknown; brief?: unknown; preview?: unknown };
     if (
       typeof record.task === "object"
       && record.task !== null
@@ -608,11 +607,24 @@ function taskDetailFromEngine(result: unknown): TaskDetail {
           ? null
           : undefined;
       if (brief !== undefined) {
-        return { task: record.task as TaskRecord, brief };
+        const preview = typeof record.preview === "string" ? record.preview : "";
+        return { task: record.task as TaskRecord, brief, preview };
       }
     }
   }
   throw new Error("Engine returned an invalid task response");
+}
+
+function taskChatId(harness: PiHarnessConfig): string {
+  const chatId = harness.chatId;
+  if (chatId === undefined || chatId.trim().length === 0) {
+    throw new AppError(
+      "task_chat_unavailable",
+      "task tools require a web chat process with PI_KIT_CHAT_ID",
+      400,
+    );
+  }
+  return validateChatId(chatId);
 }
 
 function taskListFromEngine(result: unknown): TaskSummary[] {
@@ -1026,24 +1038,18 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     },
   });
 
-  const taskOriginParameter = Type.Object({
-    kind: StringEnum(TASK_ORIGIN_KINDS, { description: "Task origin kind" }),
-    ref: Type.Optional(Type.String({ description: "Optional origin reference such as an issue or chat id" })),
-  });
   const taskScopeParameter = Type.Object({
     in: Type.Optional(Type.Array(Type.String(), { description: "In-scope items" })),
     out: Type.Optional(Type.Array(Type.String(), { description: "Out-of-scope items" })),
   });
   const taskLinksParameter = Type.Object({
+    issueUrl: Type.Optional(Type.String({ description: "Issue URL" })),
     pr: Type.Optional(Type.String({ description: "Pull request URL or number" })),
     branch: Type.Optional(Type.String({ description: "Branch name" })),
-    issueUrl: Type.Optional(Type.String({ description: "Issue URL" })),
-    chatIds: Type.Optional(Type.Array(Type.String(), { description: "Related chat ids" })),
   });
   const taskSchemaFields = {
     title: Type.Optional(Type.String({ description: "Task title" })),
     directory: Type.Optional(Type.String({ description: "Absolute project directory path" })),
-    origin: Type.Optional(taskOriginParameter),
     objective: Type.Optional(Type.String({ description: "Task objective" })),
     acceptanceCriteria: Type.Optional(Type.Array(Type.String(), { description: "Acceptance criteria" })),
     scope: Type.Optional(taskScopeParameter),
@@ -1052,29 +1058,32 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     verification: Type.Optional(Type.Array(Type.String(), { description: "Verification steps" })),
     deliverable: Type.Optional(Type.String({ description: "Optional deliverable" })),
     links: Type.Optional(taskLinksParameter),
-    parentTaskId: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "Optional parent task UUID" })),
-    followups: Type.Optional(Type.Array(Type.String(), { description: "Follow-up task UUIDs" })),
+  };
+  const taskIdFields = {
+    id: Type.Optional(Type.String({ description: "Task UUID" })),
+    taskId: Type.Optional(Type.String({ description: "Task UUID alias for id" })),
   };
 
   pi.registerTool({
     name: "task_create",
     label: "Create Task",
-    description: "Create a durable task in draft status in the pi-kit task store and return its id and draft record.",
-    promptSnippet: "Create a durable quality-build task in draft status",
+    description: "Create a durable task in draft status in the current chat's task store and return its id and draft record.",
+    promptSnippet: "Create a durable quality-build task in draft status for the current chat",
     promptGuidelines: [
-      "Use task_create to persist a durable, chat-independent task under ~/.pi-kit/tasks/<taskId>/ before delegating its build and review loop.",
-      "Use task_update to edit draft brief fields, then transition the task to ready to freeze the brief; use done or dropped instead of deleting tasks.",
+      "Use task_create to persist a durable, chat-scoped task under ~/.pi-kit/tasks/<chatId>/<taskId>/ before delegating its build and review loop; tasks belong to the current chat from PI_KIT_CHAT_ID.",
+      "Use task_update to edit draft brief fields, then transition the task to ready to freeze the brief; after delivery transition ready to resolved and record links, or use task_delete to remove an unwanted task.",
     ],
     parameters: Type.Object({
       id: Type.Optional(Type.String({ description: "Optional UUID task id" })),
       ...taskSchemaFields,
     }),
     async execute(_toolCallId, params, signal) {
+      const chatId = taskChatId(harness);
       const raw = taskParamsRecord(params);
       const payload = pickTaskFields(raw, TASK_CREATE_FIELDS);
       const result = await engineRequest(
         "POST",
-        "/v1/tasks",
+        `/v1/tasks/${encodeURIComponent(chatId)}`,
         payload,
         signal,
         undefined,
@@ -1095,16 +1104,17 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "task_list",
     label: "List Tasks",
-    description: "List durable task summaries sorted deterministically by task id.",
-    promptSnippet: "List durable tasks",
+    description: "List the current chat's task summaries sorted deterministically by task id.",
+    promptSnippet: "List durable tasks for the current chat",
     promptGuidelines: [
-      "Use task_list to inspect durable tasks and their statuses; tasks survive chat deletion and artifact retention.",
+      "Use task_list to inspect the current chat's durable tasks and their draft, ready, or resolved statuses; tasks are chat-scoped and are removed when the chat is deleted.",
     ],
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, signal) {
+      const chatId = taskChatId(harness);
       const result = await engineRequest(
         "GET",
-        "/v1/tasks",
+        `/v1/tasks/${encodeURIComponent(chatId)}`,
         undefined,
         signal,
         undefined,
@@ -1127,20 +1137,18 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "task_get",
     label: "Get Task",
-    description: "Read one durable task record and its frozen brief.md when ready.",
-    promptSnippet: "Read a durable task and its brief",
+    description: "Read one durable task record, its frozen brief when ready or resolved, and the rendered preview.",
+    promptSnippet: "Read a durable task, its brief, and draft preview",
     promptGuidelines: [
-      "Use task_get to inspect a task record and its brief before updating status, links, or follow-ups.",
+      "Use task_get to inspect a task record and its frozen brief or draft preview before updating its fields, status, or links.",
     ],
-    parameters: Type.Object({
-      id: Type.Optional(Type.String({ description: "Task UUID" })),
-      taskId: Type.Optional(Type.String({ description: "Task UUID alias for id" })),
-    }),
+    parameters: Type.Object(taskIdFields),
     async execute(_toolCallId, params, signal) {
+      const chatId = taskChatId(harness);
       const id = taskIdParam(taskParamsRecord(params));
       const result = await engineRequest(
         "GET",
-        `/v1/tasks/${encodeURIComponent(id)}`,
+        `/v1/tasks/${encodeURIComponent(chatId)}/${encodeURIComponent(id)}`,
         undefined,
         signal,
         undefined,
@@ -1152,6 +1160,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         `Directory: ${detail.task.directory || "(unset)"}`,
       ];
       if (detail.brief !== null) lines.push("", detail.brief);
+      else if (detail.preview.length > 0) lines.push("", "Draft preview:", "", detail.preview);
       return {
         content: [{ type: "text", text: lines.join("\n") }],
         details: detail,
@@ -1162,33 +1171,25 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "task_update",
     label: "Update Task",
-    description: "Update a durable task's draft fields, status, links, parent, or follow-ups; brief fields freeze after ready.",
+    description: "Update a durable task's draft fields, status (draft -> ready -> resolved), or links; brief fields freeze after draft.",
     promptSnippet: "Update a durable task or transition its status",
     promptGuidelines: [
-      "Edit title, objective, acceptance criteria, scope, decisions, threat model, verification, deliverable, and directory only while the task is draft; transitioning to ready validates required fields, renders brief.md, and records briefSha256.",
-      "After leaving draft, only status, links, followups, and parentTaskId stay mutable; mark finished or abandoned tasks done or dropped instead of deleting them.",
+      "Edit title, directory, objective, acceptance criteria, scope, decisions, threat model, verification, deliverable, and links while the task is draft; transitioning to ready validates required fields, renders brief.md, and records briefSha256.",
+      "After draft, brief fields stay frozen and only status transitions (ready -> resolved), links (issueUrl, pr, branch), and updatedAt remain mutable; resolved is terminal, so delete and recreate a task instead of returning it to draft.",
     ],
     parameters: Type.Object({
-      id: Type.Optional(Type.String({ description: "Task UUID" })),
-      taskId: Type.Optional(Type.String({ description: "Task UUID alias for id" })),
+      ...taskIdFields,
       status: Type.Optional(StringEnum(TASK_STATUSES, { description: "Task status" })),
       ...taskSchemaFields,
-      patch: Type.Optional(Type.Any({ description: "Optional patch object merged with direct fields" })),
     }),
     async execute(_toolCallId, params, signal) {
+      const chatId = taskChatId(harness);
       const raw = taskParamsRecord(params);
       const id = taskIdParam(raw);
-      const patch: Record<string, unknown> = {};
-      if (Object.prototype.hasOwnProperty.call(raw, "patch") && raw.patch !== undefined) {
-        if (typeof raw.patch !== "object" || raw.patch === null || Array.isArray(raw.patch)) {
-          throw new AppError("invalid_task", "patch must be a JSON object", 400);
-        }
-        Object.assign(patch, raw.patch as Record<string, unknown>);
-      }
-      Object.assign(patch, pickTaskFields(raw, TASK_UPDATE_FIELDS));
+      const patch = pickTaskFields(raw, TASK_UPDATE_FIELDS);
       const result = await engineRequest(
         "PATCH",
-        `/v1/tasks/${encodeURIComponent(id)}`,
+        `/v1/tasks/${encodeURIComponent(chatId)}/${encodeURIComponent(id)}`,
         patch,
         signal,
         undefined,
@@ -1202,6 +1203,33 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       return {
         content: [{ type: "text", text: lines.join("\n") }],
         details: detail,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "task_delete",
+    label: "Delete Task",
+    description: "Delete a durable task in any status from the current chat's task store.",
+    promptSnippet: "Delete a durable task from the current chat",
+    promptGuidelines: [
+      "Use task_delete to remove an unwanted task and its directory in any status; adjustments to a frozen brief mean delete and recreate instead of editing or returning to draft.",
+    ],
+    parameters: Type.Object(taskIdFields),
+    async execute(_toolCallId, params, signal) {
+      const chatId = taskChatId(harness);
+      const id = taskIdParam(taskParamsRecord(params));
+      await engineRequest(
+        "DELETE",
+        `/v1/tasks/${encodeURIComponent(chatId)}/${encodeURIComponent(id)}`,
+        undefined,
+        signal,
+        undefined,
+        harness,
+      );
+      return {
+        content: [{ type: "text", text: `Deleted task ${id}.` }],
+        details: { deleted: true, id },
       };
     },
   });

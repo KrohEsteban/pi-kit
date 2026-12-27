@@ -25,6 +25,7 @@ const CUSTOM_TOOLS = [
   "notify",
   "reviewer",
   "task_create",
+  "task_delete",
   "task_get",
   "task_list",
   "task_update",
@@ -114,6 +115,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "task_list",
     "task_get",
     "task_update",
+    "task_delete",
   ].join(","));
   for (const key of ["PI_KIT_ENGINE_TOKEN", "PI_KIT_WEB_TOKEN", "SEARXNG_SECRET", "CLOUDFLARED_TOKEN"]) {
     assert.ok(!(key in chat.env), `${key} must not reach the chat child`);
@@ -294,6 +296,7 @@ test("documented orchestrator tool list and AGENTS.md instructions match the cha
     "task_list",
     "task_get",
     "task_update",
+    "task_delete",
   ]) {
     assert.ok(instructions.includes(`\`${tool}\``), `AGENTS.md must mention ${tool}`);
   }

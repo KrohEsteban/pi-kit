@@ -461,9 +461,13 @@ test("doctor reports the optional task-store check and flags corrupt task.json w
   assert.match(initial.detail, /no tasks recorded/);
 
   ensureRuntimeConfig(paths);
+  const empty = (await doctor.check()).find((check) => check.name === "task-store");
+  assert.equal(empty.ok, true);
+  assert.match(empty.detail, /0 task\(s\)/);
+  const chatId = "chat-a";
   const taskId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-  mkdirSync(join(paths.tasksDirectory, taskId), { recursive: true, mode: 0o700 });
-  const taskFile = join(paths.tasksDirectory, taskId, "task.json");
+  mkdirSync(join(paths.tasksDirectory, chatId, taskId), { recursive: true, mode: 0o700 });
+  const taskFile = join(paths.tasksDirectory, chatId, taskId, "task.json");
   writeFileSync(taskFile, "{ not json");
   const corrupt = (await doctor.check()).find((check) => check.name === "task-store");
   assert.equal(corrupt.required, false);

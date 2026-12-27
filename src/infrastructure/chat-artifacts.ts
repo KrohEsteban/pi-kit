@@ -36,6 +36,11 @@ export class ChatArtifacts implements ChatArtifactsPort {
     );
     removeChatDirectory(artifactsRoot, chatId);
 
+    const tasksRoot = resolve(
+      this.paths.tasksDirectory ?? join(this.paths.home, "tasks"),
+    );
+    removeChatDirectory(tasksRoot, chatId);
+
     const sessionsDirectory = resolve(this.paths.sessionsDirectory);
     if (!existsSync(sessionsDirectory)) return;
     let entries;

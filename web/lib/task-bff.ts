@@ -1,11 +1,12 @@
+import { isValidChatId } from "../../src/domain/artifacts.js";
 import { isValidTaskId, isValidTaskStatus, TASK_STATUSES } from "../../src/domain/tasks.js";
 import { engineFetch } from "./engine.js";
 
 export const MAX_TASK_PATCH_BODY_BYTES = 16_384;
 export const MAX_TASK_ERROR_MESSAGE_CHARS = 320;
 const MAX_UPSTREAM_ERROR_READ_BYTES = 1_048_576;
-const TASK_PATCH_FIELDS = ["status", "links", "parentTaskId", "followups"] as const;
-const TASK_LINK_FIELDS = ["pr", "branch", "issueUrl", "chatIds"] as const;
+const TASK_PATCH_FIELDS = ["status", "links"] as const;
+const TASK_LINK_FIELDS = ["issueUrl", "pr", "branch"] as const;
 const SAFE_ERROR_CODE = /^[a-z0-9_]{1,64}$/;
 
 export type TaskPatchBodyResult =
@@ -38,6 +39,10 @@ export function taskUnauthorized(): Response {
 
 export function taskForbiddenOrigin(): Response {
   return errorResponse(403, "forbidden_origin", "Cross-origin request rejected");
+}
+
+export function taskInvalidChatId(): Response {
+  return errorResponse(400, "invalid_chat_id", "Chat id is not valid");
 }
 
 export function taskInvalidTaskId(): Response {
@@ -103,15 +108,9 @@ function validateLinks(raw: unknown): string | null {
       return `links has unknown field ${safeFieldName(key)}`;
     }
   }
-  for (const field of ["pr", "branch", "issueUrl"] as const) {
+  for (const field of TASK_LINK_FIELDS) {
     if (has(raw, field) && typeof raw[field] !== "string") {
       return `links.${field} must be a string`;
-    }
-  }
-  if (has(raw, "chatIds")) {
-    const chatIds = raw.chatIds;
-    if (!Array.isArray(chatIds) || chatIds.some((value) => typeof value !== "string")) {
-      return "links.chatIds must be an array of strings";
     }
   }
   return null;
@@ -129,17 +128,6 @@ export function validateTaskPatch(parsed: Record<string, unknown>): string | nul
   if (has(parsed, "links")) {
     const linksError = validateLinks(parsed.links);
     if (linksError !== null) return linksError;
-  }
-  if (has(parsed, "parentTaskId")) {
-    if (parsed.parentTaskId !== null && !isValidTaskId(parsed.parentTaskId)) {
-      return "parentTaskId must be a UUID or null";
-    }
-  }
-  if (has(parsed, "followups")) {
-    const followups = parsed.followups;
-    if (!Array.isArray(followups) || followups.some((value) => !isValidTaskId(value))) {
-      return "followups must be an array of task ids";
-    }
   }
   return null;
 }
@@ -220,6 +208,14 @@ async function sanitizeEngineError(response: Response): Promise<Response> {
     ? response.status
     : 502;
   return errorResponse(status, code, message);
+}
+
+export function validChatId(raw: unknown): string | null {
+  return isValidChatId(raw) ? raw : null;
+}
+
+export function validTaskId(raw: unknown): string | null {
+  return isValidTaskId(raw) ? raw : null;
 }
 
 export async function proxyTask(path: string, init: RequestInit = {}): Promise<Response> {

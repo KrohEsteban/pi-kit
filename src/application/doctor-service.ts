@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, lstatSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ProcessRunner } from "./ports.js";
 import {
@@ -19,6 +19,7 @@ import { errorMessage } from "../domain/errors.js";
 import { MemoryService } from "./memory-service.js";
 import { RetentionService } from "./retention-service.js";
 import { TaskStore } from "./task-store.js";
+import { isValidChatId } from "../domain/artifacts.js";
 
 interface CommandCheck {
   command: string;
@@ -139,12 +140,24 @@ function taskStoreCheck(paths: RuntimePaths): DoctorCheck {
     };
   }
   try {
-    const tasks = new TaskStore(paths).list();
+    const store = new TaskStore(paths);
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch (error) {
+      throw new Error(`could not list task store directory ${directory}: ${errorMessage(error)}`);
+    }
+    let taskCount = 0;
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      if (!isValidChatId(entry.name)) continue;
+      taskCount += store.list(entry.name).length;
+    }
     return {
       name: "task-store",
       required: false,
       ok: true,
-      detail: `${tasks.length} task(s) in ${directory}`,
+      detail: `${taskCount} task(s) in ${directory}`,
     };
   } catch (error) {
     return {

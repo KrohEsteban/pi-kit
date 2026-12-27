@@ -96,13 +96,13 @@ before ready, and Notes are style/taste/speculation only.
 
 ## Stored loop tasks
 
-The durable loop-task store under `PI_KIT_HOME/tasks/<taskId>/` is the unit of work for the
-quality-build loop and `/pi-kit-batch`. The task model separates three things: `origin` is
-provenance (`issue` with an issue URL or number, `chat`, `brief` with a brief file path, or
-`manual`; an issue is only an optional origin reference, never required and never created in a
-third-party repository unless the operator asks); the stored task is the durable record with its
-frozen brief; and the pull request is the delivery artifact linked through
-`links` (`pr`, `branch`, `issueUrl`, `chatIds`).
+The durable chat-scoped loop-task store under `PI_KIT_HOME/tasks/<chatId>/<taskId>/` is the
+unit of work for the quality-build loop and `/pi-kit-batch`. Tasks are individual and belong to
+the current chat (`PI_KIT_CHAT_ID`); there are no parent/child task links or follow-up task
+relationships. An issue is only an optional reference in `links.issueUrl`: never required, and never
+created in a third-party repository unless the operator asks. The stored task is the durable
+record with its frozen brief, and the pull request is the delivery artifact linked through
+`links` (`issueUrl`, `pr`, `branch`). Deleting a chat removes `tasks/<chatId>/`.
 
 The canonical task-brief template is documented once in `roles/AGENTS.md` (matching the task
 store's brief-bearing fields, including numbered acceptance criteria, scope in/out, threat-model
@@ -110,22 +110,24 @@ guidance for guards/parsers, exact verification commands or recipe, and delivera
 referenced by `skills/create-pr/SKILL.md` and `prompts/pi-kit-batch.md` instead of being copied
 into each.
 
-Before starting work the orchestrator creates the task in `draft` with `origin` and `directory` and
-fills the brief-bearing fields; they are editable only in `draft`. Transitioning to `ready`
-validates the required fields, freezes `brief.md`, and records `briefSha256` before the first
-delegation. The frozen brief text is passed verbatim as the delegation `task` for every developer
-and reviewer call and never changes across review rounds or rework; deltas, Findings, and
-continuation context go in `feedback`, preserving the per-task delegation session and base
-fingerprint. Status tracks batch and loop progress (`ready` -> `in-progress` -> `review` ->
-`done`/`blocked`/`dropped`), with `links` updated as PR, branch, issue URL, and chat ids become
-known; a skipped task's stored status is set to `blocked` (status-only update) while its pending
-operator decision or question reason is kept in the skipped list, final report, and PR comment,
-and finished work ends `done` after merge.
+Before starting work the orchestrator creates the task in `draft` with `directory` and fills the
+brief-bearing fields; they are editable only in `draft`. Transitioning to `ready` validates the
+required fields (non-empty title, directory, objective, at least one acceptance criterion,
+`scope.in`/`scope.out` arrays, and at least one verification entry), freezes `brief.md`, and
+records `briefSha256` before the first delegation. The frozen brief text is passed verbatim as the
+delegation `task` for every developer and reviewer call and never changes across review rounds or
+rework; deltas, Findings, and continuation context go in `feedback`, preserving the per-task
+delegation session and base fingerprint. The only statuses are the three-state chain `draft` -> `ready` -> `resolved`;
+`resolved` is terminal and adjustments mean delete and recreate (`task_delete`/`task_create`). After draft, brief-bearing
+fields stay frozen and only status (per transitions), `links` (`issueUrl`, `pr`, `branch`), and
+`updatedAt` stay mutable. `links` are updated as PR, branch, and issue URL become known, and
+finished work ends `resolved` after merge. A skipped task stays `ready` (there is no blocked
+status) while its pending operator decision or question reason is kept in the skipped list, final
+report, and PR comment.
 
-Follow-ups are registered as child tasks in the store: the child carries `parentTaskId` and its id
-is added to the parent's `followups` (when a project tracks follow-ups as issues, the issue is
-created and linked in the child task and PR comment); `SCOPE: SPLIT` creates child tasks queued in
-the batch. Follow-ups are never looped. The developer's mandatory reply shape for quality-build
+Tasks are individual with no parent/child task links. Follow-ups are recorded as issues or pull
+request comments, and `SCOPE: SPLIT` creates independent tasks queued in the batch. Follow-ups
+are never looped. The developer's mandatory reply shape for quality-build
 loop runs is defined in `roles/developer.md` (`## Changes`, `## Verification`, `## Out of scope`,
 `## Risks`); the orchestrator checks those sections are present before delivery and posts the
 reply as a PR comment.
@@ -148,7 +150,7 @@ within the same task. The session id is deterministic from the role, chat id,
 resolved directory, and normalized task fingerprint, so continuations of the
 same task (rework with feedback, re-review rounds, or resuming after a timeout)
 must keep the same `task` text and put deltas in `feedback` to resume that
-role's history, while a new task or split sub-task starts a fresh session.
+role's history, while a new task or split task starts a fresh session.
 Developer and reviewer sessions are separate even for the same task, and
 sessions never cross chats or directories. Dream runs without a session
 (`--no-session`). Guard profiles, tools, role prompts, and `--no-context-files`
@@ -273,11 +275,10 @@ conditions.
   (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
   Follow-ups do not block this PR and are never looped, but the orchestrator
   relays them in the pull request comment and must register every Follow-up
-  before marking the PR ready (create a child task in the loop-task store with
-  `parentTaskId` on the child and its id in the parent's `followups`, or open a
-  follow-up issue when the project uses issues and link the issue in the child
-  task and PR comment, or fold a small same-surface Follow-up into the same PR
-  when it stays small); unrecorded Follow-ups block ready.
+  before marking the PR ready (open a follow-up issue when the project uses
+  issues and link the issue in the PR comment, record it in the pull request
+  comment, or fold a small same-surface Follow-up into the same PR when it stays
+  small); unrecorded Follow-ups block ready.
 - **Notes** are style/taste/speculation only without a concrete failure
   mechanism: style, taste, naming polish, or speculative future risk. Notes never
   trigger rework, never block ready or merge, and never escalate; the orchestrator
@@ -305,7 +306,7 @@ conditions.
   `## Follow-ups`, and `## Notes` sections in that order. `APPROVE` with no
   Findings is `approved` even when Follow-ups or Notes are present. `SCOPE: SPLIT`
   means the change is too large or mixes unrelated responsibilities to review
-  safely; the orchestrator decides the split (creates child tasks in the
+  safely; the orchestrator decides the split (creates independent tasks in the
   loop-task store queued in the batch, creates issues or pull requests when
   needed, keeps `Part of`/`Closes` references) and continues, never stopping
   for the operator.

@@ -187,11 +187,6 @@ test("serves manifest, icons, and PWA metadata on login and authenticated pages 
   await expect(page.locator(".operations-shell")).toBeVisible();
   await expectHeadMetadata(page);
   await expectNoHorizontalOverflow(page);
-
-  await page.goto(`${app.webUrl}/tasks`);
-  await expect(page.locator(".tasks-shell")).toBeVisible();
-  await expectHeadMetadata(page);
-  await expectNoHorizontalOverflow(page);
 });
 
 test("mobile standalone-like session keeps login, deep links, drawer logout, and relogin working at 390x844", async ({ page, context, app }) => {
