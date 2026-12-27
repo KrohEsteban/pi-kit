@@ -305,11 +305,12 @@ needs.
 ## Web surfaces today
 
 Verified in `web/pages/index.astro`, `web/pages/notifications.astro`,
-`web/pages/operations.astro`, `web/pages/login.astro`, `web/scripts/chat.ts`,
-`web/scripts/operations.ts`, and `web/scripts/notifications.ts`:
+`web/pages/operations.astro`, `web/pages/tasks.astro`, `web/pages/login.astro`,
+`web/scripts/chat.ts`, `web/scripts/operations.ts`,
+`web/scripts/notifications.ts`, and `web/scripts/tasks.ts`:
 
 - **Chat (`/`) sidebar:** **New chat** button, notifications link with unread
-  badge, operations link, debounced session title filter, paginated session
+  badge, operations link, tasks link, debounced session title filter, paginated session
   list with **Load more chats**, inline rename and confirmed delete on rows,
   locale select, and logout form. On mobile these live in the off-canvas
   drawer.
@@ -371,6 +372,16 @@ Verified in `web/pages/index.astro`, `web/pages/notifications.astro`,
 - **`/notifications`:** level and unread filters, unread count, scoped mark-all,
   refresh, cursor pagination with **Load more notifications**, mark-one read,
   safe reference links, and 5-second visible-tab polling.
+- **`/tasks`:** authenticated durable loop-task list and detail view with
+  localized statuses, safe metadata links (PR, branch, issue, chat ids),
+  parent/follow-up ids, timestamps, frozen brief Markdown rendered through the
+  shared sanitizer, and an explicit status update control. The authenticated
+  BFF routes `GET /api/tasks`, `GET /api/tasks/<id>`, and
+  `PATCH /api/tasks/<id>` validate UUIDs and bounded patch bodies (status,
+  links, parentTaskId, followups), apply same-origin checks, proxy with the
+  server-side engine bearer, and return sanitized bounded JSON errors. Creating
+  tasks, editing frozen briefs, deleting tasks, SSE/polling updates, and a
+  chat-scoped task panel remain out of scope.
 - **`/login`:** web-token login into a pi-kit server-side session, locale
   switch, rate-limit and invalid-token errors, and install prompt. This is
   pi-kit web authentication, not Pi provider `/login`.
@@ -461,6 +472,8 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | Chat artifacts panel (`Files (N)`, `#artifacts-panel`) | pi-kit web | available | page/button/link | Existing UI: list/preview/upload-conflict-replace/download/delete, Markdown/HTML sandbox/image/text/JSON/CSV/other previews, 2.5s visibility-aware refresh with cache busting, desktop third column/mobile sheet, authenticated `/artifacts` and `/api/artifacts` BFF routes, and relative Markdown links. |
 | `/operations` memory/Dream/doctor/backup | pi-kit web | available | page/button/link | Existing page; optional retention panel is a separate follow-up. |
 | `/notifications` inbox and sidebar badge | pi-kit web | available | page/button/link | Existing page and badge; commands can link to it. |
+| `/tasks` durable loop-task page | pi-kit web | available | page/button/link | Authenticated list/detail of durable loop tasks with metadata, links, parent/follow-ups, timestamps, safely rendered frozen brief, and status updates; no create, brief edit, delete, SSE/polling, or chat-scoped panel. |
+| `/api/tasks` BFF routes (`GET /api/tasks`, `GET /api/tasks/<id>`, `PATCH /api/tasks/<id>`) | pi-kit web | available | HTTP | Web-session authenticated same-origin proxy to engine `GET /v1/tasks`, `GET /v1/tasks/<id>`, and `PATCH /v1/tasks/<id>` with UUID validation, bounded patch body validation (status/links/parentTaskId/followups), sanitized bounded upstream errors, and server-side engine bearer only. |
 | `/login` web auth | pi-kit web | available | page/button/link | Existing pi-kit web login; distinct from Pi provider `/login`. |
 | Composer command palette (`#command-palette`, replacing `#slash-menu`) | pi-kit web | available | insert text / execute prompt / client action / page/button/link | #261 implements the accessible palette overlay (`/` button, Ctrl/⌘K, typing `/`) with combobox/listbox, generic `chat.palette_label`, inert/aria-hidden background, `/` button ARIA mirroring, groups Commands (active-chat `get_commands`, explicit `/pi-kit` catalog, client `/nuevo` `/idioma` `/limpiar`), Actions, and Sessions, draft-preserving slash input and insert, slash-mode Send message for slash-prefixed prompts, direct-execute composer focus, debounced/paginated `/api/sessions?q=` with local fallback, rename dialog independent of sidebar filter/pagination, clear-draft ingestion invalidation, locale `return_to` refresh, stale command cache guards, focus trap/return, mobile sheet, ES/EN, lazy command caching, landing Option A zero-session behavior with identical composition on all landing triggers, draft-safe session switching, and direct vs insert command semantics. |
 

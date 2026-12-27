@@ -858,7 +858,7 @@ apple-touch-icon, and mobile/apple web-app tags) plus the
 root safe-area variables and a chat-shell-scoped (`body.chat-page`) mobile standalone 48px bottom
 fallback on the sidebar/composer, applying safe-area padding to the sidebar, chat header
 (top/horizontal only), composer, login,
-notifications, and operations shells so standalone status bars and home indicators do not overlap
+notifications, operations, and tasks shells so standalone status bars and home indicators do not overlap
 controls without changing desktop geometry. The Astro CSP configuration adds same-origin
 `manifest-src 'self'` and `img-src 'self'` directives to the existing generated CSP while keeping
 `security.csp`, `staticHeaders`, and `publicDir` enabled.
@@ -883,7 +883,7 @@ dependency, or CSP widening is introduced; the existing no-service-worker/static
 unchanged.
 
 The authentication boundary does not change. The manifest, icons, login document, and head metadata
-are unauthenticated GET assets; `/`, `/notifications`, `/operations`, and all BFF/SSE routes remain
+are unauthenticated GET assets; `/`, `/notifications`, `/operations`, `/tasks`, and all BFF/SSE routes remain
 server-protected by awaited engine-backed session validation, the browser still holds only the
 `HttpOnly`, `SameSite=Strict` session cookie, and the web container still never receives
 `PI_KIT_WEB_TOKEN` or engine credentials. There is intentionally no service worker, offline cache,
@@ -892,7 +892,7 @@ only the browser chrome, and each launch or request reaches the web server and v
 against the engine. This avoids caching authenticated HTML/API/SSE responses, bypassing CSP, or
 serving stale auth state while offline. Any future service worker must remain same-origin, be
 registered explicitly with strict CSP/worker-src constraints, precache only an allowlisted versioned
-public shell (never `/`, `/login`, `/notifications`, `/operations`, `/api/*`, `/v1/*`, SSE, cookies,
+public shell (never `/`, `/login`, `/notifications`, `/operations`, `/tasks`, `/api/*`, `/v1/*`, SSE, cookies,
 or authenticated JSON), avoid external origins and runtime code injection, clean old caches on
 activation, and keep push/background-sync work as a separately approved change. The web Dockerfile
 build stage already copies `web` (including `public`), so the manifest and icons ship in the runtime
@@ -1906,7 +1906,20 @@ task summaries, `POST /v1/tasks` creates a draft (`201`), `GET /v1/tasks/:id` re
 bounded by `MAX_TASK_BODY_BYTES`; invalid ids/bodies/shapes and frozen edits map to typed JSON
 errors. The orchestrator extension registers `task_create`, `task_list`, `task_get`, and
 `task_update` (all in `ORCHESTRATOR_TOOLS`) calling those routes with concise text and structured
-`details`; delegated developer/reviewer role allowlists do not include them. The task store is the
+`details`; delegated developer/reviewer role allowlists do not include them. The Astro BFF adds
+authenticated same-origin `GET /api/tasks`, `GET /api/tasks/<id>`, and `PATCH /api/tasks/<id>`
+routes from `web/lib/task-bff.ts`: they await `isAuthenticated`, reject cross-origin requests,
+validate UUID ids and bounded patch bodies limited to `status`, `links`, `parentTaskId`, and
+`followups`, proxy with the server-side engine bearer, pass successful JSON responses through
+with `cache-control: no-store`, and bound/sanitize upstream errors (safe code, control-character
+stripping, token redaction, 320-character message cap) without exposing the engine token. The
+authenticated `/tasks` page (`web/pages/tasks.astro` plus `web/scripts/tasks.ts`, linked from the
+chat sidebar and the notifications/operations page navigation) loads the list, shows metadata
+(status, directory, origin, PR/branch/issue links, parent/follow-up ids, timestamps), renders the
+frozen brief through `web/lib/markdown.ts` without `innerHTML`, renders only safe http(s)/same-origin
+links with `noopener noreferrer` for external targets, and updates status through the BFF and
+refreshes list/detail; creating tasks, editing frozen briefs, deleting, SSE/polling updates, and a
+chat-scoped task panel are out of scope. The task store is the
 unit of work for the quality-build loop and `/pi-kit-batch`: before work starts the orchestrator
 creates a task in `draft` with `origin` (`issue` URL/number as an optional reference, `chat`,
 `brief` file path, or `manual`) and `directory`, fills the canonical task-brief template
@@ -2314,5 +2327,6 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
 Background delegated runs that resume after the chat turn ends, parallel worktrees, browser
 automation/JavaScript rendering, auto-merge, deeper GitHub issue sync, and Dream change
 history/restore (`/dream-log`, `/dream-restore`) are not implemented. The old task subsystem
-(`/tasks`, task tools, `projects.json` allowlist, four-phase pipeline, local worker) has been
-removed.
+(pre-delegation `/tasks` page, old task tools, `projects.json` allowlist, four-phase pipeline,
+local worker) has been removed; the durable loop-task store, tools, and `/tasks` page described
+above are separate.
