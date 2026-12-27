@@ -494,10 +494,13 @@ test("protection checks await engine-backed session validation and login errors 
     "web/pages/login.astro",
     "web/pages/notifications.astro",
     "web/pages/operations.astro",
+    "web/pages/tasks.astro",
     "web/pages/api/events.ts",
     "web/pages/api/notifications/index.ts",
     "web/pages/api/notifications/read-all.ts",
     "web/pages/api/notifications/[id]/read.ts",
+    "web/pages/api/tasks/index.ts",
+    "web/pages/api/tasks/[id].ts",
     "web/pages/api/operations/index.ts",
     "web/pages/api/operations/[id].ts",
     "web/pages/api/operations/backup.ts",
@@ -683,14 +686,146 @@ test("Compose environment template stays aligned with compose.yaml", () => {
   assert.doesNotMatch(compose, /PI_KIT_WEB_TOKEN/);
 });
 
-test("task pages, endpoints, and navigation are removed", () => {
-  assert.equal(existsSync(resolve("web/pages/tasks.astro")), false);
-  assert.equal(existsSync(resolve("web/pages/api/tasks")), false);
-  assert.equal(existsSync(resolve("web/scripts/tasks.ts")), false);
-  const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
-  assert.doesNotMatch(page, /href="\/tasks"/);
-  const keys = [...Object.keys(catalogs.en), ...Object.keys(catalogs.es)];
-  assert.equal(keys.some((key) => key === "nav.tasks" || key.startsWith("tasks.")), false);
+test("legacy task subsystem files stay removed while the durable loop-tasks page is wired", () => {
+  for (const file of [
+    "src/domain/task.ts",
+    "src/application/task-service.ts",
+    "src/infrastructure/task-repository.ts",
+    "src/infrastructure/pi-task-runner.ts",
+    "web/pages/api/tasks/[id]/approve.ts",
+    "web/pages/api/tasks/[id]/cancel.ts",
+    "web/pages/api/tasks/[id]/index.ts",
+    "web/pages/api/tasks/[id]/publish.ts",
+    "web/pages/api/tasks/[id]/update.ts",
+    "tests/integration/tasks-client.test.mjs",
+    "tests/integration/tasks-engine.test.mjs",
+    "tests/unit/application/task-service.test.mjs",
+    "tests/unit/infrastructure/task-repository.test.mjs",
+  ]) {
+    assert.equal(existsSync(resolve(file)), false, `${file} is part of the retired task subsystem`);
+  }
+  for (const file of [
+    "web/pages/tasks.astro",
+    "web/pages/api/tasks/index.ts",
+    "web/pages/api/tasks/[id].ts",
+    "web/scripts/tasks.ts",
+  ]) {
+    assert.equal(existsSync(resolve(file)), true, `${file} must exist for the durable loop-tasks UI`);
+  }
+  assert.ok(Object.hasOwn(catalogs.en, "nav.tasks"));
+  assert.ok(Object.hasOwn(catalogs.es, "nav.tasks"));
+});
+
+test("loop tasks page, BFF routes, navigation, catalogs, and CSP are wired", () => {
+  const page = readFileSync(resolve("web/pages/tasks.astro"), "utf8");
+  const script = readFileSync(resolve("web/scripts/tasks.ts"), "utf8");
+  const indexRoute = readFileSync(resolve("web/pages/api/tasks/index.ts"), "utf8");
+  const detailRoute = readFileSync(resolve("web/pages/api/tasks/[id].ts"), "utf8");
+  const bff = readFileSync(resolve("web/lib/task-bff.ts"), "utf8");
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+  const config = readFileSync(resolve("astro.config.mjs"), "utf8");
+
+  assert.match(page, /await isAuthenticated\(Astro\.request\)/);
+  assert.match(page, /Astro\.redirect\("\/login"\)/);
+  assert.match(page, /<Base locale=\{locale\} title="tasks\.title">/);
+  assert.match(page, /import "\.\.\/scripts\/tasks"/);
+  for (const id of [
+    "tasks-list",
+    "tasks-status",
+    "tasks-error",
+    "refresh-tasks",
+    "task-detail",
+    "task-detail-empty",
+    "task-detail-error",
+    "task-detail-content",
+    "task-title",
+    "task-metadata",
+    "task-links",
+    "task-brief",
+    "task-brief-empty",
+    "task-status-form",
+    "task-status-select",
+    "task-status-save",
+    "task-status-message",
+  ]) {
+    assert.match(page, new RegExp(`id="${id}"`), `missing tasks page element ${id}`);
+  }
+  assert.match(page, /role="status"/);
+  assert.match(page, /role="alert"/);
+  assert.doesNotMatch(page, /innerHTML|https?:\/\//);
+
+  for (const file of [
+    "web/pages/index.astro",
+    "web/pages/notifications.astro",
+    "web/pages/operations.astro",
+  ]) {
+    const source = readFileSync(resolve(file), "utf8");
+    assert.match(source, /href="\/tasks"/, `${file} must link to /tasks`);
+    assert.match(source, /nav\.tasks/, `${file} must use the localized nav.tasks label`);
+  }
+
+  assert.match(indexRoute, /await isAuthenticated\(request\)/);
+  assert.match(indexRoute, /proxy\(/);
+  assert.match(indexRoute, /\/v1\/tasks/);
+  assert.doesNotMatch(indexRoute, /PI_KIT_ENGINE_TOKEN/);
+  assert.match(detailRoute, /await isAuthenticated\(request\)/);
+  assert.match(detailRoute, /proxy\(/);
+  assert.match(detailRoute, /isValidTaskId/);
+  assert.match(detailRoute, /readBody\(request, MAX_TASK_PATCH_BODY_BYTES\)/);
+  assert.match(detailRoute, /method: "PATCH"/);
+  assert.match(detailRoute, /sameOriginAllowed/);
+  assert.match(detailRoute, /\/v1\/tasks\/\$\{encodeURIComponent/);
+  assert.doesNotMatch(detailRoute, /PI_KIT_ENGINE_TOKEN/);
+  assert.match(bff, /engineFetch\(/);
+  assert.match(bff, /PI_KIT_ENGINE_TOKEN/);
+  assert.match(bff, /sanitizeEngineError/);
+  assert.match(bff, /MAX_TASK_ERROR_MESSAGE_CHARS/);
+
+  assert.doesNotMatch(script, /innerHTML/);
+  assert.match(script, /renderMarkdown/);
+  assert.match(script, /safeHref/);
+  assert.match(script, /noopener noreferrer/);
+  assert.match(script, /\/api\/tasks/);
+  assert.match(script, /method: "PATCH"/);
+  assert.match(script, /JSON\.stringify\(\{ status:/);
+  assert.doesNotMatch(script, /https?:\/\//);
+
+  const enKeys = Object.keys(catalogs.en).filter((key) => key === "nav.tasks" || key.startsWith("tasks."));
+  const esKeys = Object.keys(catalogs.es).filter((key) => key === "nav.tasks" || key.startsWith("tasks."));
+  assert.deepEqual(new Set(esKeys), new Set(enKeys));
+  for (const key of [
+    "nav.tasks",
+    "tasks.title",
+    "tasks.back",
+    "tasks.refresh",
+    "tasks.loading",
+    "tasks.empty",
+    "tasks.load_error",
+    "tasks.select",
+    "tasks.field.status",
+    "tasks.field.directory",
+    "tasks.field.origin",
+    "tasks.field.links",
+    "tasks.field.parent",
+    "tasks.field.followups",
+    "tasks.field.created",
+    "tasks.field.updated",
+    "tasks.status.save",
+    "tasks.status.error",
+    "tasks.brief.heading",
+    "tasks.brief.empty",
+  ]) {
+    assert.ok(enKeys.includes(key), `missing EN key ${key}`);
+    assert.ok(esKeys.includes(key), `missing ES key ${key}`);
+  }
+
+  assert.match(css, /\.tasks-shell/);
+  assert.match(css, /\.tasks-layout/);
+  assert.match(css, /\.task-item/);
+  assert.match(css, /\.task-brief/);
+  assert.match(config, /frame-src 'self'/);
+  assert.doesNotMatch(config, /unsafe-inline|unsafe-eval/);
+  assert.match(css, /focus-visible/);
 });
 
 

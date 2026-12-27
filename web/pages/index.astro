@@ -40,6 +40,9 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
       <a class="nav-link operations-nav" href="/operations">
         <span>{translate(locale, "nav.operations")}</span>
       </a>
+      <a class="nav-link tasks-nav" href="/tasks">
+        <span>{translate(locale, "nav.tasks")}</span>
+      </a>
       <div class="session-filter-wrap">
         <label class="sr-only" for="session-filter">{translate(locale, "chat.filter_label")}</label>
         <input
