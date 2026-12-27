@@ -779,10 +779,13 @@ async function mountChat(t, options = {}) {
       value: options.storage,
     });
   }
-  if (typeof options.maxTouchPoints === "number") {
+  if (typeof options.maxTouchPoints === "number" || options.clipboard !== undefined) {
+    const navigatorStub = {};
+    if (typeof options.maxTouchPoints === "number") navigatorStub.maxTouchPoints = options.maxTouchPoints;
+    if (options.clipboard !== undefined) navigatorStub.clipboard = options.clipboard;
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
-      value: { maxTouchPoints: options.maxTouchPoints },
+      value: navigatorStub,
     });
   }
   t.after(() => {
@@ -2086,6 +2089,11 @@ test("assistant Markdown renders headings, lists, quotes, links, code blocks, ta
   const pre = assistant.querySelector("pre");
   assert.ok(pre);
   assert.equal(pre.textContent, "const x = 1 < 2;");
+  const copyButton = assistant.querySelector("button.code-copy");
+  assert.ok(copyButton);
+  assert.equal(copyButton.getAttribute("type"), "button");
+  assert.equal(copyButton.textContent, "Copy");
+  assert.equal(copyButton.getAttribute("aria-label"), "Copy");
   const table = assistant.querySelector("table");
   assert.ok(table);
   const tableWrap = assistant.querySelector(".table-wrap");
@@ -2101,6 +2109,140 @@ test("assistant Markdown renders headings, lists, quotes, links, code blocks, ta
   assert.ok(userText);
   assert.equal(userText.textContent, "**not markdown** <b>raw</b>");
   assert.equal(collectElements(userText, (element) => ["strong", "b", "p"].includes(element.tagName)).length, 0);
+});
+
+async function mountAssistantMarkdownChat(t, markdown, options = {}) {
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [{ id: "assistant-markdown", role: "assistant", text: markdown }],
+  };
+  const chat = await mountChat(t, {
+    ...options,
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const assistant = chat.elements.messages.querySelector(".message-assistant");
+  assert.ok(assistant);
+  return { chat, assistant };
+}
+
+test("Markdown code copy controls copy raw code with transient feedback and ignore clipboard failures", { timeout: 20_000 }, async (t) => {
+  const rawCode = ["const a = 1 < 2;", "console.log(`value: ${a}`);"].join("\n");
+  const markdown = ["```ts", rawCode, "```"].join("\n");
+  const writes = [];
+  let rejectWrite = false;
+  const { assistant } = await mountAssistantMarkdownChat(t, markdown, {
+    locale: "en",
+    clipboard: {
+      writeText: async (text) => {
+        writes.push(text);
+        if (rejectWrite) throw new Error("clipboard denied");
+      },
+    },
+  });
+  const block = assistant.querySelector(".code-block");
+  assert.ok(block);
+  assert.equal(block.querySelector("pre")?.textContent, rawCode);
+  const copy = assistant.querySelector("button.code-copy");
+  assert.ok(copy);
+  assert.equal(copy.getAttribute("type"), "button");
+  assert.equal(copy.textContent, "Copy");
+  assert.equal(copy.getAttribute("aria-label"), "Copy");
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  copy.click();
+  await flush();
+  assert.deepEqual(writes, [rawCode], "clipboard receives exactly the raw code text");
+  assert.equal(copy.textContent, "Copied");
+  assert.equal(copy.getAttribute("aria-label"), "Copied");
+  t.mock.timers.tick(1399);
+  await flush();
+  assert.equal(copy.textContent, "Copied");
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(copy.textContent, "Copy");
+  assert.equal(copy.getAttribute("aria-label"), "Copy");
+
+  rejectWrite = true;
+  copy.click();
+  await flush();
+  assert.equal(writes.length, 2);
+  assert.equal(copy.textContent, "Copy", "clipboard rejection leaves the label unchanged");
+  assert.equal(copy.getAttribute("aria-label"), "Copy");
+
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  copy.click();
+  await flush();
+  assert.equal(writes.length, 2, "missing clipboard API is a no-op without throwing");
+  assert.equal(copy.textContent, "Copy");
+
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { clipboard: { writeText: async (text) => { writes.push(text); } } },
+  });
+  rejectWrite = false;
+  copy.click();
+  await flush();
+  assert.equal(copy.textContent, "Copied");
+  copy.remove();
+  t.mock.timers.tick(1400);
+  await flush();
+  assert.equal(copy.textContent, "Copied", "detached control skips feedback cleanup");
+});
+
+test("Markdown code copy controls use localized labels from the page locale", { timeout: 20_000 }, async (t) => {
+  const markdown = ["```js", "let n = 1;", "```"].join("\n");
+  const writes = [];
+  const { assistant } = await mountAssistantMarkdownChat(t, markdown, {
+    locale: "es",
+    clipboard: { writeText: async (text) => { writes.push(text); } },
+  });
+  const copy = assistant.querySelector("button.code-copy");
+  assert.ok(copy);
+  assert.equal(copy.textContent, "Copiar");
+  assert.equal(copy.getAttribute("aria-label"), "Copiar");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  copy.click();
+  await flush();
+  assert.deepEqual(writes, ["let n = 1;"]);
+  assert.equal(copy.textContent, "Copiado");
+  t.mock.timers.tick(1400);
+  await flush();
+  assert.equal(copy.textContent, "Copiar");
+});
+
+test("rendered text excludes copy controls using browser-like childNodes without .text", async () => {
+  const { textWithoutCopyControls } = await createJiti(import.meta.url).import(resolve("web/lib/markdown.ts"));
+  const textNode = (value) => ({ nodeType: 3, textContent: value });
+  const elementNode = (tagName, className, childNodes) => ({
+    nodeType: 1,
+    tagName,
+    className: className ?? "",
+    children: childNodes.filter((child) => typeof child.tagName === "string"),
+    childNodes,
+    textContent: childNodes.map((child) => child.textContent).join(""),
+  });
+
+  const userMessage = elementNode("DIV", "message-text", [textNode("live follow-up")]);
+  assert.equal(textWithoutCopyControls(userMessage), "live follow-up");
+
+  const copyButton = elementNode("BUTTON", "code-copy", [textNode("Copy")]);
+  const language = elementNode("SPAN", "code-lang", [textNode("ts")]);
+  const header = elementNode("DIV", "code-header", [language, copyButton]);
+  const code = elementNode("CODE", "", [textNode("const x = 1;")]);
+  const pre = elementNode("PRE", "", [code]);
+  const codeBlock = elementNode("DIV", "code-block", [header, pre]);
+  const paragraph = elementNode("P", "", [textNode("live "), textNode("follow-up")]);
+  const assistantMessage = elementNode("DIV", "message-text", [paragraph, codeBlock]);
+  const assistantText = textWithoutCopyControls(assistantMessage);
+  assert.equal(assistantText, ["live follow-up", "ts", "const x = 1;"].join(""));
+  assert.ok(!assistantText.includes("Copy"));
 });
 
 test("assistant Markdown sanitizes raw HTML, event handlers, and unsafe URLs", { timeout: 20_000 }, async (t) => {

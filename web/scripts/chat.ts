@@ -1,5 +1,5 @@
 import { catalogs, type Locale, type TranslationKey } from "../i18n/catalogs.js";
-import { renderMarkdown, safeHref } from "../lib/markdown.js";
+import { renderMarkdown, safeHref, textWithoutCopyControls, type MarkdownLabels } from "../lib/markdown.js";
 import {
   type AttachmentFile,
   type AttachmentIssue,
@@ -944,6 +944,13 @@ function t(key: TranslationKey): string {
   return catalogs[locale][key];
 }
 
+function markdownLabels(): MarkdownLabels {
+  return {
+    copy: t("chat.code_copy"),
+    copied: t("chat.code_copied"),
+  };
+}
+
 function formatMessage(key: TranslationKey, values: Record<string, string | number>): string {
   let message = t(key);
   for (const [name, value] of Object.entries(values)) {
@@ -1386,7 +1393,7 @@ function renderArtifactPreview(entry: ArtifactEntry, force = false): void {
       void loadArtifactTextPreview(chatId, entry, sequence, versionedUrl, (text) => {
         loading.remove();
         target.hidden = false;
-        renderMarkdown(target, text);
+        renderMarkdown(target, text, markdownLabels());
       }, header);
     } else {
       const pre = document.createElement("pre");
@@ -1744,7 +1751,7 @@ function renderTaskDetail(): void {
   taskBrief.dataset.mode = task.status === "draft" ? "preview" : "brief";
   if (briefText.trim().length > 0) {
     taskBrief.hidden = false;
-    renderMarkdown(taskBrief, briefText);
+    renderMarkdown(taskBrief, briefText, markdownLabels());
   } else {
     taskBrief.hidden = true;
     taskBrief.replaceChildren();
@@ -2193,7 +2200,7 @@ function renderMessage(message: ChatMessage): HTMLElement {
   const text = document.createElement("div");
   if (message.role === "assistant") {
     text.className = "message-text markdown";
-    renderMarkdown(text, message.text);
+    renderMarkdown(text, message.text, markdownLabels());
   } else {
     text.className = "message-text";
     text.textContent = message.text;
@@ -2577,7 +2584,7 @@ function renderLiveAssistant(): void {
   if (liveAssistant === null) return;
   const stick = isNearBottom();
   const text = liveAssistant.querySelector<HTMLElement>(".message-text");
-  if (text !== null) renderMarkdown(text, liveAssistantText);
+  if (text !== null) renderMarkdown(text, liveAssistantText, markdownLabels());
   lastLiveRenderAt = Date.now();
   applyNewContent(stick);
 }
@@ -5207,14 +5214,14 @@ function snapshotComparableText(text: string): string {
 }
 
 function renderedMessageText(node: HTMLElement): string {
-  return node.querySelector<HTMLElement>(".message-text")?.textContent ?? "";
+  return textWithoutCopyControls(node.querySelector<HTMLElement>(".message-text"));
 }
 
 function canonicalMessageText(role: "user" | "assistant", text: string): string {
   if (role !== "assistant") return text;
   const container = document.createElement("div");
-  renderMarkdown(container, text);
-  return container.textContent ?? "";
+  renderMarkdown(container, text, markdownLabels());
+  return textWithoutCopyControls(container);
 }
 
 function mergeProbeSnapshot(
@@ -5288,7 +5295,7 @@ function mergeProbeSnapshot(
     if (kind === "entry") node.dataset.entryId = id;
     const textElement = node.querySelector<HTMLElement>(".message-text");
     if (textElement !== null) {
-      if (role === "assistant") renderMarkdown(textElement, text);
+      if (role === "assistant") renderMarkdown(textElement, text, markdownLabels());
       else textElement.textContent = text;
     }
     if (node === liveAssistant) resetLiveState();

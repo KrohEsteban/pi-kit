@@ -1,3 +1,4 @@
+import { catalogs } from "../../src/i18n/catalogs.js";
 import { classifyNotificationRef } from "../../src/domain/notification-ref.js";
 
 function element(tag: string, className?: string): HTMLElement {
@@ -239,12 +240,87 @@ function isFenceEnd(line: string, marker: string): boolean {
   return new RegExp(`^\\${char}{${marker.length},}\\s*$`).test(trimmed);
 }
 
-function renderCodeBlock(language: string, lines: string[]): HTMLElement {
+export interface MarkdownLabels {
+  copy: string;
+  copied: string;
+}
+
+const DEFAULT_MARKDOWN_LABELS: MarkdownLabels = {
+  copy: catalogs.en["chat.code_copy"],
+  copied: catalogs.en["chat.code_copied"],
+};
+
+const COPY_FEEDBACK_MS = 1400;
+
+function attachCopyControl(
+  header: HTMLElement,
+  rawText: string,
+  labels: MarkdownLabels,
+): void {
+  const button = element("button", "code-copy") as HTMLButtonElement;
+  button.type = "button";
+  button.setAttribute("type", "button");
+  button.setAttribute("aria-label", labels.copy);
+  button.textContent = labels.copy;
+  let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let requestToken = 0;
+  const restoreLabel = (): void => {
+    button.textContent = labels.copy;
+    button.setAttribute("aria-label", labels.copy);
+  };
+  button.addEventListener("click", () => {
+    const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+    if (clipboard === undefined || clipboard === null || typeof clipboard.writeText !== "function") return;
+    const token = ++requestToken;
+    void (async () => {
+      try {
+        await clipboard.writeText(rawText);
+      } catch {
+        return;
+      }
+      if (token !== requestToken) return;
+      if (button.isConnected === false || button.parentNode === null) return;
+      if (feedbackTimer !== null) clearTimeout(feedbackTimer);
+      button.textContent = labels.copied;
+      button.setAttribute("aria-label", labels.copied);
+      feedbackTimer = setTimeout(() => {
+        feedbackTimer = null;
+        if (button.isConnected === false || button.parentNode === null) return;
+        restoreLabel();
+      }, COPY_FEEDBACK_MS);
+    })();
+  });
+  header.append(button);
+}
+
+export function textWithoutCopyControls(node: Node | null | undefined): string {
+  if (node === null || node === undefined) return "";
+  const elementNode = node as Partial<HTMLElement> & {
+    text?: string;
+    children?: ArrayLike<Node>;
+  };
+  if (typeof elementNode.className === "string" && elementNode.className.split(/\s+/).includes("code-copy")) {
+    return "";
+  }
+  if (typeof elementNode.tagName !== "string") return elementNode.textContent ?? "";
+  const childNodes = elementNode.childNodes;
+  if (childNodes !== undefined && childNodes !== null) {
+    let value = "";
+    for (const child of Array.from(childNodes)) value += textWithoutCopyControls(child);
+    return value;
+  }
+  let value = typeof elementNode.text === "string" ? elementNode.text : "";
+  for (const child of Array.from(elementNode.children ?? [])) value += textWithoutCopyControls(child);
+  return value;
+}
+
+function renderCodeBlock(language: string, lines: string[], labels: MarkdownLabels): HTMLElement {
   const wrapper = element("div", "code-block");
   const header = element("div", "code-header");
   const label = element("span", "code-lang");
   label.textContent = language === "" ? "text" : language;
   header.append(label);
+  attachCopyControl(header, lines.join("\n"), labels);
   const pre = element("pre");
   const code = element("code");
   code.textContent = lines.join("\n");
@@ -378,7 +454,7 @@ function renderList(
   return { node: list, next: index };
 }
 
-function renderLines(container: HTMLElement, lines: string[]): void {
+function renderLines(container: HTMLElement, lines: string[], labels: MarkdownLabels): void {
   let index = 0;
   while (index < lines.length) {
     const line = lines[index] ?? "";
@@ -395,7 +471,7 @@ function renderLines(container: HTMLElement, lines: string[]): void {
         index += 1;
       }
       if (index < lines.length) index += 1;
-      container.append(renderCodeBlock(fence.language, codeLines));
+      container.append(renderCodeBlock(fence.language, codeLines, labels));
       continue;
     }
     const heading = /^\s{0,3}(#{1,6})\s+(.*?)\s*(?:\s+#+)?\s*$/.exec(line);
@@ -419,7 +495,7 @@ function renderLines(container: HTMLElement, lines: string[]): void {
         index += 1;
       }
       const quote = element("blockquote");
-      renderLines(quote, quoteLines);
+      renderLines(quote, quoteLines, labels);
       container.append(quote);
       continue;
     }
@@ -464,8 +540,12 @@ function renderLines(container: HTMLElement, lines: string[]): void {
   }
 }
 
-export function renderMarkdown(container: HTMLElement, markdown: string): void {
+export function renderMarkdown(
+  container: HTMLElement,
+  markdown: string,
+  labels: MarkdownLabels = DEFAULT_MARKDOWN_LABELS,
+): void {
   container.replaceChildren();
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
-  renderLines(container, lines);
+  renderLines(container, lines, labels);
 }
