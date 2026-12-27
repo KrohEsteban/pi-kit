@@ -141,7 +141,7 @@ test("consolidates pending history once, advances the cursor, and passes the sha
   assert.equal(request.workspace, undefined, "Dream must not enable git drift supervision");
   assert.equal(request.driftSupervision, false);
   assert.deepEqual(request.supervision, {
-    stallTimeoutMs: 300_000,
+    stallTimeoutMs: 600_000,
     stallAbortMultiplier: 2,
     maxChangedFiles: 0,
     driftGraceMs: 120_000,

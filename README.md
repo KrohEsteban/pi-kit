@@ -738,16 +738,19 @@ a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory (`prompt.md`, `output.md`, `
 chat reaping and engine shutdown terminate active delegated children. Deterministic supervision
 warns and aborts stalled children for all roles (activity from valid child RPC records only; long
 in-flight `bash` calls or compaction emit no events, so raise or disable
-`delegation_stall_timeout_seconds` for those workloads), and for developer git runs
-warns at the soft changed-file limit, sends one bounded wrap-up `steer`, aborts after grace, and
-aborts immediately past the hard max; reviewer, Dream, and non-git runs skip drift. Supervision
+`delegation_stall_timeout_seconds` for those workloads). Drift supervision is disabled by default
+and opt-in per host through a positive `delegation_max_changed_files`; when enabled, developer git
+runs warn at the soft changed-file limit, send one bounded wrap-up `steer`, abort after grace, and
+abort immediately past the hard max, while reviewer, Dream, and non-git runs skip drift. Small
+scoped tasks remain the preferred workflow even with drift supervision off. Supervision
 events are recorded in `meta.json` and surfaced as optional delegation `supervision` results or
 typed `delegation_stalled`/`delegation_drift`/`dream_stalled`/`dream_timeout` errors. The old task subsystem, `/tasks` page,
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist are removed.
 
 Each delegated child invocation uses the timeout from its validated role definition in
-`roles/roles.json` (30 minutes for developer/reviewer, 15 minutes for Dream); an orchestrator-owned
-review cycle can run several invocations sequentially. On `delegation_timeout` (developer/reviewer),
+`roles/roles.json` (60 minutes for developer, 30 minutes for reviewer, 15 minutes for Dream); an
+orchestrator-owned review cycle can run several invocations sequentially. On `delegation_timeout`
+(developer/reviewer),
 inspect the run artifacts (`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`), error/exit
 details, and worktree state (`git status` and `git diff`); split the task when much remains, or
 re-call the subagent in the same conversation/worktree with the previous run's artifact paths and
@@ -757,10 +760,11 @@ error/exit details, Dream notifications, and the Dream lock lease; Dream has no 
 parameter and no git worktree, so re-run Dream or let the next scheduled run continue instead of
 passing `feedback` or inspecting a git worktree. Never treat a timeout as success or silently
 discard partial work. `config.json` supervision defaults are
-`delegation_stall_timeout_seconds` 300 (`0` disables), `delegation_stall_abort_multiplier` 2,
-`delegation_max_changed_files` 30 (`0` disables), `delegation_drift_grace_seconds` 120
-(fractional), and `delegation_drift_hard_max_changed_files` 60 (`0` disables; when both enabled
-hard must exceed soft). Invalid values fail loudly with typed config errors. The extension's delegation client uses
+`delegation_stall_timeout_seconds` 600 (`0` disables; the default abort is 20 minutes with the
+multiplier below), `delegation_stall_abort_multiplier` 2, `delegation_max_changed_files` 0 (`0`
+disables drift supervision; set a positive soft limit to opt in), `delegation_drift_grace_seconds`
+120 (fractional), and `delegation_drift_hard_max_changed_files` 0 (`0` disables the hard max; when
+both enabled hard must exceed soft). Invalid values fail loudly with typed config errors. The extension's delegation client uses
 Node's `http`/`https` modules instead of Pi's global `fetch` dispatcher, so Pi's
 `httpIdleTimeoutMs` setting (default `300000` ms in `~/.pi/agent/settings.json` or project
 `.pi/settings.json`) does not abort long delegation streams. Intentional aborts still destroy the

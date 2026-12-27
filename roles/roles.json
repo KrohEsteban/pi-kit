@@ -13,7 +13,7 @@
         "session": "per-task",
         "appendSystemPromptFiles": []
       },
-      "timeoutMs": 1800000,
+      "timeoutMs": 3600000,
       "workspace": "git",
       "driftSupervision": true,
       "artifacts": {

@@ -132,7 +132,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       extraPrompt: null,
       tools: "read,write,edit,grep,find,ls,bash,web_search,web_fetch",
       env: { PI_KIT_DEVELOPER_MODE: "1", PI_KIT_DELEGATION_CWD: "/projects/demo" },
-      timeoutMs: 1_800_000,
+      timeoutMs: 3_600_000,
       requireOutput: true,
       artifacts: ["output.md"],
       driftSupervision: true,
