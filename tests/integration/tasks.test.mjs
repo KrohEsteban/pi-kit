@@ -331,6 +331,26 @@ test("chat-scoped task engine routes enforce shared credentials, validate bodies
   assert.equal(deletedChat.status, 200);
   assert.equal(existsSync(join(home, "tasks", chatB.id)), false);
   assert.equal(existsSync(join(home, "tasks", chatA.id)), true);
+
+  await waitFor(async () => {
+    const response = await fetch(`${baseUrl}/v1/sessions/${chatA.id}`, { headers });
+    return response.ok && (await response.json()).summary.busy === false;
+  }, "chat A settle");
+  const deletedTokenChat = await fetch(`${baseUrl}/v1/sessions/${chatA.id}`, { method: "DELETE", headers });
+  assert.equal(deletedTokenChat.status, 200);
+  assert.equal(existsSync(join(home, "tasks", chatA.id)), false);
+  for (const request of [
+    () => listTasks(chatA.id, chatHeaders),
+    () => createTask(chatA.id, { title: "Deleted chat task", directory: "/projects/gone" }, chatHeaders),
+    () => getTask(chatA.id, ID_LOW, chatHeaders),
+    () => patchTask(chatA.id, ID_LOW, { links: { branch: "x" } }, chatHeaders),
+    () => deleteTask(chatA.id, ID_LOW, chatHeaders),
+  ]) {
+    const response = await request();
+    assert.equal(response.status, 404);
+    assert.equal((await response.json()).code, "chat_not_found");
+  }
+  assert.equal(existsSync(join(home, "tasks", chatA.id)), false);
 });
 
 function setEnv(t, key, value) {

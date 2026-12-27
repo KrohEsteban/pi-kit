@@ -1158,7 +1158,8 @@ edits fail with `task_brief_frozen`; only status transitions (`draft` -> `ready`
 `links` (`issueUrl`, `pr`, `branch`), and `updatedAt` remain mutable. `resolved` is terminal and
 adjustments mean delete and recreate. Engine routes are chat-scoped: `GET`/`POST /v1/tasks/<chatId>`
 and `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>`, authenticated with the engine bearer token,
-local operator credential (any chat), or chat delegation token (own chat only; `403` cross-chat).
+local operator credential (any chat), or chat delegation token (own chat only; `403` cross-chat);
+unknown or deleted chats return `404 chat_not_found` before the task store is touched.
 Deleting any task in any status removes its task directory; deleting a chat removes
 `tasks/<chatId>/` alongside its artifacts.
 

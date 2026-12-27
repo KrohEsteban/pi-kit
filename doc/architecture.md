@@ -1912,7 +1912,8 @@ in draft) plus a rendered preview of the current draft fields.
 
 The engine exposes chat-scoped authenticated routes using the same shared credential rules as
 artifacts (engine bearer or local operator for any chat; chat delegation token only for its own
-chat, `403` cross-chat): `GET`/`POST /v1/tasks/<chatId>` list sorted task summaries and create a
+chat, `403` cross-chat; unknown or deleted chats return `404 chat_not_found` before touching the
+task store): `GET`/`POST /v1/tasks/<chatId>` list sorted task summaries and create a
 draft (`201`); `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>` read `{ task, brief, preview }`,
 edit draft or mutable fields/status, or delete (`{ deleted: true, id }`). The old global
 `/v1/tasks` routes are removed. Bodies are bounded by `MAX_TASK_BODY_BYTES`; invalid chat ids, task
