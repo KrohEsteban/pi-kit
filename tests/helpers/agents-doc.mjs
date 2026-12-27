@@ -183,7 +183,7 @@ function findMatchingDelimiter(content, openIndex, openChar, closeChar) {
   return -1;
 }
 
-export function extractRolePromptGuidelines(content, role) {
+function extractRoleBlock(content, role) {
   const tableStart = content.indexOf("const delegationTools");
   assert.notEqual(tableStart, -1, "src/pi/extension.ts must define delegationTools");
   const tableOpen = content.indexOf("{", tableStart);
@@ -195,13 +195,40 @@ export function extractRolePromptGuidelines(content, role) {
   const roleOpen = table.indexOf("{", roleMatch.index);
   const roleClose = findMatchingDelimiter(table, roleOpen, "{", "}");
   assert.notEqual(roleClose, -1, `${role} guidelines must be a balanced object literal`);
-  const roleBlock = table.slice(roleOpen, roleClose + 1);
+  return table.slice(roleOpen, roleClose + 1);
+}
+
+export function extractRolePromptGuidelines(content, role) {
+  const roleBlock = extractRoleBlock(content, role);
   const guidelinesMatch = /\bpromptGuidelines:\s*\[/.exec(roleBlock);
   assert.ok(guidelinesMatch, `${role} must define promptGuidelines`);
   const guidelinesOpen = roleBlock.indexOf("[", guidelinesMatch.index);
   const guidelinesClose = findMatchingDelimiter(roleBlock, guidelinesOpen, "[", "]");
   assert.notEqual(guidelinesClose, -1, `${role} promptGuidelines must be a balanced array literal`);
   return roleBlock.slice(guidelinesOpen, guidelinesClose + 1);
+}
+
+export function extractRoleDescription(content, role) {
+  const roleBlock = extractRoleBlock(content, role);
+  const match = /\bdescription:\s*("(?:[^"\\]|\\.)*")/.exec(roleBlock);
+  assert.ok(match, `${role} must define description`);
+  return JSON.parse(match[1]);
+}
+
+export function assertRuntimeBrakeAndThreatModelGuidance(content, { label = "src/pi/extension.ts" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /repeated-class loop brake/i, `${label} must name the repeated-class loop brake`);
+  assert.match(flat, /two consecutive same-class Finding rounds|two consecutive review rounds/i, `${label} must describe the two-consecutive same-class Finding rounds trigger`);
+  assert.match(flat, /roughly twice the (?:scope\/)?brief intent/i, `${label} must describe the scope-growth trigger`);
+  assert.match(flat, /escalate a design decision to the operator|escalates a design decision to the operator/i, `${label} must escalate a design decision to the operator`);
+  assert.match(flat, /before the (?:project\/operator-configured )?soft (?:review-)?round cap/i, `${label} must apply the brake before the soft review-round cap`);
+  assert.match(flat, /guard\/parser threat-model boundary/i, `${label} must name the guard/parser threat-model boundary`);
+  assert.match(flat, /exact guaranteed property/i, `${label} must state the exact guaranteed property`);
+  assert.match(flat, /supported subset\/constructs/i, `${label} must state the supported subset/constructs`);
+  assert.match(flat, /fail-closed policy/i, `${label} must state the fail-closed policy`);
+  assert.match(flat, /(?:out-of-subset|outside the declared supported subset)[^.]*Follow-ups? or (?:a )?Notes?/i, `${label} must route out-of-subset fail-closed counterexamples to Follow-ups or Notes`);
+  assert.match(flat, /inside(?:-subset| the declared supported subset)[^.]*Finding/i, `${label} must keep inside-subset or fail-open counterexamples as Findings`);
+  assert.match(flat, /no declared threat model[^.]*default in-scope Findings bar/i, `${label} must fall back to the default in-scope Findings bar with no declared threat model`);
 }
 
 const RUNTIME_AUTHORITY_GUIDANCE_ASSERTIONS = [
@@ -244,8 +271,26 @@ export function assertCurrentRuntimeGuidance(content, { label = "src/pi/extensio
   assert.match(content, /git commit --amend/, `${label} must keep safe amend guidance`);
   assert.match(content, /force-with-lease/, `${label} must keep lease-protected branch updates`);
   assertRuntimeAuthorityGuidance(content, label);
+  assertRuntimeBrakeAndThreatModelGuidance(content, { label });
+  const reviewerGuidelines = extractRolePromptGuidelines(content, "reviewer").replace(/\s+/g, " ");
+  assert.match(
+    reviewerGuidelines,
+    /escalate only for ambiguous or contradictory requirements[\s\S]{0,700}?repeated-class loop brake applied by the orchestrator[\s\S]{0,400}?soft (?:review-)?round cap/i,
+    `${label} reviewer promptGuidelines must include the repeated-class loop brake in the review.action escalation list`,
+  );
+  assert.doesNotMatch(
+    reviewerGuidelines,
+    /operator escalation is reserved for ambiguous or contradictory requirements, irreversible or operator-only decisions, and the soft review-round cap/i,
+    `${label} reviewer promptGuidelines must not keep stale escalation wording that omits the brake`,
+  );
   for (const role of ["developer", "reviewer"]) {
-    assertRuntimeAuthorityGuidance(extractRolePromptGuidelines(content, role), `${label} ${role} promptGuidelines`);
+    const description = extractRoleDescription(content, role);
+    const guidelines = extractRolePromptGuidelines(content, role);
+    assertRuntimeBrakeAndThreatModelGuidance(description, { label: `${label} ${role} description` });
+    assertRuntimeBrakeAndThreatModelGuidance(guidelines, { label: `${label} ${role} promptGuidelines` });
+    assertRuntimeAuthorityGuidance(guidelines, `${label} ${role} promptGuidelines`);
+    assertRepeatedClassBrakeContract(guidelines, { label: `${label} ${role} promptGuidelines` });
+    assertThreatModelBoundaryContract(guidelines, { label: `${label} ${role} promptGuidelines` });
   }
   assert.doesNotMatch(content, /possibly auto-rework|engine loop may internally auto-rework|up to the configured limit/i, `${label} must not claim internal reviewer rework`);
   assert.doesNotMatch(content, /review round has zero comments|blocking in-scope findings|non-blocking advisory|out-of-scope findings/i, `${label} must not keep retired review wording`);
