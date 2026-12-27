@@ -111,6 +111,27 @@ Required on the default branch:
   never looped, and Notes are style/taste/speculation only; Notes are never looped,
   never block ready or merge, and never escalate. The pull request already arrives as
   one commit, so the merge method does not change the shape of the history.
+- Guard/parser threat-model boundary: a guard or parser task's frozen brief
+  Threat model declares the exact guaranteed property, the supported
+  subset/constructs, and the fail-closed policy for everything else. A concrete
+  counterexample outside the declared supported subset where the guard fails
+  closed (rejects or blocks instead of allowing) is a Follow-up or a Note about
+  subset boundary/documentation, not a Finding; a counterexample inside the
+  declared supported subset, or any case where the guard fails open (allows what
+  the declared guarantee says it blocks), is a Finding. No declared threat model
+  in the brief means the default in-scope Findings bar applies.
+- Repeated-class loop brake: if two consecutive review rounds return Findings of
+  the same class (same subsystem or same failure family, for example
+  shell-syntax variants of one parser) or the change grows beyond roughly twice
+  the scope/brief intent, the orchestrator stops patching round by round before
+  the project/operator-configured soft review-round cap, shows the repeated
+  class and current Findings, and escalates a design decision to the operator
+  with explicit options: declare or limit the threat model, re-scope or split,
+  redesign or set a fail-closed policy, or stop. The reviewer must not emit
+  another same-class variant silently: when a Finding is a variant of an
+  unbounded or incomplete guarantee, the reviewer says so in the Finding or
+  emits `SCOPE: SPLIT <reason>`/`QUESTION:` so the orchestrator can apply the
+  brake; concrete in-scope mechanisms remain Findings.
 
 ## Releases
 
