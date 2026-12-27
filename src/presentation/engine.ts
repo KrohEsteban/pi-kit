@@ -28,6 +28,7 @@ import type {
 import { MAX_PROMPT_BODY_BYTES } from "../domain/attachments.js";
 import { parsePromptAttachments } from "../application/prompt-attachments.js";
 import { parseArtifactUpload } from "../application/artifacts.js";
+import { TaskStore } from "../application/task-store.js";
 import type { RuntimePaths } from "../domain/config.js";
 import {
   ARTIFACT_CSP,
@@ -36,6 +37,7 @@ import {
   validateArtifactName,
   validateChatId,
 } from "../domain/artifacts.js";
+import { MAX_TASK_BODY_BYTES, validateTaskId } from "../domain/tasks.js";
 import {
   MAX_EXTENSION_UI_REQUEST_ID_CHARS,
   MAX_EXTENSION_UI_RESPONSE_BODY_BYTES,
@@ -275,6 +277,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     new PromptAttachmentStore(paths),
   );
   const artifactStore = new ArtifactStore(paths);
+  const taskStore = new TaskStore(paths);
   const retentionRemovals: Promise<void>[] = [];
   const retentionService = new RetentionService(paths, {
     chats: {
@@ -376,6 +379,17 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     broadcast(event);
   });
 
+  const sharedCredential = (
+    header: string | undefined,
+  ): { bearer: string | undefined; operator: boolean; delegatedChatId: string | undefined } => {
+    const bearer = bearerToken(header);
+    const operator = bearer !== undefined
+      && (sameSecret(bearer, settings.token) || sameSecret(bearer, operatorToken));
+    const delegatedChatId = bearer === undefined || operator
+      ? undefined
+      : delegations.authorizeToken(bearer);
+    return { bearer, operator, delegatedChatId };
+  };
   const server = createServer(async (request, response) => {
     const requestId = randomUUID();
     let artifactResponse = false;
@@ -437,12 +451,9 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       const artifactMatch = /^\/v1\/artifacts\/([^/]+)(?:\/([^/]+))?$/.exec(url.pathname);
       if (artifactMatch?.[1] !== undefined) {
         artifactResponse = true;
-        const bearer = bearerToken(request.headers.authorization);
-        const operator = bearer !== undefined
-          && (sameSecret(bearer, settings.token) || sameSecret(bearer, operatorToken));
-        const delegatedChatId = bearer === undefined || operator
-          ? undefined
-          : delegations.authorizeToken(bearer);
+        const { bearer, operator, delegatedChatId } = sharedCredential(
+          request.headers.authorization,
+        );
         if (bearer === undefined || (!operator && delegatedChatId === undefined)) {
           return artifactJson(response, 401, {
             code: "unauthorized",
@@ -501,6 +512,43 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
             throw new AppError("artifact_not_found", `Artifact "${name}" was not found`, 404);
           }
           return artifactJson(response, 200, { deleted: true, name });
+        }
+        throw new AppError("method_not_allowed", "Method not allowed", 405);
+      }
+      const taskMatch = /^\/v1\/tasks(?:\/([^/]+))?$/.exec(url.pathname);
+      if (taskMatch !== null) {
+        const { bearer, operator, delegatedChatId } = sharedCredential(
+          request.headers.authorization,
+        );
+        if (bearer === undefined || (!operator && delegatedChatId === undefined)) {
+          return json(response, 401, {
+            code: "unauthorized",
+            message: "Unauthorized",
+            request_id: requestId,
+          });
+        }
+        const rawId = taskMatch[1];
+        if (rawId === undefined) {
+          if (request.method === "GET") {
+            return json(response, 200, { tasks: taskStore.list() });
+          }
+          if (request.method === "POST") {
+            const input = await body(request, MAX_TASK_BODY_BYTES);
+            const task = taskStore.create(input);
+            return json(response, 201, taskStore.readWithBrief(task.id));
+          }
+          throw new AppError("method_not_allowed", "Method not allowed", 405);
+        }
+        const id = validateTaskId(
+          decodeArtifactSegment(rawId, "invalid_task_id", "Task id is not valid"),
+        );
+        if (request.method === "GET") {
+          return json(response, 200, taskStore.readWithBrief(id));
+        }
+        if (request.method === "PATCH") {
+          const input = await body(request, MAX_TASK_BODY_BYTES);
+          const task = taskStore.update(id, input);
+          return json(response, 200, taskStore.readWithBrief(task.id));
         }
         throw new AppError("method_not_allowed", "Method not allowed", 405);
       }

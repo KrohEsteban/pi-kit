@@ -41,6 +41,16 @@ import {
   type JobRunRecord,
 } from "../domain/job.js";
 import {
+  TASK_CREATE_FIELDS,
+  TASK_ORIGIN_KINDS,
+  TASK_STATUSES,
+  TASK_UPDATE_FIELDS,
+  validateTaskId,
+  type TaskDetail,
+  type TaskRecord,
+  type TaskSummary,
+} from "../domain/tasks.js";
+import {
   DELEGATED_ROLE_IDS,
   DELEGATED_ROLES,
   guardProfileFromEnv,
@@ -161,7 +171,7 @@ function delegationRequestPayload(
 }
 
 async function engineRequest(
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PATCH",
   path: string,
   payload: unknown,
   signal: AbortSignal | undefined,
@@ -565,6 +575,58 @@ function registerGuard(
   }
 }
 
+function taskParamsRecord(params: unknown): Record<string, unknown> {
+  return typeof params === "object" && params !== null && !Array.isArray(params)
+    ? params as Record<string, unknown>
+    : {};
+}
+
+function pickTaskFields(
+  source: Record<string, unknown>,
+  fields: readonly string[],
+): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (!Object.prototype.hasOwnProperty.call(source, field)) continue;
+    if (source[field] === undefined) continue;
+    picked[field] = source[field];
+  }
+  return picked;
+}
+
+function taskDetailFromEngine(result: unknown): TaskDetail {
+  if (typeof result === "object" && result !== null && !Array.isArray(result)) {
+    const record = result as { task?: unknown; brief?: unknown };
+    if (
+      typeof record.task === "object"
+      && record.task !== null
+      && !Array.isArray(record.task)
+    ) {
+      const brief = typeof record.brief === "string"
+        ? record.brief
+        : record.brief === null || record.brief === undefined
+          ? null
+          : undefined;
+      if (brief !== undefined) {
+        return { task: record.task as TaskRecord, brief };
+      }
+    }
+  }
+  throw new Error("Engine returned an invalid task response");
+}
+
+function taskListFromEngine(result: unknown): TaskSummary[] {
+  if (typeof result === "object" && result !== null && !Array.isArray(result)) {
+    const tasks = (result as { tasks?: unknown }).tasks;
+    if (Array.isArray(tasks)) return tasks as TaskSummary[];
+  }
+  throw new Error("Engine returned an invalid task listing");
+}
+
+function taskIdParam(raw: Record<string, unknown>): string {
+  return validateTaskId(raw.id ?? raw.taskId);
+}
+
 export default function registerPiKit(pi: ExtensionAPI): void {
   const harness = captureHarnessConfig();
   pi.registerCommand("pi-kit", {
@@ -960,6 +1022,186 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       return {
         content: [{ type: "text", text }],
         details: { chatId, artifacts },
+      };
+    },
+  });
+
+  const taskOriginParameter = Type.Object({
+    kind: StringEnum(TASK_ORIGIN_KINDS, { description: "Task origin kind" }),
+    ref: Type.Optional(Type.String({ description: "Optional origin reference such as an issue or chat id" })),
+  });
+  const taskScopeParameter = Type.Object({
+    in: Type.Optional(Type.Array(Type.String(), { description: "In-scope items" })),
+    out: Type.Optional(Type.Array(Type.String(), { description: "Out-of-scope items" })),
+  });
+  const taskLinksParameter = Type.Object({
+    pr: Type.Optional(Type.String({ description: "Pull request URL or number" })),
+    branch: Type.Optional(Type.String({ description: "Branch name" })),
+    issueUrl: Type.Optional(Type.String({ description: "Issue URL" })),
+    chatIds: Type.Optional(Type.Array(Type.String(), { description: "Related chat ids" })),
+  });
+  const taskSchemaFields = {
+    title: Type.Optional(Type.String({ description: "Task title" })),
+    directory: Type.Optional(Type.String({ description: "Absolute project directory path" })),
+    origin: Type.Optional(taskOriginParameter),
+    objective: Type.Optional(Type.String({ description: "Task objective" })),
+    acceptanceCriteria: Type.Optional(Type.Array(Type.String(), { description: "Acceptance criteria" })),
+    scope: Type.Optional(taskScopeParameter),
+    decisions: Type.Optional(Type.Array(Type.String(), { description: "Recorded decisions" })),
+    threatModel: Type.Optional(Type.String({ description: "Optional threat model" })),
+    verification: Type.Optional(Type.Array(Type.String(), { description: "Verification steps" })),
+    deliverable: Type.Optional(Type.String({ description: "Optional deliverable" })),
+    links: Type.Optional(taskLinksParameter),
+    parentTaskId: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "Optional parent task UUID" })),
+    followups: Type.Optional(Type.Array(Type.String(), { description: "Follow-up task UUIDs" })),
+  };
+
+  pi.registerTool({
+    name: "task_create",
+    label: "Create Task",
+    description: "Create a durable task in draft status in the pi-kit task store and return its id and draft record.",
+    promptSnippet: "Create a durable quality-build task in draft status",
+    promptGuidelines: [
+      "Use task_create to persist a durable, chat-independent task under ~/.pi-kit/tasks/<taskId>/ before delegating its build and review loop.",
+      "Use task_update to edit draft brief fields, then transition the task to ready to freeze the brief; use done or dropped instead of deleting tasks.",
+    ],
+    parameters: Type.Object({
+      id: Type.Optional(Type.String({ description: "Optional UUID task id" })),
+      ...taskSchemaFields,
+    }),
+    async execute(_toolCallId, params, signal) {
+      const raw = taskParamsRecord(params);
+      const payload = pickTaskFields(raw, TASK_CREATE_FIELDS);
+      const result = await engineRequest(
+        "POST",
+        "/v1/tasks",
+        payload,
+        signal,
+        undefined,
+        harness,
+      );
+      const detail = taskDetailFromEngine(result);
+      const lines = [
+        `Created task ${detail.task.id} [${detail.task.status}]: ${detail.task.title || "(untitled)"}`,
+      ];
+      if (detail.task.directory.length > 0) lines.push(`Directory: ${detail.task.directory}`);
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: detail,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "task_list",
+    label: "List Tasks",
+    description: "List durable task summaries sorted deterministically by task id.",
+    promptSnippet: "List durable tasks",
+    promptGuidelines: [
+      "Use task_list to inspect durable tasks and their statuses; tasks survive chat deletion and artifact retention.",
+    ],
+    parameters: Type.Object({}),
+    async execute(_toolCallId, _params, signal) {
+      const result = await engineRequest(
+        "GET",
+        "/v1/tasks",
+        undefined,
+        signal,
+        undefined,
+        harness,
+      );
+      const tasks = taskListFromEngine(result);
+      const text = tasks.length === 0
+        ? "No tasks."
+        : [
+          `Tasks (${tasks.length}):`,
+          ...tasks.map((task) => `${task.id}\t${task.status}\t${task.title || "(untitled)"}`),
+        ].join("\n");
+      return {
+        content: [{ type: "text", text }],
+        details: { tasks },
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "task_get",
+    label: "Get Task",
+    description: "Read one durable task record and its frozen brief.md when ready.",
+    promptSnippet: "Read a durable task and its brief",
+    promptGuidelines: [
+      "Use task_get to inspect a task record and its brief before updating status, links, or follow-ups.",
+    ],
+    parameters: Type.Object({
+      id: Type.Optional(Type.String({ description: "Task UUID" })),
+      taskId: Type.Optional(Type.String({ description: "Task UUID alias for id" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      const id = taskIdParam(taskParamsRecord(params));
+      const result = await engineRequest(
+        "GET",
+        `/v1/tasks/${encodeURIComponent(id)}`,
+        undefined,
+        signal,
+        undefined,
+        harness,
+      );
+      const detail = taskDetailFromEngine(result);
+      const lines = [
+        `Task ${detail.task.id} [${detail.task.status}]: ${detail.task.title || "(untitled)"}`,
+        `Directory: ${detail.task.directory || "(unset)"}`,
+      ];
+      if (detail.brief !== null) lines.push("", detail.brief);
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: detail,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "task_update",
+    label: "Update Task",
+    description: "Update a durable task's draft fields, status, links, parent, or follow-ups; brief fields freeze after ready.",
+    promptSnippet: "Update a durable task or transition its status",
+    promptGuidelines: [
+      "Edit title, objective, acceptance criteria, scope, decisions, threat model, verification, deliverable, and directory only while the task is draft; transitioning to ready validates required fields, renders brief.md, and records briefSha256.",
+      "After leaving draft, only status, links, followups, and parentTaskId stay mutable; mark finished or abandoned tasks done or dropped instead of deleting them.",
+    ],
+    parameters: Type.Object({
+      id: Type.Optional(Type.String({ description: "Task UUID" })),
+      taskId: Type.Optional(Type.String({ description: "Task UUID alias for id" })),
+      status: Type.Optional(StringEnum(TASK_STATUSES, { description: "Task status" })),
+      ...taskSchemaFields,
+      patch: Type.Optional(Type.Any({ description: "Optional patch object merged with direct fields" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      const raw = taskParamsRecord(params);
+      const id = taskIdParam(raw);
+      const patch: Record<string, unknown> = {};
+      if (Object.prototype.hasOwnProperty.call(raw, "patch") && raw.patch !== undefined) {
+        if (typeof raw.patch !== "object" || raw.patch === null || Array.isArray(raw.patch)) {
+          throw new AppError("invalid_task", "patch must be a JSON object", 400);
+        }
+        Object.assign(patch, raw.patch as Record<string, unknown>);
+      }
+      Object.assign(patch, pickTaskFields(raw, TASK_UPDATE_FIELDS));
+      const result = await engineRequest(
+        "PATCH",
+        `/v1/tasks/${encodeURIComponent(id)}`,
+        patch,
+        signal,
+        undefined,
+        harness,
+      );
+      const detail = taskDetailFromEngine(result);
+      const lines = [
+        `Updated task ${detail.task.id} [${detail.task.status}]: ${detail.task.title || "(untitled)"}`,
+      ];
+      if (detail.brief !== null) lines.push(`Brief SHA-256: ${detail.task.briefSha256}`);
+      return {
+        content: [{ type: "text", text: lines.join("\n") }],
+        details: detail,
       };
     },
   });

@@ -75,6 +75,7 @@ export function resolveRuntimePaths(env: NodeJS.ProcessEnv = process.env): Runti
     agentRunsDirectory: join(home, "agent-runs"),
     memoryDirectory: join(home, "memory"),
     artifactsDirectory: join(home, "artifacts"),
+    tasksDirectory: join(home, "tasks"),
     archiveDirectory: join(home, "archive"),
     stateDirectory: join(home, "state"),
     databaseFile: join(home, "state", "pi-kit.sqlite"),
@@ -214,6 +215,7 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
     paths.agentRunsDirectory,
     paths.memoryDirectory,
     paths.artifactsDirectory,
+    paths.tasksDirectory,
     paths.stateDirectory,
     dirname(paths.delegationBaseFile),
   ]) {

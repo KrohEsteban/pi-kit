@@ -75,7 +75,7 @@ streams assistant text, thinking,
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
-`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`, `list_artifacts`). Live SSE and `memory/history.jsonl` carry only user messages and final assistant text: the live mapper ignores `toolResult`, tool-role, thinking-only, tool-call-only, and unknown-role messages, never emits `[tool: ...]` placeholders, and keeps tool output in structured history and collapsible tool cards; the web client also defensively drops live tool-role and placeholder-only assistant messages while still rendering legacy snapshot tool bubbles. The web UI also includes an authenticated
+`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`, `list_artifacts`, `task_create`, `task_list`, `task_get`, `task_update`). Live SSE and `memory/history.jsonl` carry only user messages and final assistant text: the live mapper ignores `toolResult`, tool-role, thinking-only, tool-call-only, and unknown-role messages, never emits `[tool: ...]` placeholders, and keeps tool output in structured history and collapsible tool cards; the web client also defensively drops live tool-role and placeholder-only assistant messages while still rendering legacy snapshot tool bubbles. The web UI also includes an authenticated
 `/notifications` global inbox with an unread badge in the chat sidebar, composable level and unread
 filters, a visible unread count, cursor pagination with a native **Load more notifications** button
 (50 per page), mark-one and clearly scoped mark-all read actions, safe relative or http(s)
@@ -775,6 +775,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/context.md` | Generated bounded context injected into chat and Dream processes (`--append-system-prompt`) |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
 | `artifacts/<chat-id>/` | Flat per-chat outbound artifacts directory (live files, no versions or database metadata; listed by directory scan and served through the engine artifact endpoints; removed on chat deletion) |
+| `tasks/<task-id>/` | Durable, chat-independent loop-task store (`task.json` mode 600 and frozen `brief.md` mode 600 in a mode 700 directory, schema version 1). Tasks survive chat deletion and artifact retention; draft brief fields freeze after transitioning to `ready`, and finished or abandoned tasks are kept until marked `done`/`dropped` or removed manually. Included in backups and checked by the optional doctor `task-store` diagnostic. |
 | `agent-runs/<id>/` | Unified run artifacts: `prompt.md`/`output.md`/`meta.json`; Dream also writes `report.md` and temporarily `slice.jsonl` |
 | `archive/` | Gzip archives written by retention pruning, mirroring the source relative path with a `.gz` suffix (mode 600 in mode 700 directories); memory history archives are `archive/memory/history-<timestamp>.jsonl.gz`; never deleted automatically |
 
@@ -999,6 +1000,42 @@ The web BFF exposes authenticated same-origin routes for the panel and links: `G
 
 The chat header shows a `Files (N)` chip that toggles the artifact panel. The panel lists names, sizes, and kinds with per-file previews: Markdown renders through the existing sanitized `renderMarkdown`, HTML uses a sandboxed `<iframe sandbox="allow-downloads">` plus Open/Download, images use `<img>`, text/JSON/CSV use escaped `<pre>`, and other types show a name/size card with Download only. Upload accepts any file type and asks for confirmation before sending `?replace=1` on an existing name (`409 artifact_exists`); Delete confirms first. While open and visible the panel polls the directory listing every 2.5 seconds and refreshes immediately when the tab becomes visible, reloading changed previews with `?v=<mtimeMs>-<size>` cache busting; there is no `fs.watch`, new chat event type, or in-browser editing. Desktop (`>=1024px`) adds a third `.app-shell` column (`minmax(360px, 460px)`) when the panel is open, while smaller viewports keep a visible Back control (mobile `<768px` uses a full-screen sheet and `768px-1023px` a right-side sheet) and Escape also closes the open panel. The Astro CSP allows same-origin `frame-src 'self'`; chat Markdown reuses `classifyNotificationRef` so same-origin relative links render as anchors while protocol-relative, backslash-normalized, credentialed, and non-http(s)/mailto links stay rejected.
 
+## Durable tasks
+
+Quality-build loop tasks live in a durable, chat-independent store under
+`PI_KIT_HOME/tasks/<taskId>/` (never inside a target repository or chat-scoped artifacts), with mode
+0700 directories and atomic mode 0600 `task.json` and `brief.md` files. `taskId` must be a UUID;
+traversal and symlink escapes outside the tasks directory are rejected, and corrupt JSON or
+unknown schema versions fail with typed errors. `task.json` schema version 1 stores `id`, `title`,
+`directory` (absolute project path), `origin` (`issue`, `chat`, `brief`, or `manual` with optional
+`ref`), `status` (`draft`, `ready`, `in-progress`, `review`, `blocked`, `done`, or `dropped`),
+`objective`, `acceptanceCriteria`, `scope` (`in`/`out`), `decisions`, optional `threatModel`,
+`verification`, optional `deliverable`, `links` (`pr`, `branch`, `issueUrl`, `chatIds`),
+`parentTaskId`, `followups`, `briefSha256`, and `createdAt`/`updatedAt`.
+
+A task is created in `draft`; title, objective, acceptance criteria, scope, decisions, threat model,
+verification, deliverable, directory, and origin may be edited only while draft. Transitioning to
+`ready` validates non-empty title/objective, at least one acceptance criterion, `scope.in`/`scope.out`
+arrays, and at least one verification entry, renders the deterministic brief
+(headings Objective, Acceptance criteria numbered `AC-1`..., Scope In/Out, Decisions, optional Threat
+model, Verification, and optional Deliverable; no timestamps, ids, status, origin, or links), writes
+`brief.md`, and records `briefSha256`. After leaving draft, brief-bearing edits fail with
+`409 task_brief_frozen`; only `status`, `links`, `followups`, `parentTaskId`, and timestamps stay
+mutable. There is no hard delete: finish or abandon tasks with status `done`/`dropped`.
+
+Authenticated engine routes use the engine bearer token, the local operator credential, or a chat
+delegation credential: `GET /v1/tasks` lists deterministic task summaries, `POST /v1/tasks` creates
+a draft, `GET /v1/tasks/<id>` returns `{ task, brief }`, and `PATCH /v1/tasks/<id>` edits draft
+fields or updates mutable fields/status. Oversized bodies and invalid ids/bodies fail with typed
+errors. The orchestrator tools `task_create`, `task_list`, `task_get`, and `task_update` call these
+routes and return concise text plus structured details; delegated developer/reviewer roles do not
+receive them. Tasks are not a retention/prune category: Janitor retention never touches `tasks/`,
+and `pi-kit doctor` includes an optional `task-store` check that verifies the tasks directory is
+readable and writable or reports corrupt `task.json` paths. Backups and restores include the whole
+`PI_KIT_HOME` tree, including `tasks/<taskId>/`; inspect a task with `task_get` or by reading
+`~/.pi-kit/tasks/<taskId>/task.json` and `brief.md`. Clean tasks explicitly by setting status
+`done`/`dropped` (and manually removing directories when physical deletion is desired).
+
 ## Retention and pruning
 
 Retention is opt-in and disabled by default: `session_retention_days`,
@@ -1176,7 +1213,8 @@ from the browser:
   path-limited restore command while preserving other changes; see the
   [package-lock check and recovery runbook](doc/runbook.md#package-lock-check-and-recovery).
 - **Backup**: accepts an optional destination with secrets/retention and absolute-path hints;
-  labels `invalid_backup_path` errors and otherwise shows the saved absolute path and size.
+  labels `invalid_backup_path` errors and otherwise shows the saved absolute path and size; the
+  archive includes the whole `PI_KIT_HOME`, including durable tasks.
 
 Dream and backup requests return `202` with an operation snapshot instead of holding the HTTP
 request open. Progress and completion arrive as `operation` events on `/api/events` (the existing

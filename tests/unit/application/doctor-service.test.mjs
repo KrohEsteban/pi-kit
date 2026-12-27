@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -451,6 +451,49 @@ test("doctor retention detail surfaces the Dream lease skip reason", async (t) =
     /live-state pruning skipped while Dream lease is active\/unverifiable\/corrupt: owner process is alive/,
   );
   assert.ok(existsSync(oldRun), "doctor dry-run must not prune agent runs");
+});
+
+test("doctor reports the optional task-store check and flags corrupt task.json with its path", async (t) => {
+  const { paths, doctor } = fixture(t);
+  const initial = (await doctor.check()).find((check) => check.name === "task-store");
+  assert.equal(initial.required, false);
+  assert.equal(initial.ok, true);
+  assert.match(initial.detail, /no tasks recorded/);
+
+  ensureRuntimeConfig(paths);
+  const taskId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  mkdirSync(join(paths.tasksDirectory, taskId), { recursive: true, mode: 0o700 });
+  const taskFile = join(paths.tasksDirectory, taskId, "task.json");
+  writeFileSync(taskFile, "{ not json");
+  const corrupt = (await doctor.check()).find((check) => check.name === "task-store");
+  assert.equal(corrupt.required, false);
+  assert.equal(corrupt.ok, false);
+  assert.match(corrupt.detail, /task store scan failed/);
+  assert.ok(corrupt.detail.includes(taskFile));
+  const report = await doctor.report({ force: true });
+  assert.equal(report.ok, true, "optional task-store failure does not change required-only ok");
+
+  rmSync(taskFile, { force: true });
+  mkdirSync(taskFile, { recursive: true });
+  const invalidEntry = (await doctor.check()).find((check) => check.name === "task-store");
+  assert.equal(invalidEntry.ok, false);
+});
+
+test("doctor task-store check requires execute/search permission on the tasks directory", async (t) => {
+  const { paths, doctor } = fixture(t);
+  ensureRuntimeConfig(paths);
+  chmodSync(paths.tasksDirectory, 0o600);
+  try {
+    const blocked = (await doctor.check()).find((check) => check.name === "task-store");
+    assert.equal(blocked.required, false);
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.detail, /not readable\/writable\/searchable/);
+    assert.match(blocked.detail, /execute permission required/);
+  } finally {
+    chmodSync(paths.tasksDirectory, 0o700);
+  }
+  const restored = (await doctor.check()).find((check) => check.name === "task-store");
+  assert.equal(restored.ok, true);
 });
 
 test("doctor reports overdue row-only inactive chats through the retention dry-run", async (t) => {

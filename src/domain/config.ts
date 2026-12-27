@@ -47,6 +47,7 @@ export interface RuntimePaths {
   agentRunsDirectory: string;
   memoryDirectory: string;
   artifactsDirectory: string;
+  tasksDirectory: string;
   archiveDirectory: string;
   stateDirectory: string;
   databaseFile: string;

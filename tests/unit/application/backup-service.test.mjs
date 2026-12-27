@@ -266,6 +266,26 @@ test("stages a WAL snapshot and excludes sidecars and temp files", async (t) => 
   assert.equal(live.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 1);
 });
 
+test("includes task store files under tasks/<id>/ in backup staging without sidecar exclusions", async (t) => {
+  const { root, home, paths, runner, service } = fixture(t);
+  mkdirSync(paths.tasksDirectory, { recursive: true, mode: 0o700 });
+  const taskDirectory = join(paths.tasksDirectory, "11111111-1111-4111-8111-111111111111");
+  mkdirSync(taskDirectory, { recursive: true, mode: 0o700 });
+  writeFileSync(join(taskDirectory, "task.json"), "{\"version\":1}\n", { mode: 0o600 });
+  writeFileSync(join(taskDirectory, "brief.md"), "# Brief\n", { mode: 0o600 });
+  let stagedTaskDirectory;
+  runner.onRun = ({ args }) => {
+    stagedTaskDirectory = join(args[3], "home", "tasks", "11111111-1111-4111-8111-111111111111");
+    assert.equal(readFileSync(join(stagedTaskDirectory, "task.json"), "utf8"), "{\"version\":1}\n");
+    assert.equal(readFileSync(join(stagedTaskDirectory, "brief.md"), "utf8"), "# Brief\n");
+  };
+  const target = join(root, "tasks-backup.tar.gz");
+  const result = await service.create(target);
+  assert.equal(result.path, target);
+  assert.ok(stagedTaskDirectory !== undefined);
+  assert.equal(existsSync(join(home, "tasks", "11111111-1111-4111-8111-111111111111", "task.json")), true);
+});
+
 test("excludes SQLite sidecars, journal, and temp files from the staged tree", async (t) => {
   const { root, home, paths, runner, service } = fixture(t);
   mkdirSync(join(home, "state"), { recursive: true, mode: 0o700 });

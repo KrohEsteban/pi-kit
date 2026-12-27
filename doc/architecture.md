@@ -21,6 +21,7 @@ pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    ├── ~/.pi-kit/delegation/  durable per-task base commit records, bases.json (mode 600 in mode 700 dir)
    ├── ~/.pi-kit/agent-runs/   unified prompt/output/meta and Dream slice/report artifacts
    ├── ~/.pi-kit/artifacts/    per-chat outbound artifacts directory (live files, directory-scan listing)
+   ├── ~/.pi-kit/tasks/        durable loop-task store (task.json + deterministic brief.md per taskId; schema v1; draft/ready freeze)
    ├── ~/.pi-kit/state/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history + hashed web sessions/login attempts + Dream lock lease (WAL)
    └── configured project directories
 
@@ -128,8 +129,8 @@ and other in-engine callers are refused by both `Operations.rotateSecrets()` and
 
 | Layer | Responsibility |
 | --- | --- |
-| `domain/` | Chat, notification, job/cron schedule, artifact validation/serving decisions, delegation base contracts, and configuration contracts, application errors |
-| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, retention janitor, job service/scheduler, artifact upload parsing, and lifecycle use cases; guards; ports for external boundaries including delegation base records |
+| `domain/` | Chat, notification, job/cron schedule, artifact validation/serving decisions, durable task schema/validation/brief rendering, delegation base contracts, and configuration contracts, application errors |
+| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, retention janitor, job service/scheduler, artifact upload parsing, durable task store, and lifecycle use cases; guards; ports for external boundaries including delegation base records |
 | `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime and delegation base store, artifact file store, shared SQLite database helper with chat/notification/job repositories, Docker Compose, systemd, process runner, config |
 | `presentation/` | HTTP engine and CLI composition roots (including `job` and `prune` argument parsing) |
 | `pi/` | Pi extension registering the `/pi-kit` command, memory/web/notification/cron/artifact/delegation tools, and role guards |
@@ -973,8 +974,8 @@ pass `--no-context-files`, so they never receive the orchestrator file.
 
 The operator talks only to the orchestrator in the main chat. The orchestrator has the full Pi
 toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
-`web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`, and
-`list_artifacts`. It acts directly when the
+`web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`,
+`list_artifacts`, `task_create`, `task_list`, `task_get`, and `task_update`. It acts directly when the
 operator asks and asks the operator before decisions; only the operator defines the task and
 confirms delivery. It builds directly on the fast path or delegates a
 quality build synchronously in the same chat turn. The [workflow contract](workflow-contract.md)
@@ -1641,7 +1642,8 @@ AppError instead of moving files under a live engine; both databases existing or
 as a regular file also fail loudly. Migration archives legacy `tasks/` subdirectories containing
 `issue.json` and no `task.json` plus a JSON dump of legacy `tasks` table rows under
 `PI_KIT_HOME/archive/legacy-tasks/`, without deleting unknown subdirectories, before schema v9
-drops the `tasks` table.
+drops the `tasks` table. New durable task directories contain `task.json` and are left untouched
+by legacy task directory archiving.
 
 `NotificationRepository` uses explicit column mapping and parameterized SQL for `insert(record,
 dedupeKey)` (`ON CONFLICT(dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`, returning the
@@ -1837,6 +1839,47 @@ every 2.5s plus refreshes on `visibilitychange` to visible; changed selected fil
 backslash-normalized, credential-bearing, and unsafe-scheme values; typed relative links render with the same
 safe anchor target/rel policy as external links. ES/EN catalogs cover all panel labels, actions, and errors.
 
+## Durable task store
+
+`src/domain/tasks.ts` defines schema version 1 of the durable loop task (`version: 1`, UUID `id`,
+`title`, absolute `directory`, `origin` `{ kind: "issue"|"chat"|"brief"|"manual", ref? }`, `status`
+`draft|ready|in-progress|review|blocked|done|dropped`, `objective`, `acceptanceCriteria`, `scope`
+`{ in, out }`, `decisions`, `threatModel`, `verification`, `deliverable`, `links`
+`{ pr?, branch?, issueUrl?, chatIds? }`, `parentTaskId`, `followups`, `briefSha256`, and
+`createdAt`/`updatedAt` ISO timestamps), strict validation, ready-field checks, deterministic brief
+rendering, and SHA-256 hashing. `src/application/task-store.ts` (`TaskStore`) persists each task at
+`PI_KIT_HOME/tasks/<taskId>/task.json` (mode 0600) and `brief.md` (mode 0600) in a mode 0700 task
+directory with atomic same-directory temporary-file writes. Task ids must be canonical UUIDs;
+traversal, symlinked roots/directories/files, corrupt JSON, and unknown schema versions are rejected
+with typed errors (`invalid_task_id`, `task_store_unavailable`, `task_corrupt`,
+`unsupported_task_version`, `task_not_found`, `task_exists`, `invalid_task`,
+`invalid_task_transition`, `task_brief_frozen`). Listings scan valid UUID directories and sort
+deterministically by id.
+
+A task is created in `draft`; title, objective, acceptance criteria, scope, decisions, threat model,
+verification, deliverable, directory, and origin are editable only in draft. Transitioning to
+`ready` validates non-empty title/objective, at least one acceptance criterion, present
+`scope.in`/`scope.out` arrays, and at least one verification entry, renders
+`brief.md` deterministically (Objective, Acceptance criteria numbered `AC-1`..., Scope In/Out,
+Decisions, Threat model only when non-empty, Verification, Deliverable only when non-empty; no
+timestamps, ids, status, origin, or links), and records `briefSha256`; the brief is byte-stable and
+never rewritten by metadata updates. After leaving draft, changed brief-bearing fields fail with
+`task_brief_frozen` and only `status`, `links`, `followups`, `parentTaskId`, and timestamps stay
+mutable. There is no hard delete: tasks end as `done` or `dropped` (or are removed manually).
+
+The engine exposes authenticated routes using the same shared credential rules as artifacts (engine
+bearer token, local operator credential, or chat delegation token): `GET /v1/tasks` returns sorted
+task summaries, `POST /v1/tasks` creates a draft (`201`), `GET /v1/tasks/:id` returns
+`{ task, brief }`, and `PATCH /v1/tasks/:id` edits draft fields or mutable fields/status. Bodies are
+bounded by `MAX_TASK_BODY_BYTES`; invalid ids/bodies/shapes and frozen edits map to typed JSON
+errors. The orchestrator extension registers `task_create`, `task_list`, `task_get`, and
+`task_update` (all in `ORCHESTRATOR_TOOLS`) calling those routes with concise text and structured
+`details`; delegated developer/reviewer role allowlists do not include them. The task store is not a
+retention category — pruning never counts or touches `tasks/`, and tasks are cleaned explicitly by
+status `done`/`dropped` or manual removal. Backups include `tasks/` because the whole `PI_KIT_HOME`
+is staged, and `pi-kit doctor` adds an optional read-only `task-store` check that verifies the
+tasks directory is readable and writable and reports corrupt `task.json` paths.
+
 ## Retention and artifact pruning
 
 `src/application/retention-service.ts` owns opt-in retention for durable artifacts. The config
@@ -1898,7 +1941,9 @@ cursor, or notifications, and every mutating run (janitor or standalone CLI) hol
 an optional read-only `retention` check reporting sessions/agent-runs/uploads/artifacts/memory-history
 sizes/counts plus a dry-run plan (including the Dream lease skip reason) without mutating
 anything; optional failure does not change required-only `ok`. Retention requires
-no schema change, new dependency, or change to the existing chat-delete path.
+no schema change, new dependency, or change to the existing chat-delete path. Durable tasks under
+`tasks/<taskId>/` are not a retention or prune category: retention never scans, archives, or counts
+them; clean them explicitly by status `done`/`dropped` or manual removal.
 
 ## Operations web surface
 
@@ -1965,16 +2010,17 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   over cap is reported as a hygiene advisory without failing context health. The optional read-only
   `retention` check reports sessions/agent-runs/
   uploads/artifacts/memory-history sizes and counts plus a dry-run of the configured policy without mutating
-  files or the database. Optional failure does not change required-only overall `ok` or CLI exit
-  status.
+  files or the database. The optional read-only `task-store` check verifies the tasks directory is
+  readable/writable and reports corrupt `task.json` paths. Optional failure does not change
+  required-only overall `ok` or CLI exit status.
 - `BackupService` (`pi-kit backup [path]`) resolves the default destination under the runtime
   `paths.userHome` (`join(paths.userHome, "pi-kit-backups", "pi-kit-<timestamp>.tar.gz")`) rather
   than an ambient OS account-home lookup, while explicit destinations keep trim/validate/resolve
   semantics; any destination inside `PI_KIT_HOME` (including a default when `userHome` is inside
   it) is rejected with `invalid_backup_path`. It snapshots SQLite online with `VACUUM INTO` into a
-  private mode-700 staging directory outside `PI_KIT_HOME`, copies the rest of the state into a
-  filtered staging tree excluding the live database, its `-wal`/`-shm`/`-journal` sidecars, and
-  `*.tmp` files, installs the snapshot at the same relative path derived from
+  private mode-700 staging directory outside `PI_KIT_HOME`, copies the rest of the state (including
+  `tasks/<taskId>/task.json` and `brief.md`) into a filtered staging tree excluding the live
+  database, its `-wal`/`-shm`/`-journal` sidecars, and `*.tmp` files, installs the snapshot at the same relative path derived from
   `relative(home, paths.databaseFile)` (mode 600 in a mode 700 directory), then creates a hidden
   same-directory `.pi-kit-backup-<pid>-<uuid>.tmp` archive temp
   with exclusive mode-600 file creation and descriptor permission enforcement to mode 600 before
