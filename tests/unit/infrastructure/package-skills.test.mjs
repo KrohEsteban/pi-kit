@@ -407,8 +407,8 @@ test("issue #253 and #285: code-review and create-pr pin the Findings/Notes bar 
   assert.doesNotMatch(flatCodeReview, /zero-comment review/i);
 });
 
-test("T5: code-review and create-pr pin the repeated-class brake and threat-model boundary", () => {
-  for (const name of ["code-review", "create-pr"]) {
+test("T5: code-review, create-pr, and ci-cd pin the repeated-class brake and threat-model boundary", () => {
+  for (const name of ["code-review", "create-pr", "ci-cd"]) {
     const content = readSkill(name);
     assertRepeatedClassBrakeContract(content, { label: name });
     assertThreatModelBoundaryContract(content, { label: name });
@@ -421,6 +421,14 @@ test("T5: code-review and create-pr pin the repeated-class brake and threat-mode
   assert.match(flatCodeReview, /outside the declared supported subset where the guard fails closed.*Follow-up or a Note about subset boundary\/documentation, not a Finding/i);
   assert.match(flatCodeReview, /counterexample inside the declared supported subset, or any case where the guard fails open.*is a Finding/i);
   assert.match(flatCodeReview, /No declared threat model in the brief means the default in-scope Findings bar applies/i);
+  const flatCiCd = readSkill("ci-cd").replace(/\s+/g, " ");
+  assert.match(flatCiCd, /two consecutive review rounds return Findings of the same class/i);
+  assert.match(flatCiCd, /roughly twice the scope\/brief intent/i);
+  assert.match(flatCiCd, /escalates a design decision to the operator/i);
+  assert.match(flatCiCd, /reviewer must not emit another same-class variant silently/i);
+  assert.match(flatCiCd, /outside the declared supported subset where the guard fails closed.*Follow-up or a Note about subset boundary\/documentation, not a Finding/i);
+  assert.match(flatCiCd, /counterexample inside the declared supported subset, or any case where the guard fails open.*is a Finding/i);
+  assert.match(flatCiCd, /No declared threat model in the brief means the default in-scope Findings bar applies/i);
 });
 
 test("issue #233: code-review and create-pr pin review phases, file-type skill coverage, blame traceability, authority, and post-merge cleanup", () => {
@@ -472,6 +480,8 @@ test("ci-cd and quality-gates align on create-pr and the required QA and Guard c
   assert.match(ciCd, /Follow-ups are registered before ready and\s+never looped/i);
   assert.match(ciCd, /Notes are never looped/i);
   assert.match(ciCd, /any concrete failure\s+mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a\s+Note/i);
+  assertRepeatedClassBrakeContract(ciCd, { label: "ci-cd" });
+  assertThreatModelBoundaryContract(ciCd, { label: "ci-cd" });
   assert.doesNotMatch(ciCd, /zero-comment|blocking findings|non-blocking findings|out-of-scope findings|grouped advisory/i);
   assert.match(ciCd, /operator approves/);
   for (const content of [ciCd, qualityGates]) {
