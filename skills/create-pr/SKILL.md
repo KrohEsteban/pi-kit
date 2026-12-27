@@ -70,6 +70,15 @@ requested explicitly and has no review loop.
   scenario with a `file:line` reference, expected versus actual behavior, the
   violated criterion, and reproduction or evidence when runtime proof is needed.
   Findings are looped to zero before merge.
+- Guard/parser threat-model boundary: a guard or parser task's frozen brief
+  Threat model declares the exact guaranteed property, the supported
+  subset/constructs, and the fail-closed policy for everything else. A concrete
+  counterexample outside the declared supported subset where the guard fails
+  closed (rejects or blocks instead of allowing) is a Follow-up or a Note about
+  subset boundary/documentation, not a Finding; a counterexample inside the
+  declared supported subset, or any case where the guard fails open (allows what
+  the declared guarantee says it blocks), is a Finding. No declared threat model
+  in the brief means the default in-scope Findings bar applies.
 - **Follow-ups** are real defects or risks outside this PR's scope: pre-existing
   defects on unmodified lines with the blamed commit (`git blame` traceability),
   adjacent variants beyond the declared threat model, and hardening with a
@@ -89,6 +98,18 @@ requested explicitly and has no review loop.
   and never sends them to the developer. Notes are explicitly not looped.
 - Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up
   (out-of-scope), never a Note; Notes are style/taste/speculation only.
+- Repeated-class loop brake: if two consecutive review rounds return Findings of
+  the same class (same subsystem or same failure family, for example
+  shell-syntax variants of one parser) or the change grows beyond roughly twice
+  the scope/brief intent, the orchestrator stops patching round by round before
+  the project/operator-configured soft review-round cap, shows the repeated
+  class and current Findings, and escalates a design decision to the operator
+  with explicit options: declare or limit the threat model, re-scope or split,
+  redesign or set a fail-closed policy, or stop. The reviewer must not emit
+  another same-class variant silently: when a Finding is a variant of an
+  unbounded or incomplete guarantee, the reviewer says so in the Finding or
+  emits `SCOPE: SPLIT <reason>`/`QUESTION:` so the orchestrator can apply the
+  brake; concrete in-scope mechanisms remain Findings.
 - `SCOPE: SPLIT <one-line reason>` means the change is too large or mixes
   unrelated responsibilities to review safely. The orchestrator decides the
   split (creates child tasks in the loop-task store queued in the batch, creates
@@ -97,8 +118,8 @@ requested explicitly and has no review loop.
   itself prevent approval when the verdict is `APPROVE` with no Findings. Routine review
   bookkeeping and trivial scope decisions are orchestrator decisions recorded in
   the pull request comment; operator escalation is reserved for ambiguous or
-  contradictory requirements, irreversible or operator-only decisions, and the
-  soft review-round cap.
+  contradictory requirements, irreversible or operator-only decisions, the
+  repeated-class loop brake before the cap, and the soft review-round cap.
 
 ## Before you start
 
@@ -184,7 +205,13 @@ requested explicitly and has no review loop.
    required feedback, never trigger rework, never block ready or merge, and never
    escalate.
 8. Re-run the review after each update until APPROVE with no remaining Findings,
-   subject to the project/operator-configured soft review-round cap. Escalate to
+   subject to the repeated-class loop brake and the
+   project/operator-configured soft review-round cap. Apply the brake before the
+   cap when two consecutive rounds return same-class Findings or the change grows
+   beyond roughly twice the scope/brief intent: stop patching round by round and
+   escalate the design decision to the operator with the repeated class, current
+   Findings, and explicit options (declare or limit the threat model, re-scope
+   or split, redesign or set a fail-closed policy, or stop). Escalate to
    the operator at the cap with status and options (continue, revise scope or
    task, stop); never cut the flow mid-way. If the reviewer returns a missing or
    invalid verdict (including a verdict that contradicts Findings such as

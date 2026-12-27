@@ -232,7 +232,9 @@ conditions.
   narrative); Findings loop back to `developer` with the orchestrator owning the
   loop and round count until zero Findings remain, Follow-ups are relayed and
   registered by the orchestrator before ready and never looped, Notes are relayed
-  but never looped or escalated, and the soft cap of 10 escalates to the operator.
+  but never looped or escalated, the repeated-class loop brake escalates
+  non-converging classes as a design decision before the cap, and the soft cap of
+  10 escalates to the operator.
   Delivery options of this same flow:
   working tree/local, local branch + single commit, draft PR -> ready -> merge
   (the published delivery option), and service deploy/restart/update.
@@ -255,6 +257,15 @@ conditions.
   reference, a concrete failure mechanism or scenario, expected versus actual
   behavior, the violated criterion, and reproduction or evidence when runtime
   proof is needed. Findings are looped to zero before merge.
+- Guard/parser threat-model boundary: a guard or parser task's frozen brief
+  Threat model declares the exact guaranteed property, the supported
+  subset/constructs, and the fail-closed policy for everything else. A concrete
+  counterexample outside the declared supported subset where the guard fails
+  closed (rejects or blocks instead of allowing) is a Follow-up or a Note about
+  subset boundary/documentation, not a Finding; a counterexample inside the
+  declared supported subset, or any case where the guard fails open (allows what
+  the declared guarantee says it blocks), is a Finding. No declared threat model
+  in the brief means the default in-scope Findings bar applies.
 - **Follow-ups** are real defects or risks outside this PR's scope: pre-existing
   defects on unmodified lines with the blamed commit (`git blame` traceability),
   adjacent variants beyond the declared threat model, and hardening with a
@@ -276,6 +287,18 @@ conditions.
   (out-of-scope), never a Note; Notes are style/taste/speculation only. Findings
   are looped to zero before merge; Follow-ups are never looped; Notes are never
   looped.
+- Repeated-class loop brake: if two consecutive review rounds return Findings of
+  the same class (same subsystem or same failure family, for example
+  shell-syntax variants of one parser) or the change grows beyond roughly twice
+  the scope/brief intent, the orchestrator stops patching round by round before
+  the soft review-round cap, shows the repeated class and current Findings, and
+  escalates a design decision to the operator with explicit options: declare or
+  limit the threat model, re-scope or split, redesign or set a fail-closed
+  policy, or stop. The reviewer must not emit another same-class variant
+  silently: when a Finding is a variant of an unbounded or incomplete guarantee,
+  the reviewer says so in the Finding or emits `SCOPE: SPLIT <reason>`/`QUESTION:`
+  so the orchestrator can apply the brake; concrete in-scope mechanisms remain
+  Findings.
 - The reviewer output contract is `VERDICT: APPROVE` only when Findings is
   `None.` and `VERDICT: REQUEST CHANGES` when Findings exist, plus an optional
   `SCOPE: OK | SPLIT <one-line reason>` line (default `OK`) and the `## Findings`,
@@ -291,7 +314,8 @@ conditions.
   `QUESTION:` line as `review.question`. `review.action` is `approved` (APPROVE
   with no Findings), `request_changes` (REQUEST CHANGES with Findings), or
   `escalate` only for ambiguous or contradictory requirements with an explicit
-  `review.question`, a missing or invalid verdict after the orchestrator's one
+  `review.question`, the repeated-class loop brake applied by the orchestrator,
+  a missing or invalid verdict after the orchestrator's one
   format re-prompt to the reviewer in the same task, or the soft round cap.
   `review.question` is only for real operator decisions, never for format slips,
   Follow-ups, Notes, or scope splits. A verdict that contradicts Findings (`APPROVE` with
@@ -302,11 +326,15 @@ conditions.
 - Routine review bookkeeping and trivial scope decisions are orchestrator
   decisions recorded in the pull request comment; operator escalation is
   reserved for ambiguous or contradictory requirements, irreversible or
-  operator-only decisions, and the soft review-round cap.
+  operator-only decisions, the repeated-class loop brake before the cap, and the
+  soft review-round cap.
 - In the quality build's published PR delivery option, the soft review-round
   cap of 10 completed rounds applies. Rationale: across 36 merged PRs the
   historical maximum was 7 rounds, median and mode were 2, and the mean was
-  2.33; a +3 margin over the observed maximum rounds to 10.
+  2.33; a +3 margin over the observed maximum rounds to 10. The repeated-class
+  loop brake applies before the cap so non-converging classes (two consecutive
+  same-class rounds or scope growth beyond roughly twice the brief intent)
+  escalate a design decision to the operator instead of consuming the cap.
 - At the cap, escalate to the operator with status and options: continue, revise
   scope/task, or stop. Never cut the flow mid-way on your own.
 - Required checks and review target the same commit SHA that is later marked
@@ -341,14 +369,15 @@ work), an independent single-pass read-only `reviewer` invocation that returns
 structured findings to the orchestrator without calling `developer` or
 auto-reworking, and an orchestrator-owned review loop with no runtime
 `review_rework_rounds` limit, and per-task delegated Pi sessions (clean context
-per task, resumed within the same task). The soft review-round cap of 10, the tiered review
+per task, resumed within the same task). The soft review-round cap of 10, the repeated-class loop
+brake, the tiered review
 protocol, and the merge-after-review opt-in remain instruction/orchestrator
 policy, not engine-enforced settings.
 
 Follow-ups not yet implemented:
 
 - engine enforcement and configuration of reviewer Findings/Follow-ups/Notes policy and
-  the soft review-round cap;
+  the soft review-round cap and repeated-class loop brake;
 - per-project workflow policy configuration;
 - optional task notes;
 - optional bounded developer-only memory slice (`delegation_memory_chars`, default 0, never for

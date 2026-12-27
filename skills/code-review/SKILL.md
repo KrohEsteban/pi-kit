@@ -46,9 +46,10 @@ references to the orchestrator.
   checks are green on the same commit SHA, without another operator confirmation
   round. The orchestrator posts every Finding, Follow-up, and Note as one pull
   request comment, drives the Findings loop to zero under the
-  project/operator-configured soft review-round cap, and escalates to the
-  operator at the cap with status and options (continue, revise scope or task,
-  stop), and never cuts the flow mid-way. The orchestrator never automatically
+  project/operator-configured soft review-round cap and the repeated-class loop
+  brake before it, and escalates to the operator at the cap with status and
+  options (continue, revise scope or task, stop), and never cuts the flow
+  mid-way. The orchestrator never automatically
   marks the pull request ready or merges outside those conditions.
 - **Findings** are every real in-scope defect that must be fixed before merge:
   bugs, security risks, unmet acceptance criteria, failing checks, or the
@@ -70,6 +71,15 @@ references to the orchestrator.
   style/taste/speculation without a concrete failure mechanism. Findings go back
   to the developer in the working tree through the orchestrator and are looped
   to zero before merge.
+- Guard/parser threat-model boundary: a guard or parser task's frozen brief
+  Threat model declares the exact guaranteed property, the supported
+  subset/constructs, and the fail-closed policy for everything else. A concrete
+  counterexample outside the declared supported subset where the guard fails
+  closed (rejects or blocks instead of allowing) is a Follow-up or a Note about
+  subset boundary/documentation, not a Finding; a counterexample inside the
+  declared supported subset, or any case where the guard fails open (allows what
+  the declared guarantee says it blocks), is a Finding. No declared threat model
+  in the brief means the default in-scope Findings bar applies.
 - **Follow-ups** are real defects or risks outside this PR's scope: pre-existing
   defects on unmodified lines with the blamed commit (`git blame` traceability),
   adjacent variants beyond the declared threat model, and hardening with a
@@ -87,6 +97,18 @@ references to the orchestrator.
   trigger rework, never block ready or merge, and never escalate; the orchestrator
   relays them in the pull request comment and final message, never loops them,
   and never sends them to the developer. Notes are explicitly not looped.
+- Repeated-class loop brake: if two consecutive review rounds return Findings of
+  the same class (same subsystem or same failure family, for example
+  shell-syntax variants of one parser) or the change grows beyond roughly twice
+  the scope/brief intent, the orchestrator stops patching round by round before
+  the project/operator-configured soft review-round cap, shows the repeated
+  class and current Findings, and escalates a design decision to the operator
+  with explicit options: declare or limit the threat model, re-scope or split,
+  redesign or set a fail-closed policy, or stop. The reviewer must not emit
+  another same-class variant silently: when a Finding is a variant of an
+  unbounded or incomplete guarantee, the reviewer says so in the Finding or
+  emits `SCOPE: SPLIT <reason>`/`QUESTION:` so the orchestrator can apply the
+  brake; concrete in-scope mechanisms remain Findings.
 - `SCOPE: SPLIT <one-line reason>` means the change is too large or mixes
   unrelated responsibilities to review safely. The orchestrator decides the
   split (creates child tasks in the loop-task store queued in the batch, creates
@@ -94,8 +116,8 @@ references to the orchestrator.
   continues; it never stops for the operator. Routine review
   bookkeeping and trivial scope decisions are orchestrator decisions recorded in
   the pull request comment; operator escalation is reserved for ambiguous or
-  contradictory requirements, irreversible or operator-only decisions, and the
-  soft review-round cap.
+  contradictory requirements, irreversible or operator-only decisions, the
+  repeated-class loop brake before the cap, and the soft review-round cap.
 - Required checks and review target the same commit SHA that is later marked
   ready.
 
