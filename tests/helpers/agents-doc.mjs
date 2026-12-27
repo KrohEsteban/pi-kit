@@ -394,6 +394,7 @@ export function assertReviewerBlockingBarContract(content, { label = "document" 
   assert.match(flat, /follow-ups do not block this pr and are never looped/i, `${label} must keep Follow-ups non-blocking and never looped`);
   assert.match(flat, /registers? every follow-up before marking the pr ready/i, `${label} must register Follow-ups before ready`);
   assert.match(flat, /follow-up issue when the project uses issues/i, `${label} must record Follow-ups as issues when the project uses issues`);
+  assert.match(flat, /child task in the loop-task store with `parentTaskId`/i, `${label} must allow registering Follow-ups as child tasks`);
   assert.match(flat, /fold a small same-surface follow-up into the same pr when it stays small/i, `${label} must allow folding a small same-surface Follow-up`);
   assert.match(flat, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
   assert.match(flat, /notes\*{0,2} are style\/taste\/speculation/i, `${label} must define Notes as style/taste/speculation only`);
@@ -418,6 +419,50 @@ export function assertReviewerBlockingBarContract(content, { label = "document" 
   ]) {
     assert.doesNotMatch(flat, retired, `${label} must not keep retired review wording: ${retired}`);
   }
+}
+
+export function assertTaskBriefTemplateContract(content, { label = "roles/AGENTS.md" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /Canonical task brief template/i, `${label} must name the canonical task brief template`);
+  for (const field of [
+    "title",
+    "objective",
+    "acceptanceCriteria",
+    "scope.in",
+    "scope.out",
+    "decisions",
+    "threatModel",
+    "verification",
+    "deliverable",
+  ]) {
+    assert.ok(
+      content.includes(`\`${field}\``),
+      `${label} brief template must include the task store field ${field}`,
+    );
+  }
+  assert.match(flat, /acceptance criteria numbered `AC-1`/i, `${label} must document numbered AC-n criteria`);
+  assert.match(flat, /threatModel[^.]*guards and parsers/i, `${label} must require threat model for guards/parsers`);
+  assert.match(flat, /supported subset/i, `${label} must document supported-subset threat model guidance`);
+  assert.match(flat, /fail-closed/i, `${label} must document the fail-closed policy guidance`);
+  assert.match(flat, /exact commands|verification recipe/i, `${label} must document exact verification commands or recipe`);
+  assert.match(flat, /brief-bearing fields are edited only while the task is in `draft`|editable only while `?draft`?/i, `${label} must restrict brief edits to draft`);
+  assert.match(flat, /transition the task to `ready`/i, `${label} must require transitioning to ready`);
+  assert.match(flat, /brief\.md/, `${label} must reference frozen brief.md`);
+  assert.match(flat, /briefSha256/, `${label} must reference briefSha256`);
+  assert.match(flat, /frozen brief text verbatim/i, `${label} must pass the frozen brief verbatim`);
+  assert.match(flat, /`feedback`/, `${label} must route deltas through feedback`);
+  assert.match(flat, /`origin`/i, `${label} must document task origin`);
+  assert.match(flat, /issue is only an optional origin reference/i, `${label} must make issue an optional origin reference`);
+}
+
+export function assertDeveloperReplyTemplateContract(content, { label = "roles/developer.md" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /mandatory reply (?:shape|template)/i, `${label} must declare the mandatory reply shape`);
+  for (const heading of ["## Changes", "## Verification", "## Out of scope", "## Risks"]) {
+    assert.ok(content.includes(heading), `${label} must include the ${heading} reply section`);
+  }
+  assert.match(flat, /inconclusive: <reason>/i, `${label} must require observed results or inconclusive: <reason>`);
+  assert.match(flat, /pull request comment/i, `${label} must say the orchestrator posts the reply as a PR comment`);
 }
 
 export function assertReviewProtocolContract(content, { label = "document" } = {}) {

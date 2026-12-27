@@ -525,7 +525,11 @@ management remain follow-ups that are not yet implemented.
   defaults to the working tree / local demo; a PR only when the operator asks and without a review
   loop. The shared evidence rule (state what was run and observed) and the root-cause rule for bugs
   still apply.
-- **Quality build (developer + reviewer)**: `developer` runs in the project directory with a
+- **Quality build (developer + reviewer)**: the orchestrator creates the durable loop task in
+  `draft` with `origin` and `directory`, fills the canonical task-brief template in
+  `roles/AGENTS.md`, and transitions it to `ready` before the first delegation so
+  `brief.md`/`briefSha256` freeze; the frozen brief text is passed verbatim as the delegation
+  `task`, with deltas and Findings in `feedback`. `developer` runs in the project directory with a
   clean context per task, resumed within the same task across continuations, using
   `read,write,edit,grep,find,ls,bash,web_search,web_fetch`. It inspects
   repository instructions, existing patterns, tests, constraints, and task scope before editing.
@@ -605,18 +609,20 @@ management remain follow-ups that are not yet implemented.
   model, and hardening with a concrete failure mechanism. Each Follow-up bullet starts with a
   severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
   Follow-ups do not block this PR and are never looped, but the orchestrator relays them in the
-  pull request comment and must register every Follow-up before marking the PR ready (open a
-  follow-up issue when the project uses issues, or fold a small same-surface Follow-up into the
-  same PR when it stays small); unrecorded Follow-ups block ready. Notes are
+  pull request comment and must register every Follow-up before marking the PR ready (create a
+  child task in the loop-task store with `parentTaskId` on the child and its id in the parent's
+  `followups`, or open a follow-up issue when the project uses issues and link the issue in the
+  child task and PR comment, or fold a small same-surface Follow-up into the same PR when it stays
+  small); unrecorded Follow-ups block ready. Notes are
   style/taste/speculation only without a concrete failure mechanism: style, taste, naming polish,
   or speculative future risk. Notes never trigger rework, never block ready or merge, and never
   escalate; the orchestrator relays them in the pull request comment and final message, never loops
   them, and never sends them to the developer. Any concrete failure mechanism must be a Finding
   (in-scope) or a Follow-up (out-of-scope), never a Note. Findings are looped to zero before
   merge; Follow-ups are never looped; Notes are explicitly not looped. `SCOPE: SPLIT <reason>` means the change is too large or
-  mixes unrelated responsibilities; the orchestrator decides the split (creates issues or pull
-  requests, queues them, keeps `Part of`/`Closes` references) and continues, never stopping for the
-  operator. Routine review bookkeeping and trivial scope decisions are orchestrator decisions
+  mixes unrelated responsibilities; the orchestrator decides the split (creates child tasks in the
+  loop-task store queued in the batch, creates issues or pull requests when needed, keeps
+  `Part of`/`Closes` references) and continues, never stopping for the operator. Routine review bookkeeping and trivial scope decisions are orchestrator decisions
   recorded in the pull request comment; operator escalation is reserved for ambiguous or
   contradictory requirements, irreversible or operator-only decisions, and the soft review-round
   cap. In the quality build's published PR delivery option, the soft review-round cap of 10 completed rounds
@@ -1004,7 +1010,19 @@ The chat header shows a `Files (N)` chip that toggles the artifact panel. The pa
 
 Quality-build loop tasks live in a durable, chat-independent store under
 `PI_KIT_HOME/tasks/<taskId>/` (never inside a target repository or chat-scoped artifacts), with mode
-0700 directories and atomic mode 0600 `task.json` and `brief.md` files. `taskId` must be a UUID;
+0700 directories and atomic mode 0600 `task.json` and `brief.md` files. The store is the unit of
+work for the quality-build loop and `/pi-kit-batch`: the orchestrator creates a task in `draft`
+with `origin` (issue URL/number as an optional reference, chat, brief file path, or manual) and
+`directory`, fills the canonical task-brief template documented once in `roles/AGENTS.md`,
+and transitions it to `ready` before the first delegation so `brief.md`/`briefSha256` freeze. The frozen brief text is passed verbatim as
+the delegation `task` across review rounds and rework with deltas in `feedback`; the loop and
+batch update `status` (`ready` -> `in-progress` -> `review` -> `done`/`blocked`/`dropped`) and
+`links` (`pr`, `branch`, `issueUrl`, `chatIds`), register Follow-ups as child tasks
+(`parentTaskId` on the child and its id in the parent's `followups`; issues when the project
+tracks them), and mark the task `done` after merge or `dropped` when abandoned. The developer
+reply template (`## Changes`, `## Verification`, `## Out of scope`, `## Risks`) is defined in
+`roles/developer.md`; the orchestrator checks its sections are present and posts the reply as a
+pull request comment. `taskId` must be a UUID;
 traversal and symlink escapes outside the tasks directory are rejected, and corrupt JSON or
 unknown schema versions fail with typed errors. `task.json` schema version 1 stores `id`, `title`,
 `directory` (absolute project path), `origin` (`issue`, `chat`, `brief`, or `manual` with optional

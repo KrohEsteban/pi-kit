@@ -760,13 +760,20 @@ reading output), and showing the result: no reviewer, no plan approval, no revie
 defaults to the working tree / local demo; a PR only when the operator asks and without a review
 loop. The shared evidence rule and the root-cause rule for bugs still apply.
 
-**Quality build** coding work is delegated synchronously in the chat turn: the orchestrator calls
-`developer` once with the task in the working tree; there is no separate plan mode or plan
-approval. The developer inspects repository instructions, patterns, tests, constraints, and task
-scope before editing and either implements and verifies a short bounded task or declines
-oversized/ambiguous work without editing, explaining why and proposing a split or clarification
-that the orchestrator takes back to the operator. It finishes with the root cause, changes, and
-exact verification commands and observed results or artifacts, or `inconclusive` with the reason.
+**Quality build** coding work is delegated synchronously in the chat turn: the orchestrator creates
+the stored loop task in `draft` with `origin` and `directory`, fills the canonical task-brief
+template in `roles/AGENTS.md`, and transitions it to `ready` before the first delegation so
+`brief.md`/`briefSha256` freeze. The frozen brief text is passed verbatim as `task` across review
+rounds and rework, with deltas and Findings in `feedback`, preserving the per-task delegation
+session and base fingerprint. The orchestrator then calls `developer` once with the task in the
+working tree; there is no separate plan mode or plan approval. The developer inspects repository
+instructions, patterns, tests, constraints, and task scope before editing and either implements
+and verifies a short bounded task or declines oversized/ambiguous work without editing, explaining
+why and proposing a split or clarification that the orchestrator takes back to the operator. It
+finishes with the mandatory developer reply template from `roles/developer.md` (`## Changes`,
+`## Verification`, `## Out of scope`, `## Risks`), listing exact verification commands and
+observed results or artifacts, or `inconclusive` with the reason; the orchestrator checks those
+sections are present and posts the reply as a pull request comment.
 After the build finishes the orchestrator shows the result and waits for explicit operator
 confirmation; the quality build's delivery options are working tree/local, local branch + single
 commit, draft PR -> ready -> merge (the published delivery option), and service
@@ -817,9 +824,11 @@ adjacent variants beyond the declared threat model, and hardening with a concret
 mechanism. Each Follow-up bullet starts with a severity tag
 (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
 Follow-ups do not block this PR and are never looped, but the orchestrator relays them in the pull
-request comment and must register every Follow-up before marking the PR ready (open a follow-up
-issue when the project uses issues, or fold a small same-surface Follow-up into the same PR when it
-stays small); unrecorded Follow-ups block ready. Notes are style/taste/speculation only without a
+request comment and must register every Follow-up before marking the PR ready (create a child task
+in the loop-task store with `parentTaskId` on the child and its id in the parent's `followups`, or
+open a follow-up issue when the project uses issues and link the issue in the child task and PR
+comment, or fold a small same-surface Follow-up into the same PR when it stays small); unrecorded
+Follow-ups block ready. Notes are style/taste/speculation only without a
 concrete failure mechanism: style, taste, naming polish, or speculative future risk. Notes never
 trigger rework, never block ready or merge, and never escalate; the orchestrator relays them in the
 pull request comment and final message, never loops them, and never sends them to the developer.
@@ -827,8 +836,9 @@ Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up (out-
 Note; Findings are looped to zero before merge, Follow-ups are never looped, and Notes are
 explicitly not looped.
 `SCOPE: SPLIT <reason>` means the change is too large or mixes unrelated responsibilities; the
-orchestrator decides the split (creates issues or pull requests, queues them, keeps
-`Part of`/`Closes` references) and continues, never stopping for the operator. Routine review
+orchestrator decides the split (creates child tasks in the loop-task store queued in the batch,
+creates issues or pull requests when needed, keeps `Part of`/`Closes` references) and continues,
+never stopping for the operator. Routine review
 bookkeeping and trivial scope decisions are orchestrator decisions recorded in the pull request
 comment; operator escalation is reserved for ambiguous or contradictory requirements,
 irreversible or operator-only decisions, and the soft review-round cap. In the quality build's
@@ -1063,8 +1073,10 @@ reviewer again until APPROVE with no remaining Findings. Follow-ups are register
 orchestrator before ready, never looped, and never block merge; unrecorded Follow-ups block ready.
 Notes are style/taste/speculation only, never trigger rework, never block ready or merge, and never
 escalate; Findings are looped to zero, Follow-ups are never looped, and Notes are explicitly not
-looped. `SCOPE: SPLIT <reason>` is an orchestrator decision that creates or queues the split and
-continues without stopping for the operator. In the quality build's published PR delivery option,
+looped. `SCOPE: SPLIT <reason>` is an orchestrator decision that creates child tasks queued in the
+batch (with `parentTaskId` on the child and its id in the parent's `followups`, creating issues or
+pull requests when the project uses them and keeping `Part of`/`Closes` references) and continues
+without stopping for the operator. In the quality build's published PR delivery option,
 the soft review-round cap of 10 completed rounds applies; at the cap escalate to the operator with
 status and options (continue, revise scope or task, stop), never cut the flow mid-way. Checks and
 review target the same commit SHA that is later marked ready. Only after review.action is
@@ -1110,6 +1122,44 @@ model, Verification, optional Deliverable; no timestamps/ids/status/origin/links
 with `task_brief_frozen`; only status, links, followups, parentTaskId, and timestamps remain
 mutable. Engine routes are `GET`/`POST /v1/tasks` and `GET`/`PATCH /v1/tasks/<id>`, authenticated
 with the engine bearer token, local operator credential, or chat delegation token.
+
+### Task lifecycle example
+
+1. Create a draft task with `task_create` (`directory`, `origin` such as an issue URL/number, chat,
+   brief file path, or manual, and the canonical brief template fields from `roles/AGENTS.md`):
+
+   ```json
+   {
+     "title": "Short task name",
+     "directory": "/path/to/project",
+     "origin": { "kind": "issue", "ref": "https://example.test/issues/1" },
+     "objective": "What to change and why",
+     "acceptanceCriteria": ["observable result"],
+     "scope": { "in": ["changed surface"], "out": ["unrelated work"] },
+     "decisions": ["settled decision"],
+     "threatModel": "supported subset and fail-closed policy when guards/parsers are in scope",
+     "verification": ["make check"],
+     "deliverable": "expected behavior or artifact"
+   }
+   ```
+
+2. Edit brief-bearing fields only while `draft`; transition to `ready` with `task_update` so
+   `brief.md` and `briefSha256` freeze before the first delegation. Pass the frozen brief text
+   verbatim as the delegation `task`; put deltas and Findings in `feedback`.
+3. Update `links` and `status` as work progresses, for example
+   `{"id":"<taskId>","status":"in-progress","links":{"branch":"feat/short-slug"}}`, then
+   `review` with `links.pr`/`links.issueUrl`, `blocked` (status-only update; keep the pending
+   operator decision reason in the skipped list, PR comment, and final report) when skipped, and
+   `done` after merge (or `dropped` when abandoned). Register Follow-ups as child tasks with
+   `parentTaskId` on the child and the child id in the parent's `followups`; register split work as
+   queued child tasks.
+4. Cleanup: tasks are no longer active once marked `done`/`dropped`; there is no automatic deletion.
+   To remove their physical directories, do it manually on the host after confirming the task is
+   finished:
+
+   ```bash
+   rm -rf ~/.pi-kit/tasks/<taskId>
+   ```
 
 Tasks are not removed automatically and are not a retention or prune category: retention never
 touches `tasks/`, and tasks survive chat deletion and artifact retention. Clean tasks explicitly by

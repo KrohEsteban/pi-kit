@@ -6,8 +6,9 @@ coverage, blame traceability, and review/merge authority, by issue #237 with
 memory/context handoff (delegated developer/reviewer runs receive no memory or
 identity context; the optional bounded developer-only `delegation_memory_chars`
 slice remains a future follow-up), by issue #250 with the developer
-local-verification completion rule, and by issue #254 with per-task delegated
-sessions (clean context per task, resumed within the same task). This is a
+local-verification completion rule, by issue #254 with per-task delegated
+sessions (clean context per task, resumed within the same task), and by the
+durable loop-task store wiring the quality-build loop and `/pi-kit-batch`. This is a
 documentation and instruction decision record; the runtime now uses
 orchestrator-owned review loops with single-pass read-only reviewer invocations.
 Issue #285 collapses the former blocking/non-blocking split into Findings and
@@ -92,6 +93,42 @@ before ready, and Notes are style/taste/speculation only.
   versus actual behavior and the violated acceptance criterion; any concrete
   failure mechanism is a Finding (in-scope) or a Follow-up (out-of-scope), never a
   Note, and speculation without a concrete failure mechanism goes to Notes.
+
+## Stored loop tasks
+
+The durable loop-task store under `PI_KIT_HOME/tasks/<taskId>/` is the unit of work for the
+quality-build loop and `/pi-kit-batch`. The task model separates three things: `origin` is
+provenance (`issue` with an issue URL or number, `chat`, `brief` with a brief file path, or
+`manual`; an issue is only an optional origin reference, never required and never created in a
+third-party repository unless the operator asks); the stored task is the durable record with its
+frozen brief; and the pull request is the delivery artifact linked through
+`links` (`pr`, `branch`, `issueUrl`, `chatIds`).
+
+The canonical task-brief template is documented once in `roles/AGENTS.md` (matching the task
+store's brief-bearing fields, including numbered acceptance criteria, scope in/out, threat-model
+guidance for guards/parsers, exact verification commands or recipe, and deliverable) and
+referenced by `skills/create-pr/SKILL.md` and `prompts/pi-kit-batch.md` instead of being copied
+into each.
+
+Before starting work the orchestrator creates the task in `draft` with `origin` and `directory` and
+fills the brief-bearing fields; they are editable only in `draft`. Transitioning to `ready`
+validates the required fields, freezes `brief.md`, and records `briefSha256` before the first
+delegation. The frozen brief text is passed verbatim as the delegation `task` for every developer
+and reviewer call and never changes across review rounds or rework; deltas, Findings, and
+continuation context go in `feedback`, preserving the per-task delegation session and base
+fingerprint. Status tracks batch and loop progress (`ready` -> `in-progress` -> `review` ->
+`done`/`blocked`/`dropped`), with `links` updated as PR, branch, issue URL, and chat ids become
+known; a skipped task's stored status is set to `blocked` (status-only update) while its pending
+operator decision or question reason is kept in the skipped list, final report, and PR comment,
+and finished work ends `done` after merge.
+
+Follow-ups are registered as child tasks in the store: the child carries `parentTaskId` and its id
+is added to the parent's `followups` (when a project tracks follow-ups as issues, the issue is
+created and linked in the child task and PR comment); `SCOPE: SPLIT` creates child tasks queued in
+the batch. Follow-ups are never looped. The developer's mandatory reply shape for quality-build
+loop runs is defined in `roles/developer.md` (`## Changes`, `## Verification`, `## Out of scope`,
+`## Risks`); the orchestrator checks those sections are present before delivery and posts the
+reply as a PR comment.
 
 ## Memory and context handoff
 
@@ -187,7 +224,9 @@ conditions.
 - **Quality build (developer + reviewer)** — priority: quality and not breaking
   the rest. For real project code, changes to an existing app, production
   features/bugs, multi-file work, regression risk, or when the operator wants
-  review. `developer` inspects first, implements and verifies on the real
+  review. The stored loop task is created and readied before the first
+  delegation and its frozen brief is passed verbatim as `task` (deltas in
+  `feedback`). `developer` inspects first, implements and verifies on the real
   surface with evidence; `reviewer` is a single-pass read-only check of the full
   change since the base with the task and acceptance criteria (no implementer
   narrative); Findings loop back to `developer` with the orchestrator owning the
@@ -223,9 +262,11 @@ conditions.
   (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
   Follow-ups do not block this PR and are never looped, but the orchestrator
   relays them in the pull request comment and must register every Follow-up
-  before marking the PR ready (open a follow-up issue when the project uses
-  issues, or fold a small same-surface Follow-up into the same PR when it stays
-  small); unrecorded Follow-ups block ready.
+  before marking the PR ready (create a child task in the loop-task store with
+  `parentTaskId` on the child and its id in the parent's `followups`, or open a
+  follow-up issue when the project uses issues and link the issue in the child
+  task and PR comment, or fold a small same-surface Follow-up into the same PR
+  when it stays small); unrecorded Follow-ups block ready.
 - **Notes** are style/taste/speculation only without a concrete failure
   mechanism: style, taste, naming polish, or speculative future risk. Notes never
   trigger rework, never block ready or merge, and never escalate; the orchestrator
@@ -241,8 +282,9 @@ conditions.
   `## Follow-ups`, and `## Notes` sections in that order. `APPROVE` with no
   Findings is `approved` even when Follow-ups or Notes are present. `SCOPE: SPLIT`
   means the change is too large or mixes unrelated responsibilities to review
-  safely; the orchestrator decides the split (creates issues or pull requests,
-  queues them, keeps `Part of`/`Closes` references) and continues, never stopping
+  safely; the orchestrator decides the split (creates child tasks in the
+  loop-task store queued in the batch, creates issues or pull requests when
+  needed, keeps `Part of`/`Closes` references) and continues, never stopping
   for the operator.
 - There is no routine `VERDICT: COMMENT`: the reviewer must conclude. If
   requirements are genuinely ambiguous or contradictory, it reports an explicit
