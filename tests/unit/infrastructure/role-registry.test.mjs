@@ -95,7 +95,7 @@ test("manifest loads exactly three validated role definitions", () => {
   ]);
   assert.equal(developer.guardProfile, "developer");
   assert.deepEqual(developer.context, { mode: "clean", session: "per-task", appendSystemPromptFiles: [] });
-  assert.equal(developer.timeoutMs, 1_800_000);
+  assert.equal(developer.timeoutMs, 3_600_000);
   assert.equal(developer.workspace, "git");
   assert.equal(developer.driftSupervision, true);
   assert.deepEqual(developer.artifacts, { requireOutput: true, files: ["output.md"] });
@@ -156,7 +156,7 @@ test("builder emits exact spawn args, env, and policies for all three role defin
       extraPrompts: [],
       tools: "read,write,edit,grep,find,ls,bash,web_search,web_fetch",
       env: { PI_KIT_DEVELOPER_MODE: "1", PI_KIT_DELEGATION_CWD: "/projects/demo" },
-      timeoutMs: 1_800_000,
+      timeoutMs: 3_600_000,
       requireOutput: true,
       files: ["output.md"],
       driftSupervision: true,

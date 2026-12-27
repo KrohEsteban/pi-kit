@@ -22,11 +22,11 @@ import {
 
 const DEFAULT_DELEGATION_CONFIG = {
   progressIntervalMs: 180_000,
-  stallTimeoutMs: 300_000,
+  stallTimeoutMs: 600_000,
   stallAbortMultiplier: 2,
-  maxChangedFiles: 30,
+  maxChangedFiles: 0,
   driftGraceMs: 120_000,
-  driftHardMaxChangedFiles: 60,
+  driftHardMaxChangedFiles: 0,
 };
 
 function temporaryHome(t) {
@@ -63,11 +63,11 @@ test("creates only runtime state and owner-only secrets", (t) => {
     wiki: 160,
   });
   assert.equal(config.delegation_progress_interval_seconds, 180);
-  assert.equal(config.delegation_stall_timeout_seconds, 300);
+  assert.equal(config.delegation_stall_timeout_seconds, 600);
   assert.equal(config.delegation_stall_abort_multiplier, 2);
-  assert.equal(config.delegation_max_changed_files, 30);
+  assert.equal(config.delegation_max_changed_files, 0);
   assert.equal(config.delegation_drift_grace_seconds, 120);
-  assert.equal(config.delegation_drift_hard_max_changed_files, 60);
+  assert.equal(config.delegation_drift_hard_max_changed_files, 0);
   assert.equal(config.job_run_timeout_seconds, 600);
   assert.equal(config.session_retention_days, 0);
   assert.equal(config.agent_run_retention_days, 0);
@@ -371,11 +371,18 @@ test("reads and validates delegation supervision configuration", (t) => {
   writeFileSync(paths.configFile, JSON.stringify({ delegation_stall_timeout_seconds: 0 }));
   assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, stallTimeoutMs: 0 });
 
-  writeFileSync(paths.configFile, JSON.stringify({ delegation_max_changed_files: 0 }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, maxChangedFiles: 0 });
+  writeFileSync(paths.configFile, JSON.stringify({ delegation_max_changed_files: 30 }));
+  assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, maxChangedFiles: 30 });
 
-  writeFileSync(paths.configFile, JSON.stringify({ delegation_drift_hard_max_changed_files: 0 }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, driftHardMaxChangedFiles: 0 });
+  writeFileSync(paths.configFile, JSON.stringify({ delegation_drift_hard_max_changed_files: 60 }));
+  assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, driftHardMaxChangedFiles: 60 });
+
+  writeFileSync(paths.configFile, JSON.stringify({ delegation_max_changed_files: 30, delegation_drift_hard_max_changed_files: 60 }));
+  assert.deepEqual(readDelegationRuntimeConfig(paths), {
+    ...DEFAULT_DELEGATION_CONFIG,
+    maxChangedFiles: 30,
+    driftHardMaxChangedFiles: 60,
+  });
 
   writeFileSync(paths.configFile, JSON.stringify({ delegation_max_changed_files: 0, delegation_drift_hard_max_changed_files: 20 }));
   assert.deepEqual(readDelegationRuntimeConfig(paths), {

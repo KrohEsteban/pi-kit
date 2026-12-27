@@ -710,16 +710,18 @@ test("README, runbook, architecture, and maintenance skill agree on detached upd
   assert.match(maintenanceSkill, /direct `pi update` stays external-terminal only/);
 });
 
-test("docs pin 30-minute developer/reviewer timeouts, unchanged 15-minute Dream, and timeout recovery (issue #252)", () => {
+test("docs pin 60-minute developer, 30-minute reviewer, and 15-minute Dream timeouts, and timeout recovery", () => {
   for (const [label, content] of [
     ["README.md", readme],
     ["doc/architecture.md", architecture],
     ["doc/runbook.md", runbook],
   ]) {
     const flat = content.replace(/\s+/g, " ");
-    assert.match(flat, /30 minutes for developer(?:\/| and )reviewer/i, `${label} must document the 30-minute developer/reviewer timeout`);
+    assert.match(flat, /60 minutes for developer/i, `${label} must document the 60-minute developer timeout`);
+    assert.match(flat, /30 minutes for reviewer/i, `${label} must document the 30-minute reviewer timeout`);
     assert.match(flat, /15 minutes for Dream/i, `${label} must keep the 15-minute Dream timeout`);
-    assert.doesNotMatch(flat, /20 minutes for developer/i, `${label} must not keep the old 20-minute developer/reviewer timeout`);
+    assert.doesNotMatch(flat, /30 minutes for developer/i, `${label} must not keep the old 30-minute developer timeout`);
+    assert.doesNotMatch(flat, /20 minutes for developer/i, `${label} must not keep the old 20-minute developer timeout`);
     assert.match(flat, /`delegation_timeout`/, `${label} must document the delegation_timeout error`);
     assert.match(flat, /`dream_timeout`/, `${label} must document the dream_timeout error`);
     assert.match(
@@ -747,7 +749,7 @@ test("docs pin 30-minute developer/reviewer timeouts, unchanged 15-minute Dream,
     ["doc/architecture.md", architecture],
     ["doc/runbook.md", runbook],
   ]) {
-    assert.match(content, /^\| `developer` \|.*\| 30 min \|/m, `${label} developer row must show 30 min`);
+    assert.match(content, /^\| `developer` \|.*\| 60 min \|/m, `${label} developer row must show 60 min`);
     assert.match(content, /^\| `reviewer` \|.*\| 30 min \|/m, `${label} reviewer row must show 30 min`);
     assert.match(content, /^\| `dream` \|.*\| 15 min \|/m, `${label} dream row must stay 15 min`);
     assert.doesNotMatch(content, /^\| `(?:developer|reviewer)` \|.*\| 20 min \|/m, `${label} must not keep 20 min role rows`);

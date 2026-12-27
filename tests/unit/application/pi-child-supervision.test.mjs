@@ -20,12 +20,12 @@ import { ensureRuntimeConfig, resolveRuntimePaths } from "../../../dist/infrastr
 
 test("resolves supervision defaults, disabled values, and bounded thresholds", () => {
   assert.deepEqual(resolveSupervisionConfig(), {
-    stallTimeoutMs: 300_000,
+    stallTimeoutMs: 600_000,
     stallAbortMultiplier: 2,
-    stallAbortMs: 600_000,
-    maxChangedFiles: 30,
+    stallAbortMs: 1_200_000,
+    maxChangedFiles: 0,
     driftGraceMs: 120_000,
-    driftHardMaxChangedFiles: 60,
+    driftHardMaxChangedFiles: 0,
   });
   assert.deepEqual(resolveSupervisionConfig({
     stallTimeoutMs: 0,
@@ -42,7 +42,7 @@ test("resolves supervision defaults, disabled values, and bounded thresholds", (
     driftHardMaxChangedFiles: 0,
   });
   assert.equal(resolveSupervisionConfig({ stallTimeoutMs: 100, stallAbortMultiplier: 1.5 }).stallAbortMs, 150);
-  assert.equal(resolveSupervisionConfig({ stallAbortMultiplier: 1 }).stallAbortMs, 300_000);
+  assert.equal(resolveSupervisionConfig({ stallAbortMultiplier: 1 }).stallAbortMs, 600_000);
   assert.equal(resolveSupervisionConfig({ maxChangedFiles: 0, driftHardMaxChangedFiles: 10 }).maxChangedFiles, 0);
   assert.equal(resolveSupervisionConfig({ maxChangedFiles: 10, driftHardMaxChangedFiles: 0 }).driftHardMaxChangedFiles, 0);
 });

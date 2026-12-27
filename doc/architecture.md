@@ -1158,7 +1158,7 @@ role definitions. Provider Markdown prompts (`roles/developer.md`, `roles/review
 
 | Role ID | Prompt | Tools | Guard profile / extra env | Context | Timeout | Artifacts / workspace |
 | --- | --- | --- | --- | --- | --- | --- |
-| `developer` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean per task, resumed within task, no append | 30 min | `output.md`, git workspace, drift supervision |
+| `developer` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean per task, resumed within task, no append | 60 min | `output.md`, git workspace, drift supervision capability (disabled by default) |
 | `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean per task, resumed within task, no append | 30 min | `output.md`, git workspace, no drift |
 | `dream` | `dream.md` | `read,write,edit,grep,find,ls,memory_search` | `dream` / `PI_KIT_DREAM_MODE=1` | clean, `--no-session`, append `memory/context.md` | 15 min | `output.md`, `report.md`, no workspace/drift |
 
@@ -1230,7 +1230,8 @@ milestones and every `delegation_progress_interval_seconds` (default 180, fracti
 allowed) of a running invocation, and maps progress to NDJSON records `{type:"progress", message}`
 with optional `kind` and `elapsedMs` fields that the extension turns into tool updates; progress
 is ephemeral and never written to `memory/history.jsonl`. Child timeouts come from
-`roles/roles.json` (30 minutes for developer and reviewer, 15 minutes for Dream); active children
+`roles/roles.json` (60 minutes for developer, 30 minutes for reviewer, 15 minutes for Dream);
+active children
 are cancelled on session stop,
 client request abort, or engine shutdown; a second
 concurrent delegated run on the same directory is rejected. The runner writes atomic mode-600
@@ -1283,21 +1284,23 @@ directories, and chat ids are never persisted or used in filenames. Explicit `ba
 The shared runner also performs deterministic supervision with no second model and no new tool.
 Stall supervision applies to every delegated role and Dream: only valid child RPC records refresh
 activity, and inactivity emits a one-per-episode immediate progress warning (`stall_warning`) at
-`delegation_stall_timeout_seconds` (default 300, `0` disables) then aborts at timeout ×
-`delegation_stall_abort_multiplier` (default 2, `>= 1`) with `stall_abort`, process-group
-SIGTERM→SIGKILL, partial artifact preservation, and typed `delegation_stalled`/`dream_stalled`.
-Long in-flight `bash` calls and compaction emit no child RPC events between start and end, so
-operators raise or disable the stall timeout for those workloads. Drift supervision applies only
-to definitions with `driftSupervision: true` (`developer`) in git
+`delegation_stall_timeout_seconds` (default 600, `0` disables) then aborts at timeout ×
+`delegation_stall_abort_multiplier` (default 2, `>= 1`; 20 minutes by default) with `stall_abort`,
+process-group SIGTERM→SIGKILL, partial artifact preservation, and typed
+`delegation_stalled`/`dream_stalled`. Long in-flight `bash` calls and compaction emit no child RPC
+events between start and end, so operators raise or disable the stall timeout for those workloads.
+Drift supervision applies only to definitions with `driftSupervision: true` (`developer`) in git
 repositories with a valid captured `baseSha`; reviewer, Dream, and non-git directories report
-changed files without drift steering. The runner
-unions path-limited `git status --porcelain=v1 -z --untracked-files=all`, working-tree `git diff`,
-and `git diff <baseSha>` paths without overlapping probes. Crossing `delegation_max_changed_files`
-(default 30, `0` disables) records `drift_warning` and sends exactly one bounded RPC `steer`
-(`drift_steer`, wrap-up wording, no revert instruction) per invocation; grace is
-`delegation_drift_grace_seconds` (default 120), reset only when changed files return to the soft
-limit, and a rejected steer records `drift_steer_failed` without retry. Crossing
-`delegation_drift_hard_max_changed_files` (default 60, `0` disables) aborts immediately without
+changed files without drift steering. Drift supervision is disabled by default
+(`delegation_max_changed_files` default 0, `0` disables) and opt-in per host by setting a positive
+`delegation_max_changed_files`; small scoped tasks remain the preferred workflow even with the
+mechanical filter off. The runner unions path-limited `git status --porcelain=v1 -z
+--untracked-files=all`, working-tree `git diff`, and `git diff <baseSha>` paths without overlapping
+probes. When enabled, crossing `delegation_max_changed_files` records `drift_warning` and sends
+exactly one bounded RPC `steer` (`drift_steer`, wrap-up wording, no revert instruction) per
+invocation; grace is `delegation_drift_grace_seconds` (default 120), reset only when changed files
+return to the soft limit, and a rejected steer records `drift_steer_failed` without retry. Crossing
+`delegation_drift_hard_max_changed_files` (default 0, `0` disables) aborts immediately without
 sending a steer from the abort tick, though an earlier tick below the hard max may already have sent
 the single steer; grace expiry or hard max records `drift_abort` and maps to `delegation_drift`.
 Probes are unchanged and use the per-task base, so prior committed tasks already captured in a new
