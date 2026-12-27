@@ -2,27 +2,11 @@ import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { AppError } from "./errors.js";
 
-export const TASK_SCHEMA_VERSION = 1;
+export const TASK_SCHEMA_VERSION = 2;
 export const MAX_TASK_BODY_BYTES = 1_000_000;
 
-export const TASK_STATUSES = [
-  "draft",
-  "ready",
-  "in-progress",
-  "review",
-  "blocked",
-  "done",
-  "dropped",
-] as const;
+export const TASK_STATUSES = ["draft", "ready", "resolved"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
-
-export const TASK_ORIGIN_KINDS = ["issue", "chat", "brief", "manual"] as const;
-export type TaskOriginKind = (typeof TASK_ORIGIN_KINDS)[number];
-
-export interface TaskOrigin {
-  kind: TaskOriginKind;
-  ref?: string;
-}
 
 export interface TaskScope {
   in: string[];
@@ -30,10 +14,9 @@ export interface TaskScope {
 }
 
 export interface TaskLinks {
+  issueUrl?: string;
   pr?: string;
   branch?: string;
-  issueUrl?: string;
-  chatIds?: string[];
 }
 
 export interface TaskRecord {
@@ -41,7 +24,6 @@ export interface TaskRecord {
   id: string;
   title: string;
   directory: string;
-  origin: TaskOrigin;
   status: TaskStatus;
   objective: string;
   acceptanceCriteria: string[];
@@ -51,8 +33,6 @@ export interface TaskRecord {
   verification: string[];
   deliverable: string;
   links: TaskLinks;
-  parentTaskId: string | null;
-  followups: string[];
   briefSha256: string | null;
   createdAt: string;
   updatedAt: string;
@@ -62,10 +42,7 @@ export interface TaskSummary {
   id: string;
   title: string;
   directory: string;
-  origin: TaskOrigin;
   status: TaskStatus;
-  parentTaskId: string | null;
-  followups: string[];
   links: TaskLinks;
   briefSha256: string | null;
   createdAt: string;
@@ -75,6 +52,7 @@ export interface TaskSummary {
 export interface TaskDetail {
   task: TaskRecord;
   brief: string | null;
+  preview: string;
 }
 
 export interface TaskScopePatch {
@@ -85,7 +63,6 @@ export interface TaskScopePatch {
 export interface TaskPatch {
   title?: string;
   directory?: string;
-  origin?: TaskOrigin;
   status?: TaskStatus;
   objective?: string;
   acceptanceCriteria?: string[];
@@ -95,14 +72,11 @@ export interface TaskPatch {
   verification?: string[];
   deliverable?: string;
   links?: TaskLinks;
-  parentTaskId?: string | null;
-  followups?: string[];
 }
 
 export const FROZEN_TASK_FIELDS = [
   "title",
   "directory",
-  "origin",
   "objective",
   "acceptanceCriteria",
   "scope",
@@ -120,7 +94,6 @@ const RECORD_FIELDS = [
   "id",
   "title",
   "directory",
-  "origin",
   "status",
   "objective",
   "acceptanceCriteria",
@@ -130,8 +103,6 @@ const RECORD_FIELDS = [
   "verification",
   "deliverable",
   "links",
-  "parentTaskId",
-  "followups",
   "briefSha256",
   "createdAt",
   "updatedAt",
@@ -142,7 +113,6 @@ const CREATE_FIELDS = [
   "id",
   "title",
   "directory",
-  "origin",
   "status",
   "objective",
   "acceptanceCriteria",
@@ -152,14 +122,11 @@ const CREATE_FIELDS = [
   "verification",
   "deliverable",
   "links",
-  "parentTaskId",
-  "followups",
 ] as const;
 
 const PATCH_FIELDS = [
   "title",
   "directory",
-  "origin",
   "status",
   "objective",
   "acceptanceCriteria",
@@ -169,8 +136,6 @@ const PATCH_FIELDS = [
   "verification",
   "deliverable",
   "links",
-  "parentTaskId",
-  "followups",
 ] as const;
 
 export const TASK_CREATE_FIELDS = CREATE_FIELDS;
@@ -246,49 +211,17 @@ function parseStringArray(raw: unknown, field: string, error: (message: string) 
   return [...(raw as string[])];
 }
 
-function parseTaskIdReference(raw: unknown, field: string, error: (message: string) => AppError): string {
-  if (!isValidTaskId(raw)) throw error(`${field} must be a UUID`);
-  return raw as string;
-}
-
-function parseParentTaskId(raw: unknown, error: (message: string) => AppError): string | null {
-  if (raw === null) return null;
-  return parseTaskIdReference(raw, "parentTaskId", error);
-}
-
-function parseFollowups(raw: unknown, error: (message: string) => AppError): string[] {
-  if (!Array.isArray(raw)) throw error("followups must be an array of task ids");
-  return raw.map((value, index) => parseTaskIdReference(value, `followups[${index}]`, error));
-}
-
-function parseOrigin(raw: unknown, error: (message: string) => AppError): TaskOrigin {
-  if (!isRecord(raw)) throw error("origin must be an object");
-  for (const key of Object.keys(raw)) {
-    if (key !== "kind" && key !== "ref") throw error(`origin has unknown field ${key}`);
-  }
-  const kind = raw.kind;
-  if (typeof kind !== "string" || !(TASK_ORIGIN_KINDS as readonly string[]).includes(kind)) {
-    throw error(`origin.kind must be one of ${TASK_ORIGIN_KINDS.join(", ")}`);
-  }
-  const origin: TaskOrigin = { kind: kind as TaskOriginKind };
-  if (has(raw, "ref")) {
-    origin.ref = parseString(raw.ref, "origin.ref", error);
-  }
-  return origin;
-}
-
 function parseLinks(raw: unknown, error: (message: string) => AppError): TaskLinks {
   if (!isRecord(raw)) throw error("links must be an object");
   for (const key of Object.keys(raw)) {
-    if (!["pr", "branch", "issueUrl", "chatIds"].includes(key)) {
+    if (!["issueUrl", "pr", "branch"].includes(key)) {
       throw error(`links has unknown field ${key}`);
     }
   }
   const links: TaskLinks = {};
+  if (has(raw, "issueUrl")) links.issueUrl = parseString(raw.issueUrl, "links.issueUrl", error);
   if (has(raw, "pr")) links.pr = parseString(raw.pr, "links.pr", error);
   if (has(raw, "branch")) links.branch = parseString(raw.branch, "links.branch", error);
-  if (has(raw, "issueUrl")) links.issueUrl = parseString(raw.issueUrl, "links.issueUrl", error);
-  if (has(raw, "chatIds")) links.chatIds = parseStringArray(raw.chatIds, "links.chatIds", error);
   return links;
 }
 
@@ -333,29 +266,22 @@ function parseBriefSha256(raw: unknown, error: (message: string) => AppError): s
   return raw;
 }
 
-function cloneOrigin(origin: TaskOrigin): TaskOrigin {
-  return origin.ref === undefined ? { kind: origin.kind } : { kind: origin.kind, ref: origin.ref };
-}
-
 function cloneLinks(links: TaskLinks): TaskLinks {
   const copy: TaskLinks = {};
+  if (links.issueUrl !== undefined) copy.issueUrl = links.issueUrl;
   if (links.pr !== undefined) copy.pr = links.pr;
   if (links.branch !== undefined) copy.branch = links.branch;
-  if (links.issueUrl !== undefined) copy.issueUrl = links.issueUrl;
-  if (links.chatIds !== undefined) copy.chatIds = [...links.chatIds];
   return copy;
 }
 
 function cloneTask(task: TaskRecord): TaskRecord {
   return {
     ...task,
-    origin: cloneOrigin(task.origin),
     acceptanceCriteria: [...task.acceptanceCriteria],
     scope: { in: [...task.scope.in], out: [...task.scope.out] },
     decisions: [...task.decisions],
     verification: [...task.verification],
     links: cloneLinks(task.links),
-    followups: [...task.followups],
   };
 }
 
@@ -371,7 +297,7 @@ export function validateTaskRecord(
   const error = (message: string): AppError => corrupt(options.path, message);
   if (!isRecord(raw)) throw error("record must be a JSON object");
   if (!has(raw, "version") || typeof raw.version !== "number") {
-    throw error("version must be 1");
+    throw error("version must be 2");
   }
   if (raw.version !== TASK_SCHEMA_VERSION) {
     throw new AppError(
@@ -381,22 +307,27 @@ export function validateTaskRecord(
     );
   }
   assertAllowedFields(raw, RECORD_FIELDS, error);
-  const missing = RECORD_FIELDS.filter((field) => (
-    field !== "threatModel" && field !== "deliverable" && !has(raw, field)
-  ));
+  const missing = RECORD_FIELDS.filter((field) => !has(raw, field));
   if (missing.length > 0) throw error(`missing fields ${missing.join(", ")}`);
 
   const id = validateTaskRecordId(raw.id, error);
   if (options.id !== undefined && id !== options.id) {
     throw error(`id ${id} does not match directory ${options.id}`);
   }
+  const status = parseStatus(raw.status, error);
+  const briefSha256 = parseBriefSha256(raw.briefSha256, error);
+  if (status === "draft" && briefSha256 !== null) {
+    throw error("briefSha256 must be null in draft");
+  }
+  if (status !== "draft" && briefSha256 === null) {
+    throw error(`briefSha256 is required in ${status}`);
+  }
   return {
     version: TASK_SCHEMA_VERSION,
     id,
     title: parseString(raw.title, "title", error),
     directory: parseDirectory(raw.directory, error),
-    origin: parseOrigin(raw.origin, error),
-    status: parseStatus(raw.status, error),
+    status,
     objective: parseString(raw.objective, "objective", error),
     acceptanceCriteria: parseStringArray(raw.acceptanceCriteria, "acceptanceCriteria", error),
     scope: parseScopeRequired(raw.scope, error),
@@ -405,9 +336,7 @@ export function validateTaskRecord(
     verification: parseStringArray(raw.verification, "verification", error),
     deliverable: has(raw, "deliverable") ? parseString(raw.deliverable, "deliverable", error) : "",
     links: parseLinks(raw.links, error),
-    parentTaskId: parseParentTaskId(raw.parentTaskId, error),
-    followups: parseFollowups(raw.followups, error),
-    briefSha256: parseBriefSha256(raw.briefSha256, error),
+    briefSha256,
     createdAt: parseTimestamp(raw.createdAt, "createdAt", error),
     updatedAt: parseTimestamp(raw.updatedAt, "updatedAt", error),
   };
@@ -422,7 +351,7 @@ export function createTaskRecord(
   if (!isRecord(raw)) throw invalid("Task body must be a JSON object");
   assertAllowedFields(raw, CREATE_FIELDS, error);
   if (has(raw, "version") && raw.version !== TASK_SCHEMA_VERSION) {
-    throw invalid("version must be 1");
+    throw invalid("version must be 2");
   }
   if (has(raw, "id") && raw.id !== id) {
     throw invalid("id does not match the task id");
@@ -436,7 +365,6 @@ export function createTaskRecord(
     id,
     title: has(raw, "title") ? parseString(raw.title, "title", error) : "",
     directory: has(raw, "directory") ? parseDirectory(raw.directory, error) : "",
-    origin: has(raw, "origin") ? parseOrigin(raw.origin, error) : { kind: "manual" },
     status: "draft",
     objective: has(raw, "objective") ? parseString(raw.objective, "objective", error) : "",
     acceptanceCriteria: has(raw, "acceptanceCriteria")
@@ -452,8 +380,6 @@ export function createTaskRecord(
       : [],
     deliverable: has(raw, "deliverable") ? parseString(raw.deliverable, "deliverable", error) : "",
     links: has(raw, "links") ? parseLinks(raw.links, error) : {},
-    parentTaskId: has(raw, "parentTaskId") ? parseParentTaskId(raw.parentTaskId, error) : null,
-    followups: has(raw, "followups") ? parseFollowups(raw.followups, error) : [],
     briefSha256: null,
     createdAt: options.now,
     updatedAt: options.now,
@@ -467,7 +393,6 @@ export function parseTaskPatch(raw: unknown): TaskPatch {
   const patch: TaskPatch = {};
   if (has(raw, "title")) patch.title = parseString(raw.title, "title", error);
   if (has(raw, "directory")) patch.directory = parseDirectory(raw.directory, error);
-  if (has(raw, "origin")) patch.origin = parseOrigin(raw.origin, error);
   if (has(raw, "status")) patch.status = parseStatus(raw.status, error);
   if (has(raw, "objective")) patch.objective = parseString(raw.objective, "objective", error);
   if (has(raw, "acceptanceCriteria")) {
@@ -479,8 +404,6 @@ export function parseTaskPatch(raw: unknown): TaskPatch {
   if (has(raw, "verification")) patch.verification = parseStringArray(raw.verification, "verification", error);
   if (has(raw, "deliverable")) patch.deliverable = parseString(raw.deliverable, "deliverable", error);
   if (has(raw, "links")) patch.links = parseLinks(raw.links, error);
-  if (has(raw, "parentTaskId")) patch.parentTaskId = parseParentTaskId(raw.parentTaskId, error);
-  if (has(raw, "followups")) patch.followups = parseFollowups(raw.followups, error);
   return patch;
 }
 
@@ -489,7 +412,6 @@ export function applyTaskPatch(current: TaskRecord, patch: TaskPatch, updatedAt:
   next.updatedAt = updatedAt;
   if (patch.title !== undefined) next.title = patch.title;
   if (patch.directory !== undefined) next.directory = patch.directory;
-  if (patch.origin !== undefined) next.origin = cloneOrigin(patch.origin);
   if (patch.status !== undefined) next.status = patch.status;
   if (patch.objective !== undefined) next.objective = patch.objective;
   if (patch.acceptanceCriteria !== undefined) next.acceptanceCriteria = [...patch.acceptanceCriteria];
@@ -504,9 +426,32 @@ export function applyTaskPatch(current: TaskRecord, patch: TaskPatch, updatedAt:
   if (patch.verification !== undefined) next.verification = [...patch.verification];
   if (patch.deliverable !== undefined) next.deliverable = patch.deliverable;
   if (patch.links !== undefined) next.links = cloneLinks(patch.links);
-  if (patch.parentTaskId !== undefined) next.parentTaskId = patch.parentTaskId;
-  if (patch.followups !== undefined) next.followups = [...patch.followups];
   return next;
+}
+
+export function validateTaskStatusTransition(current: TaskStatus, next: TaskStatus): void {
+  if (current === next) return;
+  if (current === "resolved") {
+    throw new AppError(
+      "invalid_task_transition",
+      `Task is resolved and cannot transition to ${next}`,
+      409,
+    );
+  }
+  if (current === "ready" && next === "draft") {
+    throw new AppError(
+      "invalid_task_transition",
+      "Task cannot return to draft after leaving draft; delete and recreate it instead",
+      409,
+    );
+  }
+  if (current === "draft" && next === "ready") return;
+  if (current === "ready" && next === "resolved") return;
+  throw new AppError(
+    "invalid_task_transition",
+    `Task cannot transition from ${current} to ${next}`,
+    409,
+  );
 }
 
 function sameValue(left: unknown, right: unknown): boolean {
@@ -544,6 +489,7 @@ export function frozenTaskPatchFields(current: TaskRecord, patch: TaskPatch): st
 export function validateReadyTask(task: TaskRecord): void {
   const problems: string[] = [];
   if (task.title.trim().length === 0) problems.push("title must not be empty");
+  if (task.directory.trim().length === 0) problems.push("directory must not be empty");
   if (task.objective.trim().length === 0) problems.push("objective must not be empty");
   if (
     task.acceptanceCriteria.length === 0
@@ -608,10 +554,7 @@ export function toTaskSummary(task: TaskRecord): TaskSummary {
     id: task.id,
     title: task.title,
     directory: task.directory,
-    origin: cloneOrigin(task.origin),
     status: task.status,
-    parentTaskId: task.parentTaskId,
-    followups: [...task.followups],
     links: cloneLinks(task.links),
     briefSha256: task.briefSha256,
     createdAt: task.createdAt,

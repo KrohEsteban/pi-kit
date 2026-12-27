@@ -40,9 +40,6 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
       <a class="nav-link operations-nav" href="/operations">
         <span>{translate(locale, "nav.operations")}</span>
       </a>
-      <a class="nav-link tasks-nav" href="/tasks">
-        <span>{translate(locale, "nav.tasks")}</span>
-      </a>
       <div class="session-filter-wrap">
         <label class="sr-only" for="session-filter">{translate(locale, "chat.filter_label")}</label>
         <input
@@ -104,6 +101,8 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
             hidden
           ></p>
           <button id="artifacts-toggle" class="artifacts-toggle" type="button" aria-controls="artifacts-panel" aria-expanded="false" hidden>{translate(locale, "chat.files")}</button>
+          <button id="tasks-toggle" class="artifacts-toggle tasks-toggle" type="button" aria-controls="tasks-panel" aria-expanded="false" hidden>{translate(locale, "chat.tasks")}</button>
+          <button id="chat-panel-toggle" class="artifacts-toggle chat-panel-toggle" type="button" aria-controls="chat-side-panels" aria-expanded="false" hidden>{translate(locale, "chat.files_tasks")}</button>
         </div>
       </header>
       <InstallPrompt locale={locale} />
@@ -159,26 +158,70 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
         </form>
       </div>
     </main>
-    <aside id="artifacts-panel" class="artifacts-panel" aria-label={translate(locale, "chat.files_panel_label")} hidden>
-      <header class="artifacts-panel-header">
-        <button id="artifacts-back" class="icon-button subtle artifacts-back" type="button" title={translate(locale, "chat.files_back")} aria-label={translate(locale, "chat.files_back")}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
-        </button>
-        <h2 class="artifacts-title">{translate(locale, "chat.files")}</h2>
-        <label class="artifacts-upload" title={translate(locale, "chat.files_upload")}>
-          {translate(locale, "chat.files_upload")}
-          <input id="artifact-upload-input" class="sr-only" type="file" />
-        </label>
-      </header>
-      <p id="artifacts-status" class="artifacts-status" role="status" hidden></p>
-      <p id="artifacts-error" class="form-error artifacts-error" role="alert" hidden></p>
-      <div class="artifacts-body">
-        <div id="artifacts-list" class="artifacts-list" role="list" aria-label={translate(locale, "chat.files_panel_label")}></div>
-        <section id="artifact-preview" class="artifact-preview" aria-live="polite" aria-label={translate(locale, "chat.files_panel_label")}>
-          <p class="artifacts-empty-preview">{translate(locale, "chat.files_select")}</p>
-        </section>
-      </div>
-    </aside>
+    <div id="chat-side-panels" class="chat-side-panels" role="region" aria-label={translate(locale, "chat.chat_panel_label")}>
+      <nav id="chat-panel-tabs" class="chat-panel-tabs" aria-label={translate(locale, "chat.panel_tabs_label")} role="tablist" hidden>
+        <button class="chat-panel-tab" type="button" role="tab" data-chat-panel-tab="files" aria-controls="artifacts-panel" aria-selected="false">{translate(locale, "chat.files")}</button>
+        <button class="chat-panel-tab" type="button" role="tab" data-chat-panel-tab="tasks" aria-controls="tasks-panel" aria-selected="false">{translate(locale, "chat.tasks")}</button>
+      </nav>
+      <aside id="artifacts-panel" class="artifacts-panel" aria-label={translate(locale, "chat.files_panel_label")} hidden>
+        <header class="artifacts-panel-header">
+          <button id="artifacts-back" class="icon-button subtle artifacts-back" type="button" title={translate(locale, "chat.files_back")} aria-label={translate(locale, "chat.files_back")}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+          </button>
+          <h2 class="artifacts-title">{translate(locale, "chat.files")}</h2>
+          <label class="artifacts-upload" title={translate(locale, "chat.files_upload")}>
+            {translate(locale, "chat.files_upload")}
+            <input id="artifact-upload-input" class="sr-only" type="file" />
+          </label>
+        </header>
+        <p id="artifacts-status" class="artifacts-status" role="status" hidden></p>
+        <p id="artifacts-error" class="form-error artifacts-error" role="alert" hidden></p>
+        <div class="artifacts-body">
+          <div id="artifacts-list" class="artifacts-list" role="list" aria-label={translate(locale, "chat.files_panel_label")}></div>
+          <section id="artifact-preview" class="artifact-preview" aria-live="polite" aria-label={translate(locale, "chat.files_panel_label")}>
+            <p class="artifacts-empty-preview">{translate(locale, "chat.files_select")}</p>
+          </section>
+        </div>
+      </aside>
+      <aside id="tasks-panel" class="artifacts-panel chat-tasks-panel" aria-label={translate(locale, "chat.tasks_panel_label")} hidden>
+        <header class="artifacts-panel-header tasks-panel-header">
+          <button id="tasks-back" class="icon-button subtle artifacts-back tasks-back" type="button" title={translate(locale, "chat.tasks_back")} aria-label={translate(locale, "chat.tasks_back")}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+          </button>
+          <h2 class="artifacts-title">{translate(locale, "chat.tasks")}</h2>
+        </header>
+        <p id="tasks-status" class="artifacts-status" role="status" hidden></p>
+        <p id="tasks-error" class="form-error artifacts-error" role="alert" hidden></p>
+        <div class="tasks-panel-body">
+          <div id="tasks-list" class="tasks-list-panel" role="list" aria-label={translate(locale, "chat.tasks_panel_label")}></div>
+          <section id="task-detail" class="task-detail-panel" aria-live="polite" aria-label={translate(locale, "chat.tasks_panel_label")}>
+            <p id="task-detail-empty" class="artifacts-empty-preview">{translate(locale, "chat.tasks_select")}</p>
+            <p id="task-detail-error" class="form-error artifacts-error" role="alert" hidden></p>
+            <div id="task-detail-content" hidden>
+              <h3 id="task-detail-title" class="task-title"></h3>
+              <dl id="task-metadata" class="tasks-status-grid"></dl>
+              <section class="task-section" aria-labelledby="task-links-heading">
+                <h3 id="task-links-heading">{translate(locale, "chat.tasks_field_links")}</h3>
+                <div id="task-links" class="task-links"></div>
+              </section>
+              <section class="task-section" aria-labelledby="task-actions-heading">
+                <h3 id="task-actions-heading">{translate(locale, "chat.tasks_action_heading")}</h3>
+                <div class="task-detail-actions">
+                  <button id="task-action-ready" class="primary" type="button" hidden>{translate(locale, "chat.tasks_action_ready")}</button>
+                  <button id="task-action-resolve" class="primary" type="button" hidden>{translate(locale, "chat.tasks_action_resolve")}</button>
+                  <button id="task-action-delete" class="quiet task-delete" type="button">{translate(locale, "chat.tasks_action_delete")}</button>
+                </div>
+                <p id="task-action-message" class="operations-result" role="status" aria-live="polite" hidden></p>
+              </section>
+              <section class="task-section" aria-labelledby="task-brief-heading">
+                <h3 id="task-brief-heading">{translate(locale, "chat.tasks_brief_heading")}</h3>
+                <div id="task-brief" class="task-brief message-text markdown"></div>
+              </section>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </div>
   </div>
   <div id="command-palette-overlay" class="command-palette-overlay" hidden>
     <div id="command-palette" class="command-palette" role="dialog" aria-modal="true" aria-label={translate(locale, "chat.palette_label")}>

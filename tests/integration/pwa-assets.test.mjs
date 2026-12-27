@@ -147,7 +147,7 @@ test("built Astro server serves the PWA shell unauthenticated and keeps app page
     assertPngDimensions(body, expectedSize, src);
   }
 
-  for (const path of ["/", "/notifications", "/operations", "/tasks"]) {
+  for (const path of ["/", "/notifications", "/operations"]) {
     const response = await fetch(`${baseUrl}${path}`, { redirect: "manual" });
     assert.ok([302, 303, 307, 308].includes(response.status), `${path} must redirect`);
     assert.equal(response.headers.get("location"), "/login", path);

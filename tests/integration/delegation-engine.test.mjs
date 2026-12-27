@@ -252,9 +252,16 @@ test("engine backs authenticated streaming delegation and artifacts", { timeout:
   assert.equal(reviewResult.review.verdict, "APPROVE");
   assert.equal(reviewResult.review.question, null);
 
-  const tasksResponse = await fetch(`${context.baseUrl}/v1/tasks`, { headers: channel.headers });
+  const chatHeaders = { authorization: `Bearer ${channel.token}` };
+  const tasksResponse = await fetch(`${context.baseUrl}/v1/tasks/${channel.chatId}`, {
+    headers: chatHeaders,
+  });
   assert.equal(tasksResponse.status, 200);
   assert.deepEqual(await tasksResponse.json(), { tasks: [] });
+  const crossChatTasks = await fetch(`${context.baseUrl}/v1/tasks/other-chat`, {
+    headers: chatHeaders,
+  });
+  assert.equal(crossChatTasks.status, 403);
 });
 
 test("aborting the extension delegation transport cancels its child and releases the directory", { timeout: 45_000 }, async (t) => {

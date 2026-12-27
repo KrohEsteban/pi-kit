@@ -75,7 +75,7 @@ streams assistant text, thinking,
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
 inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
-`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`, `list_artifacts`, `task_create`, `task_list`, `task_get`, `task_update`). Live SSE and `memory/history.jsonl` carry only user messages and final assistant text: the live mapper ignores `toolResult`, tool-role, thinking-only, tool-call-only, and unknown-role messages, never emits `[tool: ...]` placeholders, and keeps tool output in structured history and collapsible tool cards; the web client also defensively drops live tool-role and placeholder-only assistant messages while still rendering legacy snapshot tool bubbles. The web UI also includes an authenticated
+`ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`, `list_artifacts`, `task_create`, `task_list`, `task_get`, `task_update`, `task_delete`). Live SSE and `memory/history.jsonl` carry only user messages and final assistant text: the live mapper ignores `toolResult`, tool-role, thinking-only, tool-call-only, and unknown-role messages, never emits `[tool: ...]` placeholders, and keeps tool output in structured history and collapsible tool cards; the web client also defensively drops live tool-role and placeholder-only assistant messages while still rendering legacy snapshot tool bubbles. The web UI also includes an authenticated
 `/notifications` global inbox with an unread badge in the chat sidebar, composable level and unread
 filters, a visible unread count, cursor pagination with a native **Load more notifications** button
 (50 per page), mark-one and clearly scoped mark-all read actions, safe relative or http(s)
@@ -92,16 +92,17 @@ localized warning if the browser disconnects; extension notifications remain inl
 events. An authenticated
 `/operations` page exposes memory status including context totals and per-section truncation/omission diagnostics plus the Dream trigger, doctor checks, and backup
 creation; Dream and backup run asynchronously with progress over the existing SSE stream and
-durable completion notifications. An authenticated `/tasks` page (also linked from the chat
-sidebar and the notifications/operations page navigation) lists durable loop tasks, shows task
-metadata (status, directory, origin, PR/branch/issue links, parent/follow-up ids, and timestamps),
-renders the frozen brief Markdown through the shared sanitizer, and updates task status through
-the authenticated BFF routes `GET /api/tasks`, `GET /api/tasks/<id>`, and
-`PATCH /api/tasks/<id>`. Those routes require the engine-validated web session, enforce same-origin
-checks, validate UUID ids and bounded JSON patch bodies (`status`, `links`, `parentTaskId`,
-`followups`), proxy with the server-side engine bearer, and return bounded sanitized JSON errors;
-task creation, brief editing, deletion, SSE/polling updates, and a chat-scoped task panel remain
-out of scope. The composer `/` button, Ctrl/⌘K, or typing `/` in the composer opens the modal command palette (`#command-palette`, `role="dialog"`, `aria-modal="true"`, generic localized `chat.palette_label` dialog/listbox label covering commands, sessions, and actions), an accessible combobox search input (`aria-controls="command-palette-results"`, `aria-expanded`, `aria-autocomplete="list"`, `aria-activedescendant`) over a grouped `role="listbox"` with unique `command-palette-option-<index>` ids and one `aria-selected` option, footer shortcut help, close button, Escape/overlay click dismissal, Tab focus trap, focus return to the opener, ES/EN catalogs, reduced-motion support, and a full-screen mobile sheet with 44px targets. While the palette is open the rest of the page (`#sidebar` and `#chat-panel`) is marked `inert`/`aria-hidden`, and the composer `/` button mirrors `aria-controls`/`aria-expanded`. Typing `/` opens command mode with query `/` without destroying the composer draft; closing or pressing Escape restores the draft and returns focus to the composer. Palette insertion preserves an existing composer draft when opened via Ctrl/⌘K or the `/` button over text by replacing only a bare/trailing slash token or appending, and direct-execute palette entries return focus to the composer after closing. Slash mode includes a Send message entry when no command matches, so slash-prefixed prompts such as `/etc/hosts explanation` send through the normal `/prompt` route while preserving the active-chat draft (landing selection still uses single-flight creation). On the landing with no selected chat, any palette trigger (typing `/`, the `/` button, or Ctrl/⌘K) opens locally with client slash actions, Actions, and Sessions (loaded sessions list/search plus New conversation) (issue #203 Option A): opening the palette or typing `/`, deleting it, pressing Escape, or navigating back/forward to the landing makes zero `POST /api/sessions`, writes no `?chat=` history entry, creates no sidebar row, and requests no chat-scoped commands, because commands are chat-scoped and no global command-discovery API is provided; creating a conversation happens only on an explicit New conversation or `/nuevo` choice, and submitting a landing prompt still goes through single-flight creation. Pi extension, prompt, and skill commands load lazily via `GET /api/sessions/:id/commands` on first palette open per chat, are cached in memory with in-flight deduplication and retry after failure, are not hardcoded in the web client, stale responses/failures after chat switch, delete, resync, or landing reset are ignored, and selecting a chat still does not fetch commands or spawn Pi. The Commands group lists every matching Pi command without a fixed cap with source badges (Enter/Tab/click/tap inserts `/name` plus a space without submitting), the explicit `/pi-kit` subcommand catalog with argument hints, and local client slash actions `/nuevo`, `/idioma`, `/limpiar`. Safe no-arg `/pi-kit status`, `/pi-kit doctor`, `/pi-kit memory status`, and `/pi-kit compact` entries execute through the existing optimistic prompt path while preserving the composer draft; `/pi-kit dream`, `/pi-kit backup`, `/pi-kit start`, `/pi-kit stop`, `/pi-kit restart`, and `/pi-kit update` insert `/pi-kit …` with a trailing space for operator confirmation/flags; host-only `rotate-secrets` and `service install` stay hidden. Client slash actions also run on composer submit when the text is a plain local action not shadowed by a loaded Pi command. The Actions group creates a conversation, clears the draft and attachments (invalidating in-flight/queued attachment ingestion by bumping the draft generation, clearing reservations/queue, ignoring old-generation reads, and clearing `aria-busy`), switches locale through the existing locale form/API with the hidden `return_to` refreshed to the current URL after client-side navigation/popstate, focuses the composer, jumps to the last message, opens `/notifications` or `/operations`, and compacts context via `/pi-kit compact`; the Sessions group debounces `GET /api/sessions?q=` with `limit=100`, follows `nextCursor` pages (bounded) instead of silently truncating at 30, documents server-vs-local fallback (locally loaded sessions remain usable while search is pending or fails), switches chats while respecting per-chat drafts, starts a new conversation, and renames or deletes the current chat through existing endpoints and busy/`409 chat_busy` handling — rename opens a prefilled native dialog that PATCHes the title even when the sidebar filter hides the current chat or it is outside the loaded page. TUI built-in commands remain out of scope: only commands returned by Pi's `get_commands`, the explicit `/pi-kit` catalog, and local client actions are shown.
+durable completion notifications. The chat bar adds a chat-scoped `Tasks (M)` chip beside
+`Files (N)`: opening either right-column panel closes the other, the Tasks panel lists draft,
+ready, and resolved tasks with title, status badge, and updated time, shows metadata and safe
+issue/PR/branch links, renders the frozen brief or draft preview through the shared safe Markdown
+renderer, offers `draft -> ready` and `ready -> resolved` actions and confirmed delete, and uses one
+mobile sheet with `Files | Tasks` tabs from a single compact mobile button. The chat-scoped BFF
+routes `GET /api/tasks/<chatId>`, `GET`/`PATCH`/`DELETE /api/tasks/<chatId>/<taskId>` require the
+engine-validated web session, enforce same-origin host validation, validate chat ids, UUID task ids,
+and bounded JSON patch bodies (`status`, `links` with `issueUrl`/`pr`/`branch`), proxy with the
+server-side engine bearer, and return bounded sanitized JSON errors. Task creation from the web UI
+and cross-chat listing search remain out of scope. The composer `/` button, Ctrl/⌘K, or typing `/` in the composer opens the modal command palette (`#command-palette`, `role="dialog"`, `aria-modal="true"`, generic localized `chat.palette_label` dialog/listbox label covering commands, sessions, and actions), an accessible combobox search input (`aria-controls="command-palette-results"`, `aria-expanded`, `aria-autocomplete="list"`, `aria-activedescendant`) over a grouped `role="listbox"` with unique `command-palette-option-<index>` ids and one `aria-selected` option, footer shortcut help, close button, Escape/overlay click dismissal, Tab focus trap, focus return to the opener, ES/EN catalogs, reduced-motion support, and a full-screen mobile sheet with 44px targets. While the palette is open the rest of the page (`#sidebar` and `#chat-panel`) is marked `inert`/`aria-hidden`, and the composer `/` button mirrors `aria-controls`/`aria-expanded`. Typing `/` opens command mode with query `/` without destroying the composer draft; closing or pressing Escape restores the draft and returns focus to the composer. Palette insertion preserves an existing composer draft when opened via Ctrl/⌘K or the `/` button over text by replacing only a bare/trailing slash token or appending, and direct-execute palette entries return focus to the composer after closing. Slash mode includes a Send message entry when no command matches, so slash-prefixed prompts such as `/etc/hosts explanation` send through the normal `/prompt` route while preserving the active-chat draft (landing selection still uses single-flight creation). On the landing with no selected chat, any palette trigger (typing `/`, the `/` button, or Ctrl/⌘K) opens locally with client slash actions, Actions, and Sessions (loaded sessions list/search plus New conversation) (issue #203 Option A): opening the palette or typing `/`, deleting it, pressing Escape, or navigating back/forward to the landing makes zero `POST /api/sessions`, writes no `?chat=` history entry, creates no sidebar row, and requests no chat-scoped commands, because commands are chat-scoped and no global command-discovery API is provided; creating a conversation happens only on an explicit New conversation or `/nuevo` choice, and submitting a landing prompt still goes through single-flight creation. Pi extension, prompt, and skill commands load lazily via `GET /api/sessions/:id/commands` on first palette open per chat, are cached in memory with in-flight deduplication and retry after failure, are not hardcoded in the web client, stale responses/failures after chat switch, delete, resync, or landing reset are ignored, and selecting a chat still does not fetch commands or spawn Pi. The Commands group lists every matching Pi command without a fixed cap with source badges (Enter/Tab/click/tap inserts `/name` plus a space without submitting), the explicit `/pi-kit` subcommand catalog with argument hints, and local client slash actions `/nuevo`, `/idioma`, `/limpiar`. Safe no-arg `/pi-kit status`, `/pi-kit doctor`, `/pi-kit memory status`, and `/pi-kit compact` entries execute through the existing optimistic prompt path while preserving the composer draft; `/pi-kit dream`, `/pi-kit backup`, `/pi-kit start`, `/pi-kit stop`, `/pi-kit restart`, and `/pi-kit update` insert `/pi-kit …` with a trailing space for operator confirmation/flags; host-only `rotate-secrets` and `service install` stay hidden. Client slash actions also run on composer submit when the text is a plain local action not shadowed by a loaded Pi command. The Actions group creates a conversation, clears the draft and attachments (invalidating in-flight/queued attachment ingestion by bumping the draft generation, clearing reservations/queue, ignoring old-generation reads, and clearing `aria-busy`), switches locale through the existing locale form/API with the hidden `return_to` refreshed to the current URL after client-side navigation/popstate, focuses the composer, jumps to the last message, opens `/notifications` or `/operations`, and compacts context via `/pi-kit compact`; the Sessions group debounces `GET /api/sessions?q=` with `limit=100`, follows `nextCursor` pages (bounded) instead of silently truncating at 30, documents server-vs-local fallback (locally loaded sessions remain usable while search is pending or fails), switches chats while respecting per-chat drafts, starts a new conversation, and renames or deletes the current chat through existing endpoints and busy/`409 chat_busy` handling — rename opens a prefilled native dialog that PATCHes the title even when the sidebar filter hides the current chat or it is outside the loaded page. TUI built-in commands remain out of scope: only commands returned by Pi's `get_commands`, the explicit `/pi-kit` catalog, and local client actions are shown.
 Chat creation is single-flight across prompt submission on the landing and **New chat**: concurrent
 triggers share one `POST /api/sessions`, one session-list refresh, and
 one selection/focus. An explicit chat selection made during creation wins and leaves the newly
@@ -152,8 +153,7 @@ composer revision are saved on switch or reset, restored on return, and cleared 
 and attachments never leak across chats and a chat switch does not invalidate another chat's
 intact draft snapshot. Draft text and auto-height are also persisted in namespaced browser
 `localStorage` (`pi_kit_composer_drafts_v1`, keyed per chat id plus `__landing__`, capped at
-`MAX_PROMPT_CHARS`) so unsent text survives full-page navigation (`/notifications`, `/operations`,
-`/tasks`),
+`MAX_PROMPT_CHARS`) so unsent text survives full-page navigation (`/notifications`, `/operations`),
 reloads, and browser back/forward; blocked/quota storage is non-fatal, successful sends, chat
 deletion, and logout (logout form submit plus login-page cleanup) clear persisted entries, and the
 landing submit handoff moves the draft to the created chat key. Pending attachments are
@@ -245,7 +245,7 @@ are trimmed, non-empty, at most 200 characters, and must not contain control cha
 is allowed during an active run and updates `updated_at` so the chat moves to the top of the list.
 Deleting a busy chat returns `409 chat_busy` and leaves the chat intact until its run is cancelled;
 after cancellation, delete hard-removes the SQLite chat row, matching Pi session JSONL files, the
-whole `uploads/<chat-id>/` directory (including partial `.tmp` files), and `artifacts/<chat-id>/`.
+whole `uploads/<chat-id>/` directory (including partial `.tmp` files), `artifacts/<chat-id>/`, and `tasks/<chat-id>/`.
 Other chats,
 `memory/history.jsonl`, and Dream memory are never touched, and scheduled jobs targeting a deleted
 chat remain intact and fail on their next run with `chat_not_found` and an error notification.
@@ -536,7 +536,7 @@ management remain follow-ups that are not yet implemented.
   loop. The shared evidence rule (state what was run and observed) and the root-cause rule for bugs
   still apply.
 - **Quality build (developer + reviewer)**: the orchestrator creates the durable loop task in
-  `draft` with `origin` and `directory`, fills the canonical task-brief template in
+  `draft` with `directory`, fills the canonical task-brief template in
   `roles/AGENTS.md`, and transitions it to `ready` before the first delegation so
   `brief.md`/`briefSha256` freeze; the frozen brief text is passed verbatim as the delegation
   `task`, with deltas and Findings in `feedback`. `developer` runs in the project directory with a
@@ -628,10 +628,9 @@ management remain follow-ups that are not yet implemented.
   model, and hardening with a concrete failure mechanism. Each Follow-up bullet starts with a
   severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
   Follow-ups do not block this PR and are never looped, but the orchestrator relays them in the
-  pull request comment and must register every Follow-up before marking the PR ready (create a
-  child task in the loop-task store with `parentTaskId` on the child and its id in the parent's
-  `followups`, or open a follow-up issue when the project uses issues and link the issue in the
-  child task and PR comment, or fold a small same-surface Follow-up into the same PR when it stays
+  pull request comment and must register every Follow-up before marking the PR ready (open a
+  follow-up issue when the project uses issues and link the issue in the PR comment, record it in
+  the pull request comment, or fold a small same-surface Follow-up into the same PR when it stays
   small); unrecorded Follow-ups block ready. Notes are
   style/taste/speculation only without a concrete failure mechanism: style, taste, naming polish,
   or speculative future risk. Notes never trigger rework, never block ready or merge, and never
@@ -649,8 +648,8 @@ management remain follow-ups that are not yet implemented.
   guarantee, the reviewer says so in the Finding or emits `SCOPE: SPLIT <reason>`/`QUESTION:` so
   the orchestrator can apply the brake; concrete in-scope mechanisms remain Findings.
   `SCOPE: SPLIT <reason>` means the change is too large or
-  mixes unrelated responsibilities; the orchestrator decides the split (creates child tasks in the
-  loop-task store queued in the batch, creates issues or pull requests when needed, keeps
+  mixes unrelated responsibilities; the orchestrator decides the split (creates independent tasks
+  in the loop-task store queued in the batch, creates issues or pull requests when needed, keeps
   `Part of`/`Closes` references) and continues, never stopping for the operator. Routine review bookkeeping and trivial scope decisions are orchestrator decisions
   recorded in the pull request comment; operator escalation is reserved for ambiguous or
   contradictory requirements, irreversible or operator-only decisions, the repeated-class loop
@@ -712,7 +711,7 @@ header with mode 0600 and Pi appends to it without changing the mode, while the 
 keeps the host umask for project files and tests). Continuations
 of the same task (rework with feedback, re-review rounds, or resuming after a timeout) resume the
 role's session when they keep the same `task` text and put deltas in `feedback`; a different
-`task` text (a new task or split sub-task) starts a fresh session. Developer and reviewer sessions
+`task` text (a new task or split task) starts a fresh session. Developer and reviewer sessions
 are separate even for the same task, so the reviewer sees only its own prior rounds and never
 developer history or implementer narrative, and sessions never cross chats or directories. Dream
 keeps `--no-session` and the delegated guard profiles, tools, role prompts, and
@@ -756,8 +755,8 @@ scoped tasks remain the preferred workflow even with drift supervision off. Supe
 events are recorded in `meta.json` and surfaced as optional delegation `supervision` results or
 typed `delegation_stalled`/`delegation_drift`/`dream_stalled`/`dream_timeout` errors. The old task subsystem (its pre-delegation `/tasks` page,
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist) is removed; the separate
-durable loop-task `/tasks` page and `task_create`/`task_list`/`task_get`/`task_update` tools are
-documented under Durable tasks.
+chat-scoped Tasks panel and `task_create`/`task_list`/`task_get`/`task_update`/`task_delete` tools
+are documented under Durable tasks.
 
 Each delegated child invocation uses the timeout from its validated role definition in
 `roles/roles.json` (60 minutes for developer, 30 minutes for reviewer, 15 minutes for Dream); an
@@ -818,7 +817,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `memory/context.md` | Generated bounded context injected into chat and Dream processes (`--append-system-prompt`) |
 | `uploads/<chat-id>/` | Uploaded images and files referenced by chat prompts |
 | `artifacts/<chat-id>/` | Flat per-chat outbound artifacts directory (live files, no versions or database metadata; listed by directory scan and served through the engine artifact endpoints; removed on chat deletion) |
-| `tasks/<task-id>/` | Durable, chat-independent loop-task store (`task.json` mode 600 and frozen `brief.md` mode 600 in a mode 700 directory, schema version 1). Tasks survive chat deletion and artifact retention; draft brief fields freeze after transitioning to `ready`, and finished or abandoned tasks are kept until marked `done`/`dropped` or removed manually. Included in backups and checked by the optional doctor `task-store` diagnostic. |
+| `tasks/<chat-id>/<task-id>/` | Chat-scoped durable loop-task store (`task.json` mode 600 and frozen `brief.md` mode 600 in mode 700 directories, schema version 2). Tasks have only `draft`, `ready`, and `resolved` statuses; draft brief fields freeze after transitioning to `ready`, `resolved` is terminal, and any task can be deleted. Deleting the chat removes `tasks/<chat-id>/`; retention never touches tasks. Included in backups and checked by the optional doctor `task-store` diagnostic. |
 | `agent-runs/<id>/` | Unified run artifacts: `prompt.md`/`output.md`/`meta.json`; Dream also writes `report.md` and temporarily `slice.jsonl` |
 | `archive/` | Gzip archives written by retention pruning, mirroring the source relative path with a `.gz` suffix (mode 600 in mode 700 directories); memory history archives are `archive/memory/history-<timestamp>.jsonl.gz`; never deleted automatically |
 
@@ -1045,58 +1044,68 @@ The chat header shows a `Files (N)` chip that toggles the artifact panel. The pa
 
 ## Durable tasks
 
-Quality-build loop tasks live in a durable, chat-independent store under
-`PI_KIT_HOME/tasks/<taskId>/` (never inside a target repository or chat-scoped artifacts), with mode
-0700 directories and atomic mode 0600 `task.json` and `brief.md` files. The store is the unit of
-work for the quality-build loop and `/pi-kit-batch`: the orchestrator creates a task in `draft`
-with `origin` (issue URL/number as an optional reference, chat, brief file path, or manual) and
-`directory`, fills the canonical task-brief template documented once in `roles/AGENTS.md`,
-and transitions it to `ready` before the first delegation so `brief.md`/`briefSha256` freeze. The frozen brief text is passed verbatim as
-the delegation `task` across review rounds and rework with deltas in `feedback`; the loop and
-batch update `status` (`ready` -> `in-progress` -> `review` -> `done`/`blocked`/`dropped`) and
-`links` (`pr`, `branch`, `issueUrl`, `chatIds`), register Follow-ups as child tasks
-(`parentTaskId` on the child and its id in the parent's `followups`; issues when the project
-tracks them), and mark the task `done` after merge or `dropped` when abandoned. The developer
-reply template (`## Changes`, `## Verification`, `## Out of scope`, `## Risks`) is defined in
-`roles/developer.md`; the orchestrator checks its sections are present and posts the reply as a
-pull request comment. `taskId` must be a UUID;
-traversal and symlink escapes outside the tasks directory are rejected, and corrupt JSON or
-unknown schema versions fail with typed errors. `task.json` schema version 1 stores `id`, `title`,
-`directory` (absolute project path), `origin` (`issue`, `chat`, `brief`, or `manual` with optional
-`ref`), `status` (`draft`, `ready`, `in-progress`, `review`, `blocked`, `done`, or `dropped`),
-`objective`, `acceptanceCriteria`, `scope` (`in`/`out`), `decisions`, optional `threatModel`,
-`verification`, optional `deliverable`, `links` (`pr`, `branch`, `issueUrl`, `chatIds`),
-`parentTaskId`, `followups`, `briefSha256`, and `createdAt`/`updatedAt`.
+Quality-build loop tasks live in a durable, chat-scoped store under
+`PI_KIT_HOME/tasks/<chatId>/<taskId>/` and belong to the chat that created them
+(`PI_KIT_CHAT_ID`), with mode 0700 directories and atomic mode 0600 `task.json` and `brief.md`
+files. The store mirrors per-chat artifacts: deleting a chat removes `tasks/<chatId>/`.
+The store is the unit of work for the quality-build loop and `/pi-kit-batch`: the orchestrator
+creates an individual task in `draft` with `directory`, fills the canonical task-brief template
+documented once in `roles/AGENTS.md`, and transitions it to `ready` before the first delegation so
+`brief.md`/`briefSha256` freeze. Tasks are individual with no parent/child links: splits create independent tasks,
+Follow-ups are issues or pull request comments, and an issue is only an optional `links.issueUrl`
+reference. The frozen brief text is passed verbatim as the delegation `task` across review rounds
+and rework with deltas in `feedback`. Status has three states only: `draft` -> `ready` ->
+`resolved`; `resolved` is terminal and adjustments mean delete and recreate. After draft,
+brief-bearing fields stay frozen; only status transitions, `links` (`issueUrl`, `pr`, `branch`),
+and `updatedAt` remain mutable. Any task in any status can be deleted with `task_delete` or the
+UI/DELETE route, removing its task directory. The developer reply template (`## Changes`,
+`## Verification`, `## Out of scope`, `## Risks`) is defined in `roles/developer.md`; the
+orchestrator checks its sections are present and posts the reply as a pull request comment.
 
-A task is created in `draft`; title, objective, acceptance criteria, scope, decisions, threat model,
-verification, deliverable, directory, and origin may be edited only while draft. Transitioning to
-`ready` validates non-empty title/objective, at least one acceptance criterion, `scope.in`/`scope.out`
-arrays, and at least one verification entry, renders the deterministic brief
-(headings Objective, Acceptance criteria numbered `AC-1`..., Scope In/Out, Decisions, optional Threat
-model, Verification, and optional Deliverable; no timestamps, ids, status, origin, or links), writes
-`brief.md`, and records `briefSha256`. After leaving draft, brief-bearing edits fail with
-`409 task_brief_frozen`; only `status`, `links`, `followups`, `parentTaskId`, and timestamps stay
-mutable. There is no hard delete: finish or abandon tasks with status `done`/`dropped`.
+`chatId` is validated like artifact chat ids and `taskId` must be a UUID; traversal and symlink
+escapes are rejected, legacy v1 or unknown layouts and corrupt JSON or brief-integrity mismatches
+fail with typed errors. `task.json` schema version 2 stores exactly `version`, `id`, `title`,
+`directory` (absolute project path), `status` (`draft`, `ready`, or `resolved`), `objective`,
+`acceptanceCriteria`, `scope` (`in`/`out`), `decisions`, optional `threatModel`, `verification`,
+optional `deliverable`, `links` (`issueUrl`, `pr`, `branch`), `briefSha256`, and
+`createdAt`/`updatedAt`.
 
-Authenticated engine routes use the engine bearer token, the local operator credential, or a chat
-delegation credential: `GET /v1/tasks` lists deterministic task summaries, `POST /v1/tasks` creates
-a draft, `GET /v1/tasks/<id>` returns `{ task, brief }`, and `PATCH /v1/tasks/<id>` edits draft
-fields or updates mutable fields/status. Oversized bodies and invalid ids/bodies fail with typed
-errors. The orchestrator tools `task_create`, `task_list`, `task_get`, and `task_update` call these
-routes and return concise text plus structured details; delegated developer/reviewer roles do not
-receive them. The web BFF exposes authenticated same-origin routes `GET /api/tasks`,
-`GET /api/tasks/<id>`, and `PATCH /api/tasks/<id>`: they validate UUID ids, limit patch bodies to
-`status`, `links`, `parentTaskId`, and `followups`, proxy with the server-side engine bearer, keep
-the token out of browser responses, and bound/sanitize upstream JSON errors. The authenticated
-`/tasks` page (linked from the chat sidebar and the notifications/operations navigation) lists
-tasks, shows metadata and the frozen brief rendered through the shared safe Markdown renderer,
-renders only safe http(s)/same-origin links, and updates status; creating tasks, editing briefs,
-deleting, SSE/polling updates, and a chat-scoped task panel remain out of scope. Tasks are not a retention/prune category: Janitor retention never touches `tasks/`,
-and `pi-kit doctor` includes an optional `task-store` check that verifies the tasks directory is
-readable and writable or reports corrupt `task.json` paths. Backups and restores include the whole
-`PI_KIT_HOME` tree, including `tasks/<taskId>/`; inspect a task with `task_get` or by reading
-`~/.pi-kit/tasks/<taskId>/task.json` and `brief.md`. Clean tasks explicitly by setting status
-`done`/`dropped` (and manually removing directories when physical deletion is desired).
+A task is created in `draft`; title, directory, objective, acceptance criteria, scope, decisions,
+threat model, verification, and deliverable may be edited only while draft. Transitioning to
+`ready` validates non-empty title, directory, and objective, at least one acceptance criterion,
+`scope.in`/`scope.out` arrays, and at least one verification entry, renders the deterministic
+brief (headings Objective, Acceptance criteria numbered `AC-1`..., Scope In/Out, Decisions, optional
+Threat model, Verification, and optional Deliverable; no timestamps, ids, status, or links),
+writes `brief.md`, and records `briefSha256`; the detail endpoint exposes the frozen brief (`null`
+in draft) plus a rendered preview of the current draft fields. After leaving draft, brief-bearing
+edits fail with `409 task_brief_frozen`; only status (`ready` -> `resolved`), links, and `updatedAt`
+stay mutable, and `resolved` cannot transition out.
+
+Authenticated engine routes are chat-scoped and use the engine bearer token, the local operator
+credential, or a chat delegation credential (engine/operator tokens can access any chat; a chat
+delegation token can only access its own chat, returning `403` cross-chat): `GET`/`POST
+/v1/tasks/<chatId>` list deterministic task summaries or create a draft (`201`),
+`GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>` read `{ task, brief, preview }`, edit draft or
+mutable fields/status, or delete the task (`{ deleted: true, id }`). The old global `/v1/tasks`
+routes are removed. Oversized bodies and invalid chat ids, task ids, or bodies fail with typed
+errors. The orchestrator tools `task_create`, `task_list`, `task_get`, `task_update`, and
+`task_delete` operate on the current chat from `PI_KIT_CHAT_ID` (typed error when unavailable) and
+return concise text plus structured details; `task_update` exposes typed mutable fields only, and
+delegated developer/reviewer roles do not receive task tools. The web BFF exposes authenticated
+same-origin chat-scoped routes `GET /api/tasks/<chatId>` and `GET`/`PATCH`/`DELETE
+/api/tasks/<chatId>/<taskId>`: they validate chat ids, UUID task ids, and bounded patch bodies
+limited to `status` and `links` (`issueUrl`, `pr`, `branch`), proxy with the server-side engine
+bearer, keep the token out of browser responses, and bound/sanitize upstream JSON errors. The
+standalone `/tasks` page is removed; the chat Tasks panel beside Files shows metadata, links, the
+frozen brief or draft preview, status actions, and confirmed delete.
+
+Tasks are not a retention/prune category: Janitor retention never touches `tasks/`. `pi-kit doctor`
+includes an optional `task-store` check that validates the tasks root permissions (owner
+read/write/searchable), scans chat and task directories, and reports corrupt `task.json` paths.
+Backups and restores include the whole `PI_KIT_HOME` tree, including every
+`tasks/<chatId>/<taskId>/task.json` and `brief.md`; inspect a task with `task_get` or by reading
+`~/.pi-kit/tasks/<chatId>/<taskId>/task.json` and `brief.md`. Delete tasks explicitly with
+`task_delete`, the Tasks panel, or `DELETE /v1/tasks/<chatId>/<taskId>`.
 
 ## Retention and pruning
 

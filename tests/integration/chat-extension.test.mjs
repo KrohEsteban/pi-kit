@@ -17,6 +17,7 @@ const EXTENSION_TOOLS = [
   "notify",
   "reviewer",
   "task_create",
+  "task_delete",
   "task_get",
   "task_list",
   "task_update",

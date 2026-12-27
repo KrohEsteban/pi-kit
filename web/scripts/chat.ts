@@ -1,5 +1,5 @@
 import { catalogs, type Locale, type TranslationKey } from "../i18n/catalogs.js";
-import { renderMarkdown } from "../lib/markdown.js";
+import { renderMarkdown, safeHref } from "../lib/markdown.js";
 import {
   type AttachmentFile,
   type AttachmentIssue,
@@ -193,6 +193,42 @@ interface ArtifactEntry {
   kind: string;
 }
 
+interface TaskLinks {
+  issueUrl?: string;
+  pr?: string;
+  branch?: string;
+}
+
+interface TaskSummary {
+  id: string;
+  title: string;
+  directory: string;
+  status: string;
+  links: TaskLinks;
+  briefSha256: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface TaskRecord extends TaskSummary {
+  version: number;
+  objective: string;
+  acceptanceCriteria: string[];
+  scope: { in: string[]; out: string[] };
+  decisions: string[];
+  threatModel: string;
+  verification: string[];
+  deliverable: string;
+}
+
+interface TaskDetail {
+  task: TaskRecord;
+  brief: string | null;
+  preview: string;
+}
+
+type ChatPanelKind = "files" | "tasks";
+
 interface PromptProbeTrigger {
   pending: PendingPrompt;
 }
@@ -316,6 +352,27 @@ const artifactsStatus = requiredElement<HTMLElement>("#artifacts-status");
 const artifactsError = requiredElement<HTMLElement>("#artifacts-error");
 const artifactsList = requiredElement<HTMLElement>("#artifacts-list");
 const artifactPreview = requiredElement<HTMLElement>("#artifact-preview");
+const tasksToggle = requiredElement<HTMLButtonElement>("#tasks-toggle");
+const chatPanelToggle = requiredElement<HTMLButtonElement>("#chat-panel-toggle");
+const chatSidePanels = requiredElement<HTMLElement>("#chat-side-panels");
+const chatPanelTabs = requiredElement<HTMLElement>("#chat-panel-tabs");
+const tasksPanel = requiredElement<HTMLElement>("#tasks-panel");
+const tasksBack = requiredElement<HTMLButtonElement>("#tasks-back");
+const tasksStatus = requiredElement<HTMLElement>("#tasks-status");
+const tasksError = requiredElement<HTMLElement>("#tasks-error");
+const tasksList = requiredElement<HTMLElement>("#tasks-list");
+const taskDetailEmpty = requiredElement<HTMLElement>("#task-detail-empty");
+const taskDetailError = requiredElement<HTMLElement>("#task-detail-error");
+const taskDetailContent = requiredElement<HTMLElement>("#task-detail-content");
+const taskDetailTitle = requiredElement<HTMLElement>("#task-detail-title");
+const taskMetadata = requiredElement<HTMLElement>("#task-metadata");
+const taskLinksElement = requiredElement<HTMLElement>("#task-links");
+const taskActionReady = requiredElement<HTMLButtonElement>("#task-action-ready");
+const taskActionResolve = requiredElement<HTMLButtonElement>("#task-action-resolve");
+const taskActionDelete = requiredElement<HTMLButtonElement>("#task-action-delete");
+const taskActionMessage = requiredElement<HTMLElement>("#task-action-message");
+const taskBriefHeading = requiredElement<HTMLElement>("#task-brief-heading");
+const taskBrief = requiredElement<HTMLElement>("#task-brief");
 
 const LIVE_RENDER_INTERVAL_MS = 50;
 const CONNECTION_GRACE_MS = 5_000;
@@ -573,6 +630,15 @@ let artifactsListingSequence = 0;
 let artifactsPreviewSequence = 0;
 let artifactsPollTimer: ReturnType<typeof setInterval> | null = null;
 let artifactsUploadInFlight = false;
+let activeChatPanel: ChatPanelKind | null = null;
+let tasksOpen = false;
+let tasksChatId: string | null = null;
+let tasksEntries: TaskSummary[] = [];
+let tasksSelectedId: string | null = null;
+let tasksDetail: TaskDetail | null = null;
+let tasksListingSequence = 0;
+let tasksDetailSequence = 0;
+let tasksActionInFlight = false;
 
 function prefersMobileLayout(): boolean {
   if (typeof window === "undefined") return false;
@@ -815,11 +881,16 @@ function handleDocumentKeydown(event: KeyboardEvent): void {
     }
     return;
   }
-  if (artifactsOpen && event.key === "Escape") {
+  if (activeChatPanel !== null && event.key === "Escape") {
     if (event.defaultPrevented) return;
     event.preventDefault();
-    setArtifactsPanelOpen(false);
-    focusElement(artifactsToggle);
+    const current = activeChatPanel;
+    setChatPanelOpen(null);
+    focusElement(
+      prefersMobileLayout()
+        ? chatPanelToggle
+        : current === "files" ? artifactsToggle : tasksToggle,
+    );
     return;
   }
   if (!drawerOpen) return;
@@ -839,6 +910,7 @@ function focusAfterDrawerResize(): void {
 }
 
 function syncViewportState(): void {
+  syncChatPanelTabs();
   if (!prefersMobileLayout()) {
     const wasOpen = drawerOpen;
     const active = typeof document.activeElement === "object"
@@ -1031,12 +1103,24 @@ function setArtifactsError(message: string | null): void {
   artifactsError.textContent = message ?? "";
 }
 
-function updateArtifactsToggle(): void {
-  const hasChat = currentChatId !== null && artifactsChatId === currentChatId;
+function updateChatPanelToggles(): void {
+  const hasChat = currentChatId !== null
+    && artifactsChatId === currentChatId
+    && tasksChatId === currentChatId;
   artifactsToggle.hidden = !hasChat;
+  tasksToggle.hidden = !hasChat;
+  chatPanelToggle.hidden = !hasChat;
   artifactsToggle.textContent = formatMessage("chat.files_count", {
     count: hasChat ? artifactsEntries.length : 0,
   });
+  tasksToggle.textContent = formatMessage("chat.tasks_count", {
+    count: hasChat ? tasksEntries.length : 0,
+  });
+  chatPanelToggle.textContent = t("chat.files_tasks");
+}
+
+function updateArtifactsToggle(): void {
+  updateChatPanelToggles();
 }
 
 function stopArtifactsPolling(): void {
@@ -1053,19 +1137,71 @@ function startArtifactsPolling(): void {
   }, ARTIFACT_POLL_INTERVAL_MS);
 }
 
-function setArtifactsPanelOpen(open: boolean): void {
-  if (open && artifactsChatId === null) return;
-  artifactsOpen = open;
-  appShell.dataset.artifactsOpen = String(open);
-  artifactsPanel.hidden = !open;
-  artifactsToggle.setAttribute("aria-expanded", String(open));
-  if (open) {
+function syncChatPanelTabs(): void {
+  const showTabs = activeChatPanel !== null && prefersMobileLayout();
+  chatPanelTabs.hidden = !showTabs;
+  if (activeChatPanel === null) delete chatSidePanels.dataset.open;
+  else chatSidePanels.dataset.open = "true";
+  for (const tab of Array.from(chatPanelTabs.querySelectorAll<HTMLButtonElement>("button"))) {
+    const selected = tab.dataset.chatPanelTab === activeChatPanel;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  }
+}
+
+function setChatPanelOpen(panel: ChatPanelKind | null): void {
+  if (panel === "files" && artifactsChatId === null) return;
+  if (panel === "tasks" && tasksChatId === null) return;
+  activeChatPanel = panel;
+  artifactsOpen = panel === "files";
+  tasksOpen = panel === "tasks";
+  appShell.dataset.artifactsOpen = String(artifactsOpen);
+  appShell.dataset.tasksOpen = String(tasksOpen);
+  artifactsPanel.hidden = !artifactsOpen;
+  tasksPanel.hidden = !tasksOpen;
+  artifactsToggle.setAttribute("aria-expanded", String(artifactsOpen));
+  tasksToggle.setAttribute("aria-expanded", String(tasksOpen));
+  chatPanelToggle.setAttribute("aria-expanded", String(panel !== null));
+  syncChatPanelTabs();
+  if (artifactsOpen) {
     setArtifactsError(null);
     startArtifactsPolling();
     void refreshArtifacts();
   } else {
     stopArtifactsPolling();
   }
+  if (tasksOpen) {
+    setTasksError(null);
+    renderTasksList();
+    void refreshTasks();
+  }
+}
+
+function handleChatPanelTabKeydown(event: KeyboardEvent, current: HTMLButtonElement): void {
+  const key = event.key;
+  if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
+  const tabs = Array.from(chatPanelTabs.querySelectorAll<HTMLButtonElement>("button"));
+  const currentIndex = tabs.indexOf(current);
+  if (currentIndex === -1 || tabs.length === 0) return;
+  event.preventDefault();
+  let nextIndex = currentIndex;
+  if (key === "Home") nextIndex = 0;
+  else if (key === "End") nextIndex = tabs.length - 1;
+  else if (key === "ArrowRight") nextIndex = (currentIndex + 1) % tabs.length;
+  else if (key === "ArrowLeft") nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+  const next = tabs[nextIndex];
+  if (next === undefined) return;
+  const panel = next.dataset.chatPanelTab;
+  if (panel === "files" || panel === "tasks") setChatPanelOpen(panel);
+  next.focus();
+}
+
+function setArtifactsPanelOpen(open: boolean): void {
+  setChatPanelOpen(open ? "files" : (activeChatPanel === "files" ? null : activeChatPanel));
+}
+
+function setTasksPanelOpen(open: boolean): void {
+  setChatPanelOpen(open ? "tasks" : (activeChatPanel === "tasks" ? null : activeChatPanel));
 }
 
 function clearArtifactPreview(): void {
@@ -1416,6 +1552,440 @@ async function deleteArtifact(entry: ArtifactEntry): Promise<void> {
   } catch {
     if (artifactsChatId === chatId) setArtifactsError(t("chat.files_delete_error"));
   }
+}
+
+let tasksDetailLoading = false;
+const taskTimestampFormat = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+
+function taskStatusLabel(status: string): string {
+  const key = `chat.tasks_status_${status}` as TranslationKey;
+  return Object.hasOwn(catalogs[locale], key) ? t(key) : status;
+}
+
+function formatTaskTimestamp(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : taskTimestampFormat.format(date);
+}
+
+function setTasksStatus(message: string | null): void {
+  tasksStatus.hidden = message === null || message.length === 0;
+  tasksStatus.textContent = message ?? "";
+}
+
+function setTasksError(message: string | null): void {
+  tasksError.hidden = message === null || message.length === 0;
+  tasksError.textContent = message ?? "";
+}
+
+function setTaskDetailError(message: string | null): void {
+  taskDetailError.hidden = message === null || message.length === 0;
+  taskDetailError.textContent = message ?? "";
+}
+
+function setTaskActionMessage(message: string | null): void {
+  taskActionMessage.hidden = message === null || message.length === 0;
+  taskActionMessage.textContent = message ?? "";
+}
+
+function safeTaskHref(raw: string): string | null {
+  const href = safeHref(raw);
+  if (href === null) return null;
+  if (href.startsWith("/")) return href;
+  try {
+    const parsed = new URL(href);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return href;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function appendTaskLinkOrText(parent: HTMLElement, raw: string): void {
+  const href = safeTaskHref(raw);
+  if (href === null) {
+    const span = document.createElement("span");
+    span.className = "task-link-value";
+    span.textContent = raw;
+    parent.append(span);
+    return;
+  }
+  const anchor = document.createElement("a");
+  anchor.className = "task-link-anchor";
+  anchor.setAttribute("href", href);
+  anchor.textContent = raw;
+  if (!href.startsWith("/")) {
+    anchor.setAttribute("target", "_blank");
+    anchor.setAttribute("rel", "noopener noreferrer");
+  }
+  parent.append(anchor);
+}
+
+function taskTimeNode(value: string): HTMLElement {
+  const time = document.createElement("time");
+  time.setAttribute("datetime", value);
+  time.textContent = formatTaskTimestamp(value);
+  return time;
+}
+
+function taskCodeNode(value: string): HTMLElement {
+  const code = document.createElement("code");
+  code.textContent = value;
+  return code;
+}
+
+function addTaskMetadata(labelKey: TranslationKey, value: string | Node, field: string): void {
+  const label = document.createElement("dt");
+  label.textContent = t(labelKey);
+  const detailValue = document.createElement("dd");
+  detailValue.dataset.field = field;
+  if (typeof value === "string") detailValue.textContent = value;
+  else detailValue.append(value);
+  taskMetadata.append(label, detailValue);
+}
+
+function renderTaskDetail(): void {
+  const detail = tasksDetail;
+  if (detail === null) {
+    taskDetailContent.hidden = true;
+    taskDetailEmpty.hidden = false;
+    taskDetailEmpty.textContent = tasksDetailLoading
+      ? t("chat.tasks_loading")
+      : t("chat.tasks_select");
+    updateTaskActionControls();
+    return;
+  }
+  const task = detail.task;
+  taskDetailEmpty.hidden = true;
+  taskDetailContent.hidden = false;
+  taskDetailTitle.textContent = task.title.trim().length > 0 ? task.title : task.id;
+  taskMetadata.replaceChildren();
+  addTaskMetadata("chat.tasks_field_id", taskCodeNode(task.id), "id");
+  const status = document.createElement("span");
+  status.className = "task-status";
+  status.dataset.status = task.status;
+  status.textContent = taskStatusLabel(task.status);
+  addTaskMetadata("chat.tasks_field_status", status, "status");
+  addTaskMetadata(
+    "chat.tasks_field_directory",
+    task.directory.trim().length > 0 ? taskCodeNode(task.directory) : t("chat.tasks_none"),
+    "directory",
+  );
+  addTaskMetadata(
+    "chat.tasks_field_brief_sha",
+    typeof task.briefSha256 === "string" && task.briefSha256.length > 0
+      ? taskCodeNode(task.briefSha256)
+      : t("chat.tasks_none"),
+    "briefSha256",
+  );
+  addTaskMetadata("chat.tasks_field_created", taskTimeNode(task.createdAt), "createdAt");
+  addTaskMetadata("chat.tasks_field_updated", taskTimeNode(task.updatedAt), "updatedAt");
+
+  taskLinksElement.replaceChildren();
+  const rows: Array<{ label: TranslationKey; value: string }> = [];
+  if (typeof task.links?.issueUrl === "string" && task.links.issueUrl.trim().length > 0) {
+    rows.push({ label: "chat.tasks_link_issue", value: task.links.issueUrl });
+  }
+  if (typeof task.links?.pr === "string" && task.links.pr.trim().length > 0) {
+    rows.push({ label: "chat.tasks_link_pr", value: task.links.pr });
+  }
+  if (typeof task.links?.branch === "string" && task.links.branch.trim().length > 0) {
+    rows.push({ label: "chat.tasks_link_branch", value: task.links.branch });
+  }
+  if (rows.length === 0) {
+    const none = document.createElement("p");
+    none.className = "tasks-state tasks-none";
+    none.textContent = t("chat.tasks_none");
+    taskLinksElement.append(none);
+  } else {
+    const list = document.createElement("ul");
+    list.className = "task-link-list";
+    for (const row of rows) {
+      const item = document.createElement("li");
+      item.className = "task-link-row";
+      const label = document.createElement("span");
+      label.className = "task-link-label";
+      label.textContent = t(row.label);
+      const values = document.createElement("span");
+      values.className = "task-link-values";
+      appendTaskLinkOrText(values, row.value);
+      item.append(label, values);
+      list.append(item);
+    }
+    taskLinksElement.append(list);
+  }
+
+  const briefText = detail.brief !== null && detail.brief.trim().length > 0
+    ? detail.brief
+    : detail.preview;
+  taskBrief.dataset.mode = task.status === "draft" ? "preview" : "brief";
+  if (briefText.trim().length > 0) {
+    taskBrief.hidden = false;
+    renderMarkdown(taskBrief, briefText);
+  } else {
+    taskBrief.hidden = true;
+    taskBrief.replaceChildren();
+  }
+  updateTaskActionControls();
+}
+
+function updateTaskActionControls(): void {
+  const busy = tasksActionInFlight || tasksDetailLoading;
+  const status = tasksDetail?.task.status ?? null;
+  taskActionReady.hidden = status !== "draft";
+  taskActionResolve.hidden = status !== "ready";
+  taskActionReady.disabled = busy;
+  taskActionResolve.disabled = busy;
+  taskActionDelete.disabled = busy || tasksDetail === null;
+  taskBriefHeading.textContent = status === "draft"
+    ? t("chat.tasks_preview_heading")
+    : t("chat.tasks_brief_heading");
+}
+
+function renderTasksList(): void {
+  tasksList.replaceChildren();
+  if (tasksEntries.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "artifacts-empty";
+    empty.textContent = t("chat.tasks_empty");
+    tasksList.append(empty);
+    return;
+  }
+  for (const task of tasksEntries) {
+    const item = document.createElement("div");
+    item.className = "task-card";
+    item.dataset.taskId = task.id;
+    item.setAttribute("role", "listitem");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "task-item";
+    button.dataset.taskId = task.id;
+    button.setAttribute("aria-pressed", String(task.id === tasksSelectedId));
+    const title = document.createElement("span");
+    title.className = "task-item-title";
+    title.textContent = task.title.trim().length > 0 ? task.title : task.id;
+    const meta = document.createElement("span");
+    meta.className = "task-item-meta";
+    const badge = document.createElement("span");
+    badge.className = "task-status";
+    badge.dataset.status = task.status;
+    badge.textContent = taskStatusLabel(task.status);
+    const updated = taskTimeNode(task.updatedAt);
+    updated.className = "task-item-time";
+    meta.append(badge, updated);
+    button.append(title, meta);
+    button.addEventListener("click", () => { selectTask(task.id); });
+    item.append(button);
+    tasksList.append(item);
+  }
+}
+
+function clearTaskDetail(): void {
+  tasksDetailSequence += 1;
+  tasksDetailLoading = false;
+  tasksDetail = null;
+  setTaskDetailError(null);
+  renderTaskDetail();
+}
+
+function selectTask(id: string): void {
+  if (tasksChatId === null) return;
+  if (tasksSelectedId === id && tasksDetail !== null) {
+    void loadTaskDetail(id, { quiet: true });
+    return;
+  }
+  tasksSelectedId = id;
+  tasksDetailLoading = true;
+  setTaskDetailError(null);
+  setTaskActionMessage(null);
+  renderTasksList();
+  renderTaskDetail();
+  void loadTaskDetail(id);
+}
+
+function normalizeTaskDetail(raw: unknown): TaskDetail {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("invalid_task_detail");
+  }
+  const record = raw as { task?: unknown; brief?: unknown; preview?: unknown };
+  if (typeof record.task !== "object" || record.task === null || Array.isArray(record.task)) {
+    throw new Error("invalid_task_detail");
+  }
+  return {
+    task: record.task as TaskRecord,
+    brief: typeof record.brief === "string" ? record.brief : null,
+    preview: typeof record.preview === "string" ? record.preview : "",
+  };
+}
+
+async function loadTaskDetail(id: string, options: { quiet?: boolean } = {}): Promise<void> {
+  const chatId = tasksChatId;
+  if (chatId === null) return;
+  const sequence = ++tasksDetailSequence;
+  tasksDetailLoading = true;
+  if (options.quiet !== true) renderTaskDetail();
+  try {
+    const raw = await api<TaskDetail>(`/api/tasks/${encodeURIComponent(chatId)}/${encodeURIComponent(id)}`);
+    if (sequence !== tasksDetailSequence || tasksChatId !== chatId || tasksSelectedId !== id) return;
+    const detail = normalizeTaskDetail(raw);
+    tasksDetail = detail;
+    tasksDetailLoading = false;
+    setTaskDetailError(null);
+    renderTaskDetail();
+  } catch (error) {
+    if (sequence !== tasksDetailSequence || tasksChatId !== chatId || tasksSelectedId !== id) return;
+    tasksDetailLoading = false;
+    tasksDetail = null;
+    renderTaskDetail();
+    const message = error instanceof Error && error.message.trim().length > 0
+      ? error.message
+      : t("chat.tasks_detail_error");
+    setTaskDetailError(message);
+  }
+}
+
+async function refreshTasks(options: { quiet?: boolean } = {}): Promise<void> {
+  const chatId = tasksChatId;
+  if (chatId === null) return;
+  const sequence = ++tasksListingSequence;
+  if (options.quiet !== true && tasksEntries.length === 0) setTasksStatus(t("chat.tasks_loading"));
+  try {
+    const data = await api<{ tasks?: TaskSummary[] }>(`/api/tasks/${encodeURIComponent(chatId)}`);
+    if (sequence !== tasksListingSequence || tasksChatId !== chatId) return;
+    const rawTasks = Array.isArray(data.tasks) ? data.tasks : [];
+    tasksEntries = rawTasks.filter((task): task is TaskSummary => (
+      typeof task === "object"
+      && task !== null
+      && typeof task.id === "string"
+      && typeof task.title === "string"
+      && typeof task.status === "string"
+      && typeof task.updatedAt === "string"
+    ));
+    if (tasksSelectedId !== null && !tasksEntries.some((task) => task.id === tasksSelectedId)) {
+      tasksSelectedId = null;
+      clearTaskDetail();
+    }
+    updateChatPanelToggles();
+    renderTasksList();
+    setTasksStatus(null);
+    if (tasksOpen) setTasksError(null);
+  } catch {
+    if (sequence === tasksListingSequence && tasksChatId === chatId && tasksOpen) {
+      setTasksStatus(null);
+      setTasksError(t("chat.tasks_load_error"));
+    }
+  }
+}
+
+function taskActionErrorKey(code: string | undefined): TranslationKey {
+  if (code === "task_brief_frozen") return "chat.tasks_action_error_frozen";
+  if (code === "invalid_task_transition") return "chat.tasks_action_error_transition";
+  if (code === "task_not_found") return "chat.tasks_action_error_not_found";
+  return "chat.tasks_action_error";
+}
+
+async function transitionSelectedTask(status: "ready" | "resolved"): Promise<void> {
+  const chatId = tasksChatId;
+  const id = tasksSelectedId;
+  if (chatId === null || id === null || tasksActionInFlight) return;
+  tasksActionInFlight = true;
+  setTasksError(null);
+  setTasksStatus(t("chat.tasks_action_saving"));
+  setTaskActionMessage(null);
+  updateTaskActionControls();
+  try {
+    const raw = await api<TaskDetail>(
+      `/api/tasks/${encodeURIComponent(chatId)}/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ status }),
+      },
+    );
+    if (tasksChatId === chatId && tasksSelectedId === id) {
+      tasksDetail = normalizeTaskDetail(raw);
+      renderTaskDetail();
+    }
+    await refreshTasks({ quiet: true });
+    if (tasksChatId === chatId) {
+      setTasksStatus(null);
+      setTaskActionMessage(t("chat.tasks_action_saved"));
+    }
+  } catch (error) {
+    if (tasksChatId === chatId) {
+      const code = error instanceof Error ? (error as Error & { code?: string }).code : undefined;
+      setTasksStatus(null);
+      setTasksError(t(taskActionErrorKey(code)));
+    }
+  } finally {
+    tasksActionInFlight = false;
+    updateTaskActionControls();
+  }
+}
+
+async function deleteSelectedTask(): Promise<void> {
+  const chatId = tasksChatId;
+  const id = tasksSelectedId;
+  const detail = tasksDetail;
+  if (chatId === null || id === null || detail === null || tasksActionInFlight) return;
+  const title = detail.task.title.trim().length > 0 ? detail.task.title : detail.task.id;
+  const confirmed = typeof window !== "undefined"
+    && typeof window.confirm === "function"
+    && window.confirm(formatMessage("chat.tasks_action_delete_confirm", { title }));
+  if (!confirmed) return;
+  tasksActionInFlight = true;
+  setTasksError(null);
+  setTasksStatus(t("chat.tasks_action_saving"));
+  setTaskActionMessage(null);
+  updateTaskActionControls();
+  try {
+    await api<{ deleted: boolean; id: string }>(
+      `/api/tasks/${encodeURIComponent(chatId)}/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+    if (tasksChatId === chatId && tasksSelectedId === id) {
+      tasksSelectedId = null;
+      clearTaskDetail();
+    }
+    await refreshTasks({ quiet: true });
+    if (tasksChatId === chatId) {
+      setTasksStatus(null);
+      setTasksError(null);
+      setTaskActionMessage(t("chat.tasks_action_deleted"));
+    }
+  } catch (error) {
+    if (tasksChatId === chatId) {
+      const code = error instanceof Error ? (error as Error & { code?: string }).code : undefined;
+      setTasksStatus(null);
+      setTasksError(t(code === "task_not_found" ? "chat.tasks_action_error_not_found" : "chat.tasks_action_delete_error"));
+    }
+  } finally {
+    tasksActionInFlight = false;
+    updateTaskActionControls();
+  }
+}
+
+function syncTasksForChat(chatId: string | null): void {
+  tasksChatId = chatId;
+  tasksListingSequence += 1;
+  tasksEntries = [];
+  tasksSelectedId = null;
+  tasksDetailLoading = false;
+  tasksDetail = null;
+  tasksActionInFlight = false;
+  setTasksStatus(null);
+  setTasksError(null);
+  setTaskDetailError(null);
+  setTaskActionMessage(null);
+  renderTaskDetail();
+  if (chatId === null) {
+    if (tasksOpen) setChatPanelOpen(null);
+    updateChatPanelToggles();
+    renderTasksList();
+    return;
+  }
+  updateChatPanelToggles();
+  renderTasksList();
+  void refreshTasks({ quiet: true });
 }
 
 function chatIdFromLocation(): string | null {
@@ -5439,6 +6009,7 @@ function resetSelectedChat(
   for (const chatId of resetChatIds) clearPendingPromptsForChat(chatId);
   currentChatId = null;
   syncArtifactsForChat(null);
+  syncTasksForChat(null);
   activeComposerKey = LANDING_COMPOSER_KEY;
   restoreActiveDraft(LANDING_COMPOSER_KEY);
   closeExtensionUiStream();
@@ -5532,6 +6103,7 @@ async function selectChat(
   }
   currentChatId = chatId;
   syncArtifactsForChat(chatId);
+  syncTasksForChat(chatId);
   if (!sameChatSelection) {
     restoreActiveDraft(composerKey(chatId));
   }
@@ -5922,10 +6494,33 @@ messages.addEventListener("scroll", handleMessagesScroll, { passive: true });
 artifactsToggle.addEventListener("click", () => {
   setArtifactsPanelOpen(!artifactsOpen);
 });
+tasksToggle.addEventListener("click", () => {
+  setTasksPanelOpen(!tasksOpen);
+});
+chatPanelToggle.addEventListener("click", () => {
+  if (activeChatPanel !== null) setChatPanelOpen(null);
+  else setChatPanelOpen("files");
+});
+for (const tab of Array.from(chatPanelTabs.querySelectorAll<HTMLButtonElement>("button"))) {
+  tab.addEventListener("click", () => {
+    const panel = tab.dataset.chatPanelTab;
+    if (panel === "files" || panel === "tasks") setChatPanelOpen(panel);
+  });
+  tab.addEventListener("keydown", (event) => {
+    handleChatPanelTabKeydown(event as KeyboardEvent, tab);
+  });
+}
 artifactsBack.addEventListener("click", () => {
   setArtifactsPanelOpen(false);
-  focusElement(artifactsToggle);
+  focusElement(prefersMobileLayout() ? chatPanelToggle : artifactsToggle);
 });
+tasksBack.addEventListener("click", () => {
+  setTasksPanelOpen(false);
+  focusElement(prefersMobileLayout() ? chatPanelToggle : tasksToggle);
+});
+taskActionReady.addEventListener("click", () => { void transitionSelectedTask("ready"); });
+taskActionResolve.addEventListener("click", () => { void transitionSelectedTask("resolved"); });
+taskActionDelete.addEventListener("click", () => { void deleteSelectedTask(); });
 artifactsUploadInput.addEventListener("change", () => {
   const files = Array.from(artifactsUploadInput.files ?? []);
   const file = files[0];
@@ -6146,12 +6741,14 @@ if (typeof document.addEventListener === "function") {
     }
     handleAppResume();
     if (artifactsOpen) void refreshArtifacts({ quiet: true });
+    if (tasksOpen) void refreshTasks({ quiet: true });
   });
 }
 syncViewportState();
 
 async function initialize(): Promise<void> {
   syncArtifactsForChat(null);
+  syncTasksForChat(null);
   restoreActiveDraft(LANDING_COMPOSER_KEY);
   await loadSessions();
   const chatId = chatIdFromLocation();

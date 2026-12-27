@@ -761,11 +761,12 @@ defaults to the working tree / local demo; a PR only when the operator asks and 
 loop. The shared evidence rule and the root-cause rule for bugs still apply.
 
 **Quality build** coding work is delegated synchronously in the chat turn: the orchestrator creates
-the stored loop task in `draft` with `origin` and `directory`, fills the canonical task-brief
+the chat-scoped stored loop task in `draft` with `directory`, fills the canonical task-brief
 template in `roles/AGENTS.md`, and transitions it to `ready` before the first delegation so
 `brief.md`/`briefSha256` freeze. The frozen brief text is passed verbatim as `task` across review
 rounds and rework, with deltas and Findings in `feedback`, preserving the per-task delegation
-session and base fingerprint. The orchestrator then calls `developer` once with the task in the
+session and base fingerprint. Tasks are individual: splits create independent tasks and
+Follow-ups are issues or pull request comments. The orchestrator then calls `developer` once with the task in the
 working tree; there is no separate plan mode or plan approval. The developer inspects repository
 instructions, patterns, tests, constraints, and task scope before editing and either implements
 and verifies a short bounded task or declines oversized/ambiguous work without editing, explaining
@@ -832,11 +833,10 @@ adjacent variants beyond the declared threat model, and hardening with a concret
 mechanism. Each Follow-up bullet starts with a severity tag
 (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
 Follow-ups do not block this PR and are never looped, but the orchestrator relays them in the pull
-request comment and must register every Follow-up before marking the PR ready (create a child task
-in the loop-task store with `parentTaskId` on the child and its id in the parent's `followups`, or
-open a follow-up issue when the project uses issues and link the issue in the child task and PR
-comment, or fold a small same-surface Follow-up into the same PR when it stays small); unrecorded
-Follow-ups block ready. Notes are style/taste/speculation only without a
+request comment and must register every Follow-up before marking the PR ready (open a follow-up
+issue when the project uses issues and link the issue in the PR comment, record it in the pull
+request comment, or fold a small same-surface Follow-up into the same PR when it stays small);
+unrecorded Follow-ups block ready. Notes are style/taste/speculation only without a
 concrete failure mechanism: style, taste, naming polish, or speculative future risk. Notes never
 trigger rework, never block ready or merge, and never escalate; the orchestrator relays them in the
 pull request comment and final message, never loops them, and never sends them to the developer.
@@ -853,7 +853,7 @@ is a variant of an unbounded or incomplete guarantee, the reviewer says so in th
 emits `SCOPE: SPLIT <reason>`/`QUESTION:` so the orchestrator can apply the brake; concrete
 in-scope mechanisms remain Findings.
 `SCOPE: SPLIT <reason>` means the change is too large or mixes unrelated responsibilities; the
-orchestrator decides the split (creates child tasks in the loop-task store queued in the batch,
+orchestrator decides the split (creates independent tasks in the loop-task store queued in the batch,
 creates issues or pull requests when needed, keeps `Part of`/`Closes` references) and continues,
 never stopping for the operator. Routine review
 bookkeeping and trivial scope decisions are orchestrator decisions recorded in the pull request
@@ -932,7 +932,7 @@ appends without changing the mode, while delegated children keep the host umask 
 and tests). Continuations of the same task (rework with
 feedback, re-review rounds, or resuming after a timeout) resume that role's session when they keep
 the same `task` text and put deltas or findings in `feedback`; a different `task` text (a new task
-or split sub-task) starts a fresh session. Developer and reviewer sessions are separate even for
+or split task) starts a fresh session. Developer and reviewer sessions are separate even for
 the same task, so the reviewer sees only its own prior rounds and never developer history or
 implementer narrative, and sessions never cross chats or directories. Dream keeps `--no-session`.
 Guard profiles, tools, role prompts, and `--no-context-files` behavior are unchanged on first run
@@ -1099,10 +1099,9 @@ reviewer again until APPROVE with no remaining Findings. Follow-ups are register
 orchestrator before ready, never looped, and never block merge; unrecorded Follow-ups block ready.
 Notes are style/taste/speculation only, never trigger rework, never block ready or merge, and never
 escalate; Findings are looped to zero, Follow-ups are never looped, and Notes are explicitly not
-looped. `SCOPE: SPLIT <reason>` is an orchestrator decision that creates child tasks queued in the
-batch (with `parentTaskId` on the child and its id in the parent's `followups`, creating issues or
-pull requests when the project uses them and keeping `Part of`/`Closes` references) and continues
-without stopping for the operator. The guard/parser threat-model boundary routes out-of-subset
+looped. `SCOPE: SPLIT <reason>` is an orchestrator decision that creates independent tasks queued
+in the batch (creating issues or pull requests when the project uses them and keeping
+`Part of`/`Closes` references) and continues without stopping for the operator. The guard/parser threat-model boundary routes out-of-subset
 fail-closed counterexamples to Follow-ups or Notes about subset boundary/documentation and
 inside-subset or fail-open counterexamples to Findings, with the default in-scope bar when the
 brief declares no threat model; the repeated-class loop brake escalates two consecutive
@@ -1129,76 +1128,79 @@ private, link-local, and cloud-metadata addresses on every hop.
 
 ## Durable tasks
 
-Quality-build loop tasks are stored durably and independently of chats under
-`PI_KIT_HOME/tasks/<taskId>/` (`~/.pi-kit/tasks/<taskId>/` by default), never inside the target
-repository or chat-scoped artifacts. Each mode 0700 task directory contains atomic mode 600
-`task.json` (schema version 1: `id`, `title`, absolute `directory`, `origin`, `status`,
-`objective`, `acceptanceCriteria`, `scope`, `decisions`, `threatModel`, `verification`,
-`deliverable`, `links`, `parentTaskId`, `followups`, `briefSha256`, `createdAt`, `updatedAt`) and,
-once ready, `brief.md`. Task ids must be UUIDs; traversal and symlinks are rejected, and corrupt
-JSON or unknown schema versions fail with typed errors.
+Quality-build loop tasks are stored durably per chat under `PI_KIT_HOME/tasks/<chatId>/<taskId>/`
+(`~/.pi-kit/tasks/<chatId>/<taskId>/` by default), never inside the target repository. Each mode
+0700 chat and task directory contains atomic mode 600 `task.json` (schema version 2 with exactly
+`version`, `id`, `title`, absolute `directory`, `status`, `objective`, `acceptanceCriteria`,
+`scope`, `decisions`, `threatModel`, `verification`, `deliverable`, `links`,
+`briefSha256`, `createdAt`, `updatedAt`) and, once ready, `brief.md`. Chat ids are validated like
+artifact chat ids and task ids must be UUIDs; traversal, symlinks, legacy v1 or unknown layouts,
+corrupt JSON, and brief-integrity mismatches fail with typed errors.
 
-Inspect a task with the orchestrator `task_get`/`task_list` tools or directly on the host:
+Inspect a task with the orchestrator `task_get`/`task_list` tools (for the current chat) or
+directly on the host:
 
 ```bash
-cat ~/.pi-kit/tasks/<taskId>/task.json
-cat ~/.pi-kit/tasks/<taskId>/brief.md
+cat ~/.pi-kit/tasks/<chatId>/<taskId>/task.json
+cat ~/.pi-kit/tasks/<chatId>/<taskId>/brief.md
 ```
 
-A task starts in `draft`; brief-bearing fields are editable only while draft. Transitioning to
-`ready` (`task_update` with `status: "ready"`) validates required fields, renders the deterministic
-brief (Objective, Acceptance criteria numbered `AC-1`..., Scope In/Out, Decisions, optional Threat
-model, Verification, optional Deliverable; no timestamps/ids/status/origin/links), writes
-`brief.md`, and records `briefSha256`. After leaving draft, brief fields are frozen and edits fail
-with `task_brief_frozen`; only status, links, followups, parentTaskId, and timestamps remain
-mutable. Engine routes are `GET`/`POST /v1/tasks` and `GET`/`PATCH /v1/tasks/<id>`, authenticated
-with the engine bearer token, local operator credential, or chat delegation token.
+A task starts in `draft`; brief-bearing fields (`title`, `directory`, `objective`,
+`acceptanceCriteria`, `scope`, `decisions`, `threatModel`, `verification`, `deliverable`) are
+editable only while draft. Transitioning to `ready` (`task_update` with `status: "ready"`)
+validates required fields (non-empty title, directory, objective, at least one acceptance
+criterion, `scope.in`/`scope.out` arrays, and at least one verification entry), renders the
+deterministic brief (Objective, Acceptance criteria numbered `AC-1`..., Scope In/Out, Decisions,
+optional Threat model, Verification, optional Deliverable; no timestamps/ids/status/links), writes
+`brief.md`, and records `briefSha256`; detail reads expose the frozen brief (`null` in draft) plus
+a rendered preview of the current draft fields. After leaving draft, brief fields are frozen and
+edits fail with `task_brief_frozen`; only status transitions (`draft` -> `ready` -> `resolved`),
+`links` (`issueUrl`, `pr`, `branch`), and `updatedAt` remain mutable. `resolved` is terminal and
+adjustments mean delete and recreate. Engine routes are chat-scoped: `GET`/`POST /v1/tasks/<chatId>`
+and `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>`, authenticated with the engine bearer token,
+local operator credential (any chat), or chat delegation token (own chat only; `403` cross-chat).
+Deleting any task in any status removes its task directory; deleting a chat removes
+`tasks/<chatId>/` alongside its artifacts.
 
 ### Task lifecycle example
 
-1. Create a draft task with `task_create` (`directory`, `origin` such as an issue URL/number, chat,
-   brief file path, or manual, and the canonical brief template fields from `roles/AGENTS.md`):
+1. Create a draft task with `task_create` (in the current chat from `PI_KIT_CHAT_ID`), setting
+   `directory` and the canonical brief template fields from `roles/AGENTS.md`; an issue is only an
+   optional `links.issueUrl` reference:
 
    ```json
    {
      "title": "Short task name",
      "directory": "/path/to/project",
-     "origin": { "kind": "issue", "ref": "https://example.test/issues/1" },
      "objective": "What to change and why",
      "acceptanceCriteria": ["observable result"],
      "scope": { "in": ["changed surface"], "out": ["unrelated work"] },
      "decisions": ["settled decision"],
      "threatModel": "exact guaranteed property, supported subset/constructs, and fail-closed policy for everything else when guards/parsers are in scope",
      "verification": ["make check"],
-     "deliverable": "expected behavior or artifact"
+     "deliverable": "expected behavior or artifact",
+     "links": { "issueUrl": "https://example.test/issues/1" }
    }
    ```
 
 2. Edit brief-bearing fields only while `draft`; transition to `ready` with `task_update` so
    `brief.md` and `briefSha256` freeze before the first delegation. Pass the frozen brief text
    verbatim as the delegation `task`; put deltas and Findings in `feedback`.
-3. Update `links` and `status` as work progresses, for example
-   `{"id":"<taskId>","status":"in-progress","links":{"branch":"feat/short-slug"}}`, then
-   `review` with `links.pr`/`links.issueUrl`, `blocked` (status-only update; keep the pending
-   operator decision reason in the skipped list, PR comment, and final report) when skipped, and
-   `done` after merge (or `dropped` when abandoned). Register Follow-ups as child tasks with
-   `parentTaskId` on the child and the child id in the parent's `followups`; register split work as
-   queued child tasks.
-4. Cleanup: tasks are no longer active once marked `done`/`dropped`; there is no automatic deletion.
-   To remove their physical directories, do it manually on the host after confirming the task is
-   finished:
+3. Update `links` while work proceeds, for example
+   `{"id":"<taskId>","links":{"branch":"feat/short-slug"}}` then
+   `{"id":"<taskId>","links":{"pr":"https://example.test/pr/1","issueUrl":"https://example.test/issues/1"}}`,
+   keep the task `ready` during review, and transition to `resolved` after merge. Skipped tasks
+   stay `ready` (there is no blocked status) and are recorded in the skipped list, PR comment, and
+   final report. Tasks are individual: splits create independent tasks, Follow-ups are issues or
+   PR comments, and adjustments mean delete and recreate with `task_delete`/`task_create`.
+4. Delete unwanted tasks in any status with `task_delete`, the chat Tasks panel's confirmed Delete
+   action, or `DELETE /v1/tasks/<chatId>/<taskId>`, which removes the task directory.
 
-   ```bash
-   rm -rf ~/.pi-kit/tasks/<taskId>
-   ```
-
-Tasks are not removed automatically and are not a retention or prune category: retention never
-touches `tasks/`, and tasks survive chat deletion and artifact retention. Clean tasks explicitly by
-setting status to `done` or `dropped` (`task_update`), and manually remove their directories when
-physical deletion is desired (`done`/`dropped` tasks remain available for inspection until then). Backups and
-restores include the whole `PI_KIT_HOME` tree, including every `tasks/<taskId>/task.json` and
-`brief.md`; the optional `task-store` doctor check verifies the tasks directory is readable and
-writable and reports corrupt `task.json` paths.
+Tasks are not a retention or prune category: retention never touches `tasks/`, and deleting a chat
+removes `tasks/<chatId>/`. Backups and restores include the whole `PI_KIT_HOME` tree, including
+every `tasks/<chatId>/<taskId>/task.json` and `brief.md`; the optional `task-store` doctor check
+validates tasks-root permissions (owner read/write/searchable), scans chat and task directories,
+and reports corrupt `task.json` paths.
 
 ## Backup and restore
 
@@ -1214,7 +1216,7 @@ inside `PI_KIT_HOME` is rejected with `invalid_backup_path`. Explicit destinatio
 outside `PI_KIT_HOME`; relative destinations resolve against the engine or CLI working directory.
 Backups contain credentials and runtime secrets, including `.env` and the `run/` directory (local
 delegation credential, rotated on engine start), so store archives securely; `run/` stays in the
-archive as before. The archive includes durable tasks under `tasks/<taskId>/` (`task.json` and
+archive as before. The archive includes durable tasks under `tasks/<chatId>/<taskId>/` (`task.json` and
 `brief.md`) as part of the whole `PI_KIT_HOME`, and restoring an archive restores them unchanged.
 
 The archive is written to a hidden same-directory temporary file
@@ -1403,8 +1405,9 @@ truncated or omitted injected memory context sections with their raw/budget/incl
 section or over-cap `memory/MEMORY.md`, while an over-cap `memory/wiki/index.md` is reported as a
 hygiene advisory without failing context health, the optional read-only `retention` check
 reporting sessions/agent-runs/uploads/artifacts/memory-history sizes/counts plus a dry-run of the configured
-policy without mutating files or the database, an optional `task-store` check that verifies the
-tasks directory is readable/writable and reports corrupt `task.json` paths, and the latest host
+policy without mutating files or the database, an optional `task-store` check that validates tasks-root
+permissions (owner read/write/searchable), scans chat and task directories, and reports corrupt
+`task.json` paths, and the latest host
 update transaction
 (`update-operation`, optional; detail summarizes `status`, `id`, `kind`, `finished`, `error`,
 `previous` and `current` revisions, and per-step statuses, and `ok` is false for failed,

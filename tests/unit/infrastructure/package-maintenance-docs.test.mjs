@@ -779,12 +779,11 @@ test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-c
   assert.match(flat, /dir=\/path/);
   assert.match(flat, /read each task with `task_get`/);
   assert.match(flat, /create a durable task with `task_create` in `draft`/);
-  assert.match(flat, /Set `origin` \(`issue`.*\) and `directory`/);
-  assert.match(flat, /fill the canonical task-brief template defined in `roles\/AGENTS\.md`/);
-  assert.match(flat, /issue is only an optional origin reference: never required, and never create an issue in a third-party repository unless the operator asks/);
+  assert.match(flat, /Set `directory` and fill the canonical task-brief template defined in `roles\/AGENTS\.md`/);
+  assert.match(flat, /issue is only an optional `links\.issueUrl` reference: never required, and never create an issue in a third-party repository unless the operator asks/);
   assert.match(flat, /Edit brief-bearing fields only in `draft`; transition the task to `ready` with `task_update` before the first delegation so `brief\.md` and `briefSha256` freeze/);
   assert.match(flat, /Pass the frozen brief text verbatim as the delegation's `task` and never change it across review rounds or rework/);
-  assert.match(flat, /Track batch progress in task statuses \(`ready` -> `in-progress` -> `review` -> `done`\/`blocked`\/`dropped`\) and update `links` \(`pr`, `branch`, `issueUrl`, `chatIds`\)/);
+  assert.match(flat, /Track batch progress in task states \(`draft` -> `ready` -> `resolved`\) and update `links` \(`issueUrl`, `pr`, `branch`\)/);
   assert.match(flat, /explicit task list[^.]*use that list exactly/i);
   assert.match(flat, /all open issues of that repository/i);
   assert.match(flat, /explicit pagination and deterministic ascending numeric order/i);
@@ -800,7 +799,7 @@ test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-c
 
   assert.match(flat, /captured `baseSha`/);
   assert.match(flat, /same `task` text[^.]*`feedback`/);
-  assert.match(flat, /split sub-task starts a fresh task text/);
+  assert.match(flat, /split task starts a fresh task text/);
   assert.match(flat, /mandatory reply template in `roles\/developer\.md` \(`## Changes`, `## Verification`, `## Out of scope`, `## Risks`\)/);
   assert.match(flat, /inconclusive: <reason>/);
   assert.match(flat, /If a section is missing, ask the developer to resubmit the reply in the same task before delivery/);
@@ -819,13 +818,14 @@ test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-c
   assert.match(flat, /severity tag/i);
   assert.match(flat, /\[high\|medium\|low\]/);
   assert.match(flat, /unrecorded Follow-ups block ready/i);
-  assert.match(flat, /create a child task in the loop-task store with `parentTaskId` on the child and its id in the parent's `followups`/i);
-  assert.match(flat, /follow-up issue when the project uses issues/i);
+  assert.match(flat, /open a follow-up issue when the project uses issues/i);
+  assert.match(flat, /record it in the pull request comment/i);
   assert.match(flat, /fold a small same-surface Follow-up into the same PR when it stays small/i);
+  assert.doesNotMatch(flat, /create a child task|child task in the loop-task store/i);
   assert.match(flat, /Any concrete failure mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a Note/i);
   assert.match(flat, /SCOPE: SPLIT/);
   assert.match(flat, /decide the split yourself/i);
-  assert.match(flat, /create child tasks queued in the batch \(with `parentTaskId` on each child and its id in the parent's `followups`\)/i);
+  assert.match(flat, /create independent tasks queued in the batch for the split work \(no parent\/child links\)/i);
   assert.match(flat, /parser artifacts/i);
   assert.match(flat, /re-ask the reviewer once in the same task with format guidance/i);
   assert.match(flat, /one format re-prompt still yields a missing or invalid verdict/i);
@@ -834,8 +834,8 @@ test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-c
   assert.match(flat, /skipped list with the reason `missing\/invalid verdict after format re-prompt` and the pending operator decision/i);
   assert.match(flat, /continue with the next task, and report the pending operator decision at batch end/i);
   assert.match(flat, /Never ask the operator for ordinary format slips, Follow-ups, Notes, or scope splits/i);
-  assert.match(flat, /missing or invalid verdict after the one format re-prompt is recorded as `blocked` with a pending operator decision/i);
-  assert.match(flat, /set its stored task status to `blocked` \(status-only update; keep the reason and pending operator decision in the skipped list, PR comment, and final report\)/i);
+  assert.match(flat, /missing or invalid verdict after the one format re-prompt is recorded in the skipped list with a pending operator decision/i);
+  assert.match(flat, /leaving its stored task `ready`; keep the reason and pending operator decision in the skipped list, PR comment, and final report/i);
   assert.match(flat, /skipped tasks and their pending operator decisions \(including missing\/invalid verdict after format re-prompt\)/i);
   assert.match(flat, /genuinely ambiguous or contradictory requirements/);
   assert.match(flat, /irreversible or operator-only decisions/);
@@ -864,15 +864,15 @@ test("issue #286: /pi-kit-batch prompt template pins batch authorization, fail-c
   assert.match(flat, /Never merge with pending or failing required checks, unresolved Findings, or unrecorded Follow-ups/);
   assert.match(flat, /never use plain `--force`/);
 
-  assert.match(flat, /split the work yourself into smaller child tasks queued in the batch/i);
-  assert.match(flat, /record the task in the skipped list with the pending operator decision or question, as appropriate, with the reason and continue with the next task/i);
-  assert.match(flat, /set its stored task status to `blocked` \(status-only update; keep the reason and pending operator decision\/question in the skipped list, PR comment, and final report\)/i);
+  assert.match(flat, /split the work yourself into smaller independent tasks queued in the batch/i);
+  assert.match(flat, /record the task in the skipped list with the pending operator decision or question, as appropriate, with the reason and leave its stored task `ready`/i);
+  assert.match(flat, /no blocked status; keep the reason and pending operator decision\/question in the skipped list, PR comment, and final report/i);
   assert.match(flat, /post-re-prompt missing\/invalid verdict records a pending operator decision with no operator question/i);
   assert.match(flat, /Finish with a concise batch report/i);
   assert.match(flat, /tasks processed in order \(task id, title, pull request number, merged\/matched SHA or skip reason\)/);
-  assert.match(flat, /blocked\/skipped tasks and their pending operator decisions \(including missing\/invalid verdict after format re-prompt\)/);
-  assert.match(flat, /queued child tasks from splits\/follow-ups with task ids/);
-  assert.match(flat, /Follow-ups registered or collected for follow-up and Notes collected/);
+  assert.match(flat, /skipped tasks and their pending operator decisions \(including missing\/invalid verdict after format re-prompt\)/);
+  assert.match(flat, /queued independent tasks from splits with task ids/);
+  assert.match(flat, /Follow-ups recorded as issues or PR comments and Notes collected/);
   assert.match(flat, /operator decision still pending/);
 
   assert.doesNotMatch(flat, /\bblocking findings\b/i);
@@ -1013,7 +1013,7 @@ test("T5: roles, skills, prompt, and docs pin the repeated-class loop brake and 
   const batch = readFileSync(resolve("prompts/pi-kit-batch.md"), "utf8");
   assertBatchRepeatedClassBrakeContract(batch, { label: "prompts/pi-kit-batch.md" });
   const flatBatch = batch.replace(/\s+/g, " ");
-  assert.match(flatBatch, /records the task as `blocked` \(status-only update\) with the repeated class, current Findings, and its pending operator decision\/question/i);
+  assert.match(flatBatch, /records the task in the skipped list with the repeated class, current Findings, and its pending operator decision\/question \(leaving its stored task `ready` because there is no blocked status\)/i);
   assert.match(flatBatch, /continues with the next task rather than halting the batch/i);
   assert.match(flatBatch, /Guard\/parser threat-model boundary/i);
   assert.match(flatBatch, /outside the declared supported subset where the guard fails closed.*Follow-up or a Note about subset boundary\/documentation, not a Finding/i);

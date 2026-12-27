@@ -192,7 +192,7 @@ what the web wrapper currently calls, including `new_session`,
   pi-kit's `memory_search`, `memory_propose`, `web_search`, `web_fetch`,
   `notifications_list`, `notify`, `cron`, `developer`, `reviewer`,
   `write_artifact`, `list_artifacts`, `task_create`, `task_list`, `task_get`,
-  and `task_update`.
+  `task_update`, and `task_delete`.
 
 ### Pi CLI commands and flags
 
@@ -280,11 +280,15 @@ needs.
   read and record durable notifications; `cron` manages scheduled jobs;
   `write_artifact` and `list_artifacts` upsert/list per-chat artifacts through the
   engine with same-origin relative `/artifacts/<chatId>/<name>` URLs;
-  `task_create`, `task_list`, `task_get`, and `task_update` manage durable
-  chat-independent tasks under `PI_KIT_HOME/tasks/<taskId>/` through authenticated
-  engine routes `GET`/`POST /v1/tasks` and `GET`/`PATCH /v1/tasks/<id>` (draft
-  edits, ready validation with frozen deterministic `brief.md`/`briefSha256`, and
-  typed `task_brief_frozen`/`task_not_found`/`invalid_task_id` errors);
+  `task_create`, `task_list`, `task_get`, `task_update`, and `task_delete` manage
+  durable chat-scoped tasks under `PI_KIT_HOME/tasks/<chatId>/<taskId>/` for the
+  current chat from `PI_KIT_CHAT_ID` through authenticated chat-scoped engine
+  routes `GET`/`POST /v1/tasks/<chatId>` and
+  `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>` (draft edits, ready
+  validation with frozen deterministic `brief.md`/`briefSha256`, three-state
+  `draft` -> `ready` -> `resolved` transitions, delete in any status, and typed
+  `task_brief_frozen`/`invalid_task_transition`/`task_not_found`/`invalid_task_id`
+  errors);
   `developer` and `reviewer` delegate bounded coding and read-only review runs.
   Developer and reviewer tool allowlists stay narrower than the orchestrator's
   and do not include the task tools.
@@ -305,25 +309,35 @@ needs.
 ## Web surfaces today
 
 Verified in `web/pages/index.astro`, `web/pages/notifications.astro`,
-`web/pages/operations.astro`, `web/pages/tasks.astro`, `web/pages/login.astro`,
-`web/scripts/chat.ts`, `web/scripts/operations.ts`,
-`web/scripts/notifications.ts`, and `web/scripts/tasks.ts`:
+`web/pages/operations.astro`, `web/pages/login.astro`, `web/scripts/chat.ts`,
+`web/scripts/operations.ts`, and `web/scripts/notifications.ts`:
 
 - **Chat (`/`) sidebar:** **New chat** button, notifications link with unread
-  badge, operations link, tasks link, debounced session title filter, paginated session
+  badge, operations link, debounced session title filter, paginated session
   list with **Load more chats**, inline rename and confirmed delete on rows,
   locale select, and logout form. On mobile these live in the off-canvas
   drawer.
 - **Chat header:** sidebar toggle on mobile, chat title, busy/ready/compacting
   status, context-usage indicator (`tokens`, `contextWindow`, `percent`, with
-  warning state and explicit unknown after compaction), and the `Files (N)`
-  artifacts chip toggling the chat artifact panel. The panel lists per-chat
-  files from the directory scan with Markdown/HTML-sandbox/image/text/JSON/CSV
-  previews or a Download-only unknown card, Upload with explicit replacement
-  confirmation on `409 artifact_exists`, confirmed Delete, and Open/Download
-  actions; open visible panels poll every 2.5s and refresh on visibility, use
-  `?v=<mtimeMs>-<size>` cache busting, render as a right sheet/full-screen
-  mobile sheet with Back, and use the third desktop grid column at `>=1024px`.
+  warning state and explicit unknown after compaction), and the `Files (N)` and
+  `Tasks (M)` chips toggling mutually exclusive right-column panels (never both
+  open at once). On mobile a single compact button opens one full-screen sheet
+  with `Files | Tasks` tabs so the chat bar keeps one control. The Files panel
+  lists per-chat files from the directory scan with
+  Markdown/HTML-sandbox/image/text/JSON/CSV previews or a Download-only unknown
+  card, Upload with explicit replacement confirmation on `409 artifact_exists`,
+  confirmed Delete, and Open/Download actions; open visible panels poll every
+  2.5s and refresh on visibility, use `?v=<mtimeMs>-<size>` cache busting, render
+  as a right sheet/full-screen mobile sheet with Back, and use the third desktop
+  grid column at `>=1024px`. The Tasks panel lists the current chat's tasks
+  (title, Draft/Ready/Resolved badge, updated time) and detail metadata/links,
+  renders the frozen brief or draft preview through the shared safe Markdown
+  renderer, offers `draft -> ready` and `ready -> resolved` actions, and deletes
+  with confirmation; the chat-scoped BFF routes are `GET /api/tasks/<chatId>`
+  and `GET`/`PATCH`/`DELETE /api/tasks/<chatId>/<taskId>` with web-session auth,
+  same-origin host validation, bounded patch validation (`status`, `links` with
+  `issueUrl`/`pr`/`branch`), sanitized upstream errors, and no engine token
+  exposure.
   Authenticated BFF routes are `GET /artifacts/<chatId>/<name>` (including
   `?download=1`, forwarding engine status and security headers) and
   `GET`/`POST /api/artifacts/<chatId>` plus
@@ -372,16 +386,6 @@ Verified in `web/pages/index.astro`, `web/pages/notifications.astro`,
 - **`/notifications`:** level and unread filters, unread count, scoped mark-all,
   refresh, cursor pagination with **Load more notifications**, mark-one read,
   safe reference links, and 5-second visible-tab polling.
-- **`/tasks`:** authenticated durable loop-task list and detail view with
-  localized statuses, safe metadata links (PR, branch, issue, chat ids),
-  parent/follow-up ids, timestamps, frozen brief Markdown rendered through the
-  shared sanitizer, and an explicit status update control. The authenticated
-  BFF routes `GET /api/tasks`, `GET /api/tasks/<id>`, and
-  `PATCH /api/tasks/<id>` validate UUIDs and bounded patch bodies (status,
-  links, parentTaskId, followups), apply same-origin checks, proxy with the
-  server-side engine bearer, and return sanitized bounded JSON errors. Creating
-  tasks, editing frozen briefs, deleting tasks, SSE/polling updates, and a
-  chat-scoped task panel remain out of scope.
 - **`/login`:** web-token login into a pi-kit server-side session, locale
   switch, rate-limit and invalid-token errors, and install prompt. This is
   pi-kit web authentication, not Pi provider `/login`.
@@ -446,7 +450,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/pi-kit rotate-secrets` | Extension/CLI host-only | absent | not exposed | Out of web scope; refused in web chat and engine scope (`secret_rotation_requires_host_terminal`); #261 palette hides it. |
 | `/pi-kit service install` | Extension/CLI host-oriented | partial | execute prompt | Callable through the chat extension but rewrites and enables host systemd units; keep host-terminal operational guidance and do not add a web button; #261 palette hides it. |
 | `/pi-kit-status` | Prompt template | available | insert text / execute prompt | #261 palette entry inserts `/pi-kit-status` plus a space; Pi expands the template on submit. |
-| `/pi-kit-batch` | Prompt template | available | insert text / execute prompt | Intake accepts stored task ids (UUIDs, `tasks: <id> [more ids]`) in addition to issue numbers/URLs, file paths, http(s) URLs, and inline text, and the batch creates/readies stored tasks, passes frozen briefs as `task`, tracks statuses/links, registers Follow-ups as child tasks, and marks skipped tasks `blocked`; returned by `get_commands` and available through the web slash menu/command palette only after a new chat, a full page reload, or invalidation of that chat's command cache (reconnect resync of the selected chat or chat deletion); server-side chat Pi child respawn from idle reap or context change alone does not refresh an already-cached palette, while an engine restart refreshes the currently selected chat through SSE reconnect resync and `invalidateCommands`; cached chats remain stale until a full page reload or until selected for a reconnect resync, a new chat only populates its own fresh cache entry, and deletion only drops that chat's cache entry; inserted text executes on submit and Pi expands the batch template. |
+| `/pi-kit-batch` | Prompt template | available | insert text / execute prompt | Intake accepts stored task ids (UUIDs, `tasks: <id> [more ids]`) in the current chat's loop-task store in addition to issue numbers/URLs, file paths, http(s) URLs, and inline text, and the batch creates/readies chat-scoped tasks, passes frozen briefs as `task`, tracks `draft` -> `ready` -> `resolved` states and `links` (`issueUrl`, `pr`, `branch`), records Follow-ups as issues/PR comments and splits as independent tasks, and records skipped tasks in the report/PR comment (no blocked status); returned by `get_commands` and available through the web slash menu/command palette only after a new chat, a full page reload, or invalidation of that chat's command cache (reconnect resync of the selected chat or chat deletion); server-side chat Pi child respawn from idle reap or context change alone does not refresh an already-cached palette, while an engine restart refreshes the currently selected chat through SSE reconnect resync and `invalidateCommands`; cached chats remain stale until a full page reload or until selected for a reconnect resync, a new chat only populates its own fresh cache entry, and deletion only drops that chat's cache entry; inserted text executes on submit and Pi expands the batch template. |
 | `/skill:<name>` (15 skills) | Skills | available | insert text / execute prompt | #261 palette entries insert `/skill:<name>` plus a space; submit loads skill instructions. |
 | `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | Pi built-in tools | available | model tool call | Out of web scope; model-facing tools invoked during turns, not composer commands. |
 | `codemode`, `tool_search` | Pi built-in extension tools | absent | not exposed | Out of web scope; off by default and not configured for chat. |
@@ -454,8 +458,8 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `web_search`, `web_fetch` | Extension tools | available | model tool call | Out of web scope as UI; agent research tools with local SearXNG/SSRF guards. |
 | `notifications_list`, `notify` | Extension tools | available | model tool call | Model-facing; operator UI is `/notifications`; no #261 command needed. |
 | `write_artifact`, `list_artifacts` | Extension tools | available | model tool call | Model-facing per-chat artifact helpers; engine artifact endpoints back the files and relative `/artifacts/<chatId>/<name>` URLs. |
-| `task_create`, `task_list`, `task_get`, `task_update` | Extension tools | available | model tool call | Model-facing durable task helpers under `PI_KIT_HOME/tasks/<taskId>/`; engine routes `GET`/`POST /v1/tasks` and `GET`/`PATCH /v1/tasks/<id>` support draft/ready freeze, links/followups/status updates, and typed errors. |
-| Engine task routes (`GET`/`POST /v1/tasks`, `GET`/`PATCH /v1/tasks/<id>`) | Engine HTTP API | available | model tool call / HTTP | Authenticated with engine bearer, local operator, or chat delegation token; schema version 1 `task.json` plus deterministic `brief.md`, mode 600 files in mode 700 task directories, sorted task listing, and no hard delete (`done`/`dropped` status). |
+| `task_create`, `task_list`, `task_get`, `task_update`, `task_delete` | Extension tools | available | model tool call | Model-facing chat-scoped task helpers under `PI_KIT_HOME/tasks/<chatId>/<taskId>/` for the current chat from `PI_KIT_CHAT_ID`; chat-scoped engine routes support draft/ready freeze, `draft` -> `ready` -> `resolved` transitions, links updates, delete in any status, and typed errors. |
+| Engine task routes (`GET`/`POST /v1/tasks/<chatId>`, `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>`) | Engine HTTP API | available | model tool call / HTTP | Authenticated with engine bearer or local operator for any chat, or chat delegation token for its own chat only (`403` cross-chat); schema version 2 `task.json` plus deterministic `brief.md`, mode 600 files in mode 700 chat/task directories, sorted per-chat listing, draft preview, brief integrity check, and hard delete returning `{ deleted: true, id }`; old global `/v1/tasks` routes removed. |
 | `cron` | Extension tool | available | model tool call | Model-facing job management; no jobs page yet (follow-up if needed). |
 | `developer`, `reviewer` | Extension tools | available | model tool call | Model-facing delegation; no manual web trigger. |
 | MCP tools | Pi MCP extension | partial | model tool call | Available only when host MCP servers are configured; management stays terminal (`pi mcp`). |
@@ -472,8 +476,8 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | Chat artifacts panel (`Files (N)`, `#artifacts-panel`) | pi-kit web | available | page/button/link | Existing UI: list/preview/upload-conflict-replace/download/delete, Markdown/HTML sandbox/image/text/JSON/CSV/other previews, 2.5s visibility-aware refresh with cache busting, desktop third column/mobile sheet, authenticated `/artifacts` and `/api/artifacts` BFF routes, and relative Markdown links. |
 | `/operations` memory/Dream/doctor/backup | pi-kit web | available | page/button/link | Existing page; optional retention panel is a separate follow-up. |
 | `/notifications` inbox and sidebar badge | pi-kit web | available | page/button/link | Existing page and badge; commands can link to it. |
-| `/tasks` durable loop-task page | pi-kit web | available | page/button/link | Authenticated list/detail of durable loop tasks with metadata, links, parent/follow-ups, timestamps, safely rendered frozen brief, and status updates; no create, brief edit, delete, SSE/polling, or chat-scoped panel. |
-| `/api/tasks` BFF routes (`GET /api/tasks`, `GET /api/tasks/<id>`, `PATCH /api/tasks/<id>`) | pi-kit web | available | HTTP | Web-session authenticated same-origin proxy to engine `GET /v1/tasks`, `GET /v1/tasks/<id>`, and `PATCH /v1/tasks/<id>` with UUID validation, bounded patch body validation (status/links/parentTaskId/followups), sanitized bounded upstream errors, and server-side engine bearer only. |
+| Chat Tasks panel (`Tasks (M)`, `#tasks-panel`, mobile `Files` / `Tasks` tabs) | pi-kit web | available | page/button/link | Chat-scoped task list/detail beside Files with mutually exclusive desktop/tablet panels, safe metadata/links, frozen brief or draft preview via the shared Markdown sanitizer, `draft` -> `ready` and `ready` -> `resolved` actions, confirmed delete, and one mobile sheet with tabs. |
+| Chat task BFF routes (`GET /api/tasks/<chatId>`, `GET`/`PATCH`/`DELETE /api/tasks/<chatId>/<taskId>`) | pi-kit web | available | HTTP | Web-session authenticated same-origin proxy to engine `GET`/`POST /v1/tasks/<chatId>` (list/detail via GET) and `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>` with chat-id/UUID validation, bounded patch body validation (`status`, `links` with `issueUrl`/`pr`/`branch`), sanitized bounded upstream errors, and server-side engine bearer only. |
 | `/login` web auth | pi-kit web | available | page/button/link | Existing pi-kit web login; distinct from Pi provider `/login`. |
 | Composer command palette (`#command-palette`, replacing `#slash-menu`) | pi-kit web | available | insert text / execute prompt / client action / page/button/link | #261 implements the accessible palette overlay (`/` button, Ctrl/⌘K, typing `/`) with combobox/listbox, generic `chat.palette_label`, inert/aria-hidden background, `/` button ARIA mirroring, groups Commands (active-chat `get_commands`, explicit `/pi-kit` catalog, client `/nuevo` `/idioma` `/limpiar`), Actions, and Sessions, draft-preserving slash input and insert, slash-mode Send message for slash-prefixed prompts, direct-execute composer focus, debounced/paginated `/api/sessions?q=` with local fallback, rename dialog independent of sidebar filter/pagination, clear-draft ingestion invalidation, locale `return_to` refresh, stale command cache guards, focus trap/return, mobile sheet, ES/EN, lazy command caching, landing Option A zero-session behavior with identical composition on all landing triggers, draft-safe session switching, and direct vs insert command semantics. |
 

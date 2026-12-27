@@ -30,6 +30,10 @@ test("removes one chat's uploads, artifacts, and session JSONL files only", (t) 
   mkdirSync(join(home, "artifacts", "chat-2"), { recursive: true });
   writeFile(join(home, "artifacts", "chat-1", "report.md"), "report one");
   writeFile(join(home, "artifacts", "chat-2", "keep.png"), "keep png");
+  mkdirSync(join(home, "tasks", "chat-1", "task-a"), { recursive: true });
+  mkdirSync(join(home, "tasks", "chat-2", "task-b"), { recursive: true });
+  writeFile(join(home, "tasks", "chat-1", "task-a", "task.json"), "{\"version\":2}");
+  writeFile(join(home, "tasks", "chat-2", "task-b", "task.json"), "{\"version\":2}");
   writeFile(join(home, "uploads", "chat-1", "complete.txt"), "complete");
   writeFile(join(home, "uploads", "chat-1", "partial.txt.123.tmp"), "partial");
   writeFile(join(home, "uploads", "chat-1", "nested", "deep.bin"), "deep");
@@ -53,6 +57,8 @@ test("removes one chat's uploads, artifacts, and session JSONL files only", (t) 
   assert.equal(existsSync(join(home, "uploads", "chat-2", "keep.txt")), true);
   assert.equal(existsSync(join(home, "artifacts", "chat-1")), false);
   assert.equal(existsSync(join(home, "artifacts", "chat-2", "keep.png")), true);
+  assert.equal(existsSync(join(home, "tasks", "chat-1")), false);
+  assert.equal(existsSync(join(home, "tasks", "chat-2", "task-b", "task.json")), true);
   assert.equal(existsSync(join(sessionsDirectory, "2026-12-14T12-00-00-000Z_chat-1.jsonl")), false);
   assert.equal(existsSync(join(sessionsDirectory, "chat-1.jsonl")), false);
   assert.equal(existsSync(join(sessionsDirectory, "2026-12-14T12-00-00-000Z_chat-2.jsonl")), true);
@@ -84,6 +90,8 @@ test("is a safe no-op for missing directories, invalid ids, and symlinked paths"
   writeFile(join(home, "uploads", "keep.txt"), "keep upload");
   mkdirSync(join(home, "artifacts"), { recursive: true });
   symlinkSync(outside, join(home, "artifacts", "chat-link"));
+  mkdirSync(join(home, "tasks"), { recursive: true });
+  symlinkSync(outside, join(home, "tasks", "chat-link"));
 
   for (const invalid of ["../outside", "a/b", ".hidden", "", "chat id"]) {
     artifacts.remove(invalid);
@@ -95,6 +103,7 @@ test("is a safe no-op for missing directories, invalid ids, and symlinked paths"
   assert.equal(existsSync(join(home, "uploads", "keep.txt")), true);
   assert.equal(readFileSync(join(outside, "target.txt"), "utf8"), "outside");
   assert.equal(existsSync(join(home, "artifacts", "chat-link")), true, "symlinked artifact dirs are not followed");
+  assert.equal(existsSync(join(home, "tasks", "chat-link")), true, "symlinked task dirs are not followed");
   assert.equal(existsSync(join(sessionsDirectory, "2026-12-14T12-00-00-000Z_chat-link.jsonl")), true);
 });
 
@@ -106,7 +115,9 @@ test("does not follow a symlinked artifacts root on chat cleanup", (t) => {
   mkdirSync(home, { recursive: true });
   mkdirSync(join(outside, "chat-1"), { recursive: true });
   writeFile(join(outside, "chat-1", "report.md"), "outside report");
+  writeFile(join(outside, "chat-1", "task.json"), "{\"version\":2}");
   symlinkSync(outside, join(home, "artifacts"));
+  symlinkSync(outside, join(home, "tasks"));
   const artifacts = new ChatArtifacts({
     home,
     sessionsDirectory: join(home, "sessions"),
@@ -115,4 +126,6 @@ test("does not follow a symlinked artifacts root on chat cleanup", (t) => {
   artifacts.remove("chat-1");
   assert.equal(existsSync(join(home, "artifacts")), true);
   assert.equal(readFileSync(join(outside, "chat-1", "report.md"), "utf8"), "outside report");
+  assert.equal(existsSync(join(home, "tasks")), true);
+  assert.equal(readFileSync(join(outside, "chat-1", "task.json"), "utf8"), "{\"version\":2}");
 });

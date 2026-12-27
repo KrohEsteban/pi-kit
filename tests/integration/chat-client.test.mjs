@@ -437,6 +437,27 @@ const ELEMENT_TAGS = {
   "artifacts-error": "p",
   "artifacts-list": "div",
   "artifact-preview": "section",
+  "tasks-toggle": "button",
+  "chat-panel-toggle": "button",
+  "chat-side-panels": "div",
+  "chat-panel-tabs": "nav",
+  "tasks-panel": "aside",
+  "tasks-back": "button",
+  "tasks-status": "p",
+  "tasks-error": "p",
+  "tasks-list": "div",
+  "task-detail-empty": "p",
+  "task-detail-error": "p",
+  "task-detail-content": "div",
+  "task-detail-title": "h3",
+  "task-metadata": "dl",
+  "task-links": "div",
+  "task-action-ready": "button",
+  "task-action-resolve": "button",
+  "task-action-delete": "button",
+  "task-action-message": "p",
+  "task-brief-heading": "h3",
+  "task-brief": "div",
 };
 
 async function mountChat(t, options = {}) {
@@ -538,6 +559,44 @@ async function mountChat(t, options = {}) {
   elements["artifacts-error"].hidden = true;
   elements["artifacts-error"].setAttribute("role", "alert");
   elements["artifacts-error"].classList.add("form-error");
+  elements["tasks-toggle"].type = "button";
+  elements["tasks-toggle"].hidden = true;
+  elements["tasks-toggle"].setAttribute("aria-controls", "tasks-panel");
+  elements["tasks-toggle"].setAttribute("aria-expanded", "false");
+  elements["chat-panel-toggle"].type = "button";
+  elements["chat-panel-toggle"].hidden = true;
+  elements["chat-panel-toggle"].setAttribute("aria-expanded", "false");
+  elements["chat-panel-tabs"].hidden = true;
+  for (const panel of ["files", "tasks"]) {
+    const tab = new FakeElement("button");
+    tab.type = "button";
+    tab.dataset.chatPanelTab = panel;
+    tab.setAttribute("aria-selected", "false");
+    elements["chat-panel-tabs"].append(tab);
+  }
+  elements["tasks-panel"].hidden = true;
+  elements["tasks-panel"].setAttribute("aria-label", options.locale === "es" ? "Tareas de la conversación" : "Chat tasks");
+  elements["tasks-back"].type = "button";
+  elements["tasks-status"].hidden = true;
+  elements["tasks-status"].setAttribute("role", "status");
+  elements["tasks-error"].hidden = true;
+  elements["tasks-error"].setAttribute("role", "alert");
+  elements["tasks-error"].classList.add("form-error");
+  elements["task-detail-empty"].textContent = options.locale === "es"
+    ? "Elegí una tarea para ver su detalle y su brief."
+    : "Select a task to see its details and brief.";
+  elements["task-detail-error"].hidden = true;
+  elements["task-detail-error"].setAttribute("role", "alert");
+  elements["task-detail-error"].classList.add("form-error");
+  elements["task-detail-content"].hidden = true;
+  elements["task-action-ready"].type = "button";
+  elements["task-action-ready"].hidden = true;
+  elements["task-action-resolve"].type = "button";
+  elements["task-action-resolve"].hidden = true;
+  elements["task-action-delete"].type = "button";
+  elements["task-action-message"].hidden = true;
+  elements["task-action-message"].setAttribute("role", "status");
+  elements["task-brief-heading"].textContent = options.locale === "es" ? "Brief congelado" : "Frozen brief";
 
   const documentListeners = new Map();
   const documentElement = new FakeElement("html");
@@ -607,6 +666,7 @@ async function mountChat(t, options = {}) {
     }
     if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
     if (path.startsWith("/api/artifacts/")) return jsonResponse({ artifacts: [] });
+    if (path.startsWith("/api/tasks/")) return jsonResponse({ tasks: [] });
     if (path.endsWith("/prompt")) return jsonResponse({ accepted: true });
     if (path.endsWith("/cancel")) return jsonResponse({ cancelled: true });
     const id = path.split("?")[0].split("/").pop();

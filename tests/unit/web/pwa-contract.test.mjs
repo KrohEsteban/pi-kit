@@ -172,7 +172,7 @@ test("base layout exposes shared PWA metadata on all pages", () => {
   assert.match(base, /<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" \/>/);
   assert.match(base, /<title>\{translate\(locale, title\)\}<\/title>/);
 
-  for (const page of ["index.astro", "login.astro", "notifications.astro", "operations.astro", "tasks.astro"]) {
+  for (const page of ["index.astro", "login.astro", "notifications.astro", "operations.astro"]) {
     const source = readFileSync(resolve("web/pages", page), "utf8");
     assert.match(source, /import Base from "\.\.\/layouts\/base\.astro";/, page);
     assert.match(source, /<Base locale=\{locale\}/, page);
@@ -275,7 +275,7 @@ test("standalone CSS uses safe-area insets without regressing the mobile shell",
   assert.match(css, /@media \(min-width: 768px\)/);
 
   const blocks = new Map();
-  for (const selector of [".sidebar", ".chat-header", ".composer-wrap", ".login-shell", ".notifications-shell", ".operations-shell", ".tasks-shell"]) {
+  for (const selector of [".sidebar", ".chat-header", ".composer-wrap", ".login-shell", ".notifications-shell", ".operations-shell"]) {
     const escaped = selector.replaceAll(".", "\\.");
     const match = new RegExp(`${escaped} \\{([^}]*)\\}`).exec(css);
     assert.ok(match, `missing CSS block for ${selector}`);
@@ -294,7 +294,7 @@ test("standalone CSS uses safe-area insets without regressing the mobile shell",
   }
   assert.doesNotMatch(header, /safe-area-inset-bottom|--safe-bottom/);
   assert.match(header, /\.65rem max\(\.85rem, var\(--safe-left\)\)/);
-  for (const selector of [".login-shell", ".notifications-shell", ".operations-shell", ".tasks-shell"]) {
+  for (const selector of [".login-shell", ".notifications-shell", ".operations-shell"]) {
     const block = blocks.get(selector);
     for (const side of ["top", "right", "bottom", "left"]) {
       assert.match(block, new RegExp(`var\\(--safe-${side}\\)`), `${selector} ${side}`);

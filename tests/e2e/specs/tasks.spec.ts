@@ -1,67 +1,135 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, signIn, test } from "../fixtures.js";
 
 const READY_ID = "11111111-1111-4111-8111-111111111111";
 const DRAFT_ID = "22222222-2222-4222-8222-222222222222";
-const READY_BRIEF = [
-  "# Ready durable task",
-  "",
-  "## Objective",
-  "",
-  "Keep task metadata durable.",
-  "",
-  "See [unsafe](javascript:alert(1)) and [safe](https://example.test/docs).",
-  "",
-].join("\n");
+const NOW = "2026-12-14T12:00:00.000Z";
 
-function taskRecord(ready: boolean): Record<string, unknown> {
-  const id = ready ? READY_ID : DRAFT_ID;
+interface FixtureLinks {
+  issueUrl?: string;
+  pr?: string;
+  branch?: string;
+}
+
+interface FixtureTaskInput {
+  title: string;
+  directory: string;
+  objective: string;
+  acceptanceCriteria: string[];
+  scope: { in: string[]; out: string[] };
+  decisions: string[];
+  threatModel: string;
+  verification: string[];
+  deliverable: string;
+  links: FixtureLinks;
+}
+
+function taskInput(overrides: Partial<FixtureTaskInput> = {}): FixtureTaskInput {
   return {
-    version: 1,
-    id,
-    title: ready ? "Ready durable task" : "Draft durable task",
-    directory: ready ? "/projects/demo" : "/projects/draft",
-    origin: ready ? { kind: "issue", ref: "#42" } : { kind: "manual" },
-    status: ready ? "ready" : "draft",
-    objective: ready ? "Keep task metadata durable." : "",
-    acceptanceCriteria: ready ? ["Task survives reload."] : [],
-    scope: { in: ready ? ["web UI"] : [], out: ready ? ["engine schema"] : [] },
-    decisions: ready ? ["Render brief as safe markdown."] : [],
-    threatModel: ready ? "Never inject task content as HTML." : "",
-    verification: ready ? ["Run Playwright spec."] : [],
-    deliverable: ready ? "Tasks page." : "",
-    links: ready
-      ? {
-        pr: "https://example.test/pr/42",
-        branch: "feature/tasks-ui",
-        issueUrl: "javascript:alert(1)",
-        chatIds: ["chat-1"],
-      }
-      : {},
-    parentTaskId: ready ? DRAFT_ID : null,
-    followups: ready ? [DRAFT_ID] : [],
-    briefSha256: ready ? "a".repeat(64) : null,
-    createdAt: "2026-12-14T12:00:00.000Z",
-    updatedAt: "2026-12-14T12:05:00.000Z",
+    title: "Task",
+    directory: "/projects/demo",
+    objective: "Keep task metadata durable.",
+    acceptanceCriteria: ["Task survives reload."],
+    scope: { in: ["web UI"], out: ["engine schema"] },
+    decisions: ["Render brief as safe markdown."],
+    threatModel: "",
+    verification: ["Run Playwright spec."],
+    deliverable: "",
+    links: {},
+    ...overrides,
   };
 }
 
-function seedTasks(home: string): void {
-  for (const ready of [true, false]) {
-    const id = ready ? READY_ID : DRAFT_ID;
-    const directory = join(home, "tasks", id);
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    writeFileSync(
-      join(directory, "task.json"),
-      `${JSON.stringify(taskRecord(ready), null, 2)}\n`,
-      { mode: 0o600 },
-    );
-    if (ready) {
-      writeFileSync(join(directory, "brief.md"), READY_BRIEF, { mode: 0o600 });
-    }
+function renderTaskBrief(task: FixtureTaskInput): string {
+  const markdownList = (items: readonly string[]): string[] => (
+    items.length === 0 ? ["None."] : items.map((item) => `- ${item}`)
+  );
+  const lines: string[] = [];
+  lines.push(`# ${task.title}`, "");
+  lines.push("## Objective", "", task.objective, "");
+  lines.push("## Acceptance criteria", "");
+  if (task.acceptanceCriteria.length === 0) {
+    lines.push("None.");
+  } else {
+    task.acceptanceCriteria.forEach((criterion, index) => {
+      lines.push(`${index + 1}. AC-${index + 1}: ${criterion}`);
+    });
   }
+  lines.push("", "## Scope In", "", ...markdownList(task.scope.in));
+  lines.push("", "## Scope Out", "", ...markdownList(task.scope.out));
+  lines.push("", "## Decisions", "", ...markdownList(task.decisions));
+  if (task.threatModel.trim().length > 0) {
+    lines.push("", "## Threat model", "", task.threatModel);
+  }
+  lines.push("", "## Verification", "", ...markdownList(task.verification));
+  if (task.deliverable.trim().length > 0) {
+    lines.push("", "## Deliverable", "", task.deliverable);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function taskBriefSha256(brief: string): string {
+  return createHash("sha256").update(brief, "utf8").digest("hex");
+}
+
+function seedTask(
+  home: string,
+  chatId: string,
+  id: string,
+  status: "draft" | "ready",
+  overrides: Partial<FixtureTaskInput> = {},
+): { directory: string; brief: string | null } {
+  const input = taskInput(overrides);
+  const brief: string | null = status === "ready" ? renderTaskBrief(input) : null;
+  const record = {
+    version: 2,
+    id,
+    title: input.title,
+    directory: input.directory,
+    status,
+    objective: input.objective,
+    acceptanceCriteria: input.acceptanceCriteria,
+    scope: input.scope,
+    decisions: input.decisions,
+    threatModel: input.threatModel,
+    verification: input.verification,
+    deliverable: input.deliverable,
+    links: input.links,
+    briefSha256: brief === null ? null : taskBriefSha256(brief),
+    createdAt: NOW,
+    updatedAt: NOW,
+  };
+  const directory = join(home, "tasks", chatId, id);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (brief !== null) {
+    writeFileSync(join(directory, "brief.md"), brief, { mode: 0o600 });
+  }
+  writeFileSync(join(directory, "task.json"), `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+  return { directory, brief };
+}
+
+function writeArtifact(home: string, chatId: string, name: string, content: string): void {
+  const directory = join(home, "artifacts", chatId);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  writeFileSync(join(directory, name), content);
+}
+
+async function seedChat(page: Page, app: { home: string; createChat(title: string): Promise<{ id: string }>; writeHistory(id: string, entries: Array<{ role: string; text: string }>): void }, title: string): Promise<string> {
+  const chat = await app.createChat(title);
+  app.writeHistory(chat.id, [
+    { role: "user", text: `Open ${title}` },
+    { role: "assistant", text: "Ready" },
+  ]);
+  await page.reload();
+  if (await page.locator("#sidebar-toggle").isVisible()) {
+    await page.locator("#sidebar-toggle").click();
+  }
+  await page.locator(`#session-list .session-row[data-session-id="${chat.id}"] .session-item`).click();
+  await expect(page.locator("#chat-title")).toHaveText(title);
+  return chat.id;
 }
 
 async function expectNoHorizontalOverflow(page: Page): Promise<void> {
@@ -71,202 +139,302 @@ async function expectNoHorizontalOverflow(page: Page): Promise<void> {
   })).toBeLessThanOrEqual(1);
 }
 
-test("tasks page covers empty state, seeded list/detail with frozen brief, safe links, and status persistence", async ({ page, app }) => {
+test("chat Tasks panel covers mutual exclusion, draft preview vs frozen brief, safe links, transitions, and confirmed delete", async ({ page, app }) => {
+  const chat = await app.createChat("Tasks chat");
+  writeArtifact(app.home, chat.id, "report.md", "# Report\n");
+  const draft = seedTask(app.home, chat.id, DRAFT_ID, "draft", {
+    title: "Draft durable task",
+    directory: "/projects/draft",
+    objective: "Draft objective.",
+    acceptanceCriteria: ["Draft criterion."],
+    verification: ["Verify draft."],
+  });
+  seedTask(app.home, chat.id, READY_ID, "ready", {
+    title: "Ready durable task",
+    directory: "/projects/demo",
+    objective: "See [unsafe](javascript:alert(1)) and [safe](https://example.test/docs).",
+    acceptanceCriteria: ["Task survives reload."],
+    scope: { in: ["web UI"], out: ["engine schema"] },
+    decisions: ["Render brief as safe markdown."],
+    threatModel: "Never inject task content as HTML.",
+    verification: ["Run Playwright spec."],
+    deliverable: "Chat Tasks panel.",
+    links: {
+      pr: "https://example.test/pr/42",
+      branch: "feature/tasks-ui",
+      issueUrl: "javascript:alert(1)",
+    },
+  });
+  app.writeHistory(chat.id, [
+    { role: "user", text: "Show tasks" },
+    { role: "assistant", text: "Done" },
+  ]);
   await signIn(page, app);
-  await page.goto(`${app.webUrl}/tasks`);
-  await expect(page.locator("#tasks-list .tasks-state.tasks-empty")).toHaveText("No tasks yet.");
-  await expect(page.locator("#task-detail-empty")).toContainText("Select a task");
+  await page.locator(`#session-list .session-row[data-session-id="${chat.id}"] .session-item`).click();
+  await expect(page.locator("#chat-title")).toHaveText("Tasks chat");
 
-  seedTasks(app.home);
-  await page.locator("#refresh-tasks").click();
-  await expect(page.locator(".task-item")).toHaveCount(2);
-  const readyItem = page.locator(`.task-item[data-task-id="${READY_ID}"]`);
-  await expect(readyItem).toContainText("Ready durable task");
+  const filesChip = page.locator("#artifacts-toggle");
+  const tasksChip = page.locator("#tasks-toggle");
+  const filesPanel = page.locator("#artifacts-panel");
+  const tasksPanel = page.locator("#tasks-panel");
+  await expect(filesChip).toHaveText("Files (1)");
+  await expect(tasksChip).toHaveText("Tasks (2)");
+  await expect(filesPanel).toBeHidden();
+  await expect(tasksPanel).toBeHidden();
+
+  await filesChip.click();
+  await expect(filesPanel).toBeVisible();
+  await expect(tasksPanel).toBeHidden();
+  await expect(filesChip).toHaveAttribute("aria-expanded", "true");
+  await tasksChip.click();
+  await expect(tasksPanel).toBeVisible();
+  await expect(filesPanel).toBeHidden();
+  await expect(filesChip).toHaveAttribute("aria-expanded", "false");
+  await expect(tasksChip).toHaveAttribute("aria-expanded", "true");
+
+  const readyItem = page.locator(`#tasks-list .task-item[data-task-id="${READY_ID}"]`);
+  const draftItem = page.locator(`#tasks-list .task-item[data-task-id="${DRAFT_ID}"]`);
+  await expect(page.locator("#tasks-list .task-item")).toHaveCount(2);
   await expect(readyItem.locator(".task-status")).toHaveText("Ready");
+  await expect(draftItem.locator(".task-status")).toHaveText("Draft");
   await readyItem.click();
-
-  await expect(page.locator("#task-detail-content")).toBeVisible();
-  await expect(page.locator("#task-title")).toHaveText("Ready durable task");
+  await expect(page.locator("#task-detail-title")).toHaveText("Ready durable task");
   await expect(page.locator('#task-metadata dd[data-field="status"]')).toHaveText("Ready");
   await expect(page.locator('#task-metadata dd[data-field="directory"]')).toContainText("/projects/demo");
-  await expect(page.locator('#task-metadata dd[data-field="origin"]')).toContainText("Issue · #42");
-  await expect(page.locator('#task-metadata dd[data-field="parentTaskId"]')).toContainText(DRAFT_ID);
-  await expect(page.locator('#task-metadata dd[data-field="followups"]')).toContainText(DRAFT_ID);
-  await expect(page.locator('#task-metadata dd[data-field="createdAt"] time')).toHaveAttribute(
-    "datetime",
-    "2026-12-14T12:00:00.000Z",
-  );
-  await expect(page.locator('#task-metadata dd[data-field="updatedAt"] time')).toHaveAttribute(
-    "datetime",
-    "2026-12-14T12:05:00.000Z",
-  );
-
+  await expect(page.locator('#task-metadata dd[data-field="briefSha256"]')).toContainText(/[0-9a-f]{64}/);
+  await expect(page.locator(`#task-brief-heading`)).toHaveText("Frozen brief");
+  await expect(page.locator("#task-brief")).toHaveAttribute("data-mode", "brief");
   await expect(page.locator("#task-brief h1")).toHaveText("Ready durable task");
-  await expect(page.locator("#task-brief")).toContainText("Keep task metadata durable.");
   await expect(page.locator('#task-brief a[href^="javascript:"]')).toHaveCount(0);
-  const briefSafe = page.locator("#task-brief a", { hasText: "safe" });
-  await expect(briefSafe).toHaveAttribute("href", "https://example.test/docs");
-  await expect(briefSafe).toHaveAttribute("target", "_blank");
-  const briefRel = await briefSafe.getAttribute("rel");
-  expect(briefRel).toContain("noopener");
-  expect(briefRel).toContain("noreferrer");
-
+  const safeBriefLink = page.locator("#task-brief a", { hasText: "safe" });
+  await expect(safeBriefLink).toHaveAttribute("href", "https://example.test/docs");
+  await expect(safeBriefLink).toHaveAttribute("target", "_blank");
+  const rel = await safeBriefLink.getAttribute("rel");
+  expect(rel).toContain("noopener");
+  expect(rel).toContain("noreferrer");
+  await expect(page.locator('#task-links a[href^="javascript:"]')).toHaveCount(0);
+  await expect(page.locator("#task-links")).toContainText("javascript:alert(1)");
   const prLink = page.locator('#task-links a.task-link-anchor', { hasText: "https://example.test/pr/42" });
   await expect(prLink).toHaveAttribute("href", "https://example.test/pr/42");
   await expect(prLink).toHaveAttribute("target", "_blank");
-  const prRel = await prLink.getAttribute("rel");
-  expect(prRel).toContain("noopener");
-  expect(prRel).toContain("noreferrer");
-  await expect(page.locator('#task-links a[href^="javascript:"]')).toHaveCount(0);
-  await expect(page.locator("#task-links")).toContainText("javascript:alert(1)");
   await expect(page.locator("#task-links")).toContainText("feature/tasks-ui");
+  await expect(page.locator("#task-action-ready")).toBeHidden();
+  await expect(page.locator("#task-action-resolve")).toBeVisible();
 
-  await page.locator("#task-status-select").selectOption("done");
-  await page.locator("#task-status-save").click();
-  await expect(page.locator("#task-status-message")).toHaveText("Status updated.");
-  await expect(page.locator('#task-metadata dd[data-field="status"]')).toHaveText("Done");
-  await expect(page.locator(`.task-item[data-task-id="${READY_ID}"] .task-status`)).toHaveText("Done");
+  await page.locator("#task-action-resolve").click();
+  await expect(page.locator("#task-action-message")).toHaveText("Task updated.");
+  await expect(page.locator('#task-metadata dd[data-field="status"]')).toHaveText("Resolved");
+  await expect(readyItem.locator(".task-status")).toHaveText("Resolved");
+  await expect(page.locator("#task-action-resolve")).toBeHidden();
+  const resolvedStored = JSON.parse(readFileSync(join(app.home, "tasks", chat.id, READY_ID, "task.json"), "utf8"));
+  expect(resolvedStored.status).toBe("resolved");
+  expect(resolvedStored.briefSha256).toMatch(/^[0-9a-f]{64}$/);
 
-  await page.reload();
-  await expect(page.locator(`.task-item[data-task-id="${READY_ID}"] .task-status`)).toHaveText("Done");
-  await page.locator(`.task-item[data-task-id="${READY_ID}"]`).click();
-  await expect(page.locator('#task-metadata dd[data-field="status"]')).toHaveText("Done");
-  await expect(page.locator("#task-brief")).toContainText("Keep task metadata durable.");
+  await draftItem.click();
+  await expect(page.locator("#task-detail-title")).toHaveText("Draft durable task");
+  await expect(page.locator("#task-brief-heading")).toHaveText("Draft preview");
+  await expect(page.locator("#task-brief")).toHaveAttribute("data-mode", "preview");
+  await expect(page.locator("#task-brief h1")).toHaveText("Draft durable task");
+  await expect(page.locator("#task-brief")).toContainText("Draft objective.");
+  await expect(page.locator('#task-metadata dd[data-field="briefSha256"]')).toHaveText("None");
+  await expect(page.locator("#task-action-ready")).toBeVisible();
+  await expect(page.locator("#task-action-resolve")).toBeHidden();
+
+  await page.locator("#task-action-ready").click();
+  await expect(page.locator("#task-action-message")).toHaveText("Task updated.");
+  await expect(page.locator('#task-metadata dd[data-field="status"]')).toHaveText("Ready");
+  await expect(page.locator(`#tasks-list .task-item[data-task-id="${DRAFT_ID}"] .task-status`)).toHaveText("Ready");
+  await expect(page.locator("#task-brief-heading")).toHaveText("Frozen brief");
+  await expect(page.locator("#task-brief")).toHaveAttribute("data-mode", "brief");
+  expect(existsSync(join(draft.directory, "brief.md"))).toBe(true);
+  const readyStored = JSON.parse(readFileSync(join(draft.directory, "task.json"), "utf8"));
+  expect(readyStored.status).toBe("ready");
+  expect(readyStored.briefSha256).toMatch(/^[0-9a-f]{64}$/);
+
+  page.once("dialog", (dialog) => { void dialog.dismiss(); });
+  await page.locator("#task-action-delete").click();
+  await expect(page.locator("#tasks-list .task-item")).toHaveCount(2);
+  page.once("dialog", (dialog) => { void dialog.accept(); });
+  await page.locator("#task-action-delete").click();
+  await expect(page.locator("#tasks-list .task-item")).toHaveCount(1);
+  await expect(page.locator("#tasks-list .task-item[data-task-id=\"" + DRAFT_ID + "\"]")).toHaveCount(0);
+  expect(existsSync(draft.directory)).toBe(false);
+  await expect(tasksChip).toHaveText("Tasks (1)");
+
+  await filesChip.click();
+  await expect(filesPanel).toBeVisible();
+  await expect(tasksPanel).toBeHidden();
+  await expect(tasksChip).toHaveAttribute("aria-expanded", "false");
+
+  const grid = await page.evaluate(() => {
+    const shell = document.querySelector<HTMLElement>("#app-shell");
+    const panel = document.querySelector<HTMLElement>("#artifacts-panel");
+    if (!shell || !panel) throw new Error("missing panel layout elements");
+    const columns = getComputedStyle(shell).gridTemplateColumns.split(/\s+/).filter(Boolean);
+    return {
+      columns: columns.length,
+      panelWidth: panel.getBoundingClientRect().width,
+      overflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)
+        - document.documentElement.clientWidth,
+    };
+  });
+  expect(grid.columns).toBe(3);
+  expect(grid.panelWidth).toBeGreaterThanOrEqual(359);
+  expect(grid.panelWidth).toBeLessThanOrEqual(461);
+  expect(grid.overflow).toBeLessThanOrEqual(1);
 });
 
-test("selecting another task during a status save keeps the new task controls usable", async ({ page, app }) => {
+test("mobile uses one compact panel button and one sheet with Files and Tasks tabs", async ({ page, app }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page, app);
-  seedTasks(app.home);
-  await page.goto(`${app.webUrl}/tasks`);
-  await expect(page.locator(".task-item")).toHaveCount(2);
-  await page.locator(`.task-item[data-task-id="${READY_ID}"]`).click();
-  await expect(page.locator("#task-title")).toHaveText("Ready durable task");
-  await expect(page.locator("#task-status-save")).toBeEnabled();
-
-  let releasePatch: () => void = () => undefined;
-  const patchGate = new Promise<void>((resolvePromise) => {
-    releasePatch = resolvePromise;
-  });
-  await page.route(`**/api/tasks/${READY_ID}`, async (route) => {
-    if (route.request().method() !== "PATCH") {
-      await route.continue();
-      return;
-    }
-    await patchGate;
-    await route.continue();
+  const chatId = await seedChat(page, app, "Mobile tasks");
+  writeArtifact(app.home, chatId, "report.md", "# Mobile report\n");
+  seedTask(app.home, chatId, READY_ID, "ready", {
+    title: "Mobile ready task",
+    directory: "/projects/mobile",
+    objective: "Mobile objective.",
+    acceptanceCriteria: ["Mobile criterion."],
+    verification: ["Verify mobile."],
   });
 
-  const patchRequest = page.waitForRequest((request) => (
-    request.method() === "PATCH" && request.url().endsWith(`/api/tasks/${READY_ID}`)
-  ));
-  await page.locator("#task-status-select").selectOption("done");
-  await page.locator("#task-status-save").click();
-  await patchRequest;
+  const filesChip = page.locator("#artifacts-toggle");
+  const tasksChip = page.locator("#tasks-toggle");
+  const mobileToggle = page.locator("#chat-panel-toggle");
+  await expect(filesChip).toBeHidden();
+  await expect(tasksChip).toBeHidden();
+  await expect(mobileToggle).toBeVisible();
+  await expect(mobileToggle).toHaveText("Files & tasks");
+  await expect(mobileToggle).toHaveAttribute("aria-expanded", "false");
 
-  await page.locator(`.task-item[data-task-id="${DRAFT_ID}"]`).click();
-  await expect(page.locator("#task-title")).toHaveText("Draft durable task");
-  await expect(page.locator('#task-metadata dd[data-field="status"]')).toHaveText("Draft");
+  await mobileToggle.click();
+  const sheet = page.locator("#chat-side-panels");
+  const tabs = page.locator("#chat-panel-tabs");
+  const filesTab = page.locator('[data-chat-panel-tab="files"]');
+  const tasksTab = page.locator('[data-chat-panel-tab="tasks"]');
+  await expect(sheet).toHaveAttribute("data-open", "true");
+  await expect(tabs).toBeVisible();
+  await expect(filesTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#artifacts-panel")).toBeVisible();
+  await expect(page.locator("#tasks-panel")).toBeHidden();
+  const geometry = await sheet.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+      overflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)
+        - document.documentElement.clientWidth,
+    };
+  });
+  expect(geometry.left).toBe(0);
+  expect(geometry.top).toBe(0);
+  expect(geometry.width).toBeCloseTo(390, 0);
+  expect(geometry.height).toBeCloseTo(844, 0);
+  expect(geometry.overflow).toBeLessThanOrEqual(1);
 
-  releasePatch();
-  await expect(page.locator(`.task-item[data-task-id="${READY_ID}"] .task-status`)).toHaveText("Done");
-  await expect(page.locator("#task-title")).toHaveText("Draft durable task");
-  await expect(page.locator("#task-status-select")).toBeEnabled();
-  await expect(page.locator("#task-status-save")).toBeEnabled();
+  await filesTab.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(tasksTab).toBeFocused();
+  await expect(tasksTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#tasks-panel")).toBeVisible();
+  await expect(page.locator("#artifacts-panel")).toBeHidden();
+  await page.keyboard.press("Home");
+  await expect(filesTab).toBeFocused();
+  await expect(filesTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#artifacts-panel")).toBeVisible();
+  await expect(page.locator("#tasks-panel")).toBeHidden();
+  await page.keyboard.press("End");
+  await expect(tasksTab).toBeFocused();
+  await expect(tasksTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#tasks-panel")).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await expect(filesTab).toBeFocused();
+  await expect(filesTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#artifacts-panel")).toBeVisible();
+  await expect(page.locator("#tasks-panel")).toBeHidden();
+
+  await tasksTab.click();
+  await expect(tasksTab).toHaveAttribute("aria-selected", "true");
+  await expect(filesTab).toHaveAttribute("aria-selected", "false");
+  await expect(page.locator("#tasks-panel")).toBeVisible();
+  await expect(page.locator("#artifacts-panel")).toBeHidden();
+  await page.locator(`#tasks-list .task-item[data-task-id="${READY_ID}"]`).click();
+  await expect(page.locator("#task-brief h1")).toHaveText("Mobile ready task");
+  await expectNoHorizontalOverflow(page);
+
+  await page.locator("#tasks-back").click();
+  await expect(sheet).not.toHaveAttribute("data-open", "true");
+  await expect(page.locator("#tasks-panel")).toBeHidden();
+  await expect(mobileToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#chat-title")).toBeVisible();
 });
 
-test.describe("background status failure", () => {
-  test.use({ expectedConsoleErrors: [/Failed to load resource: .*\/api\/tasks\//] });
-
-  test("announces a failed status PATCH while another task is selected and refreshes the list", async ({ page, app }) => {
-    await signIn(page, app);
-    seedTasks(app.home);
-    await page.goto(`${app.webUrl}/tasks`);
-    await expect(page.locator(".task-item")).toHaveCount(2);
-    await page.locator(`.task-item[data-task-id="${READY_ID}"]`).click();
-    await expect(page.locator("#task-title")).toHaveText("Ready durable task");
-    await expect(page.locator("#task-status-save")).toBeEnabled();
-
-    let releasePatch: () => void = () => undefined;
-    const patchGate = new Promise<void>((resolvePromise) => {
-      releasePatch = resolvePromise;
-    });
-    await page.route(`**/api/tasks/${READY_ID}`, async (route) => {
-      if (route.request().method() !== "PATCH") {
-        await route.continue();
-        return;
-      }
-      await patchGate;
-      await route.fulfill({
-        status: 409,
-        contentType: "application/json",
-        body: JSON.stringify({
-          code: "invalid_task_transition",
-          message: "Task cannot return to draft after leaving draft",
-        }),
-      });
-    });
-
-    const patchRequest = page.waitForRequest((request) => (
-      request.method() === "PATCH" && request.url().endsWith(`/api/tasks/${READY_ID}`)
-    ));
-    await page.locator("#task-status-select").selectOption("done");
-    await page.locator("#task-status-save").click();
-    await patchRequest;
-
-    await page.locator(`.task-item[data-task-id="${DRAFT_ID}"]`).click();
-    await expect(page.locator("#task-title")).toHaveText("Draft durable task");
-    await expect(page.locator('#task-metadata dd[data-field="status"]')).toHaveText("Draft");
-
-    releasePatch();
-    await expect(page.locator("#tasks-status")).toHaveText(
-      "The task cannot return to draft after leaving draft.",
-    );
-    await expect(page.locator("#task-detail-error")).toBeHidden();
-    await expect(page.locator("#task-title")).toHaveText("Draft durable task");
-    await expect(page.locator('#task-metadata dd[data-field="status"]')).toHaveText("Draft");
-    await expect(page.locator(`.task-item[data-task-id="${READY_ID}"] .task-status`)).toHaveText("Ready");
-    await expect(page.locator("#task-status-select")).toBeEnabled();
-    await expect(page.locator("#task-status-save")).toBeEnabled();
-  });
-});
-
-test("tasks page stays within 320, 390, 768, and 1280 viewports without horizontal overflow", async ({ page, app }) => {
+test("chat Files and Tasks panels stay within 320, 390, 768, 1024, and 1280 viewports without horizontal overflow", async ({ page, app }) => {
   await signIn(page, app);
-  seedTasks(app.home);
-  for (const width of [320, 390, 768, 1280]) {
+  const chatId = await seedChat(page, app, "Responsive tasks");
+  writeArtifact(app.home, chatId, "report.md", "# Responsive report\n");
+  seedTask(app.home, chatId, READY_ID, "ready", {
+    title: "Responsive ready task",
+    directory: "/projects/responsive",
+    objective: "Responsive objective with a long description that should wrap cleanly.",
+    acceptanceCriteria: ["Responsive criterion."],
+    verification: ["Verify responsive."],
+    links: { pr: "https://example.test/pr/1234567890", branch: "feature/responsive-tasks" },
+  });
+
+  for (const width of [320, 390, 768, 1024, 1280]) {
     await page.setViewportSize({ width, height: width < 768 ? 844 : 800 });
-    await page.goto(`${app.webUrl}/tasks`);
-    await expect(page.locator(".task-item")).toHaveCount(2);
-    await page.locator(`.task-item[data-task-id="${READY_ID}"]`).click();
+    if (width < 768) {
+      await page.locator("#chat-panel-toggle").click();
+      await page.locator('[data-chat-panel-tab="tasks"]').click();
+      await expect(page.locator("#artifacts-toggle")).toBeHidden();
+      await expect(page.locator("#tasks-toggle")).toBeHidden();
+      await expect(page.locator("#chat-panel-toggle")).toBeVisible();
+      await expect(page.locator("#chat-panel-tabs")).toBeVisible();
+    } else {
+      await expect(page.locator("#chat-panel-toggle")).toBeHidden();
+      await expect(page.locator("#artifacts-toggle")).toBeVisible();
+      await expect(page.locator("#tasks-toggle")).toBeVisible();
+      await page.locator("#tasks-toggle").click();
+    }
+    await expect(page.locator("#tasks-panel")).toBeVisible();
+    await expect(page.locator("#artifacts-panel")).toBeHidden();
+    await page.locator(`#tasks-list .task-item[data-task-id="${READY_ID}"]`).click();
     await expect(page.locator("#task-detail-content")).toBeVisible();
-    await expect(page.locator("#task-brief")).toContainText("Keep task metadata durable.");
+    await expect(page.locator("#task-brief")).toContainText("Responsive objective");
     await expectNoHorizontalOverflow(page);
     const metrics = await page.evaluate(() => {
-      const panel = document.querySelector<HTMLElement>(".tasks-panel");
-      const item = document.querySelector<HTMLElement>(".task-item");
-      const select = document.querySelector<HTMLElement>("#task-status-select");
-      const save = document.querySelector<HTMLElement>("#task-status-save");
-      if (!panel || !item || !select || !save) throw new Error("missing tasks layout elements");
-      const panelRect = panel.getBoundingClientRect();
-      const itemRect = item.getBoundingClientRect();
+      const tasksPanel = document.querySelector<HTMLElement>("#tasks-panel");
+      if (!tasksPanel) throw new Error("missing tasks panel");
+      const rect = tasksPanel.getBoundingClientRect();
+      const shell = document.querySelector<HTMLElement>("#app-shell");
+      const columns = shell ? getComputedStyle(shell).gridTemplateColumns.split(/\s+/).filter(Boolean).length : 0;
       return {
-        panelLeft: panelRect.left,
-        panelRight: panelRect.right,
-        panelWidth: panelRect.width,
-        itemLeft: itemRect.left,
-        itemRight: itemRect.right,
-        selectHeight: select.getBoundingClientRect().height,
-        saveHeight: save.getBoundingClientRect().height,
+        left: rect.left,
+        right: rect.right,
+        width: rect.width,
         viewport: window.innerWidth,
+        columns,
       };
     });
-    expect(metrics.panelLeft).toBeGreaterThanOrEqual(0);
-    expect(metrics.panelRight).toBeLessThanOrEqual(metrics.viewport + 0.5);
-    expect(metrics.itemLeft).toBeGreaterThanOrEqual(metrics.panelLeft - 0.5);
-    expect(metrics.itemRight).toBeLessThanOrEqual(metrics.panelRight + 0.5);
+    expect(metrics.left).toBeGreaterThanOrEqual(0);
+    expect(metrics.right).toBeLessThanOrEqual(metrics.viewport + 0.5);
+    if (width >= 1024) expect(metrics.columns).toBe(3);
+    if (width >= 768) {
+      await page.locator("#artifacts-toggle").click();
+      await expect(page.locator("#artifacts-panel")).toBeVisible();
+      await expect(page.locator("#tasks-panel")).toBeHidden();
+      await page.locator("#tasks-toggle").click();
+      await expect(page.locator("#tasks-panel")).toBeVisible();
+      await expect(page.locator("#artifacts-panel")).toBeHidden();
+    }
     if (width < 768) {
-      expect(metrics.selectHeight).toBeGreaterThanOrEqual(43.5);
-      expect(metrics.saveHeight).toBeGreaterThanOrEqual(43.5);
+      await page.locator("#tasks-back").click();
+      await expect(page.locator("#chat-side-panels")).not.toHaveAttribute("data-open", "true");
+    } else if (await page.locator("#tasks-panel").isVisible()) {
+      await page.locator("#tasks-toggle").click();
+      await expect(page.locator("#tasks-panel")).toBeHidden();
     }
   }
 });

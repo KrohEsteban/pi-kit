@@ -4,12 +4,13 @@ import test from "node:test";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const tasksRoute = await jiti.import(resolve("web/pages/api/tasks/index.ts"));
-const taskRoute = await jiti.import(resolve("web/pages/api/tasks/[id].ts"));
+const tasksRoute = await jiti.import(resolve("web/pages/api/tasks/[chatId]/index.ts"));
+const taskRoute = await jiti.import(resolve("web/pages/api/tasks/[chatId]/[taskId].ts"));
 const { MAX_TASK_PATCH_BODY_BYTES, MAX_TASK_ERROR_MESSAGE_CHARS } = await jiti.import(
   resolve("web/lib/task-bff.ts"),
 );
 
+const CHAT_ID = "chat-abc123";
 const TASK_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "session-abc123";
 const ENGINE_TOKEN = "e".repeat(64);
@@ -17,6 +18,8 @@ const AUTH_HEADERS = {
   cookie: `pi_kit_auth=${SESSION_ID}`,
   "content-type": "application/json",
 };
+const LIST_PARAMS = { chatId: CHAT_ID };
+const DETAIL_PARAMS = { chatId: CHAT_ID, taskId: TASK_ID };
 
 function withStubEnvironment(t, handler) {
   const previous = {
@@ -55,18 +58,19 @@ function withStubEnvironment(t, handler) {
   return calls;
 }
 
-test("task BFF routes require a valid web session before touching the engine", async (t) => {
+test("chat task BFF routes require a valid web session before touching the engine", async (t) => {
   const calls = withStubEnvironment(t, () => Response.json({ ok: true }));
   const contexts = [
-    ["GET", tasksRoute.GET, undefined, "http://localhost/api/tasks"],
-    ["GET", taskRoute.GET, { id: TASK_ID }, `http://localhost/api/tasks/${TASK_ID}`],
-    ["PATCH", taskRoute.PATCH, { id: TASK_ID }, `http://localhost/api/tasks/${TASK_ID}`],
+    ["GET", tasksRoute.GET, LIST_PARAMS, `http://localhost/api/tasks/${CHAT_ID}`],
+    ["GET", taskRoute.GET, DETAIL_PARAMS, `http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`],
+    ["PATCH", taskRoute.PATCH, DETAIL_PARAMS, `http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`],
+    ["DELETE", taskRoute.DELETE, DETAIL_PARAMS, `http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`],
   ];
   for (const [method, handler, params, url] of contexts) {
     const request = new Request(url, {
       method,
       headers: { "content-type": "application/json" },
-      body: method === "GET" ? undefined : JSON.stringify({ status: "done" }),
+      body: method === "GET" || method === "DELETE" ? undefined : JSON.stringify({ status: "ready" }),
     });
     const response = await handler({ request, params });
     assert.equal(response.status, 401, `${method} without cookie must be rejected`);
@@ -74,17 +78,18 @@ test("task BFF routes require a valid web session before touching the engine", a
   }
   for (const cookie of ["pi_kit_auth=revoked-session", "pi_kit_auth=%ZZ", "pi_kit_auth=", "pi_kit_locale=en"]) {
     const list = await tasksRoute.GET({
-      request: new Request("http://localhost/api/tasks", { headers: { cookie } }),
+      request: new Request(`http://localhost/api/tasks/${CHAT_ID}`, { headers: { cookie } }),
+      params: LIST_PARAMS,
     });
     assert.equal(list.status, 401, cookie);
     assert.equal((await list.json()).code, "unauthorized");
     const patch = await taskRoute.PATCH({
-      request: new Request(`http://localhost/api/tasks/${TASK_ID}`, {
+      request: new Request(`http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`, {
         method: "PATCH",
         headers: { cookie, "content-type": "application/json" },
-        body: JSON.stringify({ status: "done" }),
+        body: JSON.stringify({ status: "ready" }),
       }),
-      params: { id: TASK_ID },
+      params: DETAIL_PARAMS,
     });
     assert.equal(patch.status, 401, cookie);
     assert.equal((await patch.json()).code, "unauthorized");
@@ -92,16 +97,24 @@ test("task BFF routes require a valid web session before touching the engine", a
   assert.equal(calls.length, 0);
 });
 
-test("task BFF GET routes proxy the engine with the server-side token and validate UUIDs", async (t) => {
-  const calls = withStubEnvironment(t, (url) => {
-    if (url.pathname === "/v1/tasks") {
+test("chat task BFF GET and DELETE routes proxy chat-scoped engine paths with the server-side token and validate ids", async (t) => {
+  const calls = withStubEnvironment(t, (url, init) => {
+    if (init.method === "DELETE") {
+      return Response.json({ deleted: true, id: TASK_ID });
+    }
+    if (url.pathname === `/v1/tasks/${CHAT_ID}`) {
       return Response.json({ tasks: [{ id: TASK_ID, title: "Task", status: "ready" }] });
     }
-    return Response.json({ task: { id: TASK_ID, title: "Task" }, brief: "# Task\n" });
+    return Response.json({
+      task: { id: TASK_ID, title: "Task" },
+      brief: "# Task\n",
+      preview: "# Task\n",
+    });
   });
 
   const list = await tasksRoute.GET({
-    request: new Request("http://localhost/api/tasks", { headers: AUTH_HEADERS }),
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}`, { headers: AUTH_HEADERS }),
+    params: LIST_PARAMS,
   });
   assert.equal(list.status, 200);
   assert.equal(list.headers.get("cache-control"), "no-store");
@@ -110,64 +123,97 @@ test("task BFF GET routes proxy the engine with the server-side token and valida
   const listBody = await list.json();
   assert.equal(listBody.tasks[0].id, TASK_ID);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "http://engine.test:8787/v1/tasks");
+  assert.equal(calls[0].url, `http://engine.test:8787/v1/tasks/${CHAT_ID}`);
   assert.equal(calls[0].init.method, undefined);
   assert.equal(calls[0].headers.get("authorization"), `Bearer ${ENGINE_TOKEN}`);
   assert.equal(JSON.stringify(listBody).includes(ENGINE_TOKEN), false);
 
   const detail = await taskRoute.GET({
-    request: new Request(`http://localhost/api/tasks/${TASK_ID}`, { headers: AUTH_HEADERS }),
-    params: { id: TASK_ID },
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`, { headers: AUTH_HEADERS }),
+    params: DETAIL_PARAMS,
   });
   assert.equal(detail.status, 200);
   assert.equal(detail.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await detail.json(), { task: { id: TASK_ID, title: "Task" }, brief: "# Task\n" });
+  assert.deepEqual(await detail.json(), {
+    task: { id: TASK_ID, title: "Task" },
+    brief: "# Task\n",
+    preview: "# Task\n",
+  });
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].url, `http://engine.test:8787/v1/tasks/${TASK_ID}`);
+  assert.equal(calls[1].url, `http://engine.test:8787/v1/tasks/${CHAT_ID}/${TASK_ID}`);
   assert.equal(calls[1].headers.get("authorization"), `Bearer ${ENGINE_TOKEN}`);
 
+  const deleted = await taskRoute.DELETE({
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`, {
+      method: "DELETE",
+      headers: AUTH_HEADERS,
+    }),
+    params: DETAIL_PARAMS,
+  });
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(await deleted.json(), { deleted: true, id: TASK_ID });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].url, `http://engine.test:8787/v1/tasks/${CHAT_ID}/${TASK_ID}`);
+  assert.equal(calls[2].init.method, "DELETE");
+  assert.equal(calls[2].headers.get("authorization"), `Bearer ${ENGINE_TOKEN}`);
+
+  for (const invalidChat of ["bad chat", "../escape", ".hidden", "", `${CHAT_ID}/../x`]) {
+    const listResponse = await tasksRoute.GET({
+      request: new Request("http://localhost/api/tasks/bad", { headers: AUTH_HEADERS }),
+      params: { chatId: invalidChat },
+    });
+    assert.equal(listResponse.status, 400, invalidChat);
+    assert.equal((await listResponse.json()).code, "invalid_chat_id", invalidChat);
+    const detailResponse = await taskRoute.GET({
+      request: new Request("http://localhost/api/tasks/bad/bad", { headers: AUTH_HEADERS }),
+      params: { chatId: invalidChat, taskId: TASK_ID },
+    });
+    assert.equal(detailResponse.status, 400, invalidChat);
+    assert.equal((await detailResponse.json()).code, "invalid_chat_id", invalidChat);
+  }
   for (const invalidId of ["bad", "../escape", `${TASK_ID}/../x`, "11111111-1111-4111-8111-11111111111"]) {
     const response = await taskRoute.GET({
-      request: new Request("http://localhost/api/tasks/bad", { headers: AUTH_HEADERS }),
-      params: { id: invalidId },
+      request: new Request(`http://localhost/api/tasks/${CHAT_ID}/bad`, { headers: AUTH_HEADERS }),
+      params: { chatId: CHAT_ID, taskId: invalidId },
     });
     assert.equal(response.status, 400, invalidId);
     assert.equal((await response.json()).code, "invalid_task_id", invalidId);
   }
-  assert.equal(calls.length, 2, "invalid ids must never be proxied");
+  assert.equal(calls.length, 3, "invalid ids must never be proxied");
 });
 
-test("task BFF PATCH validates bounded JSON bodies and forwards status and links patches", async (t) => {
+test("chat task BFF PATCH validates bounded JSON bodies and forwards only status and links", async (t) => {
   const calls = withStubEnvironment(t, () => Response.json({
-    task: { id: TASK_ID, title: "Task", status: "done" },
+    task: { id: TASK_ID, title: "Task", status: "resolved" },
     brief: "# Task\n",
+    preview: "# Task\n",
   }));
 
   const payloads = [
-    JSON.stringify({ status: "done" }),
+    JSON.stringify({ status: "ready" }),
+    JSON.stringify({ status: "resolved" }),
     JSON.stringify({
       links: {
+        issueUrl: "https://example.test/issues/1",
         pr: "https://example.test/pr/1",
         branch: "feature/tasks",
-        issueUrl: "https://example.test/issues/1",
-        chatIds: ["chat-1"],
       },
     }),
-    JSON.stringify({ status: "blocked", parentTaskId: TASK_ID, followups: [TASK_ID] }),
+    JSON.stringify({ status: "resolved", links: { pr: "https://example.test/pr/2" } }),
   ];
   for (const rawBody of payloads) {
     const response = await taskRoute.PATCH({
-      request: new Request(`http://localhost/api/tasks/${TASK_ID}`, {
+      request: new Request(`http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`, {
         method: "PATCH",
         headers: AUTH_HEADERS,
         body: rawBody,
       }),
-      params: { id: TASK_ID },
+      params: DETAIL_PARAMS,
     });
     assert.equal(response.status, 200, rawBody);
     assert.equal(response.headers.get("cache-control"), "no-store");
     const recorded = calls.at(-1);
-    assert.equal(recorded.url, `http://engine.test:8787/v1/tasks/${TASK_ID}`);
+    assert.equal(recorded.url, `http://engine.test:8787/v1/tasks/${CHAT_ID}/${TASK_ID}`);
     assert.equal(recorded.init.method, "PATCH");
     assert.equal(recorded.init.body, rawBody);
     assert.equal(recorded.headers.get("content-type"), "application/json");
@@ -178,12 +224,12 @@ test("task BFF PATCH validates bounded JSON bodies and forwards status and links
 
   for (const rawBody of ["", "not json", "[]", "null", '"text"']) {
     const response = await taskRoute.PATCH({
-      request: new Request(`http://localhost/api/tasks/${TASK_ID}`, {
+      request: new Request(`http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`, {
         method: "PATCH",
         headers: AUTH_HEADERS,
         body: rawBody,
       }),
-      params: { id: TASK_ID },
+      params: DETAIL_PARAMS,
     });
     assert.equal(response.status, 400, `body ${rawBody} must be rejected`);
     assert.equal((await response.json()).code, "invalid_json");
@@ -191,29 +237,33 @@ test("task BFF PATCH validates bounded JSON bodies and forwards status and links
 
   for (const invalid of [
     { title: "frozen field" },
+    { directory: "/projects/other" },
     { objective: "frozen field" },
+    { acceptanceCriteria: ["frozen"] },
     { scope: { in: [] } },
+    { status: "done" },
+    { status: "blocked" },
+    { status: "in-progress" },
     { status: "unknown" },
+    { origin: { kind: "manual" } },
+    { parentTaskId: TASK_ID },
+    { followups: [TASK_ID] },
     { links: null },
     { links: [] },
     { links: { pr: 42 } },
     { links: { branch: false } },
     { links: { issueUrl: [] } },
     { links: { unknown: "value" } },
-    { links: { chatIds: "chat-1" } },
-    { links: { chatIds: [42] } },
-    { parentTaskId: "not-a-uuid" },
-    { followups: "not-an-array" },
-    { followups: ["not-a-uuid"] },
+    { links: { chatIds: ["chat-1"] } },
     { [("unknown_" + "x".repeat(200))]: true },
   ]) {
     const response = await taskRoute.PATCH({
-      request: new Request(`http://localhost/api/tasks/${TASK_ID}`, {
+      request: new Request(`http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`, {
         method: "PATCH",
         headers: AUTH_HEADERS,
         body: JSON.stringify(invalid),
       }),
-      params: { id: TASK_ID },
+      params: DETAIL_PARAMS,
     });
     assert.equal(response.status, 400, JSON.stringify(invalid));
     const body = await response.json();
@@ -222,85 +272,85 @@ test("task BFF PATCH validates bounded JSON bodies and forwards status and links
   }
   assert.equal(calls.length, proxiedCount, "invalid patches must never be proxied");
 
-  const oversized = JSON.stringify({ status: "done", padding: "x".repeat(MAX_TASK_PATCH_BODY_BYTES + 100) });
+  const oversized = JSON.stringify({ status: "ready", padding: "x".repeat(MAX_TASK_PATCH_BODY_BYTES + 100) });
   const tooLarge = await taskRoute.PATCH({
-    request: new Request(`http://localhost/api/tasks/${TASK_ID}`, {
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`, {
       method: "PATCH",
       headers: AUTH_HEADERS,
       body: oversized,
     }),
-    params: { id: TASK_ID },
+    params: DETAIL_PARAMS,
   });
   assert.equal(tooLarge.status, 413);
   assert.equal((await tooLarge.json()).code, "body_too_large");
   assert.equal(calls.length, proxiedCount);
 
   const invalidId = await taskRoute.PATCH({
-    request: new Request("http://localhost/api/tasks/bad", {
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}/bad`, {
       method: "PATCH",
       headers: AUTH_HEADERS,
-      body: JSON.stringify({ status: "done" }),
+      body: JSON.stringify({ status: "ready" }),
     }),
-    params: { id: "bad" },
+    params: { chatId: CHAT_ID, taskId: "bad" },
   });
   assert.equal(invalidId.status, 400);
   assert.equal((await invalidId.json()).code, "invalid_task_id");
+  const invalidChat = await taskRoute.PATCH({
+    request: new Request("http://localhost/api/tasks/bad/bad", {
+      method: "PATCH",
+      headers: AUTH_HEADERS,
+      body: JSON.stringify({ status: "ready" }),
+    }),
+    params: { chatId: "../escape", taskId: TASK_ID },
+  });
+  assert.equal(invalidChat.status, 400);
+  assert.equal((await invalidChat.json()).code, "invalid_chat_id");
   assert.equal(calls.length, proxiedCount);
 });
 
-test("task BFF rejects cross-origin requests with a typed JSON error", async (t) => {
+test("chat task BFF rejects cross-origin requests with a typed JSON error", async (t) => {
   const calls = withStubEnvironment(t, () => Response.json({ tasks: [] }));
-  const crossOriginList = await tasksRoute.GET({
-    request: new Request("http://localhost/api/tasks", {
-      headers: { ...AUTH_HEADERS, origin: "https://evil.example" },
-    }),
+  const listRequest = (headers) => tasksRoute.GET({
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}`, { headers }),
+    params: LIST_PARAMS,
   });
+  const crossOriginList = await listRequest({ ...AUTH_HEADERS, origin: "https://evil.example" });
   assert.equal(crossOriginList.status, 403);
   assert.equal((await crossOriginList.json()).code, "forbidden_origin");
 
   const crossSitePatch = await taskRoute.PATCH({
-    request: new Request(`http://localhost/api/tasks/${TASK_ID}`, {
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`, {
       method: "PATCH",
       headers: {
         ...AUTH_HEADERS,
         origin: "http://localhost",
         "sec-fetch-site": "cross-site",
       },
-      body: JSON.stringify({ status: "done" }),
+      body: JSON.stringify({ status: "ready" }),
     }),
-    params: { id: TASK_ID },
+    params: DETAIL_PARAMS,
   });
   assert.equal(crossSitePatch.status, 403);
   assert.equal((await crossSitePatch.json()).code, "forbidden_origin");
 
-  const nullOrigin = await tasksRoute.GET({
-    request: new Request("http://localhost/api/tasks", {
-      headers: { ...AUTH_HEADERS, origin: "null" },
-    }),
-  });
+  const nullOrigin = await listRequest({ ...AUTH_HEADERS, origin: "null" });
   assert.equal(nullOrigin.status, 403);
   assert.equal((await nullOrigin.json()).code, "forbidden_origin");
 
-  const malformedOrigin = await tasksRoute.GET({
-    request: new Request("http://localhost/api/tasks", {
-      headers: { ...AUTH_HEADERS, origin: "not a url" },
-    }),
-  });
+  const malformedOrigin = await listRequest({ ...AUTH_HEADERS, origin: "not a url" });
   assert.equal(malformedOrigin.status, 403);
   assert.equal((await malformedOrigin.json()).code, "forbidden_origin");
   assert.equal(calls.length, 0);
 
-  const sameOriginWithoutHost = await tasksRoute.GET({
-    request: new Request("http://localhost/api/tasks", {
-      headers: { ...AUTH_HEADERS, origin: "http://localhost", "sec-fetch-site": "same-origin" },
-    }),
+  const sameOriginWithoutHost = await listRequest({
+    ...AUTH_HEADERS,
+    origin: "http://localhost",
+    "sec-fetch-site": "same-origin",
   });
   assert.equal(sameOriginWithoutHost.status, 200);
   assert.equal(calls.length, 1);
 
-  // Astro's Node adapter may leave request.url at http://localhost:<port> while the browser
-  // sends the real Host header; same-origin validation must compare Origin to Host.
-  const astroLikeUrl = "http://localhost:7777/api/tasks";
+  const astroLikeUrl = `http://localhost:7777/api/tasks/${CHAT_ID}`;
   const sameOriginWithHost = await tasksRoute.GET({
     request: new Request(astroLikeUrl, {
       headers: {
@@ -310,12 +360,13 @@ test("task BFF rejects cross-origin requests with a typed JSON error", async (t)
         "sec-fetch-site": "same-origin",
       },
     }),
+    params: LIST_PARAMS,
   });
   assert.equal(sameOriginWithHost.status, 200);
   assert.equal(calls.length, 2);
 
   const sameOriginPatchWithHost = await taskRoute.PATCH({
-    request: new Request(`http://localhost:7777/api/tasks/${TASK_ID}`, {
+    request: new Request(`http://localhost:7777/api/tasks/${CHAT_ID}/${TASK_ID}`, {
       method: "PATCH",
       headers: {
         ...AUTH_HEADERS,
@@ -323,21 +374,22 @@ test("task BFF rejects cross-origin requests with a typed JSON error", async (t)
         origin: "http://127.0.0.1:4321",
         "sec-fetch-site": "same-origin",
       },
-      body: JSON.stringify({ status: "done" }),
+      body: JSON.stringify({ status: "ready" }),
     }),
-    params: { id: TASK_ID },
+    params: DETAIL_PARAMS,
   });
   assert.equal(sameOriginPatchWithHost.status, 200);
   assert.equal(calls.length, 3);
 
   const defaultHttpsPort = await tasksRoute.GET({
-    request: new Request("http://localhost:7777/api/tasks", {
+    request: new Request(astroLikeUrl, {
       headers: {
         ...AUTH_HEADERS,
         host: "Tasks.Example.Test:443",
         origin: "https://tasks.example.test",
       },
     }),
+    params: LIST_PARAMS,
   });
   assert.equal(defaultHttpsPort.status, 200);
   assert.equal(calls.length, 4);
@@ -351,6 +403,7 @@ test("task BFF rejects cross-origin requests with a typed JSON error", async (t)
       request: new Request(astroLikeUrl, {
         headers: { ...AUTH_HEADERS, ...headers },
       }),
+      params: LIST_PARAMS,
     });
     assert.equal(response.status, 403, label);
     assert.equal((await response.json()).code, "forbidden_origin", label);
@@ -358,7 +411,7 @@ test("task BFF rejects cross-origin requests with a typed JSON error", async (t)
   assert.equal(calls.length, 4);
 });
 
-test("task BFF bounds and sanitizes upstream errors without leaking engine tokens", async (t) => {
+test("chat task BFF bounds and sanitizes upstream errors without leaking engine tokens", async (t) => {
   let mode = "frozen";
   const calls = withStubEnvironment(t, () => {
     if (mode === "frozen") {
@@ -383,12 +436,12 @@ test("task BFF bounds and sanitizes upstream errors without leaking engine token
   });
 
   const frozen = await taskRoute.PATCH({
-    request: new Request(`http://localhost/api/tasks/${TASK_ID}`, {
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`, {
       method: "PATCH",
       headers: AUTH_HEADERS,
-      body: JSON.stringify({ status: "done" }),
+      body: JSON.stringify({ status: "ready" }),
     }),
-    params: { id: TASK_ID },
+    params: DETAIL_PARAMS,
   });
   assert.equal(frozen.status, 409);
   assert.equal(frozen.headers.get("cache-control"), "no-store");
@@ -399,8 +452,8 @@ test("task BFF bounds and sanitizes upstream errors without leaking engine token
 
   mode = "huge";
   const huge = await taskRoute.GET({
-    request: new Request(`http://localhost/api/tasks/${TASK_ID}`, { headers: AUTH_HEADERS }),
-    params: { id: TASK_ID },
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}/${TASK_ID}`, { headers: AUTH_HEADERS }),
+    params: DETAIL_PARAMS,
   });
   assert.equal(huge.status, 500);
   assert.equal(huge.headers.get("cache-control"), "no-store");
@@ -416,7 +469,8 @@ test("task BFF bounds and sanitizes upstream errors without leaking engine token
 
   mode = "non-json";
   const nonJson = await tasksRoute.GET({
-    request: new Request("http://localhost/api/tasks", { headers: AUTH_HEADERS }),
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}`, { headers: AUTH_HEADERS }),
+    params: LIST_PARAMS,
   });
   assert.equal(nonJson.status, 502);
   const nonJsonText = await nonJson.text();
@@ -427,7 +481,8 @@ test("task BFF bounds and sanitizes upstream errors without leaking engine token
 
   mode = "network";
   const unavailable = await tasksRoute.GET({
-    request: new Request("http://localhost/api/tasks", { headers: AUTH_HEADERS }),
+    request: new Request(`http://localhost/api/tasks/${CHAT_ID}`, { headers: AUTH_HEADERS }),
+    params: LIST_PARAMS,
   });
   assert.equal(unavailable.status, 502);
   const unavailableText = await unavailable.text();

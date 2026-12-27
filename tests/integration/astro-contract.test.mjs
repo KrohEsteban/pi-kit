@@ -494,13 +494,12 @@ test("protection checks await engine-backed session validation and login errors 
     "web/pages/login.astro",
     "web/pages/notifications.astro",
     "web/pages/operations.astro",
-    "web/pages/tasks.astro",
     "web/pages/api/events.ts",
     "web/pages/api/notifications/index.ts",
     "web/pages/api/notifications/read-all.ts",
     "web/pages/api/notifications/[id]/read.ts",
-    "web/pages/api/tasks/index.ts",
-    "web/pages/api/tasks/[id].ts",
+    "web/pages/api/tasks/[chatId]/index.ts",
+    "web/pages/api/tasks/[chatId]/[taskId].ts",
     "web/pages/api/operations/index.ts",
     "web/pages/api/operations/[id].ts",
     "web/pages/api/operations/backup.ts",
@@ -710,46 +709,62 @@ test("legacy task subsystem files stay removed while the durable loop-tasks page
     "web/pages/api/tasks/[id].ts",
     "web/scripts/tasks.ts",
   ]) {
-    assert.equal(existsSync(resolve(file)), true, `${file} must exist for the durable loop-tasks UI`);
+    assert.equal(existsSync(resolve(file)), false, `${file} must be removed with the standalone /tasks page`);
   }
-  assert.ok(Object.hasOwn(catalogs.en, "nav.tasks"));
-  assert.ok(Object.hasOwn(catalogs.es, "nav.tasks"));
+  assert.equal(Object.hasOwn(catalogs.en, "nav.tasks"), false);
+  assert.equal(Object.hasOwn(catalogs.es, "nav.tasks"), false);
 });
 
-test("loop tasks page, BFF routes, navigation, catalogs, and CSP are wired", () => {
-  const page = readFileSync(resolve("web/pages/tasks.astro"), "utf8");
-  const script = readFileSync(resolve("web/scripts/tasks.ts"), "utf8");
-  const indexRoute = readFileSync(resolve("web/pages/api/tasks/index.ts"), "utf8");
-  const detailRoute = readFileSync(resolve("web/pages/api/tasks/[id].ts"), "utf8");
+test("chat Tasks panel, chat-scoped BFF routes, catalogs, and CSP are wired", () => {
+  const page = readFileSync(resolve("web/pages/index.astro"), "utf8");
+  const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+  const listRoute = readFileSync(resolve("web/pages/api/tasks/[chatId]/index.ts"), "utf8");
+  const detailRoute = readFileSync(resolve("web/pages/api/tasks/[chatId]/[taskId].ts"), "utf8");
   const bff = readFileSync(resolve("web/lib/task-bff.ts"), "utf8");
   const css = readFileSync(resolve("web/styles/app.css"), "utf8");
   const config = readFileSync(resolve("astro.config.mjs"), "utf8");
 
-  assert.match(page, /await isAuthenticated\(Astro\.request\)/);
-  assert.match(page, /Astro\.redirect\("\/login"\)/);
-  assert.match(page, /<Base locale=\{locale\} title="tasks\.title">/);
-  assert.match(page, /import "\.\.\/scripts\/tasks"/);
+  assert.equal(existsSync(resolve("web/pages/tasks.astro")), false);
+  assert.equal(existsSync(resolve("web/scripts/tasks.ts")), false);
+  assert.equal(existsSync(resolve("web/pages/api/tasks/index.ts")), false);
+  assert.equal(existsSync(resolve("web/pages/api/tasks/[id].ts")), false);
+  assert.equal(existsSync(resolve("web/pages/api/tasks/[chatId]/index.ts")), true);
+  assert.equal(existsSync(resolve("web/pages/api/tasks/[chatId]/[taskId].ts")), true);
+
   for (const id of [
+    "artifacts-toggle",
+    "tasks-toggle",
+    "chat-panel-toggle",
+    "chat-side-panels",
+    "chat-panel-tabs",
+    "artifacts-panel",
+    "tasks-panel",
+    "tasks-back",
     "tasks-list",
     "tasks-status",
     "tasks-error",
-    "refresh-tasks",
     "task-detail",
     "task-detail-empty",
     "task-detail-error",
     "task-detail-content",
-    "task-title",
+    "task-detail-title",
     "task-metadata",
     "task-links",
+    "task-action-ready",
+    "task-action-resolve",
+    "task-action-delete",
+    "task-action-message",
+    "task-brief-heading",
     "task-brief",
-    "task-brief-empty",
-    "task-status-form",
-    "task-status-select",
-    "task-status-save",
-    "task-status-message",
   ]) {
-    assert.match(page, new RegExp(`id="${id}"`), `missing tasks page element ${id}`);
+    assert.match(page, new RegExp(`id="${id}"`), `missing chat task panel element ${id}`);
   }
+  assert.match(page, /data-chat-panel-tab="files"/);
+  assert.match(page, /data-chat-panel-tab="tasks"/);
+  assert.match(page, /role="tablist"/);
+  assert.match(page, /role="region" aria-label=\{translate\(locale, "chat\.chat_panel_label"\)\}/);
+  assert.match(page, /aria-controls="artifacts-panel"/);
+  assert.match(page, /aria-controls="tasks-panel"/);
   assert.match(page, /role="status"/);
   assert.match(page, /role="alert"/);
   assert.doesNotMatch(page, /innerHTML|https?:\/\//);
@@ -760,74 +775,90 @@ test("loop tasks page, BFF routes, navigation, catalogs, and CSP are wired", () 
     "web/pages/operations.astro",
   ]) {
     const source = readFileSync(resolve(file), "utf8");
-    assert.match(source, /href="\/tasks"/, `${file} must link to /tasks`);
-    assert.match(source, /nav\.tasks/, `${file} must use the localized nav.tasks label`);
+    assert.doesNotMatch(source, /href="\/tasks"/, `${file} must not link to the removed /tasks page`);
+    assert.doesNotMatch(source, /nav\.tasks/, `${file} must not use the removed nav.tasks label`);
   }
 
-  assert.match(indexRoute, /await isAuthenticated\(request\)/);
-  assert.match(indexRoute, /proxy\(/);
-  assert.match(indexRoute, /\/v1\/tasks/);
-  assert.doesNotMatch(indexRoute, /PI_KIT_ENGINE_TOKEN/);
+  assert.match(listRoute, /await isAuthenticated\(request\)/);
+  assert.match(listRoute, /sameOriginAllowed\(request\)/);
+  assert.match(listRoute, /validChatId\(params\.chatId\)/);
+  assert.match(listRoute, /proxy\(`\/v1\/tasks\/\$\{encodeURIComponent\(chatId\)\}`\)/);
+  assert.doesNotMatch(listRoute, /PI_KIT_ENGINE_TOKEN/);
   assert.match(detailRoute, /await isAuthenticated\(request\)/);
-  assert.match(detailRoute, /proxy\(/);
-  assert.match(detailRoute, /isValidTaskId/);
+  assert.match(detailRoute, /sameOriginAllowed\(request\)/);
+  assert.match(detailRoute, /validChatId\(params\.chatId\)/);
+  assert.match(detailRoute, /validTaskId\(params\.taskId\)/);
   assert.match(detailRoute, /readBody\(request, MAX_TASK_PATCH_BODY_BYTES\)/);
   assert.match(detailRoute, /method: "PATCH"/);
-  assert.match(detailRoute, /sameOriginAllowed/);
-  assert.match(detailRoute, /\/v1\/tasks\/\$\{encodeURIComponent/);
+  assert.match(detailRoute, /method: "DELETE"/);
+  assert.match(detailRoute, /\/v1\/tasks\/\$\{encodeURIComponent\(chatId\)\}/);
   assert.doesNotMatch(detailRoute, /PI_KIT_ENGINE_TOKEN/);
   assert.match(bff, /engineFetch\(/);
   assert.match(bff, /PI_KIT_ENGINE_TOKEN/);
   assert.match(bff, /sanitizeEngineError/);
   assert.match(bff, /MAX_TASK_ERROR_MESSAGE_CHARS/);
+  assert.match(bff, /sameOriginAllowed/);
+  assert.match(bff, /isValidChatId/);
+  assert.match(bff, /isValidTaskId/);
+  assert.match(bff, /issueUrl/);
+  assert.match(bff, /branch/);
 
   assert.doesNotMatch(script, /innerHTML/);
   assert.match(script, /renderMarkdown/);
   assert.match(script, /safeHref/);
   assert.match(script, /noopener noreferrer/);
-  assert.match(script, /\/api\/tasks/);
+  assert.match(script, /\/api\/tasks\/\$\{encodeURIComponent\(chatId\)\}/);
   assert.match(script, /method: "PATCH"/);
-  assert.match(script, /JSON\.stringify\(\{ status:/);
-  assert.doesNotMatch(script, /https?:\/\//);
+  assert.match(script, /method: "DELETE"/);
+  assert.match(script, /JSON\.stringify\(\{ status \}\)/);
+  assert.match(script, /chat\.tasks_action_delete_confirm/);
+  assert.match(script, /setChatPanelOpen/);
+  assert.match(script, /handleChatPanelTabKeydown/);
+  assert.match(script, /key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End"/);
+  assert.match(script, /key === "ArrowLeft"/);
+  assert.match(script, /key === "Home"/);
+  assert.match(script, /tab\.addEventListener\("keydown"/);
+  assert.match(script, /chat\.tasks_preview_heading/);
+  assert.match(script, /taskBrief\.dataset\.mode/);
 
-  const enKeys = Object.keys(catalogs.en).filter((key) => key === "nav.tasks" || key.startsWith("tasks."));
-  const esKeys = Object.keys(catalogs.es).filter((key) => key === "nav.tasks" || key.startsWith("tasks."));
-  assert.deepEqual(new Set(esKeys), new Set(enKeys));
+  const taskKeys = Object.keys(catalogs.en).filter((key) => key.startsWith("chat.tasks"));
+  const esTaskKeys = Object.keys(catalogs.es).filter((key) => key.startsWith("chat.tasks"));
+  assert.ok(taskKeys.length > 0);
+  assert.deepEqual(new Set(esTaskKeys), new Set(taskKeys));
+  assert.equal(Object.keys(catalogs.en).some((key) => key === "nav.tasks" || key.startsWith("tasks.")), false);
+  assert.equal(Object.keys(catalogs.es).some((key) => key === "nav.tasks" || key.startsWith("tasks.")), false);
   for (const key of [
-    "nav.tasks",
-    "tasks.title",
-    "tasks.back",
-    "tasks.refresh",
-    "tasks.loading",
-    "tasks.empty",
-    "tasks.load_error",
-    "tasks.select",
-    "tasks.field.status",
-    "tasks.field.directory",
-    "tasks.field.origin",
-    "tasks.field.links",
-    "tasks.field.parent",
-    "tasks.field.followups",
-    "tasks.field.created",
-    "tasks.field.updated",
-    "tasks.status.save",
-    "tasks.status.error",
-    "tasks.brief.heading",
-    "tasks.brief.empty",
+    "chat.files_tasks",
+    "chat.tasks",
+    "chat.tasks_count",
+    "chat.tasks_status_draft",
+    "chat.tasks_status_ready",
+    "chat.tasks_status_resolved",
+    "chat.tasks_field_status",
+    "chat.tasks_field_directory",
+    "chat.tasks_field_links",
+    "chat.tasks_brief_heading",
+    "chat.tasks_preview_heading",
+    "chat.tasks_action_ready",
+    "chat.tasks_action_resolve",
+    "chat.tasks_action_delete",
+    "chat.tasks_action_delete_confirm",
   ]) {
-    assert.ok(enKeys.includes(key), `missing EN key ${key}`);
-    assert.ok(esKeys.includes(key), `missing ES key ${key}`);
+    assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
+    assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
   }
 
-  assert.match(css, /\.tasks-shell/);
-  assert.match(css, /\.tasks-layout/);
+  assert.match(css, /\.chat-side-panels/);
+  assert.match(css, /\.chat-panel-tabs/);
+  assert.match(css, /\.tasks-list-panel/);
+  assert.match(css, /\.task-detail-panel/);
   assert.match(css, /\.task-item/);
   assert.match(css, /\.task-brief/);
+  assert.match(css, /data-tasks-open="true"/);
   assert.match(config, /frame-src 'self'/);
   assert.doesNotMatch(config, /unsafe-inline|unsafe-eval/);
   assert.match(css, /focus-visible/);
 });
-
 
 test("locale switch forms, shared client script, and BFF preserve safe return paths", () => {
   const login = readFileSync(resolve("web/pages/login.astro"), "utf8");
@@ -1141,7 +1172,7 @@ test("chat artifacts routes, panel markup, relative links, and CSP iframe suppor
   assert.ok(tabletStart >= 0 && desktopStart > tabletStart);
   assert.doesNotMatch(css.slice(tabletStart, desktopStart), /\.artifacts-back\s*\{\s*display:\s*none/);
   assert.match(css.slice(desktopStart), /\.artifacts-back\s*\{\s*display:\s*none/);
-  assert.match(script, /artifactsOpen && event\.key === "Escape"/);
+  assert.match(script, /activeChatPanel !== null && event\.key === "Escape"/);
   for (const key of Object.keys(catalogs.en).filter((key) => key.startsWith("chat.files"))) {
     assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
   }

@@ -252,5 +252,5 @@ test("artifact UI markup and CSP wiring expose the panel and same-origin iframes
   assert.ok(tabletStart >= 0 && desktopStart > tabletStart);
   assert.doesNotMatch(css.slice(tabletStart, desktopStart), /\.artifacts-back\s*\{\s*display:\s*none/);
   assert.match(css.slice(desktopStart), /\.artifacts-back\s*\{\s*display:\s*none/);
-  assert.match(script, /artifactsOpen && event\.key === "Escape"/);
+  assert.match(script, /activeChatPanel !== null && event\.key === "Escape"/);
 });

@@ -509,11 +509,10 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
     const backdrop = document.querySelector<HTMLElement>("#sidebar-backdrop");
     const notificationNav = document.querySelector<HTMLElement>(".notification-nav");
     const operationsNav = document.querySelector<HTMLElement>(".operations-nav");
-    const tasksNav = document.querySelector<HTMLElement>(".tasks-nav");
     const badge = document.querySelector<HTMLElement>("#notification-badge");
     if (!sidebar || !chatPanel || !messages || !history || !composerWrap || !composer
       || !attach || !palette || !send || !cancel || !textarea || !toggle || !backdrop
-      || !notificationNav || !operationsNav || !tasksNav || !badge) {
+      || !notificationNav || !operationsNav || !badge) {
       throw new Error("missing desktop chat elements");
     }
     badge.hidden = false;
@@ -597,7 +596,6 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
       nav: {
         notificationDisplay: getComputedStyle(notificationNav).display,
         operationsDisplay: getComputedStyle(operationsNav).display,
-        tasksDisplay: getComputedStyle(tasksNav).display,
         badgeRightGap: rect(notificationNav).right - rect(badge).right,
       },
       cards: cards.map((element) => ({
@@ -619,7 +617,6 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
   }
   expect(metrics.nav.notificationDisplay).toBe("flex");
   expect(metrics.nav.operationsDisplay).toBe("flex");
-  expect(metrics.nav.tasksDisplay).toBe("flex");
   expect(metrics.nav.badgeRightGap).toBeGreaterThanOrEqual(6);
   expect(metrics.nav.badgeRightGap).toBeLessThanOrEqual(10);
   expect(metrics.sidebar).toEqual({
