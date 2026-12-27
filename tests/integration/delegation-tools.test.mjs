@@ -112,6 +112,15 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
       /Any concrete failure mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a Note/i,
       `${role} guidelines must keep concrete failure mechanisms out of Notes`,
     );
+    assert.match(guidelines, /Repeated-class loop brake/i, `${role} guidelines must include the repeated-class loop brake`);
+    assert.match(guidelines, /Guard\/parser threat-model boundary/i, `${role} guidelines must include the threat-model boundary`);
+  }
+  for (const [role, description] of [
+    ["developer", tools.get("developer").description],
+    ["reviewer", reviewerTool.description],
+  ]) {
+    assert.match(description, /Repeated-class loop brake/i, `${role} description must include the repeated-class loop brake`);
+    assert.match(description, /Guard\/parser threat-model boundary/i, `${role} description must include the threat-model boundary`);
   }
   const updates = [];
   const started = Date.now();

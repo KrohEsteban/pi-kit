@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { assertBatchRepeatedClassBrakeContract, assertDelegatedMemoryHandoffContract, assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertRepeatedClassBrakeContract, assertReviewerBlockingBarContract, assertThreatModelBoundaryContract, assertWorkflowContractDoc, extractRolePromptGuidelines } from "../../helpers/agents-doc.mjs";
+import { assertBatchRepeatedClassBrakeContract, assertDelegatedMemoryHandoffContract, assertDraftPrFirstContract, assertCurrentRuntimeGuidance, assertNoNineReviewCap, assertNoRetiredWorkflowWording, assertRepeatedClassBrakeContract, assertReviewerBlockingBarContract, assertThreatModelBoundaryContract, assertWorkflowContractDoc, extractRoleDescription, extractRolePromptGuidelines } from "../../helpers/agents-doc.mjs";
 
 const readme = readFileSync(resolve("README.md"), "utf8");
 const runbook = readFileSync(resolve("doc/runbook.md"), "utf8");
@@ -1077,6 +1077,39 @@ test("runtime promptGuidelines pin review authority in developer and reviewer bl
         () => assertCurrentRuntimeGuidance(mutated, { label: `regressed ${role} promptGuidelines` }),
         new RegExp(`${role} promptGuidelines`),
         `${label} in ${role} guidelines must fail`,
+      );
+    }
+  }
+});
+
+test("runtime promptGuidelines and descriptions pin the repeated-class brake and threat-model boundary", () => {
+  const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
+  assertCurrentRuntimeGuidance(extension);
+  for (const role of ["developer", "reviewer"]) {
+    const description = extractRoleDescription(extension, role);
+    const guidelines = extractRolePromptGuidelines(extension, role);
+    assert.match(description, /Repeated-class loop brake/i, `${role} description must include the repeated-class loop brake`);
+    assert.match(description, /Guard\/parser threat-model boundary/i, `${role} description must include the threat-model boundary`);
+    assert.match(guidelines, /Repeated-class loop brake/i, `${role} promptGuidelines must include the repeated-class loop brake`);
+    assert.match(guidelines, /Guard\/parser threat-model boundary/i, `${role} promptGuidelines must include the threat-model boundary`);
+    const withoutBrake = guidelines.replace(/Repeated-class loop brake[\s\S]*?concrete in-scope mechanisms remain Findings\./, "");
+    const withoutBoundary = guidelines.replace(/Guard\/parser threat-model boundary[\s\S]*?default in-scope Findings bar applies\./, "");
+    const withoutDescriptionBrake = description.replace(/ Repeated-class loop brake[\s\S]*/, "");
+    const withoutDescriptionBoundary = description.replace(/ Guard\/parser threat-model boundary[\s\S]*/, "");
+    assert.notEqual(withoutBrake, guidelines, `${role} fixture must contain the repeated-class brake`);
+    assert.notEqual(withoutBoundary, guidelines, `${role} fixture must contain the threat-model boundary`);
+    assert.notEqual(withoutDescriptionBrake, description, `${role} description fixture must contain the repeated-class brake`);
+    assert.notEqual(withoutDescriptionBoundary, description, `${role} description fixture must contain the threat-model boundary`);
+    for (const [label, mutated] of [
+      ["repeated-class brake removed from promptGuidelines", extension.replace(guidelines, withoutBrake)],
+      ["threat-model boundary removed from promptGuidelines", extension.replace(guidelines, withoutBoundary)],
+      ["repeated-class brake removed from description", extension.replace(description, withoutDescriptionBrake)],
+      ["threat-model boundary removed from description", extension.replace(description, withoutDescriptionBoundary)],
+    ]) {
+      assert.throws(
+        () => assertCurrentRuntimeGuidance(mutated, { label: `regressed ${role} guidance` }),
+        new RegExp(`${role} (?:description|promptGuidelines)`),
+        `${label} in ${role} must fail`,
       );
     }
   }
