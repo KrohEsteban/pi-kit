@@ -23,7 +23,11 @@ Pi has several operator-facing command sources:
 - **Prompt templates** discovered from user/project/package paths, where the
   Markdown filename becomes the command name. pi-kit ships
   `prompts/pi-kit-status.md` and `prompts/task-loop.md`, available as
-  `/pi-kit-status` and `/task-loop`.
+  `/pi-kit-status` and `/task-loop`. `pi-kit doctor` reports an optional, read-only
+  `packaged-prompts` diagnostic when a user prompt template at
+  `<agentDirectory>/prompts/<name>.md` (respecting `PI_CODING_AGENT_DIR`) shadows a packaged
+  prompt by filename, with the winning user path and shadowed package path and without
+  modifying files; extra host-only prompts are ignored.
 - **Skills** loaded from user/project/package paths and exposed as
   `/skill:<name>` when skill commands are enabled. pi-kit ships fifteen
   packaged skills.

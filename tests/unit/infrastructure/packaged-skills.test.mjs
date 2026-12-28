@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { DoctorService } from "../../../dist/application/doctor-service.js";
-import { inspectPackagedSkills } from "../../../dist/infrastructure/packaged-skills.js";
+import { inspectPackagedPrompts, inspectPackagedSkills } from "../../../dist/infrastructure/packaged-skills.js";
 import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 
 function writeSkill(path, { name, description = "Test skill." } = {}) {
@@ -292,4 +292,122 @@ test("packaged skills are discovered dynamically when a second skill is added", 
     winnerPath: hostBeta,
     packagePath: secondSkill,
   }]);
+});
+
+test("packaged prompts without user overrides report a concise ok check", (t) => {
+  const { packageRoot, paths } = setup(t);
+  mkdirSync(join(packageRoot, "prompts"), { recursive: true });
+  writeFileSync(join(packageRoot, "prompts", "alpha.md"), "# Alpha prompt\n");
+  writeFileSync(join(packageRoot, "prompts", "beta.md"), "# Beta prompt\n");
+
+  const inspection = inspectPackagedPrompts(packageRoot, paths);
+  assert.deepEqual(inspection, {
+    ok: true,
+    checked: 2,
+    collisions: [],
+    detail: "no shadowed packaged prompts (2 checked)",
+  });
+});
+
+test("user prompt shadows a packaged prompt without touching files", (t) => {
+  const { packageRoot, paths } = setup(t);
+  const packagePrompt = join(packageRoot, "prompts", "alpha.md");
+  const userPrompt = join(paths.agentDirectory, "prompts", "alpha.md");
+  mkdirSync(dirname(packagePrompt), { recursive: true });
+  writeFileSync(packagePrompt, "# Packaged alpha\n");
+  mkdirSync(dirname(userPrompt), { recursive: true });
+  writeFileSync(userPrompt, "# User alpha\n");
+  const packageBefore = readFileSync(packagePrompt, "utf8");
+  const userBefore = readFileSync(userPrompt, "utf8");
+
+  const inspection = inspectPackagedPrompts(packageRoot, paths);
+  assert.equal(inspection.ok, false);
+  assert.equal(inspection.checked, 1);
+  assert.deepEqual(inspection.collisions, [{
+    name: "alpha",
+    winnerPath: userPrompt,
+    packagePath: packagePrompt,
+  }]);
+  assert.match(inspection.detail, /packaged prompt 'alpha' is shadowed/);
+  assert.match(inspection.detail, new RegExp(`Pi loads ${userPrompt}`));
+  assert.match(inspection.detail, new RegExp(`instead of ${packagePrompt}`));
+  assert.match(inspection.detail, /keep it as an intentional override, rename it, or remove it/);
+  assert.match(inspection.detail, /no files were changed/);
+  assert.equal(readFileSync(packagePrompt, "utf8"), packageBefore);
+  assert.equal(readFileSync(userPrompt, "utf8"), userBefore);
+});
+
+test("packaged prompt shadowing respects a custom agent directory", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-packaged-prompts-custom-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const packageRoot = join(home, "package");
+  const customAgentDirectory = join(home, "custom-agent");
+  const paths = resolveRuntimePaths({
+    PI_KIT_HOME: join(home, "state"),
+    HOME: home,
+    PI_CODING_AGENT_DIR: customAgentDirectory,
+  });
+  const packagePrompt = join(packageRoot, "prompts", "alpha.md");
+  mkdirSync(dirname(packagePrompt), { recursive: true });
+  writeFileSync(packagePrompt, "# Packaged alpha\n");
+
+  const defaultUserPrompt = join(home, ".pi", "agent", "prompts", "alpha.md");
+  mkdirSync(dirname(defaultUserPrompt), { recursive: true });
+  writeFileSync(defaultUserPrompt, "# Default directory prompt\n");
+  const clean = inspectPackagedPrompts(packageRoot, paths);
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.collisions, []);
+
+  const customUserPrompt = join(customAgentDirectory, "prompts", "alpha.md");
+  mkdirSync(dirname(customUserPrompt), { recursive: true });
+  writeFileSync(customUserPrompt, "# Custom directory prompt\n");
+  const shadowed = inspectPackagedPrompts(packageRoot, paths);
+  assert.equal(shadowed.ok, false);
+  assert.deepEqual(shadowed.collisions, [{
+    name: "alpha",
+    winnerPath: customUserPrompt,
+    packagePath: packagePrompt,
+  }]);
+});
+
+test("extra host-only prompts are ignored by packaged prompt inspection", (t) => {
+  const { packageRoot, paths } = setup(t);
+  const packagePrompt = join(packageRoot, "prompts", "alpha.md");
+  mkdirSync(dirname(packagePrompt), { recursive: true });
+  writeFileSync(packagePrompt, "# Packaged alpha\n");
+  const hostOnly = join(paths.agentDirectory, "prompts", "host-only.md");
+  mkdirSync(dirname(hostOnly), { recursive: true });
+  writeFileSync(hostOnly, "# Host only\n");
+
+  const inspection = inspectPackagedPrompts(packageRoot, paths);
+  assert.equal(inspection.ok, true);
+  assert.equal(inspection.checked, 1);
+  assert.deepEqual(inspection.collisions, []);
+  assert.equal(inspection.detail, "no shadowed packaged prompts (1 checked)");
+});
+
+test("packaged prompts doctor check is optional and read-only", async (t) => {
+  const { packageRoot, paths } = setup(t);
+  const packagePrompt = join(packageRoot, "prompts", "alpha.md");
+  mkdirSync(dirname(packagePrompt), { recursive: true });
+  writeFileSync(packagePrompt, "# Packaged alpha\n");
+
+  const doctor = new DoctorService(packageRoot, paths, new FakeRunner(), { cacheTtlMs: 0 });
+  const clean = (await doctor.check()).find((item) => item.name === "packaged-prompts");
+  assert.deepEqual(clean, {
+    name: "packaged-prompts",
+    required: false,
+    ok: true,
+    detail: "no shadowed packaged prompts (1 checked)",
+  });
+
+  const userPrompt = join(paths.agentDirectory, "prompts", "alpha.md");
+  mkdirSync(dirname(userPrompt), { recursive: true });
+  writeFileSync(userPrompt, "# User alpha\n");
+  const report = await doctor.report({ force: true });
+  assert.equal(report.ok, true);
+  const check = report.checks.find((item) => item.name === "packaged-prompts");
+  assert.equal(check.required, false);
+  assert.equal(check.ok, false);
+  assert.match(check.detail, new RegExp(`Pi loads ${userPrompt}`));
 });

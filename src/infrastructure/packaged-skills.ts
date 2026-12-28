@@ -257,3 +257,99 @@ export function inspectPackagedSkills(
     detail,
   };
 }
+
+export interface PackagedPromptCollision {
+  name: string;
+  winnerPath: string;
+  packagePath: string;
+}
+
+export interface PackagedPromptsInspection {
+  ok: boolean;
+  checked: number;
+  collisions: PackagedPromptCollision[];
+  detail: string;
+}
+
+interface PromptFile {
+  name: string;
+  path: string;
+}
+
+function discoverPackagePrompts(packageRoot: string): PromptFile[] {
+  const promptsRoot = resolve(packageRoot, "prompts");
+  const discovered: PromptFile[] = [];
+  for (const entry of readDirectory(promptsRoot)) {
+    if (!entry.name.endsWith(".md")) continue;
+    const promptPath = resolve(promptsRoot, entry.name);
+    const kind = followEntry(promptPath, entry);
+    if (kind === null || !kind.isFile) continue;
+    discovered.push({
+      name: entry.name.slice(0, -3),
+      path: promptPath,
+    });
+  }
+  return discovered.sort((left, right) => (
+    left.name < right.name ? -1 : left.name > right.name ? 1 : left.name === right.name
+      ? (left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
+      : 0
+  ));
+}
+
+function discoverHostPrompts(promptsRoot: string): Map<string, PromptFile> {
+  const discovered = new Map<string, PromptFile>();
+  for (const entry of readDirectory(promptsRoot)) {
+    if (!entry.name.endsWith(".md")) continue;
+    const promptPath = resolve(promptsRoot, entry.name);
+    const kind = followEntry(promptPath, entry);
+    if (kind === null || !kind.isFile) continue;
+    const name = entry.name.slice(0, -3);
+    if (!discovered.has(name)) discovered.set(name, { name, path: promptPath });
+  }
+  return discovered;
+}
+
+function promptCollisionDetail(collision: PackagedPromptCollision): string {
+  return `packaged prompt '${collision.name}' is shadowed: Pi loads ${collision.winnerPath} instead of ${collision.packagePath}; review the host prompt and keep it as an intentional override, rename it, or remove it (no files were changed)`;
+}
+
+/**
+ * Read-only diagnostic for user prompt templates under `<agentDirectory>/prompts` that share a
+ * filename with a packaged prompt template under `<packageRoot>/prompts`. Pi gives user prompt
+ * templates precedence over package resources, so the host file wins. Project-local and custom
+ * settings prompt roots are outside this check. No files or discovery precedence are changed.
+ */
+export function inspectPackagedPrompts(
+  packageRoot: string,
+  paths: Pick<RuntimePaths, "agentDirectory">,
+): PackagedPromptsInspection {
+  const resolvedPackageRoot = resolve(packageRoot);
+  const packagedPrompts = discoverPackagePrompts(resolvedPackageRoot);
+  const hostPromptsRoot = resolve(paths.agentDirectory, "prompts");
+  const hostPrompts = isInside(hostPromptsRoot, resolvedPackageRoot)
+    ? new Map<string, PromptFile>()
+    : discoverHostPrompts(hostPromptsRoot);
+
+  const collisions: PackagedPromptCollision[] = [];
+  const seenNames = new Set<string>();
+  for (const packaged of packagedPrompts) {
+    if (seenNames.has(packaged.name)) continue;
+    seenNames.add(packaged.name);
+    const host = hostPrompts.get(packaged.name);
+    if (host === undefined) continue;
+    collisions.push({
+      name: packaged.name,
+      winnerPath: host.path,
+      packagePath: packaged.path,
+    });
+  }
+  const detail = collisions.length === 0
+    ? `no shadowed packaged prompts (${packagedPrompts.length} checked)`
+    : collisions.map(promptCollisionDetail).join("; ");
+  return {
+    ok: collisions.length === 0,
+    checked: packagedPrompts.length,
+    collisions,
+    detail,
+  };
+}

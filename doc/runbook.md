@@ -56,6 +56,10 @@
    startup. `pi-kit doctor` reports the optional, read-only `packaged-skills` diagnostic with the
    winning host path and the shadowed package path; the operator may keep an intentional override,
    rename it, or remove it. Doctor never changes files, and extra host-only skills are allowed.
+   The same doctor output includes an optional, read-only `packaged-prompts` diagnostic when a
+   user prompt template at `<agentDirectory>/prompts/<name>.md` (respecting
+   `PI_CODING_AGENT_DIR`) shadows a packaged prompt at `prompts/<name>.md`, reporting the winning
+   user path and the shadowed package path without touching files.
 
 6. Optional: reinstall the systemd user units without touching Compose:
 
@@ -1431,7 +1435,9 @@ orchestrator instructions (`orchestrator-instructions`), the local delegation cr
 (`delegation-credential`), the optional read-only `package-lock` check (see
 [Package-lock check and recovery](#package-lock-check-and-recovery)), the optional non-blocking
 `packaged-skills` diagnostic for host skills shadowing packaged skills in Pi's default user auto
-roots (winner and package paths; read-only), the optional `memory-context` check that reports
+roots and the optional, read-only `packaged-prompts` diagnostic for user prompt templates under
+`<agentDirectory>/prompts` shadowing packaged prompts under `prompts` (winner and package paths,
+respecting `PI_CODING_AGENT_DIR`; no files changed), the optional `memory-context` check that reports
 truncated or omitted injected memory context sections with their raw/budget/included chars and raw
 `MEMORY.md`/wiki index sizes against their caps so the operator can prune an overflowing injected
 section or over-cap `memory/MEMORY.md`, while an over-cap `memory/wiki/index.md` is reported as a

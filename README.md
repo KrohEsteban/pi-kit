@@ -1379,7 +1379,10 @@ and project, while `pi-kit-maintenance` is specific to pi-kit hosts. Pi keeps th
 copy when skill names collide; `pi-kit doctor` includes an optional, read-only `packaged-skills`
 diagnostic that reports any host skill shadowing a packaged skill in Pi's default user skill roots
 with the winning and package paths, so the operator can keep an intentional override, rename it,
-or remove it. Extra host-only skills are allowed and ignored by this check.
+or remove it. Extra host-only skills are allowed and ignored by this check. It also includes an
+optional, read-only `packaged-prompts` diagnostic that reports user prompt templates under
+`<agentDirectory>/prompts/<name>.md` (respecting `PI_CODING_AGENT_DIR`) shadowing packaged prompts
+under `prompts/<name>.md`, with the winning and package paths and without changing files.
 
 ## Development
 
