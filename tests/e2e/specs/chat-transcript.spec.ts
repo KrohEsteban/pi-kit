@@ -22,8 +22,8 @@ function memoryHistoryRecords(home: string): Array<Record<string, unknown>> {
   return raw.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
-async function seedTableChat(app: Stack): Promise<string> {
-  const chat = await app.createChat("Table chat");
+async function seedAssistantChat(app: Stack, title: string, assistantText: string): Promise<string> {
+  const chat = await app.createChat(title);
   const directory = join(app.home, "sessions");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const records = [
@@ -39,7 +39,7 @@ async function seedTableChat(app: Stack): Promise<string> {
       id: "u1",
       parentId: null,
       timestamp: "2026-12-14T12:00:01.000Z",
-      message: { role: "user", content: [{ type: "text", text: "Show the table" }] },
+      message: { role: "user", content: [{ type: "text", text: "Show the content" }] },
     },
     {
       type: "message",
@@ -48,7 +48,7 @@ async function seedTableChat(app: Stack): Promise<string> {
       timestamp: "2026-12-14T12:00:02.000Z",
       message: {
         role: "assistant",
-        content: [{ type: "text", text: STRUCTURED_TRANSCRIPT_FINAL_TEXT }],
+        content: [{ type: "text", text: assistantText }],
       },
     },
   ];
@@ -57,6 +57,10 @@ async function seedTableChat(app: Stack): Promise<string> {
     `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
   );
   return chat.id;
+}
+
+async function seedTableChat(app: Stack): Promise<string> {
+  return seedAssistantChat(app, "Table chat", STRUCTURED_TRANSCRIPT_FINAL_TEXT);
 }
 
 async function expectTranscriptContent(page: Page, options: { live: boolean }): Promise<void> {
@@ -187,6 +191,46 @@ test("Markdown tables keep the document within 320/390/768/1280 viewports and sc
       expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth + 10);
     }
   }
+});
+
+test("Markdown code blocks copy raw code text with transient Copied feedback and no narrow overflow", async ({ page, context, app }) => {
+  const rawCode = ["const answer = 42;", "console.log(\"the answer is\", answer);"].join("\n");
+  const markdown = ["```typescript", rawCode, "```"].join("\n");
+  const chatId = await seedAssistantChat(app, "Code chat", markdown);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(app.webUrl).origin });
+  await signIn(page, app);
+  const row = page.locator(`#session-list .session-row[data-session-id="${chatId}"]`);
+  await expect(row).toHaveCount(1);
+  await row.locator(".session-item").click();
+  await expect(page.locator("#chat-title")).toHaveText("Code chat");
+
+  const block = page.locator(".message-assistant .code-block");
+  await expect(block).toHaveCount(1);
+  await expect(block.locator(".code-lang")).toHaveText("typescript");
+  await expect(block.locator("pre")).toHaveText(rawCode);
+  const copy = block.locator("button.code-copy");
+  await expect(copy).toHaveAttribute("type", "button");
+  await expect(copy).toHaveText("Copy");
+  await expect(copy).toHaveAttribute("aria-label", "Copy");
+
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: width < 768 ? 844 : 800 });
+    await expectNoHorizontalOverflow(page);
+    const withinViewport = await copy.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth;
+    });
+    expect(withinViewport).toBe(true);
+  }
+
+  await copy.focus();
+  await expect(copy).toBeFocused();
+  await copy.click();
+  await expect(copy).toHaveText("Copied");
+  await expect(copy).toHaveAttribute("aria-label", "Copied");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(rawCode);
+  await expect(copy).toHaveText("Copy");
+  await expect(copy).toHaveAttribute("aria-label", "Copy");
 });
 
 test("desktop Enter sends while Shift+Enter inserts a newline", async ({ page, app }) => {

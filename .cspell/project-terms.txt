@@ -515,3 +515,5 @@ creala
 cambiarla
 transición
 permitida
+Copiar
+Copiado

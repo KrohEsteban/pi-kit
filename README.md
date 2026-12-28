@@ -73,7 +73,7 @@ validation with exact cleanup on definite pre-send rejection (including `prompt_
 retention on accepted or ambiguous post-dispatch outcomes while preserving pre-existing uploads,
 streams assistant text, thinking,
 and live tool calls, renders sanitized assistant Markdown (headings, lists, blockquotes, links,
-inline code, fenced code blocks with language labels and scrollable preformatted layout, tables)
+inline code, fenced code blocks with language labels, localized copy controls with transient Copied feedback, and scrollable preformatted layout, tables)
 while keeping user messages plain text, and uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`,
 `ls`, `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`, `list_artifacts`, `task_create`, `task_list`, `task_get`, `task_update`, `task_delete`). Live SSE and `memory/history.jsonl` carry only user messages and final assistant text: the live mapper ignores `toolResult`, tool-role, thinking-only, tool-call-only, and unknown-role messages, never emits `[tool: ...]` placeholders, and keeps tool output in structured history and collapsible tool cards; the web client also defensively drops live tool-role and placeholder-only assistant messages while still rendering legacy snapshot tool bubbles. The web UI also includes an authenticated
 `/notifications` global inbox with an unread badge in the chat sidebar, composable level and unread

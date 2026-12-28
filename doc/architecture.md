@@ -479,8 +479,9 @@ stdin loss reported as `pi_not_running`) may have occurred after dispatch and ar
 Images are sent to Pi as `images` and non-image absolute paths are appended to the canonical prompt.
 The chat UI renders sanitized assistant Markdown using a DOM-constructing whitelist renderer
 (no model text assigned to `innerHTML`): headings, lists, blockquotes, safe http/https/mailto links
-with `rel="noopener noreferrer"`, inline code, fenced code blocks with language labels and
-scrollable preformatted layout, and tables wrapped in a horizontally scrollable `.table-wrap`
+with `rel="noopener noreferrer"`, inline code, fenced code blocks with language labels,
+localized copy controls with transient Copied feedback, and scrollable preformatted layout, and tables
+wrapped in a horizontally scrollable `.table-wrap`
 (8rem minimum columns, 18rem cap on header and body cells, break-word wrapping, non-hyphenated normal word breaking,
 compact padding and top alignment, nowrap inline code) so wide tables stay readable on mobile
 without document overflow. Raw HTML stays inert text, user messages remain plain
