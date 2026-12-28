@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import type { CommandResult, ProcessRunner } from "../application/ports.js";
 import {
@@ -12,6 +12,7 @@ import {
   PI_KIT_PACKAGE_SOURCE,
   UPDATE_LOCK_TIMEOUT_MS,
   UPDATE_PACKAGE_UPDATE_TIMEOUT_MS,
+  UPDATE_PREFLIGHT_TIMEOUT_MS,
   UPDATE_REVISION_TIMEOUT_MS,
   UPDATE_RUNNER_MARKER,
   boundDiagnostic,
@@ -63,6 +64,38 @@ function updateFailure(detail: string): AppError {
     boundDiagnostic(`pi update ${PI_KIT_PACKAGE_SOURCE} failed: ${detail}`, MAX_UPDATE_ERROR_CHARS),
     500,
   );
+}
+
+function preflightFailure(detail: string): AppError {
+  return new AppError(
+    "package_update_preflight_failed",
+    boundDiagnostic(`package checkout preflight failed: ${detail}`, MAX_UPDATE_ERROR_CHARS),
+    500,
+  );
+}
+
+function notGitRepository(result: CommandResult): boolean {
+  const diagnostic = `${result.stderr}\n${result.stdout}`;
+  return /not a git repository/i.test(diagnostic);
+}
+
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function dirtiedPaths(stdout: string): string[] {
+  const paths: string[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line.length === 0) continue;
+    const pathPart = line.length > 3 ? line.slice(3) : line.trim();
+    const arrow = pathPart.indexOf(" -> ");
+    paths.push(arrow >= 0 ? pathPart.slice(arrow + 4) : pathPart);
+  }
+  return paths;
 }
 
 function restoreFailure(detail: string): AppError {
@@ -118,7 +151,80 @@ export class PackageUpdateRunner {
     }
   }
 
+  public async preflightPackageUpdate(
+    signal: AbortSignal = new AbortController().signal,
+  ): Promise<void> {
+    let rootResult: CommandResult;
+    try {
+      rootResult = await this.#runner.run(
+        "git",
+        ["-C", this.#packageRoot, "rev-parse", "--show-toplevel"],
+        UPDATE_PREFLIGHT_TIMEOUT_MS,
+        {
+          cwd: this.#paths.home,
+          env: this.sanitizedEnv(),
+          inheritEnv: false,
+          signal,
+        },
+      );
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw preflightFailure(errorMessage(error));
+    }
+    if (rootResult.code !== 0) {
+      if (notGitRepository(rootResult)) return;
+      const detail = rootResult.stderr.trim()
+        || rootResult.stdout.trim()
+        || `git rev-parse --show-toplevel exited with ${rootResult.code}`;
+      throw preflightFailure(detail);
+    }
+    const repoRoot = rootResult.stdout.trim();
+    if (repoRoot.length === 0) {
+      throw preflightFailure("git rev-parse --show-toplevel returned an empty path");
+    }
+    if (canonicalPath(repoRoot) !== canonicalPath(this.#packageRoot)) return;
+
+    let result: CommandResult;
+    try {
+      result = await this.#runner.run(
+        "git",
+        ["-C", this.#packageRoot, "status", "--porcelain", "--untracked-files=normal"],
+        UPDATE_PREFLIGHT_TIMEOUT_MS,
+        {
+          cwd: this.#paths.home,
+          env: this.sanitizedEnv(),
+          inheritEnv: false,
+          signal,
+        },
+      );
+    } catch (error) {
+      if (signal.aborted) throw error;
+      throw preflightFailure(errorMessage(error));
+    }
+    if (result.code !== 0) {
+      const detail = result.stderr.trim()
+        || result.stdout.trim()
+        || `git status exited with ${result.code}`;
+      throw preflightFailure(detail);
+    }
+    const lines = result.stdout.split(/\r?\n/).filter((line) => line.length > 0);
+    if (lines.length === 0) return;
+    const paths = [...new Set(dirtiedPaths(result.stdout))];
+    const visible = paths.slice(0, 5).join(", ");
+    const extra = paths.length > 5 ? `, +${paths.length - 5} more` : "";
+    const sample = boundDiagnostic(`${visible}${extra}`, 160);
+    throw new AppError(
+      "package_update_checkout_dirty",
+      boundDiagnostic(
+        `managed package checkout has local changes (${lines.length} ${lines.length === 1 ? "entry" : "entries"}: ${sample}); refusing to run pi update because it runs git reset --hard and git clean -fdx in that checkout. Commit, stash, or move the changes, and do not develop in the managed checkout.`,
+        MAX_UPDATE_ERROR_CHARS,
+      ),
+      500,
+    );
+  }
+
   public async runPackageUpdate(signal: AbortSignal = new AbortController().signal): Promise<void> {
+    await this.preflightPackageUpdate(signal);
     let result: CommandResult;
     try {
       result = await this.#runner.run(

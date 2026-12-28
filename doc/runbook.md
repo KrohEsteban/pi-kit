@@ -1971,7 +1971,8 @@ install/update commands and settings accordingly.
 ### What pi update does in the managed checkout
 
 Pi owns the git package checkout at `~/.pi/agent/git/github.com/KrohEsteban/pi-kit` and manages its
-dependencies; do not edit that checkout, because Pi overwrites it. For an unpinned git package
+dependencies; do not edit or develop in that checkout, because Pi overwrites it. Keep development
+work in a separate clone or worktree. For an unpinned git package
 whose upstream commit changed, `pi update` runs in the managed checkout:
 
 - `git fetch --prune --no-tags origin +refs/heads/<branch>:refs/remotes/origin/<branch>` (or the
@@ -2043,16 +2044,27 @@ table):
    `state/pi-kit.sqlite` while the engine is stopped, preserving the in-flight operation row,
    before any package mutation. A stop error or an active unit past the timeout fails with
    `systemd_stop_failed` before migration or package mutation.
-2. `package-update` records the previous revision, then runs `pi update
-   git:github.com/KrohEsteban/pi-kit` only (never `--all`, `--self`, or Pi core) with working
-   directory `PI_KIT_HOME` and an explicit sanitized environment containing only `PATH`, `HOME`,
-   `PI_KIT_HOME`, and `PI_CODING_AGENT_DIR` plus optional non-secret systemd user-bus variables
-   (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`) when present and valid (no engine, web, SearXNG, Cloudflare, or delegation
-   tokens), then records `current_revision`. Dispatch forwards those bus
+2. `package-update` first records `previous_revision`, then runs the managed-checkout preflight,
+   and only after that runs `pi update git:github.com/KrohEsteban/pi-kit` only (never `--all`,
+   `--self`, or Pi core) with working directory `PI_KIT_HOME` and an explicit sanitized environment
+   containing only `PATH`, `HOME`, `PI_KIT_HOME`, and `PI_CODING_AGENT_DIR` plus optional
+   non-secret systemd user-bus variables (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`) when
+   present and valid (no engine, web, SearXNG, Cloudflare, or delegation tokens), then records
+   `current_revision`. Dispatch forwards those bus
    variables explicitly with `systemd-run --setenv` before the executable so post-`execve`
    `systemctl`/`systemd-run` calls reach the user bus; absent or invalid values are omitted and no
    fallback bus path is synthesized. Nonzero exit, missing `pi`, or timeout fails with
-   `package_update_failed`.
+   `package_update_failed`. The preflight runs after `previous_revision` is recorded and before
+   invoking `pi update`: it verifies `packageRoot` is itself a git repository root, then runs
+   `git -C <packageRoot> status --porcelain --untracked-files=normal` (explicit untracked mode so
+   `status.showUntrackedFiles=no` cannot hide work; ignored paths such as `dist` and `node_modules`
+   are excluded): tracked changes, staged changes, or non-ignored untracked files fail with typed
+   `package_update_checkout_dirty` and actionable guidance to commit, stash, or move them, with no
+   `pi update`, reset, or clean; non-git installations or nested directories outside a repository
+   root skip the preflight without inspecting an ancestor repository; git execution errors or
+   other non-zero statuses fail closed with typed `package_update_preflight_failed`. The preflight
+   never auto-commits or auto-stashes and does not change the checkout. Do not use the managed
+   checkout as a development repository: keep development work in a separate clone or worktree.
 3. `reconcile-lockfile` inspects only the tracked package `package-lock.json`: clean or not-a-git
    is a success; `lock_only` restores only the exact lock path with `git -C '<root>' restore
    --source=HEAD --staged --worktree -- '<lockPath>'`, preserving `package.json` and other
@@ -2091,7 +2103,10 @@ table):
 
 The failure matrix is strict: a failed step records its status, marks every remaining step
 `skipped`, finalizes the operation `failed`, releases `active_key`, and never reports success.
-Terminal failed rows are immutable; after fixing the cause, rerun `/pi-kit update [--tunnel]` to
+A dirty-checkout preflight failure (`package_update_checkout_dirty`) or unverifiable git preflight
+(`package_update_preflight_failed`) happens before `pi update` and performs no reset or clean; the
+operator must commit, stash, move, or isolate the local changes and re-run the update. Terminal
+failed rows are immutable; after fixing the cause, rerun `/pi-kit update [--tunnel]` to
 create a new operation row, which becomes the latest operation `pi-kit doctor` reports (clearing an
 earlier failure from that latest view while the old failed row remains queryable in SQLite). A retry
 after a run that already advanced the package to the target revision succeeds with
@@ -2144,7 +2159,9 @@ reviewed and preserved, never discarded with a blanket reset.
 Maintenance checklist for a detached update:
 
 - Before: choose the host's tunnel setting (`--tunnel` on tunnel hosts, omitted on personal/no-tunnel
-  hosts), note the current commit SHA, and confirm `pi-kit doctor` is healthy.
+  hosts), note the current commit SHA, confirm `git -C ~/.pi/agent/git/github.com/KrohEsteban/pi-kit
+  status --porcelain` has no tracked or non-ignored untracked changes (never develop in the managed
+  checkout; commit, stash, or move local changes), and confirm `pi-kit doctor` is healthy.
 - Run `/pi-kit update [--tunnel]` and keep the chat available for the durable notice.
 - After: inspect `pi-kit doctor` (`update-operation` kind/status/revisions and `package-lock`),
   confirm the `reload-cli` summary marker/version/root/revision, and verify `pi-kit status`,

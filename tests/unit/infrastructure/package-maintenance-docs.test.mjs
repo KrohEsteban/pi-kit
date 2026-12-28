@@ -180,6 +180,8 @@ test("docs document the canonical commands, configuration keys, and error codes"
     "update_in_progress",
     "secret_rotation_requires_host_terminal",
     "package_lock_dirty",
+    "package_update_checkout_dirty",
+    "package_update_preflight_failed",
     "XDG_RUNTIME_DIR",
     "DBUS_SESSION_BUS_ADDRESS",
     "previous_revision",
