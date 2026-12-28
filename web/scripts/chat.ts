@@ -2137,8 +2137,27 @@ function safeTaskHref(raw: string): string | null {
   return null;
 }
 
-function appendTaskLinkOrText(parent: HTMLElement, raw: string): void {
-  const href = safeTaskHref(raw);
+function taskPrHref(value: string, issueUrl: string): string | null {
+  const direct = safeTaskHref(value);
+  if (direct !== null) return direct;
+  const number = /^#?([0-9]{1,9})$/.exec(value.trim());
+  if (number === null) return null;
+  const issueHref = safeTaskHref(issueUrl);
+  if (issueHref === null) return null;
+  try {
+    const parsed = new URL(issueHref);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username !== "" || parsed.password !== "") return null;
+    const match = /^\/([^/]+)\/([^/]+)\/issues\/[0-9]+\/?$/.exec(parsed.pathname);
+    if (match === null) return null;
+    return `${parsed.origin}/${match[1]}/${match[2]}/pull/${number[1]}`;
+  } catch {
+    return null;
+  }
+}
+
+function appendTaskLinkOrText(parent: HTMLElement, raw: string, resolvedHref?: string | null): void {
+  const href = resolvedHref === undefined ? safeTaskHref(raw) : resolvedHref;
   if (href === null) {
     const span = document.createElement("span");
     span.className = "task-link-value";
@@ -2219,12 +2238,17 @@ function renderTaskDetail(): void {
   addTaskMetadata("chat.tasks_field_updated", taskTimeNode(task.updatedAt), "updatedAt");
 
   taskLinksElement.replaceChildren();
-  const rows: Array<{ label: TranslationKey; value: string }> = [];
-  if (typeof task.links?.issueUrl === "string" && task.links.issueUrl.trim().length > 0) {
-    rows.push({ label: "chat.tasks_link_issue", value: task.links.issueUrl });
+  const issueUrl = typeof task.links?.issueUrl === "string" ? task.links.issueUrl : "";
+  const rows: Array<{ label: TranslationKey; value: string; href?: string | null }> = [];
+  if (issueUrl.trim().length > 0) {
+    rows.push({ label: "chat.tasks_link_issue", value: issueUrl });
   }
   if (typeof task.links?.pr === "string" && task.links.pr.trim().length > 0) {
-    rows.push({ label: "chat.tasks_link_pr", value: task.links.pr });
+    rows.push({
+      label: "chat.tasks_link_pr",
+      value: task.links.pr,
+      href: taskPrHref(task.links.pr, issueUrl),
+    });
   }
   if (typeof task.links?.branch === "string" && task.links.branch.trim().length > 0) {
     rows.push({ label: "chat.tasks_link_branch", value: task.links.branch });
@@ -2245,7 +2269,7 @@ function renderTaskDetail(): void {
       label.textContent = t(row.label);
       const values = document.createElement("span");
       values.className = "task-link-values";
-      appendTaskLinkOrText(values, row.value);
+      appendTaskLinkOrText(values, row.value, row.href);
       item.append(label, values);
       list.append(item);
     }
