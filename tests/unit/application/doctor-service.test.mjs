@@ -69,6 +69,13 @@ test("doctor reports prerequisites without creating runtime state", async (t) =>
   assert.equal(packagedSkills.required, false);
   assert.equal(packagedSkills.ok, true);
   assert.equal(packagedSkills.detail, "no shadowed packaged skills (1 checked)");
+  const packagedPrompts = checks.find((check) => check.name === "packaged-prompts");
+  assert.deepEqual(packagedPrompts, {
+    name: "packaged-prompts",
+    required: false,
+    ok: true,
+    detail: "no shadowed packaged prompts (0 checked)",
+  });
   assert.ok(paths.home !== "");
 });
 
@@ -139,6 +146,27 @@ test("doctor reports packaged-skill shadowing as optional without changing overa
   const report = await doctor.report({ force: true });
   assert.equal(report.ok, true, "optional packaged-skills failure does not change required-only ok");
   const reportCheck = report.checks.find((item) => item.name === "packaged-skills");
+  assert.equal(reportCheck.ok, false);
+  assert.equal(reportCheck.required, false);
+});
+
+test("doctor reports packaged-prompt shadowing as optional without changing overall ok", async (t) => {
+  const { home, packageRoot, paths, doctor } = fixture(t);
+  mkdirSync(join(packageRoot, "prompts"), { recursive: true });
+  writeFileSync(join(packageRoot, "prompts", "demo.md"), "# Demo package prompt\n");
+  const userPrompt = join(paths.agentDirectory, "prompts", "demo.md");
+  mkdirSync(dirname(userPrompt), { recursive: true });
+  writeFileSync(userPrompt, "# Demo user prompt\n");
+
+  const check = (await doctor.check()).find((item) => item.name === "packaged-prompts");
+  assert.equal(check.required, false);
+  assert.equal(check.ok, false);
+  assert.match(check.detail, /packaged prompt 'demo' is shadowed/);
+  assert.match(check.detail, new RegExp(`Pi loads ${userPrompt}`));
+  assert.match(check.detail, /no files were changed/);
+  const report = await doctor.report({ force: true });
+  assert.equal(report.ok, true, "optional packaged-prompts failure does not change required-only ok");
+  const reportCheck = report.checks.find((item) => item.name === "packaged-prompts");
   assert.equal(reportCheck.ok, false);
   assert.equal(reportCheck.required, false);
 });

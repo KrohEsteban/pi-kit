@@ -12,7 +12,7 @@ import { sharedAgentsStatus } from "../infrastructure/agent-instructions.js";
 import { delegationCredentialStatus, readMemoryContextBudget, readMemoryContextSectionBudgets } from "../infrastructure/runtime-config.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { inspectPackageLock } from "../infrastructure/package-lock.js";
-import { inspectPackagedSkills } from "../infrastructure/packaged-skills.js";
+import { inspectPackagedPrompts, inspectPackagedSkills } from "../infrastructure/packaged-skills.js";
 import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { MAX_DOCTOR_UPDATE_DETAIL_CHARS, boundDiagnostic } from "../domain/update.js";
 import { errorMessage } from "../domain/errors.js";
@@ -340,6 +340,13 @@ export class DoctorService {
       required: false,
       ok: packagedSkills.ok,
       detail: packagedSkills.detail,
+    });
+    const packagedPrompts = inspectPackagedPrompts(this.packageRoot, this.paths);
+    checks.push({
+      name: "packaged-prompts",
+      required: false,
+      ok: packagedPrompts.ok,
+      detail: packagedPrompts.detail,
     });
     checks.push(memoryContextCheck(this.paths));
     checks.push(taskStoreCheck(this.paths));

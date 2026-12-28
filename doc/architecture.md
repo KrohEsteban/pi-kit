@@ -1495,6 +1495,11 @@ optional, read-only `packaged-skills` diagnostic that discovers package skills d
 package path without changing files or precedence; extra host-only skills are allowed and
 ignored. The diagnostic is limited to those default user roots: project-local skills and custom
 settings roots remain covered by Pi's startup collision warning, which is authoritative.
+An optional, read-only `packaged-prompts` doctor diagnostic similarly discovers packaged prompts
+under `prompts/*.md` and reports user prompts under `<agentDirectory>/prompts/<name>.md`
+(respecting `PI_CODING_AGENT_DIR`) that shadow a packaged prompt by filename, including the winning
+user path and shadowed package path without changing files or precedence; extra host-only prompts
+are ignored.
 
 ## Dream consolidation
 
@@ -2097,7 +2102,11 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   under `skills/*/SKILL.md` and scans Pi's default user auto roots (`<agentDirectory>/skills` then
   `~/.agents/skills`) for same-name host skills, reporting the winning and package paths without
   mutating files or precedence; extra host-only skills are ignored, and project-local skills or
-  custom settings roots remain covered by Pi's startup collision warning. The optional
+  custom settings roots remain covered by Pi's startup collision warning. The optional read-only
+  `packaged-prompts` diagnostic discovers package prompts under `prompts/*.md` and reports user
+  prompt templates under `<agentDirectory>/prompts/<name>.md` (respecting `PI_CODING_AGENT_DIR`)
+  shadowing a packaged prompt by filename with the winning and package paths without modifying
+  files; extra host-only prompts are ignored. The optional
   `memory-context` check composes the bounded memory context read-only and reports `ok: false`
   with the truncated/omitted section summary when an injected section overflows its budget or
   `memory/MEMORY.md` exceeds its cap, so the operator can prune the source; a `memory/wiki/index.md`

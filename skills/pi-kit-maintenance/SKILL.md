@@ -58,7 +58,7 @@ curl -fsS http://127.0.0.1:7777/healthz
 curl -i http://127.0.0.1:7777/readyz
 ```
 
-`pi-kit doctor` reports the optional `update-operation` check for in-chat restarts and updates (status, kind, previous/current revisions, error, per-step statuses), the optional `package-lock` check, and the optional `packaged-skills` diagnostic that reports any host skills shadowing packaged skills. For `/pi-kit update`, confirm the `reload-cli` summary marker, version, checkout root, and revision. If `package-lock.json` is dirty after a Pi update (#138), follow the path-limited recovery in the runbook: restore only the printed lockfile path with `git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'` and never blanket reset or discard `package.json`/other changes; mixed changes fail `package_lock_dirty` and are preserved.
+`pi-kit doctor` reports the optional `update-operation` check for in-chat restarts and updates (status, kind, previous/current revisions, error, per-step statuses), the optional `package-lock` check, the optional `packaged-skills` diagnostic that reports any host skills shadowing packaged skills, and the optional `packaged-prompts` diagnostic that reports user prompt templates under `<agentDirectory>/prompts` shadowing packaged prompts without changing files. For `/pi-kit update`, confirm the `reload-cli` summary marker, version, checkout root, and revision. If `package-lock.json` is dirty after a Pi update (#138), follow the path-limited recovery in the runbook: restore only the printed lockfile path with `git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'` and never blanket reset or discard `package.json`/other changes; mixed changes fail `package_lock_dirty` and are preserved.
 
 ## Rollback
 
