@@ -11291,6 +11291,86 @@ test("chat artifacts batch upload guards overlapping selections until the whole 
   assert.equal(twoItem.dataset.selected, "true");
 });
 
+test("chat artifacts upload releases the batch before the trailing refresh so the next selection is accepted", { timeout: 20_000 }, async (t) => {
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [],
+  };
+  let entries = [{ name: "report.md", size: 4, mtimeMs: 1000, kind: "markdown" }];
+  const uploads = [];
+  const listGate = deferred();
+  t.after(() => { listGate.resolve(); });
+  let gateNextList = false;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    autoConfirmInline: false,
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/artifacts/chat-a" && method === "GET") {
+        if (gateNextList) {
+          gateNextList = false;
+          await listGate.promise;
+        }
+        return jsonResponse({ artifacts: entries });
+      }
+      if (path === "/api/artifacts/chat-a" && method === "POST") {
+        const body = JSON.parse(init.body);
+        uploads.push(body.name);
+        return jsonResponse({ code: "artifact_exists", message: "exists" }, false, 409);
+      }
+      if (path === "/api/artifacts/chat-a?replace=1" && method === "POST") {
+        const body = JSON.parse(init.body);
+        uploads.push(`${body.name}?replace=1`);
+        entries = [{
+          name: body.name,
+          size: Buffer.from(body.data, "base64").length,
+          mtimeMs: 2000,
+          kind: "markdown",
+        }];
+        return jsonResponse({ artifact: entries[0], url: `/artifacts/chat-a/${body.name}` });
+      }
+      if (path.startsWith("/artifacts/chat-a/")) return textResponse("# Report\n\nupdated", true, 200);
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  chat.elements["artifacts-toggle"].click();
+  await flush(20);
+
+  const uploadInput = chat.elements["artifact-upload-input"];
+  const conflictRow = () => chat.elements["artifacts-list"].querySelector(".artifact-conflict-row");
+  uploadInput.files = [makeAttachmentFile("report.md", { type: "text/markdown", text: "first" })];
+  uploadInput.value = "report.md";
+  uploadInput.dispatchEvent("change");
+  await flush(20);
+  assert.deepEqual(uploads, ["report.md"]);
+  assert.ok(conflictRow(), "the first conflict row renders");
+
+  gateNextList = true;
+  conflictRow().querySelector(".inline-confirm-cancel").click();
+  await flush(10);
+  uploadInput.files = [makeAttachmentFile("report.md", { type: "text/markdown", text: "second" })];
+  uploadInput.value = "report.md";
+  uploadInput.dispatchEvent("change");
+  await flush(20);
+  assert.deepEqual(uploads, ["report.md", "report.md"], "the next selection uploads while the previous refresh is still pending");
+  const secondConflict = conflictRow();
+  assert.ok(secondConflict, "the second conflict row renders");
+  secondConflict.querySelector(".inline-confirm-confirm").click();
+  await flush(20);
+  assert.deepEqual(uploads, ["report.md", "report.md", "report.md?replace=1"]);
+  assert.equal(conflictRow(), null);
+
+  listGate.resolve();
+  await flush(20);
+  assert.equal(conflictRow(), null);
+  assert.equal(chat.elements["artifacts-status"].hidden, true);
+});
+
 test("chat artifacts batch upload stops remaining files when the chat switches", { timeout: 20_000 }, async (t) => {
   const gate = deferred();
   const uploads = [];
