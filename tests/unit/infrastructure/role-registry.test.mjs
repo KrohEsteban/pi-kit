@@ -235,6 +235,8 @@ test("builder emits exact spawn args, env, and policies for all three role defin
       "--no-context-files",
       "--no-extensions",
       "--extension", resolve(packageRoot, "extensions/index.ts"),
+      ...(id === "dream" ? ["--no-skills"] : []),
+      "--no-prompt-templates",
       "--tools", expected.tools,
       ...[expected.prompt, ...expected.extraPrompts].flatMap((path) => ["--append-system-prompt", path]),
     ]);
@@ -276,7 +278,10 @@ test("role session policy derives child launch and rejects policy mismatches", (
   const dream = buildRequest("dream");
   assert.equal(dream.sessionDir, undefined);
   assert.equal(dream.sessionId, undefined);
-  assert.ok(buildPiChildArgs(dream).args.includes("--no-session"));
+  const dreamArgs = buildPiChildArgs(dream).args;
+  assert.ok(dreamArgs.includes("--no-session"));
+  assert.ok(dreamArgs.includes("--no-skills"));
+  assert.ok(dreamArgs.includes("--no-prompt-templates"));
 
   const developer = buildRequest("developer", {
     sessionDir: "/state/pi-kit/sessions/delegated/developer",

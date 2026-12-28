@@ -29,7 +29,16 @@ Pi has several operator-facing command sources:
   packaged skills.
 
 Extensions receive raw editor input through the `input` event before template
-expansion unless an extension command with the same name handles it. Prompt
+expansion unless an extension command with the same name handles it. pi-kit
+isolates Pi resources per child: chat RPC children launch with
+`--no-extensions --extension <package>/extensions/index.ts`, so discovered,
+configured, and built-in extensions (including `builtin:llama.cpp` `/llama` and
+`builtin:mcp` `/mcp`) are disabled while discovered package prompt templates
+and skills stay enabled; `get_commands` therefore reports `/pi-kit` as the only
+extension command, never `/llama` or `/mcp`, plus the package prompt templates
+and `/skill:<name>` entries. Delegated `developer` and `reviewer` children keep
+package skills but add `--no-prompt-templates`; Dream adds `--no-skills
+--no-prompt-templates`. Prompt
 templates expand before the text becomes a user message; skill commands load
 the skill instructions and append any arguments as a user request. After
 adding or changing a discovered resource, terminal Pi's `/reload` refreshes
@@ -96,7 +105,8 @@ the web command palette (`#command-palette`, opened by the composer `/` button,
 Ctrl/⌘K, or typing `/`) calls `GET /api/sessions/:id/commands`, which the engine
 proxies to Pi's `get_commands` RPC. The palette's Commands group therefore
 shows extension commands, prompt templates, and skills for that active chat,
-with source badges; terminal-UI built-ins are absent by design. On the landing
+with source badges; terminal-UI built-ins and built-in extensions disabled in
+the chat child (`/llama`, `/mcp`) are absent by design. On the landing
 with no selected chat, any trigger (typing `/`, the `/` button, or Ctrl/⌘K)
 opens locally with client slash actions, Actions, and Sessions (loaded sessions
 list/search plus New conversation), and requests no commands and no session
@@ -157,7 +167,8 @@ what the web wrapper currently calls, including `new_session`,
   selects a model; `/thinking [level]` sets the thinking level;
   `/scoped-models` configures interactive model cycling; `/login [provider]`
   adds provider authentication; `/logout` removes provider authentication;
-  `/llama` manages models on the configured llama.cpp router.
+  `/llama` (from the built-in `builtin:llama.cpp` extension) manages models on
+  the configured llama.cpp router.
 - **Sessions and context:** `/new` starts a new session; `/resume` opens the
   session picker; `/name [name]` sets or shows the session display name;
   `/session` shows session file, ID, message count, token usage, and cost;
@@ -168,7 +179,8 @@ what the web wrapper currently calls, including `new_session`,
   `/export [path]` writes HTML or JSONL; `/share` uploads the session and
   returns a viewer link; `/bug [description]` prepares a private bug report.
 - **Runtime and project:** `/trust` saves a project trust decision; `/mcp`
-  manages MCP servers, sign-in, reconnect, enable/disable, and exposure;
+  (from the built-in `builtin:mcp` extension) manages MCP servers, sign-in,
+  reconnect, enable/disable, and exposure;
   `/reload` reloads keybindings, extensions, skills, templates, themes, and
   context files; `/hotkeys` shows active shortcuts; `/changelog` shows changelog
   entries; `/quit` quits Pi.
@@ -422,7 +434,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/scoped-models` | Pi built-in | absent | not exposed | Out of web scope; terminal selector and Pi settings. |
 | `/login [provider]` | Pi built-in | not applicable | not exposed | Out of web scope; provider auth stays on the host via terminal Pi or `pi auth login` (web `/login` is pi-kit auth). |
 | `/logout` | Pi built-in | not applicable | not exposed | Out of web scope; use terminal Pi or `pi auth logout` (web logout revokes the web session). |
-| `/llama` | Pi built-in | absent | not exposed | Out of web scope; terminal llama.cpp router management. |
+| `/llama` | Pi built-in extension | absent | not exposed | Out of web scope; built-in `builtin:llama.cpp` extension is disabled in the chat child by `--no-extensions` (not in `get_commands`); terminal llama.cpp router management. |
 | `/new` | Pi built-in | available | client action | Covered by the sidebar **New chat** button and #261 palette/client action `/nuevo` (plus palette New conversation action); creates one chat via the shared single-flight creation. |
 | `/resume` | Pi built-in | available | client action | Covered by sidebar session list/search/selection and #261 palette Sessions group search/selection (`/api/sessions?q=`); preserves per-chat drafts. |
 | `/name [name]` | Pi built-in | partial | client action | Sidebar inline rename and #261 palette **Rename current conversation** update only the pi-kit chat title; Pi session name metadata remains separate. Follow-up: map rename to Pi session name metadata or expose session naming separately. |
@@ -437,7 +449,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/share` | Pi built-in | absent | not exposed | Out of web scope; uploads to Radius/gist and requires transcript review first. |
 | `/bug [description]` | Pi built-in | absent | not exposed | Out of web scope; terminal diagnostic report and optional upload/zip. |
 | `/trust` | Pi built-in | not applicable | not exposed | Out of web scope; web chat runs from the home directory and project trust is a terminal boundary. |
-| `/mcp` | Pi built-in extension | absent | not exposed | Out of web scope; manage on host with `/mcp` in terminal Pi or `pi mcp`; follow-up only if an MCP UI is requested. |
+| `/mcp` | Pi built-in extension | absent | not exposed | Out of web scope; built-in `builtin:mcp` extension is disabled in the chat child by `--no-extensions` (not in `get_commands`); manage on host with `/mcp` in terminal Pi or `pi mcp`; follow-up only if an MCP UI is requested. |
 | `/reload` | Pi built-in | absent | not exposed | Out of web scope/terminal; pi-kit engine restart applies package code. |
 | `/hotkeys` | Pi built-in | not applicable | not exposed | Out of web scope; terminal keybindings have no web equivalent. |
 | `/changelog` | Pi built-in | absent | not exposed | Out of web scope or a follow-up static page over `CHANGELOG.md`. |
@@ -468,7 +480,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | Engine task routes (`GET`/`POST /v1/tasks/<chatId>`, `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>`) | Engine HTTP API | available | model tool call / HTTP | Authenticated with engine bearer or local operator for any chat, or chat delegation token for its own chat only (`403` cross-chat); schema version 2 `task.json` plus deterministic `brief.md`, mode 600 files in mode 700 chat/task directories, sorted per-chat listing, draft preview, brief integrity check, and hard delete returning `{ deleted: true, id }`; old global `/v1/tasks` routes removed. |
 | `cron` | Extension tool | available | model tool call | Model-facing job management; no jobs page yet (follow-up if needed). |
 | `developer`, `reviewer` | Extension tools | available | model tool call | Model-facing delegation; no manual web trigger. |
-| MCP tools | Pi MCP extension | partial | model tool call | Available only when host MCP servers are configured; management stays terminal (`pi mcp`). |
+| MCP tools | Pi MCP extension | partial | model tool call | Disabled in chat children by `--no-extensions`; available in terminal Pi when host MCP servers are configured, and management stays terminal (`pi mcp`). |
 | `pi-kit` CLI lifecycle/operations | pi-kit CLI | partial | execute prompt | Chat equivalents exist through `/pi-kit` and #261 palette catalog; direct host CLI is out of web scope. |
 | `pi-kit job add/list/enable/disable/remove/history` | pi-kit CLI / `cron` tool | absent | not exposed | CLI-only by design plus orchestrator `cron` tool; follow-up jobs page/API if operators need UI. |
 | `pi-kit prune [--sessions] [--agent-runs] [--artifacts] [--older-than Nd] [--dry-run]` | pi-kit CLI | absent | not exposed | CLI-only while engine is stopped; `/operations` has no retention trigger; follow-up retention panel only if needed. |
@@ -502,6 +514,7 @@ Follow-ups outside #261 are needed for Pi capabilities that require new engine
 or BFF APIs: session info (`/session`), tree navigation, fork, clone, model and
 thinking selection, session export/import, and copy/share/bug flows. Host-only
 or credential-sensitive capabilities remain terminal-only: provider
-`/login`/`/logout`, `/llama`, `/mcp`, `/trust`, `/reload`, `/hotkeys`, `/bug`,
+`/login`/`/logout`, `/llama`, `/mcp` (both built-in extensions disabled in
+chat children), `/trust`, `/reload`, `/hotkeys`, `/bug`,
 `/share`, `rotate-secrets`, `job`/`prune`/`serve` CLI operations, and service
 installation.

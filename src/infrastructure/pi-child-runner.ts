@@ -179,7 +179,7 @@ function resolveSessionSpec(
 export function buildPiChildArgs(
   request: Pick<
     PiChildRunRequest,
-    "extensionPath" | "tools" | "systemPromptPaths" | "extraEnv" | "baseEnv" | "sessionDir" | "sessionId"
+    "role" | "extensionPath" | "tools" | "systemPromptPaths" | "extraEnv" | "baseEnv" | "sessionDir" | "sessionId"
   >,
   baseEnv: NodeJS.ProcessEnv = request.baseEnv ?? process.env,
 ): PiChildLaunchSpec {
@@ -192,6 +192,8 @@ export function buildPiChildArgs(
     "--no-context-files",
     "--no-extensions",
     "--extension", request.extensionPath,
+    ...(request.role === "dream" ? ["--no-skills"] : []),
+    "--no-prompt-templates",
     "--tools", request.tools,
   ];
   for (const promptPath of request.systemPromptPaths) {

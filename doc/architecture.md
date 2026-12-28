@@ -607,7 +607,11 @@ retained warm. Existing running-prompt abort, idle reaping, delete/stop, shutdow
 process-exit behavior are unchanged.
 
 A conversation is restored after an engine restart by reopening the same session id through a new
-Pi RPC process. The engine does not copy session content into SQLite.
+Pi RPC process. The engine does not copy session content into SQLite. Chat RPC children launch with
+`--no-extensions --extension <package>/extensions/index.ts`, disabling discovered, configured, and
+built-in extensions (including `builtin:llama.cpp` `/llama` and `builtin:mcp` `/mcp`) while package
+prompt templates and skills stay enabled; `get_commands` reports `/pi-kit` as the only extension
+command.
 
 Idle chat Pi RPC processes are stopped after `chat_idle_timeout_seconds` (default 900) and the next
 prompt reopens the same Pi session id, restoring history without duplicating journal lines. Busy
@@ -1209,9 +1213,10 @@ commit through the durable store, and launches every delegated invocation and Dr
 streaming child runner (`src/application/pi-child.ts` contracts and `src/infrastructure/pi-child-runner.ts`
 RPC executor) with developer/reviewer runs launched as `pi --mode rpc --session-dir
 <PI_KIT_HOME>/sessions/delegated/<role> --session-id <sessionId> --no-context-files
---no-extensions --extension extensions/index.ts --tools <allowlist> --append-system-prompt <role
-prompt>` and Dream launched with `--no-session --no-context-files --no-extensions --extension
-extensions/index.ts --tools <allowlist> --append-system-prompt <role or memory context>`. The
+--no-extensions --extension extensions/index.ts --no-prompt-templates --tools <allowlist>
+--append-system-prompt <role prompt>` and Dream launched with `--no-session --no-context-files
+--no-extensions --extension extensions/index.ts --no-skills --no-prompt-templates --tools
+<allowlist> --append-system-prompt <role or memory context>`. The
 session id is the lowercase SHA-256 of role, chat id, resolved directory, and normalized task
 fingerprint (`delegationSessionId`); a new id has no history, so each task starts with a clean
 context, while the same task's continuations (rework feedback, re-review, timeout resume) resume
@@ -1454,10 +1459,13 @@ address policy is injectable for offline fixture tests.
 Both tools are active for the orchestrator and the delegated `developer` and `reviewer`
 invocations. Delegated agent invocations load the package extension explicitly with
 `--no-extensions --extension extensions/index.ts` so `web_search`, `web_fetch`, and the role guards
-are active in real Pi processes. Chat RPC sessions pass `--extension extensions/index.ts` without
-disabling discovered resources, so the orchestrator tools and `/pi-kit` load even when the package
-is not registered in global Pi settings, while globally enabled prompts, skills, and extensions
-remain available. The package also ships fifteen packaged skills under `skills/<name>/SKILL.md`
+are active in real Pi processes, while `--no-prompt-templates` keeps prompt templates out of every
+role child and `--no-skills` keeps skills out of Dream (developer and reviewer keep package skills
+for the role prompts and file-type coverage gates). Chat RPC sessions pass `--no-extensions
+--extension extensions/index.ts`, so the orchestrator tools and `/pi-kit` load even when the package
+is not registered in global Pi settings, discovered and built-in extensions (including `/llama` and
+`/mcp`) stay disabled, and discovered package prompt templates and skills remain available. The
+package also ships fifteen packaged skills under `skills/<name>/SKILL.md`
 (fourteen generic developer skills plus `pi-kit-maintenance` for the safe host
 update/restart/verify/rollback procedure), exposed through `pi.skills` (`["./skills"]`) in
 `package.json` and included in the published `files` whitelist, so Pi discovers them as explicit
@@ -1492,8 +1500,9 @@ holds only pending proposals. When pending entries or proposals exist, Dream cre
 directory `PI_KIT_HOME/agent-runs/<runId>/` (mode 700): it writes `slice.jsonl` (pending history
 snapshot, mode 600) when history is pending, refreshes `memory/context.md`, and runs the shared
 RPC child runner with `roles/dream.md`, the memory context append, `--no-session`,
-`--no-context-files --no-extensions --extension extensions/index.ts`, tools
-`read,write,edit,grep,find,ls,memory_search`, cwd `PI_KIT_HOME`, and `PI_KIT_DREAM_MODE=1`. The
+`--no-context-files --no-extensions --extension extensions/index.ts --no-skills
+--no-prompt-templates`, tools `read,write,edit,grep,find,ls,memory_search`, cwd `PI_KIT_HOME`, and
+`PI_KIT_DREAM_MODE=1`. The
 runner writes atomic mode-600 `prompt.md`, `output.md`, `report.md` (the child's final report),
 and `meta.json` (status, cursor before/after, processed and proposal counts, exit code, error,
 artifact paths, `failureReason`, and timestamped `supervision` events). The role reports what it

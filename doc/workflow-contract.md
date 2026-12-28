@@ -160,8 +160,11 @@ must keep the same `task` text and put deltas in `feedback` to resume that
 role's history, while a new task or split task starts a fresh session.
 Developer and reviewer sessions are separate even for the same task, and
 sessions never cross chats or directories. Dream runs without a session
-(`--no-session`). Guard profiles, tools, role prompts, and `--no-context-files`
-behavior are unchanged on first run and resume. Delegated session files live under
+(`--no-session`). Guard profiles, tools, role prompts, `--no-context-files`, and
+resource isolation (`--no-extensions --extension extensions/index.ts` plus
+`--no-prompt-templates` for every role, keeping package skills for developer and
+reviewer; `--no-skills` for Dream) are unchanged on first run and resume.
+Delegated session files live under
 `PI_KIT_HOME/sessions/delegated/<role>/` and are cleaned by the session
 retention window and archive/remove policy (including the active-run guard).
 

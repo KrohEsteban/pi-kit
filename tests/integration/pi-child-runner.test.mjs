@@ -218,6 +218,9 @@ test("shared runner launches all roles over RPC, sends prompts on stdin, and wri
     assert.ok(args.includes("--no-context-files"));
     assert.ok(args.includes("--no-extensions"));
     assert.ok(args.includes("--extension"));
+    assert.ok(args.includes("--no-prompt-templates"));
+    if (role === "dream") assert.ok(args.includes("--no-skills"));
+    else assert.ok(!args.includes("--no-skills"), `${role} must keep package skills enabled`);
     assert.ok(args.includes("--tools"));
     assert.ok(!args.some((arg) => arg.startsWith("hello ")), "prompt must not appear on argv");
     assert.ok(args.includes(resolve(`roles/${cases[index].role}.md`)));

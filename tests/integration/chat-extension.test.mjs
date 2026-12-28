@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { DefaultResourceLoader, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { PiRpcProcess } from "../../dist/infrastructure/pi-rpc-process.js";
+import { resolveSupervisionConfig } from "../../dist/application/pi-child.js";
+import { buildRoleRunRequest } from "../../dist/application/role-spec.js";
+import { buildPiChildArgs } from "../../dist/infrastructure/pi-child-runner.js";
+import { chatRpcSpec, PiRpcProcess } from "../../dist/infrastructure/pi-rpc-process.js";
+import { loadRoleRegistry } from "../../dist/infrastructure/role-registry.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
 
 const EXTENSION_TOOLS = [
@@ -26,7 +30,12 @@ const EXTENSION_TOOLS = [
   "write_artifact",
 ];
 
-async function loadResources({ globalPackage }) {
+async function loadResources({
+  globalPackage = false,
+  noExtensions = false,
+  noSkills = false,
+  noPromptTemplates = false,
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-resources-"));
   const agentDir = join(root, "agent");
   const cwd = join(root, "cwd");
@@ -49,6 +58,9 @@ async function loadResources({ globalPackage }) {
       settingsManager,
       additionalExtensionPaths: [resolve("extensions/index.ts")],
       noContextFiles: true,
+      noExtensions,
+      noSkills,
+      noPromptTemplates,
     });
     await loader.reload();
     const extensionResult = loader.getExtensions();
@@ -134,13 +146,88 @@ test("package extension keeps a single registration and global resources when re
   assert.ok(result.skills.includes("probe-skill"), "global skills remain available");
 });
 
-test("chat RPC passes the package extension explicitly without disabling global resources", { timeout: 30_000 }, async () => {
+test("chat RPC disables discovered extensions while keeping package prompt templates and skills", { timeout: 30_000 }, async () => {
   const args = await chatLaunchArgs();
   const extensionIndexes = args.flatMap((arg, index) => (arg === "--extension" ? [index] : []));
   assert.equal(extensionIndexes.length, 1);
   assert.equal(args[extensionIndexes[0] + 1], resolve("extensions/index.ts"));
-  for (const flag of ["--no-extensions", "--no-skills", "--no-prompt-templates"]) {
-    assert.ok(!args.includes(flag), `${flag} must not disable global Pi resources`);
+  assert.ok(args.includes("--no-extensions"));
+  assert.ok(args.indexOf("--no-extensions") < extensionIndexes[0]);
+  for (const flag of ["--no-skills", "--no-prompt-templates"]) {
+    assert.ok(!args.includes(flag), `${flag} must keep package resources enabled`);
+  }
+});
+
+test("child resource isolation keeps only the expected commands, prompts, and skills", async () => {
+  const packageRoot = resolve(".");
+  const extensionPath = resolve("extensions/index.ts");
+  const baseEnv = {
+    PATH: "/usr/bin",
+    HOME: "/home/operator",
+    PI_KIT_HOME: "/state/pi-kit",
+  };
+  const chat = chatRpcSpec({
+    chatId: "chat-1",
+    sessionsDirectory: "/state/pi-kit/sessions",
+    memoryContextPath: "/state/pi-kit/memory/context.md",
+    extensionPath,
+  }, baseEnv);
+  const roles = loadRoleRegistry(packageRoot);
+  const supervision = resolveSupervisionConfig();
+  const roleArgs = (id) => {
+    const definition = roles.get(id);
+    assert.ok(definition, `missing role ${id}`);
+    const session = id === "dream"
+      ? {}
+      : {
+        sessionDir: `/state/pi-kit/sessions/delegated/${id}`,
+        sessionId: (id === "developer" ? "a" : "b").repeat(64),
+      };
+    return buildPiChildArgs(buildRoleRunRequest(definition, {
+      runId: `run-${id}`,
+      prompt: `prompt for ${id}`,
+      artifactDirectory: `/state/pi-kit/agent-runs/${id}`,
+      cwd: "/projects/demo",
+      ...session,
+      meta: { id: `run-${id}` },
+      packageRoot,
+      runtimeHome: "/state/pi-kit",
+      baseEnv,
+      supervision,
+      baseSha: "abc1234",
+    })).args;
+  };
+  const cases = [
+    { name: "chat", args: chat.args, prompts: true, skills: true },
+    { name: "developer", args: roleArgs("developer"), prompts: false, skills: true },
+    { name: "reviewer", args: roleArgs("reviewer"), prompts: false, skills: true },
+    { name: "dream", args: roleArgs("dream"), prompts: false, skills: false },
+  ];
+  for (const testCase of cases) {
+    const args = testCase.args;
+    assert.ok(args.includes("--no-extensions"), `${testCase.name} must disable discovered extensions`);
+    const extensionIndexes = args.flatMap((arg, index) => (arg === "--extension" ? [index] : []));
+    assert.equal(extensionIndexes.length, 1, `${testCase.name} must load the package extension explicitly once`);
+    assert.equal(args[extensionIndexes[0] + 1], extensionPath);
+    assert.equal(args.includes("--no-prompt-templates"), !testCase.prompts, `${testCase.name} prompt flag`);
+    assert.equal(args.includes("--no-skills"), !testCase.skills, `${testCase.name} skill flag`);
+
+    const resources = await loadResources({
+      globalPackage: true,
+      noExtensions: args.includes("--no-extensions"),
+      noSkills: args.includes("--no-skills"),
+      noPromptTemplates: args.includes("--no-prompt-templates"),
+    });
+    assert.deepEqual(resources.errors, [], `${testCase.name} resource load errors`);
+    const extensionCommands = resources.extensions.flatMap((extension) => [...extension.commands.keys()]);
+    assert.deepEqual(extensionCommands, ["pi-kit"], `${testCase.name} extension commands`);
+    assert.ok(!extensionCommands.includes("llama"), `${testCase.name} must not expose /llama`);
+    assert.ok(!extensionCommands.includes("mcp"), `${testCase.name} must not expose /mcp`);
+    assert.equal(resources.prompts.includes("pi-kit-status"), testCase.prompts, `${testCase.name} package prompt`);
+    assert.equal(resources.prompts.includes("task-loop"), testCase.prompts, `${testCase.name} package prompt`);
+    assert.equal(resources.prompts.includes("probe"), testCase.prompts, `${testCase.name} global prompt`);
+    assert.equal(resources.skills.includes("conventions"), testCase.skills, `${testCase.name} package skill`);
+    assert.equal(resources.skills.includes("probe-skill"), testCase.skills, `${testCase.name} global skill`);
   }
 });
 
