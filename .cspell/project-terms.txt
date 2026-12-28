@@ -93,6 +93,7 @@ pudieron
 pyproject
 Quitar
 Reemplazada
+Reemplazar
 refspec
 resultado
 Revisión

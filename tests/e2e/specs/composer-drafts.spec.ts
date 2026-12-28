@@ -138,8 +138,9 @@ test("successful send, delete, and logout clear persisted composer drafts", asyn
 
   await input.fill("delete clears");
   await expect.poll(async () => (await storedDrafts(page))?.[chatA.id]?.text).toBe("delete clears");
-  page.once("dialog", async (dialog) => { await dialog.accept(); });
   await rowA.locator(".session-delete").click();
+  await expect(rowA.locator(".inline-confirm")).toBeVisible();
+  await rowA.locator(".inline-confirm-confirm").click();
   await expect(rowA).toHaveCount(0);
   expect((await storedDrafts(page))?.[chatA.id]).toBeUndefined();
 

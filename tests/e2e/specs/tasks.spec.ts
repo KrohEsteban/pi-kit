@@ -251,11 +251,29 @@ test("chat Tasks panel covers mutual exclusion, draft preview vs frozen brief, s
   expect(readyStored.status).toBe("ready");
   expect(readyStored.briefSha256).toMatch(/^[0-9a-f]{64}$/);
 
-  page.once("dialog", (dialog) => { void dialog.dismiss(); });
-  await page.locator("#task-action-delete").click();
+  const deleteButton = page.locator("#task-action-delete");
+  const taskDeleteConfirm = page.locator("#task-detail-content .inline-confirm");
+  await deleteButton.click();
+  await expect(taskDeleteConfirm).toBeVisible();
+  await expect(taskDeleteConfirm.locator(".inline-confirm-message")).toContainText('Delete task "Draft durable task"?');
+  await expect(taskDeleteConfirm.locator(".inline-confirm-cancel")).toBeFocused();
+  await taskDeleteConfirm.locator(".inline-confirm-cancel").click();
+  await expect(taskDeleteConfirm).toHaveCount(0);
+  await expect(deleteButton).toBeFocused();
   await expect(page.locator("#tasks-list .task-item")).toHaveCount(2);
-  page.once("dialog", (dialog) => { void dialog.accept(); });
-  await page.locator("#task-action-delete").click();
+  expect(existsSync(draft.directory)).toBe(true);
+
+  await deleteButton.click();
+  await expect(taskDeleteConfirm.locator(".inline-confirm-cancel")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(taskDeleteConfirm).toHaveCount(0);
+  await expect(tasksPanel).toBeVisible();
+  await expect(deleteButton).toBeFocused();
+  await expect(page.locator("#tasks-list .task-item")).toHaveCount(2);
+  expect(existsSync(draft.directory)).toBe(true);
+
+  await deleteButton.click();
+  await taskDeleteConfirm.locator(".inline-confirm-confirm").click();
   await expect(page.locator("#tasks-list .task-item")).toHaveCount(1);
   await expect(page.locator("#tasks-list .task-item[data-task-id=\"" + DRAFT_ID + "\"]")).toHaveCount(0);
   expect(existsSync(draft.directory)).toBe(false);
@@ -454,6 +472,14 @@ test("chat Files and Tasks panels stay within 320, 390, 768, 1024, and 1280 view
     await page.locator(`#tasks-list .task-item[data-task-id="${READY_ID}"]`).click();
     await expect(page.locator("#task-detail-content")).toBeVisible();
     await expect(page.locator("#task-brief")).toContainText("Responsive objective");
+    await page.locator("#task-action-delete").click();
+    const responsiveDelete = page.locator("#task-detail-content .inline-confirm");
+    await expect(responsiveDelete).toBeVisible();
+    await expect(responsiveDelete.locator(".inline-confirm-cancel")).toBeFocused();
+    await expectNoHorizontalOverflow(page);
+    await page.keyboard.press("Escape");
+    await expect(responsiveDelete).toHaveCount(0);
+    await expect(page.locator("#tasks-panel")).toBeVisible();
     await expectNoHorizontalOverflow(page);
     const metrics = await page.evaluate(() => {
       const tasksPanel = document.querySelector<HTMLElement>("#tasks-panel");

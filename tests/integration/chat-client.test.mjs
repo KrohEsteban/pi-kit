@@ -737,6 +737,31 @@ async function mountChat(t, options = {}) {
   }
 
   const confirmCalls = [];
+  const originalCreateElement = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const element = originalCreateElement(tag);
+    const originalAddEventListener = element.addEventListener.bind(element);
+    element.addEventListener = (type, listener) => {
+      originalAddEventListener(type, listener);
+      if (type !== "click" || !element.className.split(/\s+/).includes("inline-confirm-confirm")) return;
+      queueMicrotask(() => {
+        if (element.disabled) return;
+        let box = element;
+        while (box !== null && box !== undefined && !box.classList.contains("inline-confirm")) {
+          box = box.parentNode;
+        }
+        const message = box?.querySelector(".inline-confirm-message")?.textContent ?? "";
+        confirmCalls.push(message);
+        if (options.autoConfirmInline === false) return;
+        const decision = typeof options.confirm === "function"
+          ? Boolean(options.confirm(message))
+          : options.confirm !== false;
+        if (decision) element.click();
+        else box?.querySelector(".inline-confirm-cancel")?.click();
+      });
+    };
+    return element;
+  };
   const historyCalls = [];
   const locationStub = { href: options.location ?? "http://localhost/" };
   Object.defineProperty(locationStub, "search", {
@@ -4063,6 +4088,74 @@ test("palette delete maps 409 chat_busy to the localized alert and keeps the cha
   assert.equal(chat.elements["chat-title"].textContent, "Chat A");
   assert.equal(chat.elements["session-error"].hidden, false);
   assert.equal(chat.elements["session-error"].textContent, "Stop the active run before deleting this chat.");
+});
+
+test("palette delete opens the mobile drawer and renders a focusable confirmation for a chat outside the loaded page", { timeout: 20_000 }, async (t) => {
+  const current = { id: "chat-b", title: "Chat B", busy: false };
+  let sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
+  let deleteCalls = 0;
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    mobile: true,
+    matchMedia: true,
+    location: "http://localhost/?chat=chat-b",
+    autoConfirmInline: false,
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      if (path === "/api/sessions/chat-b?limit=30") return jsonResponse({ summary: current, messages: [] });
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/sessions/chat-b" && method === "DELETE") {
+        deleteCalls += 1;
+        sessions = [];
+        return jsonResponse({ deleted: true, id: "chat-b" });
+      }
+      return undefined;
+    },
+  });
+  await flush();
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+  assert.equal(chat.elements.sidebar.inert, true, "mobile drawer starts closed and inert");
+  const palette = paletteOf(chat);
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "delete";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Delete current conversation").click();
+  await flush();
+  assert.equal(chat.elements.sidebar.dataset.open, "true", "palette delete opens the hidden mobile drawer");
+  assert.equal(chat.elements.sidebar.inert, false);
+  const cancel = chat.elements["session-list"].querySelector(".inline-confirm-cancel");
+  assert.ok(cancel, "an absent session still renders a visible inline confirmation row");
+  assert.equal(chat.document.activeElement, cancel, "focus reaches Cancel in the opened drawer");
+  assert.equal(deleteCalls, 0);
+
+  cancel.click();
+  await flush();
+  assert.equal(chat.elements["session-list"].querySelector(".inline-confirm"), null);
+  assert.equal(chat.document.activeElement, chat.elements["new-chat"], "cancel falls back to a visible sidebar trigger");
+  assert.equal(deleteCalls, 0);
+  assert.equal(chat.elements["chat-title"].textContent, "Chat B");
+
+  const drawerEscape = chat.dispatchDocumentEvent("keydown", { key: "Escape" });
+  assert.equal(drawerEscape.defaultPrevented, true);
+  assert.equal(chat.elements.sidebar.inert, true, "Escape closes the drawer once no confirmation is open");
+
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "delete";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Delete current conversation").click();
+  await flush();
+  const confirm = chat.elements["session-list"].querySelector(".inline-confirm-confirm");
+  assert.ok(confirm);
+  confirm.click();
+  await flush(30);
+  assert.equal(deleteCalls, 1);
+  assert.equal(chat.elements["chat-title"].textContent, "New chat");
 });
 
 test("client slash actions submit locally unless a loaded Pi command owns the name", { timeout: 20_000 }, async (t) => {
@@ -11258,6 +11351,169 @@ test("chat artifacts batch upload stops remaining files when the chat switches",
   assert.equal(chat.elements["artifacts-error"].hidden, true);
   assert.equal(chat.elements["artifacts-status"].hidden, true);
   assert.equal(uploadInput.value, "");
+});
+
+test("inline confirmations keep one active, restore focus on cancel, and block duplicate confirm requests", { timeout: 20_000 }, async (t) => {
+  let entries = [
+    { name: "a.md", size: 1, mtimeMs: 1000, kind: "markdown" },
+    { name: "b.md", size: 1, mtimeMs: 1001, kind: "markdown" },
+  ];
+  const deleteGate = deferred();
+  let artifactDeletes = 0;
+  let sessionDeletes = 0;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    autoConfirmInline: false,
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/artifacts/chat-a" && method === "GET") return jsonResponse({ artifacts: entries });
+      if (path === "/api/artifacts/chat-a/a.md" && method === "DELETE") {
+        artifactDeletes += 1;
+        await deleteGate.promise;
+        entries = entries.filter((entry) => entry.name !== "a.md");
+        return jsonResponse({ deleted: true, name: "a.md" });
+      }
+      if (path === "/api/sessions/chat-a" && method === "DELETE") {
+        sessionDeletes += 1;
+        return jsonResponse({ deleted: true, id: "chat-a" });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  const sessionDelete = () => actionButton(sessionRows(chat)[0], "session-delete");
+  sessionDelete().click();
+  assert.equal(sessionDeletes, 0);
+  const chatCancel = sessionRows(chat)[0].querySelector(".inline-confirm-cancel");
+  assert.ok(chatCancel);
+  assert.equal(chat.document.activeElement, chatCancel, "the cancel control receives focus on open");
+
+  chat.elements["artifacts-toggle"].click();
+  await flush(20);
+  const itemByName = (name) => chat.elements["artifacts-list"].querySelectorAll(".artifact-item")
+    .find((item) => item.dataset.name === name);
+  itemByName("a.md").querySelector(".artifact-delete").click();
+  assert.equal(sessionRows(chat)[0].querySelector(".inline-confirm"), null, "opening a new confirmation cancels the previous one");
+  const artifactCancel = itemByName("a.md").querySelector(".inline-confirm-cancel");
+  assert.ok(artifactCancel);
+  assert.equal(chat.document.activeElement, artifactCancel, "the newest cancel control receives focus");
+
+  const escape = chat.dispatchDocumentEvent("keydown", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(chat.elements["artifacts-panel"].hidden, false, "Escape cancels the confirmation before closing the panel");
+  assert.equal(itemByName("a.md").querySelector(".inline-confirm"), null);
+  assert.equal(chat.document.activeElement, itemByName("a.md").querySelector(".artifact-delete"), "cancel restores focus to the trigger");
+
+  itemByName("a.md").querySelector(".artifact-delete").click();
+  itemByName("a.md").querySelector(".inline-confirm-confirm").click();
+  await flush(2);
+  assert.equal(artifactDeletes, 1);
+  const busyConfirm = itemByName("a.md").querySelector(".inline-confirm-confirm");
+  const busyCancel = itemByName("a.md").querySelector(".inline-confirm-cancel");
+  assert.equal(busyConfirm.disabled, true, "confirm is disabled while the request is in flight");
+  assert.equal(busyCancel.disabled, true, "cancel is disabled while the request is in flight");
+  busyConfirm.click();
+  await flush(4);
+  assert.equal(artifactDeletes, 1, "double activation does not duplicate the DELETE request");
+  deleteGate.resolve();
+  await flush(20);
+  assert.equal(itemByName("a.md"), undefined);
+});
+
+test("stale task and artifact delete confirmations clear when their owner disappears so Escape closes the panel", { timeout: 20_000 }, async (t) => {
+  const now = "2026-12-14T12:00:00.000Z";
+  const task = (id, title) => ({
+    version: 2,
+    id,
+    title,
+    directory: `/projects/${id}`,
+    status: "draft",
+    objective: title,
+    acceptanceCriteria: ["criterion"],
+    scope: { in: [], out: [] },
+    decisions: [],
+    threatModel: "",
+    verification: [],
+    deliverable: "",
+    links: {},
+    briefSha256: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const taskA = task("task-a", "Task A");
+  const taskB = task("task-b", "Task B");
+  let entries = [
+    { name: "a.md", size: 1, mtimeMs: 1000, kind: "markdown" },
+    { name: "b.md", size: 1, mtimeMs: 1001, kind: "markdown" },
+  ];
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    autoConfirmInline: false,
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/artifacts/chat-a") return jsonResponse({ artifacts: entries });
+      if (path === "/api/tasks/chat-a") return jsonResponse({ tasks: [taskA, taskB] });
+      if (path === "/api/tasks/chat-a/task-a") return jsonResponse({ task: taskA, brief: null, preview: "Task A" });
+      if (path === "/api/tasks/chat-a/task-b") return jsonResponse({ task: taskB, brief: null, preview: "Task B" });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  chat.elements["tasks-toggle"].click();
+  await flush(20);
+  const taskButton = (id) => chat.elements["tasks-list"].querySelectorAll(".task-item")
+    .find((item) => item.dataset.taskId === id);
+  taskButton("task-a").click();
+  await flush(20);
+  chat.elements["task-action-delete"].click();
+  const taskCancel = chat.elements["task-detail-content"].querySelector(".inline-confirm-cancel");
+  assert.ok(taskCancel);
+  assert.equal(chat.document.activeElement, taskCancel);
+  taskButton("task-b").click();
+  await flush(20);
+  assert.equal(chat.elements["task-detail-content"].querySelector(".inline-confirm"), null);
+  const taskEscape = chat.dispatchDocumentEvent("keydown", { key: "Escape" });
+  assert.equal(taskEscape.defaultPrevented, true);
+  assert.equal(chat.elements["tasks-panel"].hidden, true, "Escape closes Tasks once the stale confirmation is cleared");
+  assert.equal(chat.document.activeElement, chat.elements["tasks-toggle"]);
+  chat.elements["tasks-toggle"].click();
+  await flush(20);
+  taskButton("task-a").click();
+  await flush(20);
+  assert.equal(
+    chat.elements["task-detail-content"].querySelector(".inline-confirm"),
+    null,
+    "re-selecting task A does not resurrect its stale confirmation",
+  );
+
+  chat.elements["artifacts-toggle"].click();
+  await flush(20);
+  const artifactItem = (name) => chat.elements["artifacts-list"].querySelectorAll(".artifact-item")
+    .find((item) => item.dataset.name === name);
+  artifactItem("a.md").querySelector(".artifact-delete").click();
+  const artifactCancel = artifactItem("a.md").querySelector(".inline-confirm-cancel");
+  assert.ok(artifactCancel);
+  assert.equal(chat.document.activeElement, artifactCancel);
+  entries = entries.filter((entry) => entry.name !== "a.md");
+  chat.setVisibility("visible");
+  await flush(20);
+  assert.equal(artifactItem("a.md"), undefined);
+  assert.equal(chat.elements["artifacts-list"].querySelector(".inline-confirm"), null);
+  const artifactEscape = chat.dispatchDocumentEvent("keydown", { key: "Escape" });
+  assert.equal(artifactEscape.defaultPrevented, true);
+  assert.equal(chat.elements["artifacts-panel"].hidden, true, "Escape closes Files once the stale confirmation is cleared");
+  assert.equal(chat.document.activeElement, chat.elements["artifacts-toggle"]);
 });
 
 test("chat panel divider resizes Files and Tasks with pointer, keyboard, persistence, reset, and viewport clamping", { timeout: 20_000 }, async (t) => {
