@@ -421,7 +421,13 @@ Update and restart share one durable single-flight lock, so a concurrent request
 The detached update transaction runs the ordered steps `stop-engine`, `package-update`,
 `reconcile-lockfile`, `reload-cli`, `refresh-links`, `compose-up`, `start-engine`, and `verify`. It
 stops the engine before invoking `pi update git:github.com/KrohEsteban/pi-kit` only (never
-`--all` or Pi core, and with no engine/web/delegation secrets in its environment), reconciles the
+`--all` or Pi core, and with no engine/web/delegation secrets in its environment). Before running
+`pi update`, the preflight checks `git -C <packageRoot> status --porcelain --untracked-files=normal`
+(after recording `previous_revision`): tracked or non-ignored
+untracked changes fail with typed `package_update_checkout_dirty`, git execution errors fail closed
+with `package_update_preflight_failed`, non-git installations skip the check, and the preflight
+never auto-commits or stashes; keep local development out of the managed checkout. It then
+reconciles the
 tracked `package-lock.json` with a path-limited restore only when the lockfile alone changed (mixed
 changes fail with `package_lock_dirty` and are preserved), then `execve`s the updated CLI in the
 same transaction PID to prove the new code runs before refreshing runtime config, the launcher,

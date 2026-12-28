@@ -2120,7 +2120,8 @@ outside the detached update transaction. The canonical external host-terminal up
 `pi update git:github.com/KrohEsteban/pi-kit` (or `pi update --extensions` for all packages): for
 an unpinned git package Pi fetches upstream HEAD and, when the commit changes, runs
 `git reset --hard`, `git clean -fdx`, and `npm install --omit=dev --legacy-peer-deps --no-audit
---no-fund` in its managed checkout. Do not edit that checkout, and never run `pi update` from web chat or an engine-managed process because the reset/clean can replace files under a live process. Runtime
+--no-fund` in its managed checkout. Do not edit or develop in that checkout; keep development in a
+separate clone or worktree, and never run `pi update` from web chat or an engine-managed process because the reset/clean can replace files under a live process. Runtime
 state in `~/.pi-kit` is separate and is not touched by `pi update`; the dirty-`package-lock.json`
 caveat is documented in the runbook.
 
@@ -2232,7 +2233,14 @@ timeout uses `update_verify_failed` with bounded sanitized diagnostics).
 `update` is a two-phase transaction across `execve`. The old CLI prep phase runs `stop-engine`
 (stops the active unit and waits for inactivity, then migrates any legacy `tasks/pi-kit.sqlite`
 database to `state/pi-kit.sqlite` while the engine is stopped; failure `systemd_stop_failed`,
-leaving the engine running and performing no package mutation), `package-update` (records `previous_revision`, runs
+leaving the engine running and performing no package mutation), `package-update` (records
+`previous_revision`, then runs the managed-checkout preflight before invoking `pi update`: it verifies
+`packageRoot` is itself a git repository root and runs `git -C <packageRoot> status --porcelain
+--untracked-files=normal` so tracked changes or non-ignored untracked files fail with typed
+`package_update_checkout_dirty`, git execution errors or other non-zero statuses fail closed with
+typed `package_update_preflight_failed`, non-git installations or nested non-root directories skip
+the check without inspecting an ancestor repository, ignored paths are excluded, and no
+reset/clean or auto-commit/stash occurs; then runs
 `pi update git:github.com/KrohEsteban/pi-kit` only, never `--all` or Pi core, in `PI_KIT_HOME`
 with only the four fixed runtime variables (`PATH`, `HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`)
 plus optional non-secret systemd user-bus variables (`XDG_RUNTIME_DIR`,

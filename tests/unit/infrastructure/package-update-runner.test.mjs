@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,6 +15,7 @@ import {
   describeActivatedCli,
   sanitizedUpdateEnv,
 } from "../../../dist/infrastructure/package-update-runner.js";
+import { SystemProcessRunner } from "../../../dist/infrastructure/process-runner.js";
 import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 
 class QueueRunner {
@@ -90,12 +92,28 @@ test("sanitizedUpdateEnv contains only explicit runtime variables with no engine
 });
 
 test("runPackageUpdate invokes canonical pi update non-interactively with sanitized env and cwd PI_KIT_HOME", async (t) => {
-  const { paths, runner, packageUpdate } = fixture(t);
-  runner.queue.push(ok("updated"));
+  const { paths, packageRoot, runner, packageUpdate } = fixture(t);
+  runner.queue.push(ok(`${packageRoot}\n`), ok(""), ok("updated"));
   const controller = new AbortController();
   await packageUpdate.runPackageUpdate(controller.signal);
-  assert.equal(runner.calls.length, 1);
-  const [call] = runner.calls;
+  assert.equal(runner.calls.length, 3);
+  const [repoRoot, preflight, call] = runner.calls;
+  assert.equal(repoRoot.command, "git");
+  assert.deepEqual(repoRoot.args, ["-C", packageRoot, "rev-parse", "--show-toplevel"]);
+  assert.equal(repoRoot.options.cwd, paths.home);
+  assert.equal(repoRoot.options.inheritEnv, false);
+  assert.equal(repoRoot.options.signal, controller.signal);
+  assert.equal(preflight.command, "git");
+  assert.deepEqual(preflight.args, [
+    "-C",
+    packageRoot,
+    "status",
+    "--porcelain",
+    "--untracked-files=normal",
+  ]);
+  assert.equal(preflight.options.cwd, paths.home);
+  assert.equal(preflight.options.inheritEnv, false);
+  assert.equal(preflight.options.signal, controller.signal);
   assert.equal(call.command, "pi");
   assert.deepEqual(call.args, ["update", PI_KIT_PACKAGE_SOURCE]);
   assert.equal(call.timeoutMs, UPDATE_PACKAGE_UPDATE_TIMEOUT_MS);
@@ -110,14 +128,174 @@ test("runPackageUpdate invokes canonical pi update non-interactively with saniti
   });
 });
 
+test("preflightPackageUpdate refuses dirty checkouts, skips non-git installs, and fails closed on git errors", async (t) => {
+  const clean = fixture(t);
+  clean.runner.queue.push(ok(`${clean.packageRoot}\n`), ok(""));
+  assert.equal(await clean.packageUpdate.preflightPackageUpdate(), undefined);
+  assert.deepEqual(clean.runner.calls[0].args, [
+    "-C",
+    clean.packageRoot,
+    "rev-parse",
+    "--show-toplevel",
+  ]);
+  assert.deepEqual(clean.runner.calls[1].args, [
+    "-C",
+    clean.packageRoot,
+    "status",
+    "--porcelain",
+    "--untracked-files=normal",
+  ]);
+
+  const tracked = fixture(t);
+  tracked.runner.queue.push(ok(`${tracked.packageRoot}\n`), ok(" M src/app.ts\n"));
+  await assert.rejects(
+    tracked.packageUpdate.preflightPackageUpdate(),
+    (error) => {
+      assert.ok(error instanceof AppError);
+      assert.equal(error.code, "package_update_checkout_dirty");
+      assert.equal(error.httpStatus, 500);
+      assert.match(error.message, /src\/app\.ts/);
+      assert.match(error.message, /git reset --hard/);
+      assert.match(error.message, /git clean -fdx/);
+      assert.match(error.message, /do not develop in the managed checkout/);
+      assert.ok(error.message.length <= 500);
+      return true;
+    },
+  );
+
+  const untracked = fixture(t);
+  untracked.runner.queue.push(ok(`${untracked.packageRoot}\n`), ok("?? notes/TOKEN=super-secret.txt\n"));
+  await assert.rejects(
+    untracked.packageUpdate.preflightPackageUpdate(),
+    (error) => error instanceof AppError
+      && error.code === "package_update_checkout_dirty"
+      && /notes\/TOKEN=\[redacted\]/.test(error.message)
+      && !error.message.includes("super-secret"),
+  );
+
+  const nonGit = fixture(t);
+  nonGit.runner.queue.push({
+    code: 128,
+    stdout: "",
+    stderr: "fatal: not a git repository (or any of the parent directories): .git\n",
+  }, ok("updated"));
+  await nonGit.packageUpdate.runPackageUpdate(new AbortController().signal);
+  assert.equal(nonGit.runner.calls.length, 2);
+  assert.equal(nonGit.runner.calls[1].command, "pi");
+
+  const nested = fixture(t);
+  nested.runner.queue.push(ok("/ancestor/repo\n"), ok("updated"));
+  await nested.packageUpdate.runPackageUpdate(new AbortController().signal);
+  assert.equal(nested.runner.calls.length, 2, "nested non-git dir must not inspect ancestor repo");
+  assert.equal(nested.runner.calls[1].command, "pi");
+
+  for (const failure of [
+    { queue: [new Error("spawn git ENOENT")], calls: 1 },
+    { queue: [{ code: 128, stdout: "", stderr: "fatal: detected dubious ownership TOKEN=hidden" }], calls: 1 },
+    {
+      queue: (packageRoot) => [
+        ok(`${packageRoot}\n`),
+        { code: 128, stdout: "", stderr: "status failed TOKEN=hidden" },
+      ],
+      calls: 2,
+    },
+    {
+      queue: (packageRoot) => [ok(`${packageRoot}\n`), new Error("spawn git ENOENT TOKEN=hidden")],
+      calls: 2,
+    },
+  ]) {
+    const broken = fixture(t);
+    const queue = typeof failure.queue === "function" ? failure.queue(broken.packageRoot) : failure.queue;
+    broken.runner.queue.push(...queue);
+    await assert.rejects(
+      broken.packageUpdate.runPackageUpdate(new AbortController().signal),
+      (error) => {
+        assert.ok(error instanceof AppError);
+        assert.equal(error.code, "package_update_preflight_failed");
+        assert.equal(error.httpStatus, 500);
+        assert.ok(!error.message.includes("hidden"));
+        assert.ok(error.message.length <= 500);
+        return true;
+      },
+    );
+    assert.equal(broken.runner.calls.length, failure.calls, "git preflight failure must not run pi update");
+  }
+});
+
+test("preflightPackageUpdate honors --untracked-files=normal even when git config hides untracked files", async (t) => {
+  const { packageRoot, paths } = fixture(t);
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Pi Kit Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Pi Kit Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  execFileSync("git", ["init", "-q"], { cwd: packageRoot, env: gitEnv });
+  writeFileSync(join(packageRoot, ".gitignore"), "dist/\n");
+  execFileSync("git", ["add", "."], { cwd: packageRoot, env: gitEnv });
+  execFileSync("git", ["commit", "-qm", "initial"], { cwd: packageRoot, env: gitEnv });
+  mkdirSync(paths.home, { recursive: true });
+  mkdirSync(paths.userHome, { recursive: true });
+  mkdirSync(paths.agentDirectory, { recursive: true });
+  writeFileSync(join(paths.userHome, ".gitconfig"), "[status]\n\tshowUntrackedFiles = no\n");
+  const packageUpdate = new PackageUpdateRunner(
+    packageRoot,
+    paths,
+    new SystemProcessRunner(),
+    { env: { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" } },
+  );
+  mkdirSync(join(packageRoot, "dist"), { recursive: true });
+  writeFileSync(join(packageRoot, "dist", "ignored.js"), "ignored\n");
+  await packageUpdate.preflightPackageUpdate();
+  writeFileSync(join(packageRoot, "untracked.txt"), "local work\n");
+  await assert.rejects(
+    packageUpdate.preflightPackageUpdate(),
+    (error) => error instanceof AppError
+      && error.code === "package_update_checkout_dirty"
+      && /untracked\.txt/.test(error.message),
+  );
+});
+
+test("preflightPackageUpdate skips a nested non-git packageRoot even with a dirty ancestor repo", async (t) => {
+  const { root, paths } = fixture(t);
+  const ancestor = join(root, "ancestor");
+  const nestedPackageRoot = join(ancestor, "packages", "nested");
+  mkdirSync(nestedPackageRoot, { recursive: true });
+  mkdirSync(paths.home, { recursive: true });
+  mkdirSync(paths.userHome, { recursive: true });
+  mkdirSync(paths.agentDirectory, { recursive: true });
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Pi Kit Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Pi Kit Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  execFileSync("git", ["init", "-q"], { cwd: ancestor, env: gitEnv });
+  writeFileSync(join(ancestor, "tracked.txt"), "initial\n");
+  execFileSync("git", ["add", "."], { cwd: ancestor, env: gitEnv });
+  execFileSync("git", ["commit", "-qm", "initial"], { cwd: ancestor, env: gitEnv });
+  writeFileSync(join(ancestor, "tracked.txt"), "dirty ancestor\n");
+  const packageUpdate = new PackageUpdateRunner(
+    nestedPackageRoot,
+    paths,
+    new SystemProcessRunner(),
+    { env: { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" } },
+  );
+  await packageUpdate.preflightPackageUpdate();
+});
+
 test("runPackageUpdate maps nonzero, missing, and timeout failures to redacted package_update_failed", async (t) => {
   for (const scenario of [
     { result: { code: 1, stdout: "", stderr: "fatal TOKEN=super-secret https://user:pass@host/x" } },
     { result: new Error("spawn pi ENOENT PASSWORD=hunter2") },
     { result: new Error("Command timed out: pi SECRET=abc") },
   ]) {
-    const { runner, packageUpdate } = fixture(t);
-    runner.queue.push(scenario.result);
+    const { packageRoot, runner, packageUpdate } = fixture(t);
+    runner.queue.push(ok(`${packageRoot}\n`), ok(""), scenario.result);
     await assert.rejects(
       packageUpdate.runPackageUpdate(new AbortController().signal),
       (error) => {
@@ -262,9 +440,10 @@ test("runPackageUpdate and activateCli forward present systemd user-bus variable
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
   };
 
-  runner.queue.push(ok("updated"));
+  runner.queue.push(ok(`${packageRoot}\n`), ok(""), ok("updated"));
   await packageUpdate.runPackageUpdate(new AbortController().signal);
-  assert.deepEqual(runner.calls[0].options.env, expectedEnv);
+  assert.equal(runner.calls.length, 3);
+  assert.deepEqual(runner.calls[2].options.env, expectedEnv);
 
   const operationId = "123e4567-e89b-42d3-a456-426614174000";
   assert.throws(

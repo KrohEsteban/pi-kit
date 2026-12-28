@@ -5,6 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { AppError } from "../../../dist/domain/errors.js";
 import { UpdateTransaction } from "../../../dist/application/update-transaction.js";
+import { PackageUpdateRunner } from "../../../dist/infrastructure/package-update-runner.js";
+import { resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 import { UpdateRepository } from "../../../dist/infrastructure/update-repository.js";
 
 const BASE_MS = Date.parse("2026-12-14T12:00:00.000Z");
@@ -61,9 +63,9 @@ function setup(t, overrides = {}) {
       revisionReads += 1;
       return value;
     },
-    runPackageUpdate: async () => {
+    runPackageUpdate: async (signal) => {
       events.push("package-update");
-      if (overrides.packageUpdate !== undefined) return await overrides.packageUpdate();
+      if (overrides.packageUpdate !== undefined) return await overrides.packageUpdate(signal);
       if (overrides.packageUpdateError !== undefined) throw overrides.packageUpdateError;
     },
     reconcileLockfile: async () => {
@@ -643,6 +645,148 @@ test("package update failure stops before checkout mutation follow-up and preser
     context.store.listSteps(OPERATION_ID).map((step) => step.status),
     ["succeeded", "failed", "skipped", "skipped", "skipped", "skipped", "skipped", "skipped"],
   );
+});
+
+test("dirty checkout preflight fails package-update with a typed code before reconcile and activation", async (t) => {
+  const context = setup(t, {
+    kind: "update",
+    packageUpdateError: new AppError(
+      "package_update_checkout_dirty",
+      "managed package checkout has local changes (1 entry: src/app.ts); refusing to run pi update",
+      500,
+    ),
+  });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  assert.ok(context.events.includes("package-update"));
+  assert.ok(!context.events.includes("reconcile-lockfile"));
+  assert.ok(!context.events.includes("validate-entrypoint"));
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "package_update_checkout_dirty");
+  assert.match(operation.errorMessage, /local changes/);
+  assert.equal(operation.previousRevision, "rev-old");
+  assert.equal(operation.currentRevision, null);
+  assert.equal(operation.activeKey, null);
+  assert.deepEqual(
+    context.store.listSteps(OPERATION_ID).map((step) => step.status),
+    ["succeeded", "failed", "skipped", "skipped", "skipped", "skipped", "skipped", "skipped"],
+  );
+});
+
+test("package update preflight git errors fail closed with package_update_preflight_failed", async (t) => {
+  const context = setup(t, {
+    kind: "update",
+    packageUpdateError: new AppError(
+      "package_update_preflight_failed",
+      "package checkout preflight failed: spawn git ENOENT",
+      500,
+    ),
+  });
+  const result = await context.transaction.run(OPERATION_ID);
+  assert.equal(result.exitCode, 1);
+  assert.ok(!context.events.includes("reconcile-lockfile"));
+  const operation = context.store.findById(OPERATION_ID);
+  assert.equal(operation.status, "failed");
+  assert.equal(operation.errorCode, "package_update_preflight_failed");
+  assert.match(operation.errorMessage, /preflight failed/);
+  assert.equal(operation.currentRevision, null);
+  assert.equal(operation.activeKey, null);
+});
+
+test("update package-update step preflight covers clean, dirty, non-git, and git-error checkouts", async (t) => {
+  const scenarios = [
+    {
+      name: "clean",
+      queue: [
+        { code: 0, stdout: "/repo\n", stderr: "" },
+        { code: 0, stdout: "", stderr: "" },
+        { code: 0, stdout: "updated", stderr: "" },
+      ],
+      expectedCalls: 3,
+      expectedStatus: "succeeded",
+      expectedCode: null,
+    },
+    {
+      name: "dirty",
+      queue: [
+        { code: 0, stdout: "/repo\n", stderr: "" },
+        { code: 0, stdout: " M src/app.ts\n", stderr: "" },
+      ],
+      expectedCalls: 2,
+      expectedStatus: "failed",
+      expectedCode: "package_update_checkout_dirty",
+    },
+    {
+      name: "non-git",
+      queue: [
+        { code: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git\n" },
+        { code: 0, stdout: "updated", stderr: "" },
+      ],
+      expectedCalls: 2,
+      expectedStatus: "succeeded",
+      expectedCode: null,
+    },
+    {
+      name: "git-error",
+      queue: [new Error("spawn git ENOENT")],
+      expectedCalls: 1,
+      expectedStatus: "failed",
+      expectedCode: "package_update_preflight_failed",
+    },
+  ];
+  for (const scenario of scenarios) {
+    const calls = [];
+    const runner = {
+      async run(command, args, timeoutMs, options) {
+        calls.push({ command, args, timeoutMs, options });
+        const next = scenario.queue.shift();
+        if (next === undefined) throw new Error(`unexpected command ${command}`);
+        if (next instanceof Error) throw next;
+        return next;
+      },
+    };
+    let packageUpdate;
+    const context = setup(t, {
+      kind: "update",
+      packageUpdate: (signal) => packageUpdate.runPackageUpdate(signal),
+    });
+    const paths = resolveRuntimePaths({
+      PI_KIT_HOME: join(context.directory, "state"),
+      HOME: join(context.directory, "home"),
+      PI_CODING_AGENT_DIR: join(context.directory, "agent"),
+    });
+    packageUpdate = new PackageUpdateRunner("/repo", paths, runner, {
+      env: { PATH: "/usr/local/bin:/usr/bin:/bin" },
+    });
+    await context.transaction.run(OPERATION_ID);
+    const operation = context.store.findById(OPERATION_ID);
+    const packageStep = context.store.listSteps(OPERATION_ID)
+      .find((step) => step.name === "package-update");
+    assert.equal(packageStep.status, scenario.expectedStatus, scenario.name);
+    assert.equal(calls.length, scenario.expectedCalls, scenario.name);
+    if (scenario.expectedCode !== null) {
+      assert.equal(operation.errorCode, scenario.expectedCode, scenario.name);
+      assert.equal(operation.currentRevision, null, scenario.name);
+      assert.equal(operation.activeKey, null, scenario.name);
+      assert.ok(!context.events.includes("reconcile-lockfile"), scenario.name);
+    } else {
+      assert.equal(calls[0].command, "git", scenario.name);
+      assert.deepEqual(calls[0].args, ["-C", "/repo", "rev-parse", "--show-toplevel"], scenario.name);
+      if (scenario.name === "clean") {
+        assert.equal(calls[1].command, "git", scenario.name);
+        assert.deepEqual(
+          calls[1].args,
+          ["-C", "/repo", "status", "--porcelain", "--untracked-files=normal"],
+          scenario.name,
+        );
+        assert.equal(calls[2].command, "pi", scenario.name);
+      } else {
+        assert.equal(calls[1].command, "pi", scenario.name);
+      }
+      assert.equal(operation.currentRevision, "rev-new", scenario.name);
+    }
+  }
 });
 
 test("lockfile mixed changes fail package_lock_dirty and skip reload/activation", async (t) => {

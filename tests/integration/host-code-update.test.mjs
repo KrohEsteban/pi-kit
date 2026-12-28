@@ -381,7 +381,7 @@ if (args[0] === "--version") {
   process.exit(0);
 }
 append({ kind: "git", args, envKeys: Object.keys(process.env).sort() });
-if (args.includes("status") && config.gitFailStatus) {
+if (args.includes("status") && args.includes("--untracked-files=no") && config.gitFailStatus) {
   process.stderr.write("simulated status failure TOKEN=status-secret\\n");
   process.exit(1);
 }
