@@ -676,6 +676,7 @@ let artifactsListingSequence = 0;
 let artifactsPreviewSequence = 0;
 let artifactsPollTimer: ReturnType<typeof setInterval> | null = null;
 let artifactsUploadInFlight = false;
+let artifactsUploadSequence = 0;
 let activeChatPanel: ChatPanelKind | null = null;
 let tasksOpen = false;
 let tasksChatId: string | null = null;
@@ -1912,7 +1913,7 @@ async function refreshArtifacts(options: { selectName?: string; quiet?: boolean 
       : artifactsEntries.find((entry) => entry.name === artifactsSelectedName);
     if (selected === undefined) clearArtifactPreview();
     else renderArtifactPreview(selected);
-    if (artifactsOpen) setArtifactsError(null);
+    if (artifactsOpen && !artifactsUploadInFlight) setArtifactsError(null);
   } catch {
     if (sequence === artifactsListingSequence && artifactsChatId === chatId && artifactsOpen) {
       setArtifactsError(t("chat.files_load_error"));
@@ -2015,7 +2016,9 @@ async function uploadArtifactFile(chatId: string, file: ArtifactUploadFile): Pro
 async function uploadArtifactFiles(files: ArtifactUploadFile[]): Promise<void> {
   const chatId = artifactsChatId;
   if (chatId === null || artifactsUploadInFlight || files.length === 0) return;
+  const uploadSequence = ++artifactsUploadSequence;
   artifactsUploadInFlight = true;
+  artifactsUploadInput.value = "";
   setArtifactsError(null);
   setArtifactsStatus(t("chat.files_uploading"));
   let lastUploadedName: string | null = null;
@@ -2033,19 +2036,19 @@ async function uploadArtifactFiles(files: ArtifactUploadFile[]): Promise<void> {
         setArtifactsError(t("chat.files_upload_error"));
       }
     }
-    if (artifactsChatId !== chatId) return;
-    await refreshArtifacts(
-      lastUploadedName === null
-        ? { quiet: true }
-        : { selectName: lastUploadedName, quiet: true },
-    );
-    if (artifactsChatId !== chatId) return;
-    if (uploadFailed) setArtifactsError(t("chat.files_upload_error"));
   } finally {
     artifactsUploadInFlight = false;
     setArtifactsStatus(null);
     artifactsUploadInput.value = "";
   }
+  if (artifactsChatId !== chatId) return;
+  await refreshArtifacts(
+    lastUploadedName === null
+      ? { quiet: true }
+      : { selectName: lastUploadedName, quiet: true },
+  );
+  if (artifactsChatId !== chatId || uploadSequence !== artifactsUploadSequence) return;
+  if (uploadFailed) setArtifactsError(t("chat.files_upload_error"));
 }
 
 function requestDeleteArtifact(entry: ArtifactEntry, trigger: HTMLElement): void {
