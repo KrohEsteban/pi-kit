@@ -62,6 +62,44 @@ const GIT_DEVELOPER_SUBCOMMANDS = new Set([
 ]);
 
 const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+const SHELL_STARTUP_ENV_VARS = new Set(["BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"]);
+const SHELL_ALLOWED_SHORT_FLAGS = new Set([
+  "a",
+  "b",
+  "e",
+  "f",
+  "h",
+  "k",
+  "m",
+  "n",
+  "p",
+  "r",
+  "s",
+  "t",
+  "u",
+  "v",
+  "x",
+  "B",
+  "C",
+  "E",
+  "H",
+  "P",
+  "T",
+]);
+const SHELL_ALLOWED_LONG_FLAGS = new Set([
+  "--norc",
+  "--noprofile",
+  "--restricted",
+  "--verbose",
+  "--version",
+  "--help",
+]);
+const SHELL_STARTUP_LONG_OPTIONS = new Set([
+  "--rcfile",
+  "--init-file",
+  "--login",
+  "--posix",
+]);
 const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "--git-dir", "--work-tree", "--namespace"]);
 const GIT_FORBIDDEN_GLOBAL_OPTIONS = new Set([
   "-c",
@@ -119,6 +157,7 @@ interface WrapperSpec {
 }
 
 const WRAPPER_SPECS: Record<string, WrapperSpec> = {
+  builtin: { shortValue: new Set(), longFlag: new Set(), longValue: new Set(), positional: 0 },
   command: { shortValue: new Set(), longFlag: new Set(), longValue: new Set(), positional: 0 },
   exec: { shortValue: new Set(["a"]), longFlag: new Set(), longValue: new Set(), positional: 0 },
   time: {
@@ -396,7 +435,16 @@ function readBacktick(
     const current = command[cursor] ?? "";
     if (current === "`") return { nested, nextIndex: cursor + 1 };
     if (current === "\\" && cursor + 1 < command.length) {
-      nested += command[cursor + 1] ?? "";
+      const escaped = command[cursor + 1] ?? "";
+      if (escaped === "\n") {
+        cursor += 2;
+        continue;
+      }
+      if (escaped === "\r" && command[cursor + 2] === "\n") {
+        cursor += 3;
+        continue;
+      }
+      nested += escaped;
       cursor += 2;
       continue;
     }
@@ -406,17 +454,60 @@ function readBacktick(
   return { nested, nextIndex: cursor, error: "unterminated backtick substitution" };
 }
 
+interface PendingHeredoc {
+  delimiter: string;
+  stripTabs: boolean;
+  quoted: boolean;
+}
+
+function readHeredocBody(
+  command: string,
+  start: number,
+  delimiter: string,
+  stripTabs: boolean,
+): { body: string; nextIndex: number; error?: string } {
+  let cursor = start;
+  let body = "";
+  while (cursor <= command.length) {
+    let lineEnd = command.indexOf("\n", cursor);
+    if (lineEnd === -1) lineEnd = command.length;
+    let line = command.slice(cursor, lineEnd);
+    if (line.endsWith("\r")) line = line.slice(0, -1);
+    const candidate = stripTabs ? line.replace(/^\t+/, "") : line;
+    const nextCursor = lineEnd < command.length ? lineEnd + 1 : lineEnd;
+    if (candidate === delimiter) return { body, nextIndex: nextCursor };
+    if (lineEnd === command.length) {
+      return { body, nextIndex: cursor, error: `unterminated here-document (${delimiter})` };
+    }
+    body += command.slice(cursor, nextCursor);
+    cursor = nextCursor;
+  }
+  return { body, nextIndex: cursor, error: `unterminated here-document (${delimiter})` };
+}
+
 function tokenize(command: string): TokenizedCommand {
   const segments: string[][] = [];
   let tokens: string[] = [];
   let token = "";
   let hasToken = false;
+  let tokenQuoted = false;
   let error: string | undefined;
+  const pendingHeredocDelimiters: PendingHeredoc[] = [];
+  let pendingHeredocOperator: { stripTabs: boolean } | null = null;
   const pushToken = (): void => {
     if (hasToken) {
+      if (pendingHeredocOperator !== null) {
+        pendingHeredocDelimiters.push({
+          delimiter: token,
+          stripTabs: pendingHeredocOperator.stripTabs,
+          quoted: tokenQuoted,
+        });
+        pendingHeredocOperator = null;
+      }
       tokens.push(token);
       token = "";
       hasToken = false;
+      tokenQuoted = false;
     }
   };
   const endSegment = (): void => {
@@ -426,6 +517,17 @@ function tokenize(command: string): TokenizedCommand {
       tokens = [];
     }
   };
+  const absorbExecutedSubstitution = (
+    substitution: { nested: string; nextIndex: number; error?: string },
+  ): void => {
+    if (substitution.error !== undefined) {
+      error ??= substitution.error;
+      return;
+    }
+    const nestedResult = tokenize(substitution.nested);
+    if (nestedResult.error !== undefined) error ??= nestedResult.error;
+    for (const segment of nestedResult.segments) segments.push(segment);
+  };
   const absorbSubstitution = (substitution: { nested: string; nextIndex: number; error?: string }): void => {
     if (substitution.error !== undefined) {
       error ??= substitution.error;
@@ -433,15 +535,37 @@ function tokenize(command: string): TokenizedCommand {
     }
     token += COMMAND_SUBSTITUTION_MARKER;
     hasToken = true;
-    const nestedResult = tokenize(substitution.nested);
-    if (nestedResult.error !== undefined) error ??= nestedResult.error;
-    for (const segment of nestedResult.segments) segments.push(segment);
+    absorbExecutedSubstitution(substitution);
+  };
+  const absorbHeredocBodySubstitutions = (body: string): void => {
+    let cursor = 0;
+    while (cursor < body.length) {
+      const current = body[cursor] ?? "";
+      if (current === "\\" && cursor + 1 < body.length) {
+        cursor += 2;
+        continue;
+      }
+      if (current === "`") {
+        const substitution = readBacktick(body, cursor);
+        absorbExecutedSubstitution(substitution);
+        cursor = substitution.nextIndex;
+        continue;
+      }
+      if (current === "$" && body[cursor + 1] === "(") {
+        const substitution = readDollarParen(body, cursor);
+        absorbExecutedSubstitution(substitution);
+        cursor = substitution.nextIndex;
+        continue;
+      }
+      cursor += 1;
+    }
   };
   let index = 0;
   while (index < command.length) {
     const character = command[index] ?? "";
     if (character === "'") {
       hasToken = true;
+      tokenQuoted = true;
       index += 1;
       let closed = false;
       while (index < command.length) {
@@ -458,6 +582,7 @@ function tokenize(command: string): TokenizedCommand {
     }
     if (character === "$" && command[index + 1] === "'") {
       hasToken = true;
+      tokenQuoted = true;
       index += 2;
       let closed = false;
       while (index < command.length) {
@@ -485,6 +610,7 @@ function tokenize(command: string): TokenizedCommand {
     }
     if (character === '"') {
       hasToken = true;
+      tokenQuoted = true;
       index += 1;
       let closed = false;
       while (index < command.length) {
@@ -496,6 +622,14 @@ function tokenize(command: string): TokenizedCommand {
         }
         if (next === "\\" && index + 1 < command.length) {
           const escaped = command[index + 1] ?? "";
+          if (escaped === "\n") {
+            index += 2;
+            continue;
+          }
+          if (escaped === "\r" && command[index + 2] === "\n") {
+            index += 3;
+            continue;
+          }
           if (escaped === '"' || escaped === "\\" || escaped === "$" || escaped === "`") {
             token += escaped;
             index += 2;
@@ -521,8 +655,18 @@ function tokenize(command: string): TokenizedCommand {
       continue;
     }
     if (character === "\\" && index + 1 < command.length) {
-      token += command[index + 1] ?? "";
+      const escaped = command[index + 1] ?? "";
+      if (escaped === "\n") {
+        index += 2;
+        continue;
+      }
+      if (escaped === "\r" && command[index + 2] === "\n") {
+        index += 3;
+        continue;
+      }
+      token += escaped;
       hasToken = true;
+      tokenQuoted = true;
       index += 2;
       continue;
     }
@@ -573,6 +717,9 @@ function tokenize(command: string): TokenizedCommand {
         }
       }
       tokens.push(`${descriptor}${operator}`);
+      if (operator === "<<" || operator === "<<-") {
+        pendingHeredocOperator = { stripTabs: operator === "<<-" };
+      }
       continue;
     }
     if (character === "&" && command[index + 1] === ">") {
@@ -586,7 +733,26 @@ function tokenize(command: string): TokenizedCommand {
       tokens.push(operator);
       continue;
     }
-    if (";\n|&()".includes(character)) {
+    if (character === "\n") {
+      endSegment();
+      if (pendingHeredocOperator !== null) {
+        error ??= "missing here-document delimiter";
+        pendingHeredocOperator = null;
+      }
+      index += 1;
+      for (const heredoc of pendingHeredocDelimiters) {
+        const skipped = readHeredocBody(command, index, heredoc.delimiter, heredoc.stripTabs);
+        index = skipped.nextIndex;
+        if (skipped.error !== undefined) {
+          error ??= skipped.error;
+          break;
+        }
+        if (!heredoc.quoted) absorbHeredocBodySubstitutions(skipped.body);
+      }
+      pendingHeredocDelimiters.length = 0;
+      continue;
+    }
+    if (";|&()".includes(character)) {
       endSegment();
       index += 1;
       continue;
@@ -1124,6 +1290,20 @@ function blocked(message: string): BashGuardVerdict {
   return { blocked: true, reason: message };
 }
 
+function assignmentVariableName(token: string): string | undefined {
+  if (!ASSIGNMENT_PATTERN.test(token)) return undefined;
+  const equalsIndex = token.indexOf("=");
+  return equalsIndex <= 0 ? undefined : token.slice(0, equalsIndex);
+}
+
+function hasUnsupportedPathExpansion(token: string, home: string): boolean {
+  const normalized = normalizeShellPathToken(token, home);
+  return (
+    normalized.includes(COMMAND_SUBSTITUTION_MARKER)
+    || normalized.includes("$")
+    || normalized.includes("`")
+  );
+}
 
 function normalizeShellPathToken(token: string, home: string): string {
   const userHome = process.env.HOME ?? homedir();
@@ -1144,6 +1324,11 @@ function guardedBashWriteVerdict(
   source: string,
 ): BashGuardVerdict | null {
   if (token.length === 0 || token.startsWith("-")) return null;
+  if (hasUnsupportedPathExpansion(token, context.home)) {
+    return blocked(
+      `Blocked by the pi-kit orchestrator guard: ${source} target "${token}" uses an unsupported dynamic expansion`,
+    );
+  }
   const expanded = normalizeShellPathToken(token, context.home);
   const match = matchGuardedMemoryPath(expanded, context.home, context.sectionBudgets);
   if (match === null) return null;
@@ -1161,13 +1346,13 @@ function redirectionOperatorKind(token: string): "input" | "output" | null {
     || operator === ">&"
     || operator === "&>"
     || operator === "&>>"
+    || operator === "<>"
   ) {
     return "output";
   }
   if (
     operator === "<"
     || operator === "<&"
-    || operator === "<>"
     || operator === "<<"
     || operator === "<<-"
     || operator === "<<<"
@@ -1312,16 +1497,13 @@ function analyzeOrchestratorSegment(
     const name = commandName(tokens[0] ?? "");
     const args = tokens.slice(1);
     if (SHELL_INTERPRETERS.has(name)) {
-      for (let index = 0; index < args.length; index += 1) {
-        const argument = args[index] ?? "";
-        if (argument === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(argument)) {
-          const nested = args[index + 1];
-          if (typeof nested === "string" && nested.trim() !== "") {
-            const nestedVerdict = analyzeBashCommand(nested, "orchestrator", context);
-            if (nestedVerdict.blocked) return nestedVerdict;
-          }
-          break;
-        }
+      const shell = parseShellInvocation(args);
+      if (shell.error !== undefined) {
+        return blocked(`Blocked by the pi-kit orchestrator guard: ${name} ${shell.error}`);
+      }
+      if (shell.nestedCommand !== undefined) {
+        const nestedVerdict = analyzeBashCommand(shell.nestedCommand, "orchestrator", context);
+        if (nestedVerdict.blocked) return nestedVerdict;
       }
       continue;
     }
@@ -1370,6 +1552,99 @@ function analyzeFindExec(args: string[], mode: BashGuardMode): BashGuardVerdict 
   return null;
 }
 
+interface ParsedShellInvocation {
+  nestedCommand?: string;
+  scriptArgument?: string;
+  error?: string;
+}
+
+function parseShellInvocation(args: string[]): ParsedShellInvocation {
+  let index = 0;
+  let commandMode = false;
+  while (index < args.length) {
+    const token = args[index] ?? "";
+    if (token === "--") {
+      index += 1;
+      break;
+    }
+    if (!token.startsWith("-") && !token.startsWith("+")) break;
+    if (token === "-" || token === "+") break;
+    if (token.startsWith("--")) {
+      const equalsIndex = token.indexOf("=");
+      const optionName = equalsIndex === -1 ? token : token.slice(0, equalsIndex);
+      if (SHELL_STARTUP_LONG_OPTIONS.has(optionName)) {
+        return { error: `shell option ${optionName} changes startup execution and is not allowed` };
+      }
+      if (SHELL_ALLOWED_LONG_FLAGS.has(optionName)) {
+        index += 1;
+        continue;
+      }
+      return { error: `unsupported shell option ${token}` };
+    }
+    const prefix = token[0] ?? "-";
+    let cursor = 1;
+    let consumesNext = false;
+    while (cursor < token.length) {
+      const flag = token[cursor] ?? "";
+      if (flag === "c") {
+        if (prefix === "-") commandMode = true;
+        cursor += 1;
+        continue;
+      }
+      if (flag === "l" || flag === "i") {
+        return { error: `shell option ${prefix}${flag} changes startup execution and is not allowed` };
+      }
+      if (flag === "o" || flag === "O") {
+        if (cursor + 1 < token.length) {
+          cursor = token.length;
+        } else {
+          consumesNext = true;
+          cursor += 1;
+        }
+        break;
+      }
+      if (!SHELL_ALLOWED_SHORT_FLAGS.has(flag)) {
+        return { error: `unsupported shell option ${prefix}${flag}` };
+      }
+      cursor += 1;
+    }
+    index += consumesNext ? 2 : 1;
+  }
+  if (commandMode) {
+    const nested = args[index];
+    if (nested === undefined || nested.trim() === "") {
+      return { error: "-c requires a command" };
+    }
+    return { nestedCommand: nested };
+  }
+  const script = args[index];
+  if (script !== undefined) return { scriptArgument: script };
+  return {};
+}
+
+function forbiddenStartupEnvironmentCommand(
+  name: string,
+  args: string[],
+): BashGuardVerdict | null {
+  if (name !== "export" && name !== "declare" && name !== "typeset") return null;
+  let optionsEnded = false;
+  for (const arg of args) {
+    if (!optionsEnded && arg === "--") {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && arg.startsWith("-")) continue;
+    const variable = assignmentVariableName(arg)
+      ?? (/^[A-Za-z_][A-Za-z0-9_]*$/.test(arg) ? arg : undefined);
+    if (variable !== undefined && SHELL_STARTUP_ENV_VARS.has(variable)) {
+      return blocked(
+        `Blocked by the pi-kit developer guard: startup environment ${name} ${variable} is not allowed`,
+      );
+    }
+  }
+  return null;
+}
+
 function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): BashGuardVerdict | null {
   if (prefixes.errors.length > 0) {
     return blocked(
@@ -1379,6 +1654,16 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
   if (mode === "reviewer" && prefixes.assignments.length > 0) {
     const assignment = prefixes.assignments[0] ?? "";
     return blocked(`Blocked by the pi-kit reviewer guard: environment assignment "${assignment}" is not allowed`);
+  }
+  if (mode === "developer") {
+    for (const assignment of prefixes.assignments) {
+      const variable = assignmentVariableName(assignment);
+      if (variable !== undefined && SHELL_STARTUP_ENV_VARS.has(variable)) {
+        return blocked(
+          `Blocked by the pi-kit developer guard: startup environment assignment "${assignment}" is not allowed`,
+        );
+      }
+    }
   }
   const tokens = prefixes.tokens;
   if (tokens.length === 0) return null;
@@ -1396,21 +1681,18 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
   }
 
   if (SHELL_INTERPRETERS.has(name)) {
-    for (let index = 0; index < args.length; index += 1) {
-      const argument = args[index] ?? "";
-      if (argument === "-c" || /^-[A-Za-z]*c[A-Za-z]*$/.test(argument)) {
-        const nested = args[index + 1];
-        if (nested === undefined || nested.trim() === "") {
-          return blocked(`Blocked by the pi-kit ${mode} guard: shell ${name} -c requires a command`);
-        }
-        const nestedVerdict = analyzeBashCommand(nested, mode);
-        return nestedVerdict.blocked ? nestedVerdict : null;
-      }
-      if (!argument.startsWith("-")) {
-        return blocked(
-          `Blocked by the pi-kit ${mode} guard: shell script execution (${argument}) is not allowed; run commands directly`,
-        );
-      }
+    const shell = parseShellInvocation(args);
+    if (shell.error !== undefined) {
+      return blocked(`Blocked by the pi-kit ${mode} guard: ${name} ${shell.error}`);
+    }
+    if (shell.nestedCommand !== undefined) {
+      const nestedVerdict = analyzeBashCommand(shell.nestedCommand, mode);
+      return nestedVerdict.blocked ? nestedVerdict : null;
+    }
+    if (shell.scriptArgument !== undefined) {
+      return blocked(
+        `Blocked by the pi-kit ${mode} guard: shell script execution (${shell.scriptArgument}) is not allowed; run commands directly`,
+      );
     }
     return blocked(`Blocked by the pi-kit ${mode} guard: interactive shell ${name} is not allowed`);
   }
@@ -1420,6 +1702,10 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
   }
   if (name === "source" || name === ".") {
     return blocked(`Blocked by the pi-kit ${mode} guard: sourcing scripts is not allowed`);
+  }
+  if (mode === "developer") {
+    const startupVerdict = forbiddenStartupEnvironmentCommand(name, args);
+    if (startupVerdict !== null) return startupVerdict;
   }
 
   if (name === "git") {
@@ -1495,6 +1781,15 @@ export function analyzeBashCommand(
     return { blocked: false };
   }
   for (const segment of tokenized.segments) {
+    if (mode === "reviewer") {
+      for (const token of segment) {
+        if (redirectionOperatorKind(token) === "output") {
+          return blocked(
+            `Blocked by the pi-kit reviewer guard: write redirection "${token}" is not allowed`,
+          );
+        }
+      }
+    }
     const verdict = analyzeSegment(segment, mode);
     if (verdict !== null) return verdict;
   }

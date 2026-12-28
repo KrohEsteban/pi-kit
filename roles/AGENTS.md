@@ -42,7 +42,8 @@ themselves. Keep `memory/MEMORY.md` a short curated core (at most 3,800 characte
 `memory/wiki/index.md` a one-line-per-page index (at most 160 characters; detail in wiki pages).
 The orchestrator receives a tiny pointer section instead of the wiki index; use `memory_search`
 for detail so the bounded memory context does not truncate them. Write-time guards reject
-`write`/`edit`/`bash` changes that would exceed the configured memory file caps; stage notes with
+`write`/`edit`/`bash` changes (including output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`
+writes) that would exceed the configured memory file caps; stage notes with
 `memory_propose` and put detail in wiki topic pages instead. Keep the deterministic compactor's
 format contract: `memory/MEMORY.md` has a `# Long-term memory` header, `## Preferences`, then
 `## Topics` with one dated `- [slug-YYYY-MM-DD](wiki/page.md)` link line per topic (oldest last),
