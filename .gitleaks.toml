@@ -12,5 +12,10 @@ paths = [
   '''(^|/)node_modules/''',
   '''(^|/)\.npm-cache/''',
   '''(^|/)dist/''',
+  '''(^|/)tests/e2e/test-results/''',
+  '''(^|/)tests/e2e/playwright-report/''',
+  '''(^|/)test-results/''',
+  '''(^|/)coverage/''',
+  '''(^|/)\.astro/''',
   '''(^|/)package-lock\.json$'''
 ]
