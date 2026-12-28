@@ -448,7 +448,8 @@ pi-kit dream
 
 or inside Pi with `/pi-kit dream`. All Dream entry points share the cross-process lease described
 in [Dream locking and recovery](#dream-locking-and-recovery). Dream consumes pending history lines and pending
-`memory/staging/` proposals, runs the shared RPC child runner, writes its unified run artifacts
+`memory/staging/` proposals, runs the shared RPC child runner with `--no-skills
+--no-prompt-templates` isolation, writes its unified run artifacts
 under `PI_KIT_HOME/agent-runs/<runId>/` (`prompt.md`, `output.md`, `report.md`, `meta.json`, plus
 temporary `slice.jsonl` when history is pending), and updates `memory/MEMORY.md` and `memory/wiki/`;
 protected identity files, `memory/staging/`, and symlink escapes outside `memory/MEMORY.md`/`memory/wiki/` are blocked by a tool guard, and writes or edits that would push `memory/MEMORY.md` or `memory/wiki/index.md` past their configured caps are blocked too. Pending history/proposals plus unhealthy or over-cap memory count as pending work, so the two-hour timer triggers a maintenance Dream run; the prompt includes the current overflow lines and a must-compact instruction, and after a successful run the engine verifies health, runs the deterministic compactor, and publishes one escalation notification if memory is still over cap. On success the derived
@@ -935,8 +936,10 @@ the same `task` text and put deltas or findings in `feedback`; a different `task
 or split task) starts a fresh session. Developer and reviewer sessions are separate even for
 the same task, so the reviewer sees only its own prior rounds and never developer history or
 implementer narrative, and sessions never cross chats or directories. Dream keeps `--no-session`.
-Guard profiles, tools, role prompts, and `--no-context-files` behavior are unchanged on first run
-and resume. Delegated session files live under `sessions/delegated/<role>/` and are cleaned by the
+Guard profiles, tools, role prompts, `--no-context-files`, `--no-extensions --extension
+extensions/index.ts`, and `--no-prompt-templates` behavior are unchanged on first run and resume;
+Dream also passes `--no-skills` while developer and reviewer keep package skills. Delegated session
+files live under `sessions/delegated/<role>/` and are cleaned by the
 session retention window and archive/remove policy, including an active-session guard, and are
 included in retention stats and the doctor retention check.
 
@@ -993,8 +996,10 @@ the Markdown files under `roles/`:
 | `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 30 min | `output.md`; write/edit blocked, bash limited to read-only git, no drift |
 | `dream` | `roles/dream.md` | `read,write,edit,grep,find,ls,memory_search` | `PI_KIT_DREAM_MODE=1` | 15 min | `output.md`, `report.md`; writes limited to `memory/MEMORY.md` and `memory/wiki/`, appends `memory/context.md`, no git workspace/drift |
 
-All definitions use `--no-context-files`; each role's context policy (role context: `context.mode`,
-`context.session`, and `context.appendSystemPromptFiles`) is configured in `roles/roles.json`,
+All definitions use `--no-context-files`, `--no-extensions --extension extensions/index.ts`, and
+`--no-prompt-templates`; developer and reviewer keep package skills, while Dream adds `--no-skills`.
+Each role's context policy (role context: `context.mode`, `context.session`, and
+`context.appendSystemPromptFiles`) is configured in `roles/roles.json`,
 with developer and reviewer using `context.session: "per-task"` for a clean context per
 task resumed within the same task and Dream using `"none"` (`--no-session`). The validator rejects
 unknown session policies; `role-spec` derives the child launch from the definition (`per-task`
@@ -1567,7 +1572,10 @@ task/feedback and repository `AGENTS.md`/project verification recipe files are r
 ## Chat processes
 
 Chat Pi RPC processes run from the user's home directory, load Pi context files such as the shared
-`~/.pi/agent/AGENTS.md`, and append only the generated `memory/context.md`. Idle chat Pi processes
+`~/.pi/agent/AGENTS.md`, and append only the generated `memory/context.md`. They pass
+`--no-extensions --extension extensions/index.ts`, so discovered and built-in extensions (including
+`/llama` and `/mcp`) stay disabled while package prompt templates and skills remain enabled and
+`get_commands` exposes `/pi-kit` as the only extension command. Idle chat Pi processes
 are stopped after `chat_idle_timeout_seconds` (default 900) and the next
 prompt reopens the same session without duplicating history. Busy chats are never reaped.
 `max_resident_chats` (default 8) caps resident processes: at the cap the least-recently-used idle

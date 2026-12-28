@@ -106,6 +106,10 @@ test("lists Pi's dynamic commands and streams command notices", { timeout: 45_00
     ["extension", "prompt", "skill"],
     "all three command sources are represented",
   );
+  assert.ok(
+    !commands.some((command) => command.name === "llama" || command.name === "mcp"),
+    "chat child must not expose built-in extension commands /llama or /mcp",
+  );
 
   const eventResponse = await fetch(`${context.baseUrl}/v1/events`, { headers });
   assert.equal(eventResponse.status, 200);

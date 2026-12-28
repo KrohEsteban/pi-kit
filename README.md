@@ -492,7 +492,11 @@ instructions in both. Project `AGENTS.md`/`CLAUDE.md` files stay additive for te
 web chat runs from the user's home directory and appends only the generated memory context, so it
 does not load project instructions or duplicate the runtime home's operating-rules `AGENTS.md`.
 Developer, reviewer, and Dream runs pass `--no-context-files` and never receive the orchestrator
-file. A managed `~/.pi/agent/AGENTS.md` is refreshed on install; an operator-authored `AGENTS.md`
+file. The chat RPC child passes `--no-extensions --extension extensions/index.ts`, so discovered and
+built-in Pi extensions (including `/llama` and `/mcp`) stay disabled while package prompt templates
+and skills remain enabled and `get_commands` exposes `/pi-kit` as the only extension command.
+Delegated developer/reviewer children add `--no-prompt-templates` while keeping package skills, and
+Dream adds `--no-skills --no-prompt-templates`. A managed `~/.pi/agent/AGENTS.md` is refreshed on install; an operator-authored `AGENTS.md`
 without the pi-kit managed marker, or another Pi agent-directory context file (`AGENTS.override.md`,
 `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`), is never overwritten (`pi-kit doctor` reports the conflict).
 
@@ -745,8 +749,10 @@ engine rotates the local credential; a running terminal session re-reads it on t
 does not need to restart Pi. The local channel is same-user trust, not a sandbox: any process
 running as the operator can read the credential file. The engine spawns every delegated and Dream child through one shared
 streaming runner (`pi --mode rpc --session-dir <sessions>/delegated/<role> --session-id <id>
---no-context-files --no-extensions` for developer/reviewer, and `--no-session` for Dream, with the
-role prompt and tool allowlist, prompt sent on stdin), waits for `agent_settled`, auto-cancels
+--no-context-files --no-extensions --extension extensions/index.ts --no-prompt-templates` for
+developer/reviewer, and `--no-session --no-context-files --no-extensions --extension
+extensions/index.ts --no-skills --no-prompt-templates` for Dream, with the role prompt and tool
+allowlist, prompt sent on stdin), waits for `agent_settled`, auto-cancels
 extension UI dialogs, tracks activity from valid RPC records, and terminates the POSIX child
 process group with SIGTERM then SIGKILL on cancellation, timeout, or shutdown. A child that reports
 `agent_settled` and ignores stdin EOF is terminated by the post-settlement shutdown timer and still
@@ -807,8 +813,10 @@ redirects, timeouts, embedded credentials, non-HTTP schemes, and loopback/privat
 cloud-metadata addresses by default. `web_search` rejects whitespace-only queries after trimming.
 Delegated developer/reviewer invocations load the package extension explicitly so `web_search`,
 `web_fetch`, and the developer/reviewer guards are active in real runs. Web chat sessions also load
-the package extension explicitly, without disabling global Pi resources, so the orchestrator and
-delegation tools work even when the package is not globally registered.
+the package extension explicitly with `--no-extensions --extension extensions/index.ts`, disabling
+global and built-in extensions (including `/llama` and `/mcp`) while keeping package prompt
+templates and skills, so the orchestrator and delegation tools work even when the package is not
+globally registered.
 
 ## Configuration and secrets
 
@@ -1264,8 +1272,9 @@ English; the `/notifications` page already localizes its own labels and controls
 pending proposals from `memory/staging/`. Pending count and the Dream skip condition also count
 unhealthy or over-cap memory, so the 2-hour timer triggers a maintenance Dream run when overflow
 exists; the prompt includes current overflow lines and a must-compact instruction. When there is
-work, it runs a separate Pi child through the shared RPC streaming runner with `roles/dream.md` and
-writes unified run artifacts under `PI_KIT_HOME/agent-runs/<runId>/`: `slice.jsonl` (the pending
+work, it runs a separate Pi child through the shared RPC streaming runner with `roles/dream.md`,
+`--no-skills --no-prompt-templates`, and the Dream prompt/guard, and writes unified run artifacts
+under `PI_KIT_HOME/agent-runs/<runId>/`: `slice.jsonl` (the pending
 history input, removed on success), `prompt.md`, `output.md`, `report.md` (the Dream output
 report), and `meta.json` (status, cursor range, counts, error). After a successful run the engine
 verifies health, runs the deterministic compactor (if anything remains unhealthy), and publishes a

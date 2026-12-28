@@ -91,11 +91,14 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "--mode", "rpc",
     "--session-dir", "/state/pi-kit/sessions",
     "--session-id", "chat-1",
+    "--no-extensions",
     "--extension", extensionPath,
     "--tools", ORCHESTRATOR_TOOLS,
     "--append-system-prompt", chatContextPath,
   ]);
-  assert.ok(!chat.args.includes("--no-extensions"), "chat must keep global Pi resources enabled");
+  assert.ok(chat.args.includes("--no-extensions"), "chat must load only the explicit package extension");
+  assert.ok(!chat.args.includes("--no-skills"), "chat must keep package skills enabled");
+  assert.ok(!chat.args.includes("--no-prompt-templates"), "chat must keep package prompt templates enabled");
   assert.ok(!chat.args.includes("--no-context-files"), "chat must load the shared agent-dir AGENTS.md context file");
   assert.equal(chat.args.filter((arg) => arg === "--append-system-prompt").length, 1);
   assert.equal(ORCHESTRATOR_TOOLS, [
@@ -216,6 +219,8 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       "--no-context-files",
       "--no-extensions",
       "--extension", extensionPath,
+      ...(id === "dream" ? ["--no-skills"] : []),
+      "--no-prompt-templates",
       "--tools", expected.tools,
       ...promptPaths.flatMap((path) => ["--append-system-prompt", path]),
     ]);

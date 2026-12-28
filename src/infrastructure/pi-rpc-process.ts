@@ -132,9 +132,10 @@ function waitCancellable<T>(
   });
 }
 
-// Explicit extension load keeps chat tools working on hosts without global package registration,
-// while global prompts, skills, and extensions stay enabled; Pi dedupes the package when it is also
-// registered globally.
+// Explicit extension load keeps chat tools working on hosts without global package registration.
+// --no-extensions disables discovered, configured, and built-in extensions (including built-in
+// /llama and /mcp) while discovered prompt templates and skills, including the package ones, stay
+// enabled. Pi dedupes the package when it is also registered globally.
 export function chatRpcSpec(
   options: {
     chatId: string;
@@ -156,6 +157,7 @@ export function chatRpcSpec(
       "--mode", "rpc",
       "--session-dir", options.sessionsDirectory,
       "--session-id", options.chatId,
+      "--no-extensions",
       "--extension", options.extensionPath,
       "--tools", ORCHESTRATOR_TOOLS,
       "--append-system-prompt", options.memoryContextPath,
