@@ -338,8 +338,9 @@ test("drafts and attachments stay isolated per chat across switch and delete", a
   await rowB.locator(".session-item").click();
   await expect(input).toHaveValue("draft B");
 
-  page.once("dialog", async (dialog) => { await dialog.accept(); });
   await rowA.locator(".session-delete").click();
+  await expect(rowA.locator(".inline-confirm")).toBeVisible();
+  await rowA.locator(".inline-confirm-confirm").click();
   await expect(rowA).toHaveCount(0);
   await expect(input).toHaveValue("draft B");
   await expect(chips).toHaveCount(0);

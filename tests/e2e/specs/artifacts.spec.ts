@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, signIn, test } from "../fixtures.js";
 
@@ -83,12 +83,29 @@ test("artifacts panel previews edits uploads replaces downloads deletes and rend
   await expect(markdown.locator("h1")).toHaveText("Updated", { timeout: 10_000 });
   await expect(markdown).toContainText("Fresh preview body");
 
-  page.once("dialog", (dialog) => { void dialog.accept(); });
   await page.locator("#artifact-upload-input").setInputFiles({
     name: "report.md",
     mimeType: "text/markdown",
     buffer: Buffer.from("# Uploaded\n\nReplaced from upload"),
   });
+  const conflictRow = page.locator('#artifacts-list .artifact-conflict-row[data-name="report.md"]');
+  await expect(conflictRow).toBeVisible();
+  await expect(conflictRow.locator(".inline-confirm-message")).toHaveText('"report.md" already exists. Replace it?');
+  await expect(conflictRow.locator(".inline-confirm-cancel")).toBeFocused();
+  await expect(conflictRow.locator(".inline-confirm-confirm")).toHaveText("Replace");
+  expect(readFileSync(artifactPath(app.home, chat.id, "report.md"), "utf8")).toContain("# Updated");
+  await conflictRow.locator(".inline-confirm-cancel").click();
+  await expect(conflictRow).toHaveCount(0);
+  expect(readFileSync(artifactPath(app.home, chat.id, "report.md"), "utf8")).toContain("# Updated");
+  await page.locator("#artifact-upload-input").setInputFiles({
+    name: "report.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from("# Uploaded\n\nReplaced from upload"),
+  });
+  await expect(conflictRow).toBeVisible();
+  await expect(conflictRow.locator(".inline-confirm-cancel")).toBeFocused();
+  await conflictRow.locator(".inline-confirm-confirm").click();
+  await expect(conflictRow).toHaveCount(0);
   await expect(markdown.locator("h1")).toHaveText("Uploaded");
   await expect(markdown).toContainText("Replaced from upload");
   expect(readFileSync(artifactPath(app.home, chat.id, "report.md"), "utf8")).toContain("# Uploaded");
@@ -107,8 +124,24 @@ test("artifacts panel previews edits uploads replaces downloads deletes and rend
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe("report.md");
 
-  page.once("dialog", (dialog) => { void dialog.accept(); });
   await item("report.md").locator(".artifact-delete").click();
+  const deleteConfirm = item("report.md").locator(".inline-confirm");
+  await expect(deleteConfirm).toBeVisible();
+  await expect(deleteConfirm.locator(".inline-confirm-message")).toHaveText('Delete "report.md"?');
+  await expect(deleteConfirm.locator(".inline-confirm-cancel")).toBeFocused();
+  await deleteConfirm.locator(".inline-confirm-cancel").click();
+  await expect(deleteConfirm).toHaveCount(0);
+  await expect(item("report.md").locator(".artifact-delete")).toBeFocused();
+  await expect(item("report.md")).toHaveCount(1);
+  expect(readFileSync(artifactPath(app.home, chat.id, "report.md"), "utf8")).toContain("# Uploaded");
+  await item("report.md").locator(".artifact-delete").click();
+  await expect(deleteConfirm.locator(".inline-confirm-cancel")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(deleteConfirm).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(item("report.md").locator(".artifact-delete")).toBeFocused();
+  await item("report.md").locator(".artifact-delete").click();
+  await item("report.md").locator(".inline-confirm-confirm").click();
   await expect(item("report.md")).toHaveCount(0);
   await expect(toggle).toHaveText("Files (3)");
 
@@ -255,8 +288,7 @@ test("artifacts panel uploads multiple selected files with per-file conflict con
   const dialogMessages: string[] = [];
   page.on("dialog", (dialog) => {
     dialogMessages.push(dialog.message());
-    if (dialog.message().includes('"replace.md"')) void dialog.accept();
-    else void dialog.dismiss();
+    void dialog.dismiss();
   });
   const uploadInput = page.locator("#artifact-upload-input");
   await uploadInput.setInputFiles([
@@ -266,16 +298,34 @@ test("artifacts panel uploads multiple selected files with per-file conflict con
     { name: "last.txt", mimeType: "text/plain", buffer: Buffer.from("last body") },
   ]);
 
+  const keepConflict = page.locator('#artifacts-list .artifact-conflict-row[data-name="keep.md"]');
+  await expect(keepConflict).toBeVisible();
+  await expect(keepConflict.locator(".inline-confirm-message")).toHaveText('"keep.md" already exists. Replace it?');
+  await expect(keepConflict.locator(".inline-confirm-cancel")).toBeFocused();
+  expect(readFileSync(artifactPath(app.home, chat.id, "first.txt"), "utf8")).toBe("first body");
+  expect(readFileSync(artifactPath(app.home, chat.id, "keep.md"), "utf8")).toBe("# Keep original");
+  await expect(page.locator('#artifacts-list .artifact-conflict-row[data-name="replace.md"]')).toHaveCount(0);
+  expect(existsSync(artifactPath(app.home, chat.id, "last.txt"))).toBe(false);
+
+  await keepConflict.locator(".inline-confirm-cancel").click();
+  await expect(keepConflict).toHaveCount(0);
+  const replaceConflict = page.locator('#artifacts-list .artifact-conflict-row[data-name="replace.md"]');
+  await expect(replaceConflict).toBeVisible();
+  await expect(replaceConflict.locator(".inline-confirm-message")).toHaveText('"replace.md" already exists. Replace it?');
+  await expect(replaceConflict.locator(".inline-confirm-cancel")).toBeFocused();
+  expect(readFileSync(artifactPath(app.home, chat.id, "keep.md"), "utf8")).toBe("# Keep original");
+  expect(readFileSync(artifactPath(app.home, chat.id, "replace.md"), "utf8")).toBe("# Replace original");
+  expect(existsSync(artifactPath(app.home, chat.id, "last.txt"))).toBe(false);
+
+  await replaceConflict.locator(".inline-confirm-confirm").click();
+  await expect(replaceConflict).toHaveCount(0);
   await expect(toggle).toHaveText("Files (4)");
   await expect(page.locator("#artifacts-status")).toBeHidden();
   await expect(page.locator("#artifacts-error")).toBeHidden();
   await expect(page.locator("#artifact-preview .artifact-preview-pre")).toHaveText("last body");
   await expect(page.locator('#artifacts-list .artifact-item[data-name="last.txt"]')).toHaveAttribute("data-selected", "true");
   expect(await uploadInput.evaluate((element: HTMLInputElement) => element.value)).toBe("");
-  expect(dialogMessages).toEqual([
-    '"keep.md" already exists. Replace it?',
-    '"replace.md" already exists. Replace it?',
-  ]);
+  expect(dialogMessages).toEqual([]);
   expect(readFileSync(artifactPath(app.home, chat.id, "first.txt"), "utf8")).toBe("first body");
   expect(readFileSync(artifactPath(app.home, chat.id, "keep.md"), "utf8")).toBe("# Keep original");
   expect(readFileSync(artifactPath(app.home, chat.id, "replace.md"), "utf8")).toContain("# Replaced");
@@ -373,6 +423,39 @@ test("artifacts panel switches to a full-screen mobile sheet with tabs and a bac
   expect(geometry.width).toBeCloseTo(390, 0);
   expect(geometry.height).toBeCloseTo(844, 0);
   expect(geometry.overflow).toBeLessThanOrEqual(1);
+  const mobileItem = page.locator('#artifacts-list .artifact-item[data-name="report.md"]');
+  await page.locator("#artifact-upload-input").setInputFiles({
+    name: "report.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from("# Replaced mobile"),
+  });
+  const mobileConflict = page.locator('#artifacts-list .artifact-conflict-row[data-name="report.md"]');
+  await expect(mobileConflict).toBeVisible();
+  await expect(mobileConflict.locator(".inline-confirm-cancel")).toBeFocused();
+  const conflictOverflow = await page.evaluate(() => Math.max(
+    document.documentElement.scrollWidth,
+    document.body.scrollWidth,
+  ) - document.documentElement.clientWidth);
+  expect(conflictOverflow).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Escape");
+  await expect(mobileConflict).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  expect(readFileSync(artifactPath(app.home, chat.id, "report.md"), "utf8")).toBe("# Mobile report");
+
+  await mobileItem.locator(".artifact-delete").click();
+  const mobileDelete = mobileItem.locator(".inline-confirm");
+  await expect(mobileDelete).toBeVisible();
+  await expect(mobileDelete.locator(".inline-confirm-cancel")).toBeFocused();
+  const deleteOverflow = await page.evaluate(() => Math.max(
+    document.documentElement.scrollWidth,
+    document.body.scrollWidth,
+  ) - document.documentElement.clientWidth);
+  expect(deleteOverflow).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Escape");
+  await expect(mobileDelete).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(mobileItem.locator(".artifact-delete")).toBeFocused();
+
   await page.locator("#artifacts-list .artifact-select").first().click();
   await expect(page.locator("#artifact-preview .artifact-preview-markdown h1")).toHaveText("Mobile report");
   await back.click();

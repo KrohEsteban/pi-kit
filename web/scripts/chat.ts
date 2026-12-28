@@ -229,6 +229,42 @@ interface TaskDetail {
 
 type ChatPanelKind = "files" | "tasks";
 
+type InlineConfirmKind = "artifact-delete" | "artifact-replace" | "task-delete" | "chat-delete";
+
+type InlineConfirmState =
+  | {
+    kind: "artifact-delete";
+    chatId: string;
+    name: string;
+    message: string;
+    trigger: HTMLElement;
+    busy: boolean;
+  }
+  | {
+    kind: "artifact-replace";
+    chatId: string;
+    name: string;
+    message: string;
+    trigger: HTMLElement;
+    busy: boolean;
+    resolve: (confirmed: boolean) => void;
+  }
+  | {
+    kind: "task-delete";
+    chatId: string;
+    taskId: string;
+    message: string;
+    trigger: HTMLElement;
+    busy: boolean;
+  }
+  | {
+    kind: "chat-delete";
+    sessionId: string;
+    message: string;
+    trigger: HTMLElement | null;
+    busy: boolean;
+  };
+
 interface PromptProbeTrigger {
   pending: PendingPrompt;
 }
@@ -649,6 +685,8 @@ let tasksDetail: TaskDetail | null = null;
 let tasksListingSequence = 0;
 let tasksDetailSequence = 0;
 let tasksActionInFlight = false;
+let inlineConfirm: InlineConfirmState | null = null;
+let taskDeleteConfirmElement: HTMLElement | null = null;
 let chatPanelWidthPreferred = readStoredChatPanelWidth();
 let chatPanelWidthEffective = CHAT_PANEL_DEFAULT_WIDTH;
 let chatPanelDrag: { pointerId: number; startX: number; startWidth: number } | null = null;
@@ -848,6 +886,12 @@ function handleDocumentKeydown(event: KeyboardEvent): void {
   if (event.isComposing === true || event.keyCode === 229) return;
   const key = typeof event.key === "string" ? event.key : "";
   const lower = key.toLowerCase();
+  if (key === "Escape" && inlineConfirm !== null) {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    cancelInlineConfirm(inlineConfirm);
+    return;
+  }
   if ((event.ctrlKey === true || event.metaKey === true) && lower === "k") {
     if (event.defaultPrevented) return;
     event.preventDefault();
@@ -971,6 +1015,169 @@ function formatMessage(key: TranslationKey, values: Record<string, string | numb
     message = message.replace(`{${name}}`, () => String(value));
   }
   return message;
+}
+
+function inlineConfirmConfirmLabel(kind: InlineConfirmKind): string {
+  if (kind === "artifact-delete") return t("chat.files_delete");
+  if (kind === "artifact-replace") return t("chat.files_replace");
+  if (kind === "task-delete") return t("chat.tasks_action_delete");
+  return t("chat.delete");
+}
+
+function buildInlineConfirm(state: InlineConfirmState, extraClass = ""): HTMLElement {
+  const box = document.createElement("div");
+  box.className = extraClass.length > 0 ? `inline-confirm ${extraClass}` : "inline-confirm";
+  box.dataset.inlineConfirm = state.kind;
+  box.setAttribute("role", "group");
+  const message = document.createElement("span");
+  message.className = "inline-confirm-message";
+  message.textContent = state.message;
+  const actions = document.createElement("div");
+  actions.className = "inline-confirm-actions";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "inline-confirm-cancel";
+  cancel.dataset.inlineConfirmAction = "cancel";
+  cancel.textContent = t("chat.confirm_cancel");
+  cancel.disabled = state.busy;
+  cancel.addEventListener("click", () => { cancelInlineConfirm(state); });
+  const confirm = document.createElement("button");
+  confirm.type = "button";
+  confirm.className = state.kind === "artifact-replace"
+    ? "inline-confirm-confirm"
+    : "inline-confirm-confirm inline-confirm-danger";
+  confirm.dataset.inlineConfirmAction = "confirm";
+  confirm.textContent = inlineConfirmConfirmLabel(state.kind);
+  confirm.disabled = state.busy;
+  confirm.addEventListener("click", () => { void confirmInlineConfirm(state); });
+  actions.append(cancel, confirm);
+  box.append(message, actions);
+  return box;
+}
+
+function inlineConfirmOwnerContainer(state: InlineConfirmState): HTMLElement {
+  if (state.kind === "artifact-delete" || state.kind === "artifact-replace") return artifactsList;
+  if (state.kind === "task-delete") return taskDetailContent;
+  return sessionList;
+}
+
+function captureInlineConfirmFocus(): "cancel" | "confirm" | null {
+  const active = typeof document.activeElement === "object"
+    ? document.activeElement as HTMLElement | null
+    : null;
+  if (active === null || typeof active.dataset !== "object") return null;
+  const action = active.dataset.inlineConfirmAction;
+  if (action === "cancel" || action === "confirm") return action;
+  return null;
+}
+
+function restoreInlineConfirmFocus(container: HTMLElement, action: "cancel" | "confirm" | null): void {
+  if (action === null) return;
+  const target = container.querySelector<HTMLElement>(`.inline-confirm-${action}`);
+  if (target !== null) focusElement(target);
+}
+
+function renderTaskDeleteConfirmation(): void {
+  const activeAction = captureInlineConfirmFocus();
+  if (taskDeleteConfirmElement !== null) {
+    taskDeleteConfirmElement.remove();
+    taskDeleteConfirmElement = null;
+  }
+  if (
+    inlineConfirm !== null
+    && inlineConfirm.kind === "task-delete"
+    && (tasksDetail === null || tasksDetail.task.id !== inlineConfirm.taskId)
+  ) {
+    inlineConfirm = null;
+  }
+  const state = inlineConfirm;
+  if (state === null || state.kind !== "task-delete") return;
+  const confirmation = buildInlineConfirm(state, "task-delete-confirm");
+  const parent = taskActionDelete.parentNode;
+  if (parent !== null && typeof parent === "object" && typeof (parent as HTMLElement).append === "function") {
+    (parent as HTMLElement).append(confirmation);
+  } else {
+    taskDetailContent.append(confirmation);
+  }
+  taskDeleteConfirmElement = confirmation;
+  restoreInlineConfirmFocus(taskDetailContent, activeAction);
+}
+
+function renderInlineConfirmOwner(state: InlineConfirmState): void {
+  if (state.kind === "artifact-delete" || state.kind === "artifact-replace") {
+    renderArtifactsList();
+    return;
+  }
+  if (state.kind === "task-delete") {
+    renderTaskDeleteConfirmation();
+    updateTaskActionControls();
+    return;
+  }
+  renderSessions();
+}
+
+function focusInlineConfirmCancel(state: InlineConfirmState): void {
+  const container = inlineConfirmOwnerContainer(state);
+  const target = container.querySelector<HTMLElement>(".inline-confirm-cancel");
+  if (target !== null) focusElement(target);
+}
+
+function inlineConfirmFocusTarget(state: InlineConfirmState): HTMLElement | null {
+  if (state.kind === "artifact-delete") {
+    const item = Array.from(artifactsList.querySelectorAll<HTMLElement>(".artifact-item"))
+      .find((element) => element.dataset.name === state.name);
+    return item?.querySelector<HTMLButtonElement>(".artifact-delete") ?? state.trigger;
+  }
+  if (state.kind === "artifact-replace") return state.trigger;
+  if (state.kind === "task-delete") return taskActionDelete;
+  const row = findSessionRow(state.sessionId);
+  return row?.querySelector<HTMLButtonElement>(".session-delete") ?? state.trigger;
+}
+
+function dropInlineConfirm(
+  state: InlineConfirmState,
+  options: { render?: boolean; restoreFocus?: boolean; resolveReplace?: boolean } = {},
+): void {
+  if (inlineConfirm !== state) return;
+  inlineConfirm = null;
+  if (options.resolveReplace !== false && state.kind === "artifact-replace") {
+    state.resolve(false);
+  }
+  if (options.render !== false) renderInlineConfirmOwner(state);
+  if (options.restoreFocus === true) {
+    const target = inlineConfirmFocusTarget(state);
+    if (canRestoreFocus(target)) focusElement(target);
+  }
+}
+
+function cancelInlineConfirm(state: InlineConfirmState): void {
+  if (state.busy) return;
+  dropInlineConfirm(state, { render: true, restoreFocus: true });
+}
+
+function openInlineConfirm(next: InlineConfirmState): void {
+  const previous = inlineConfirm;
+  if (previous !== null) {
+    dropInlineConfirm(previous, { render: true, restoreFocus: false });
+  }
+  inlineConfirm = next;
+  renderInlineConfirmOwner(next);
+  focusInlineConfirmCancel(next);
+}
+
+async function confirmInlineConfirm(state: InlineConfirmState): Promise<void> {
+  if (inlineConfirm !== state || state.busy) return;
+  state.busy = true;
+  renderInlineConfirmOwner(state);
+  if (state.kind === "artifact-delete") {
+    await deleteArtifactConfirmed(state);
+  } else if (state.kind === "artifact-replace") {
+    state.resolve(true);
+  } else if (state.kind === "task-delete") {
+    await deleteSelectedTaskConfirmed(state);
+  } else {
+    await deleteChatConfirmed(state);
+  }
 }
 
 function createApiError(
@@ -1433,54 +1640,115 @@ function selectArtifact(name: string): void {
 }
 
 function renderArtifactsList(): void {
+  const activeAction = captureInlineConfirmFocus();
+  const activeElement = typeof document.activeElement === "object"
+    ? document.activeElement as HTMLElement | null
+    : null;
+  let activeItemName: string | null = null;
+  let activeItemClass: string | null = null;
+  if (activeAction === null && activeElement !== null && typeof activeElement.className === "string") {
+    for (const candidate of ["artifact-delete", "artifact-select", "artifact-open", "artifact-download"]) {
+      if (activeElement.classList.contains(candidate)) {
+        activeItemClass = candidate;
+        let node: HTMLElement | null = activeElement;
+        while (node !== null && node !== undefined) {
+          if (typeof node.dataset === "object" && typeof node.dataset.name === "string") {
+            activeItemName = node.dataset.name;
+            break;
+          }
+          node = (node.parentNode as HTMLElement | null) ?? null;
+        }
+        break;
+      }
+    }
+  }
   artifactsList.replaceChildren();
+  const chatId = artifactsChatId;
+  const pendingDelete = inlineConfirm;
+  if (
+    pendingDelete !== null
+    && pendingDelete.kind === "artifact-delete"
+    && (
+      chatId === null
+      || pendingDelete.chatId !== chatId
+      || !artifactsEntries.some((entry) => entry.name === pendingDelete.name)
+    )
+  ) {
+    inlineConfirm = null;
+  }
+  if (chatId === null) return;
+  if (inlineConfirm !== null && inlineConfirm.kind === "artifact-replace" && inlineConfirm.chatId === chatId) {
+    const conflictRow = document.createElement("div");
+    conflictRow.className = "artifact-conflict-row";
+    conflictRow.dataset.name = inlineConfirm.name;
+    conflictRow.setAttribute("role", "listitem");
+    conflictRow.append(buildInlineConfirm(inlineConfirm, "artifact-conflict"));
+    artifactsList.append(conflictRow);
+  }
   if (artifactsEntries.length === 0) {
     const empty = document.createElement("p");
     empty.className = "artifacts-empty";
     empty.textContent = t("chat.files_empty");
     artifactsList.append(empty);
-    return;
+  } else {
+    for (const entry of artifactsEntries) {
+      const item = document.createElement("div");
+      item.className = "artifact-item";
+      item.dataset.name = entry.name;
+      item.dataset.selected = String(entry.name === artifactsSelectedName);
+      const deleteConfirm = inlineConfirm !== null
+        && inlineConfirm.kind === "artifact-delete"
+        && inlineConfirm.chatId === chatId
+        && inlineConfirm.name === entry.name
+        ? inlineConfirm
+        : null;
+      item.dataset.confirming = String(deleteConfirm !== null);
+      item.setAttribute("role", "listitem");
+
+      const select = document.createElement("button");
+      select.type = "button";
+      select.className = "artifact-select";
+      select.addEventListener("click", () => { selectArtifact(entry.name); });
+      const name = document.createElement("span");
+      name.className = "artifact-name";
+      name.textContent = entry.name;
+      const meta = document.createElement("span");
+      meta.className = "artifact-meta";
+      meta.textContent = `${formatArtifactSize(entry.size)} · ${artifactKindLabel(entry.kind)}`;
+      select.append(name, meta);
+
+      item.append(select);
+      if (deleteConfirm !== null) {
+        item.append(buildInlineConfirm(deleteConfirm, "artifact-delete-confirm"));
+      } else {
+        const actions = document.createElement("div");
+        actions.className = "artifact-actions";
+        const open = artifactActionLink(t("chat.files_open"), artifactRelativeUrl(chatId, entry.name), "artifact-open");
+        open.setAttribute("target", "_blank");
+        open.setAttribute("rel", "noopener noreferrer");
+        const download = artifactActionLink(
+          t("chat.files_download"),
+          artifactDownloadUrl(chatId, entry.name),
+          "artifact-download",
+        );
+        download.setAttribute("download", entry.name);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "artifact-action artifact-delete";
+        remove.textContent = t("chat.files_delete");
+        remove.addEventListener("click", () => { requestDeleteArtifact(entry, remove); });
+        actions.append(open, download, remove);
+        item.append(actions);
+      }
+      artifactsList.append(item);
+    }
   }
-  const chatId = artifactsChatId;
-  if (chatId === null) return;
-  for (const entry of artifactsEntries) {
-    const item = document.createElement("div");
-    item.className = "artifact-item";
-    item.dataset.name = entry.name;
-    item.dataset.selected = String(entry.name === artifactsSelectedName);
-    item.setAttribute("role", "listitem");
-
-    const select = document.createElement("button");
-    select.type = "button";
-    select.className = "artifact-select";
-    select.addEventListener("click", () => { selectArtifact(entry.name); });
-    const name = document.createElement("span");
-    name.className = "artifact-name";
-    name.textContent = entry.name;
-    const meta = document.createElement("span");
-    meta.className = "artifact-meta";
-    meta.textContent = `${formatArtifactSize(entry.size)} · ${artifactKindLabel(entry.kind)}`;
-    select.append(name, meta);
-
-    const actions = document.createElement("div");
-    actions.className = "artifact-actions";
-    const open = artifactActionLink(t("chat.files_open"), artifactRelativeUrl(chatId, entry.name), "artifact-open");
-    open.setAttribute("target", "_blank");
-    open.setAttribute("rel", "noopener noreferrer");
-    const download = artifactActionLink(
-      t("chat.files_download"),
-      artifactDownloadUrl(chatId, entry.name),
-      "artifact-download",
-    );
-    download.setAttribute("download", entry.name);
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "artifact-action artifact-delete";
-    remove.textContent = t("chat.files_delete");
-    remove.addEventListener("click", () => { void deleteArtifact(entry); });
-    actions.append(open, download, remove);
-    item.append(select, actions);
-    artifactsList.append(item);
+  restoreInlineConfirmFocus(artifactsList, activeAction);
+  if (activeItemName !== null && activeItemClass !== null) {
+    const item = Array.from(artifactsList.querySelectorAll<HTMLElement>(".artifact-item"))
+      .find((element) => element.dataset.name === activeItemName);
+    const target = item?.querySelector<HTMLElement>(`.${activeItemClass}`) ?? null;
+    if (target !== null) focusElement(target);
   }
 }
 
@@ -1653,6 +1921,9 @@ async function refreshArtifacts(options: { selectName?: string; quiet?: boolean 
 }
 
 function syncArtifactsForChat(chatId: string | null): void {
+  if (inlineConfirm !== null && (inlineConfirm.kind === "artifact-delete" || inlineConfirm.kind === "artifact-replace")) {
+    dropInlineConfirm(inlineConfirm, { render: false, restoreFocus: false });
+  }
   artifactsChatId = chatId;
   artifactsListingSequence += 1;
   artifactsEntries = [];
@@ -1685,6 +1956,26 @@ function fileToBase64(file: { arrayBuffer(): Promise<ArrayBuffer> }): Promise<st
 
 type ArtifactUploadFile = { name: string; type: string; arrayBuffer(): Promise<ArrayBuffer> };
 
+function requestArtifactReplaceConfirmation(chatId: string, name: string): {
+  state: Extract<InlineConfirmState, { kind: "artifact-replace" }>;
+  decision: Promise<boolean>;
+} {
+  const state: Extract<InlineConfirmState, { kind: "artifact-replace" }> = {
+    kind: "artifact-replace",
+    chatId,
+    name,
+    message: formatMessage("chat.files_conflict", { name }),
+    trigger: artifactsUploadInput,
+    busy: false,
+    resolve: () => {},
+  };
+  const decision = new Promise<boolean>((resolve) => {
+    state.resolve = resolve;
+    openInlineConfirm(state);
+  });
+  return { state, decision };
+}
+
 async function uploadArtifactFile(chatId: string, file: ArtifactUploadFile): Promise<boolean> {
   const data = await fileToBase64(file);
   const payload = {
@@ -1706,11 +1997,14 @@ async function uploadArtifactFile(chatId: string, file: ArtifactUploadFile): Pro
     const code = error instanceof Error ? (error as Error & { code?: string }).code : undefined;
     const status = error instanceof Error ? (error as Error & { status?: number }).status : undefined;
     if (code === "artifact_exists" || status === 409) {
-      const confirmed = typeof window !== "undefined"
-        && typeof window.confirm === "function"
-        && window.confirm(formatMessage("chat.files_conflict", { name: file.name }));
-      if (!confirmed) return false;
-      await upload(true);
+      if (artifactsChatId !== chatId) return false;
+      const { state, decision } = requestArtifactReplaceConfirmation(chatId, file.name);
+      if (!await decision) return false;
+      try {
+        await upload(true);
+      } finally {
+        dropInlineConfirm(state, { render: true, resolveReplace: false });
+      }
     } else {
       throw error;
     }
@@ -1754,27 +2048,46 @@ async function uploadArtifactFiles(files: ArtifactUploadFile[]): Promise<void> {
   }
 }
 
-async function deleteArtifact(entry: ArtifactEntry): Promise<void> {
+function requestDeleteArtifact(entry: ArtifactEntry, trigger: HTMLElement): void {
   const chatId = artifactsChatId;
   if (chatId === null) return;
-  const confirmed = typeof window !== "undefined"
-    && typeof window.confirm === "function"
-    && window.confirm(formatMessage("chat.files_delete_confirm", { name: entry.name }));
-  if (!confirmed) return;
+  openInlineConfirm({
+    kind: "artifact-delete",
+    chatId,
+    name: entry.name,
+    message: formatMessage("chat.files_delete_confirm", { name: entry.name }),
+    trigger,
+    busy: false,
+  });
+}
+
+async function deleteArtifactConfirmed(
+  state: Extract<InlineConfirmState, { kind: "artifact-delete" }>,
+): Promise<void> {
+  const chatId = state.chatId;
+  const name = state.name;
   setArtifactsError(null);
   try {
     await api<{ deleted: boolean; name: string }>(
-      `/api/artifacts/${encodeURIComponent(chatId)}/${encodeURIComponent(entry.name)}`,
+      `/api/artifacts/${encodeURIComponent(chatId)}/${encodeURIComponent(name)}`,
       { method: "DELETE" },
     );
     if (artifactsChatId !== chatId) return;
-    if (artifactsSelectedName === entry.name) {
+    if (artifactsSelectedName === name) {
       artifactsSelectedName = null;
       clearArtifactPreview();
     }
+    dropInlineConfirm(state, { render: true, resolveReplace: false });
     await refreshArtifacts({ quiet: true });
   } catch {
-    if (artifactsChatId === chatId) setArtifactsError(t("chat.files_delete_error"));
+    if (artifactsChatId === chatId) {
+      setArtifactsError(t("chat.files_delete_error"));
+      dropInlineConfirm(state, { render: true, resolveReplace: false });
+    }
+  } finally {
+    if (inlineConfirm === state) {
+      dropInlineConfirm(state, { render: artifactsChatId === chatId, resolveReplace: false });
+    }
   }
 }
 
@@ -1875,6 +2188,7 @@ function renderTaskDetail(): void {
     taskDetailEmpty.textContent = tasksDetailLoading
       ? t("chat.tasks_loading")
       : t("chat.tasks_select");
+    renderTaskDeleteConfirmation();
     updateTaskActionControls();
     return;
   }
@@ -1949,6 +2263,7 @@ function renderTaskDetail(): void {
     taskBrief.hidden = true;
     taskBrief.replaceChildren();
   }
+  renderTaskDeleteConfirmation();
   updateTaskActionControls();
 }
 
@@ -2146,16 +2461,31 @@ async function transitionSelectedTask(status: "ready" | "resolved"): Promise<voi
   }
 }
 
-async function deleteSelectedTask(): Promise<void> {
+function requestDeleteSelectedTask(trigger: HTMLElement): void {
   const chatId = tasksChatId;
   const id = tasksSelectedId;
   const detail = tasksDetail;
   if (chatId === null || id === null || detail === null || tasksActionInFlight) return;
   const title = detail.task.title.trim().length > 0 ? detail.task.title : detail.task.id;
-  const confirmed = typeof window !== "undefined"
-    && typeof window.confirm === "function"
-    && window.confirm(formatMessage("chat.tasks_action_delete_confirm", { title }));
-  if (!confirmed) return;
+  openInlineConfirm({
+    kind: "task-delete",
+    chatId,
+    taskId: id,
+    message: formatMessage("chat.tasks_action_delete_confirm", { title }),
+    trigger,
+    busy: false,
+  });
+}
+
+async function deleteSelectedTaskConfirmed(
+  state: Extract<InlineConfirmState, { kind: "task-delete" }>,
+): Promise<void> {
+  if (tasksActionInFlight) {
+    dropInlineConfirm(state, { render: true, resolveReplace: false });
+    return;
+  }
+  const chatId = state.chatId;
+  const id = state.taskId;
   tasksActionInFlight = true;
   setTasksError(null);
   setTasksStatus(t("chat.tasks_action_saving"));
@@ -2184,11 +2514,17 @@ async function deleteSelectedTask(): Promise<void> {
     }
   } finally {
     tasksActionInFlight = false;
+    if (inlineConfirm === state) {
+      dropInlineConfirm(state, { render: true, resolveReplace: false });
+    }
     updateTaskActionControls();
   }
 }
 
 function syncTasksForChat(chatId: string | null): void {
+  if (inlineConfirm !== null && inlineConfirm.kind === "task-delete") {
+    dropInlineConfirm(inlineConfirm, { render: false, restoreFocus: false });
+  }
   tasksChatId = chatId;
   tasksListingSequence += 1;
   tasksEntries = [];
@@ -3599,7 +3935,8 @@ function deleteCurrentConversationFromPalette(): void {
     busy: chatBusy,
   };
   closeCommandPalette({ restoreFocus: false });
-  void deleteChat(session);
+  if (prefersMobileLayout() && !drawerOpen) openDrawer();
+  requestDeleteChat(session);
 }
 
 function executeClientSlashAction(token: string): boolean {
@@ -6071,13 +6408,20 @@ function focusSessionAt(index: number): void {
 }
 
 function renderSessions(): void {
+  const activeAction = captureInlineConfirmFocus();
   sessionList.replaceChildren();
+  let renderedConfirm = false;
   for (const session of sessions) {
     const row = document.createElement("div");
     row.className = "session-row";
     row.dataset.sessionId = session.id;
     row.dataset.active = String(session.id === currentChatId);
-    if (editingChatId === session.id) {
+    const confirmState = inlineConfirm !== null
+      && inlineConfirm.kind === "chat-delete"
+      && inlineConfirm.sessionId === session.id
+      ? inlineConfirm
+      : null;
+    if (editingChatId === session.id && confirmState === null) {
       row.append(renderRenameForm(session));
     } else {
       const button = document.createElement("button");
@@ -6087,29 +6431,42 @@ function renderSessions(): void {
       button.textContent = session.title;
       button.addEventListener("click", () => { void selectChat(session.id).catch(markConnectionLost); });
 
-      const actions = document.createElement("div");
-      actions.className = "session-actions";
+      if (confirmState !== null) {
+        row.dataset.confirming = "true";
+        row.append(button, buildInlineConfirm(confirmState, "session-delete-confirm"));
+        renderedConfirm = true;
+      } else {
+        const actions = document.createElement("div");
+        actions.className = "session-actions";
 
-      const rename = document.createElement("button");
-      rename.type = "button";
-      rename.className = "session-action session-rename";
-      rename.title = t("chat.rename");
-      rename.setAttribute("aria-label", formatMessage("chat.rename_label", { title: session.title }));
-      rename.append(iconSvg("M4 20h4L20 8l-4-4L4 16v4ZM14 6l4 4"));
-      rename.addEventListener("click", () => { startRename(session.id); });
+        const rename = document.createElement("button");
+        rename.type = "button";
+        rename.className = "session-action session-rename";
+        rename.title = t("chat.rename");
+        rename.setAttribute("aria-label", formatMessage("chat.rename_label", { title: session.title }));
+        rename.append(iconSvg("M4 20h4L20 8l-4-4L4 16v4ZM14 6l4 4"));
+        rename.addEventListener("click", () => { startRename(session.id); });
 
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "session-action session-delete";
-      remove.title = t("chat.delete");
-      remove.setAttribute("aria-label", formatMessage("chat.delete_label", { title: session.title }));
-      remove.append(iconSvg("M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"));
-      remove.addEventListener("click", () => { void deleteChat(session); });
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "session-action session-delete";
+        remove.title = t("chat.delete");
+        remove.setAttribute("aria-label", formatMessage("chat.delete_label", { title: session.title }));
+        remove.append(iconSvg("M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"));
+        remove.addEventListener("click", () => { requestDeleteChat(session, remove); });
 
-      actions.append(rename, remove);
-      row.append(button, actions);
+        actions.append(rename, remove);
+        row.append(button, actions);
+      }
     }
     sessionList.append(row);
+  }
+  if (inlineConfirm !== null && inlineConfirm.kind === "chat-delete" && !renderedConfirm) {
+    const row = document.createElement("div");
+    row.className = "session-row";
+    row.dataset.confirming = "true";
+    row.append(buildInlineConfirm(inlineConfirm, "session-delete-confirm"));
+    sessionList.prepend(row);
   }
   if (sessions.length === 0) {
     const empty = document.createElement("p");
@@ -6117,6 +6474,7 @@ function renderSessions(): void {
     empty.textContent = sessionFilterValue.length > 0 ? t("chat.no_matches") : t("chat.no_sessions");
     sessionList.append(empty);
   }
+  restoreInlineConfirmFocus(sessionList, activeAction);
   updateSessionListState();
 }
 
@@ -6261,33 +6619,51 @@ function resetSelectedChat(
   if (historyMode !== "none") writeChatUrl(null, "replace");
 }
 
-async function deleteChat(session: ChatSummary): Promise<void> {
-  const confirmed = typeof window !== "undefined"
-    && typeof window.confirm === "function"
-    && window.confirm(formatMessage("chat.delete_confirm", { title: session.title }));
-  if (!confirmed) return;
+function requestDeleteChat(session: ChatSummary, trigger: HTMLElement | null = null): void {
+  const rowTrigger = trigger ?? findSessionRow(session.id)?.querySelector<HTMLButtonElement>(".session-delete") ?? null;
+  openInlineConfirm({
+    kind: "chat-delete",
+    sessionId: session.id,
+    message: formatMessage("chat.delete_confirm", { title: session.title }),
+    trigger: rowTrigger ?? newChatButton,
+    busy: false,
+  });
+}
+
+async function deleteChatConfirmed(
+  state: Extract<InlineConfirmState, { kind: "chat-delete" }>,
+): Promise<void> {
+  const sessionId = state.sessionId;
   showSessionError(null);
-  const index = sessions.findIndex((item) => item.id === session.id);
-  const wasCurrent = currentChatId === session.id;
+  const index = sessions.findIndex((item) => item.id === sessionId);
+  const wasCurrent = currentChatId === sessionId;
   try {
-    await api<{ deleted: boolean; id: string }>(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
-    deletedChatIds.add(session.id);
-    bumpPromptIdentity(session.id);
-    cancelPromptProbe(session.id);
-    clearPendingPromptsForChat(session.id, { abort: true });
-    removeDraftForChat(session.id);
-    promptChatStates.delete(session.id);
-    cancelInFlight.delete(session.id);
-    invalidateCommands(session.id);
-    if (editingChatId === session.id) editingChatId = null;
-    if (wasCurrent) resetSelectedChat({ discardChatId: session.id });
+    await api<{ deleted: boolean; id: string }>(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+    dropInlineConfirm(state, { render: true, resolveReplace: false });
+    deletedChatIds.add(sessionId);
+    bumpPromptIdentity(sessionId);
+    cancelPromptProbe(sessionId);
+    clearPendingPromptsForChat(sessionId, { abort: true });
+    removeDraftForChat(sessionId);
+    promptChatStates.delete(sessionId);
+    cancelInFlight.delete(sessionId);
+    invalidateCommands(sessionId);
+    if (editingChatId === sessionId) editingChatId = null;
+    if (wasCurrent) resetSelectedChat({ discardChatId: sessionId });
     await loadSessions();
     focusSessionAt(index);
   } catch (error) {
     showSessionError(sessionErrorMessage(error, "delete"));
-    if (currentChatId === session.id && !promptProbes.has(session.id)) {
-      const pending = findPendingPromptForChat(session.id);
+    if (inlineConfirm === state) {
+      dropInlineConfirm(state, { render: true, resolveReplace: false });
+    }
+    if (currentChatId === sessionId && !promptProbes.has(sessionId)) {
+      const pending = findPendingPromptForChat(sessionId);
       if (pending !== undefined && pending.uncertain) requestPromptProbe(pending);
+    }
+  } finally {
+    if (inlineConfirm === state) {
+      dropInlineConfirm(state, { render: true, resolveReplace: false });
     }
   }
 }
@@ -6751,7 +7127,7 @@ tasksBack.addEventListener("click", () => {
 });
 taskActionReady.addEventListener("click", () => { void transitionSelectedTask("ready"); });
 taskActionResolve.addEventListener("click", () => { void transitionSelectedTask("resolved"); });
-taskActionDelete.addEventListener("click", () => { void deleteSelectedTask(); });
+taskActionDelete.addEventListener("click", () => { requestDeleteSelectedTask(taskActionDelete); });
 artifactsUploadInput.addEventListener("change", () => {
   const files = Array.from(artifactsUploadInput.files ?? []);
   if (files.length === 0) return;

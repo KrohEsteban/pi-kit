@@ -63,18 +63,112 @@ test("paginates, filters, renames, and deletes chats", async ({ page, app }) => 
   await expect(page).toHaveURL(new RegExp(`[?&]chat=${launch.id}`));
   await expect(page.locator("#chat-title")).toHaveText("Launch checklist");
 
-  let confirmMessage = "";
-  page.once("dialog", async (dialog) => {
-    confirmMessage = dialog.message();
-    await dialog.accept();
-  });
   await launchRow.locator(".session-delete").click();
+  const launchConfirm = launchRow.locator(".inline-confirm");
+  await expect(launchConfirm).toBeVisible();
+  await expect(launchConfirm.locator(".inline-confirm-message")).toContainText('Delete chat "Launch checklist"?');
+  await expect(launchConfirm.locator(".inline-confirm-cancel")).toBeFocused();
+  await launchConfirm.locator(".inline-confirm-cancel").click();
+  await expect(launchConfirm).toHaveCount(0);
+  await expect(launchRow.locator(".session-delete")).toBeFocused();
+  await expect(launchRow).toHaveCount(1);
+  await expect(page.locator("#chat-title")).toHaveText("Launch checklist");
+  expect(new URL(page.url()).searchParams.get("chat")).toBe(launch.id);
+
+  await launchRow.locator(".session-delete").click();
+  await expect(launchConfirm.locator(".inline-confirm-cancel")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(launchConfirm).toHaveCount(0);
+  await expect(launchRow).toHaveCount(1);
+  await expect(launchRow.locator(".session-delete")).toBeFocused();
+  await expect(page.locator("#chat-title")).toHaveText("Launch checklist");
+
+  await launchRow.locator(".session-delete").click();
+  await launchConfirm.locator(".inline-confirm-confirm").click();
   await expect(
     page.locator(`#session-list .session-row[data-session-id="${launch.id}"]`),
   ).toHaveCount(0);
   await expect(page.locator("#chat-title")).toHaveText("New chat");
   expect(new URL(page.url()).searchParams.get("chat")).toBeNull();
-  expect(confirmMessage).toContain('Delete chat "Launch checklist"?');
+});
+
+test("mobile sidebar drawer keeps inline chat delete confirmation in place on Escape", async ({ page, app }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const chat = await app.createChat("Mobile delete");
+  app.writeHistory(chat.id, [
+    { role: "user", text: "Hello" },
+    { role: "assistant", text: "Ready" },
+  ]);
+  await signIn(page, app);
+  await page.locator("#sidebar-toggle").click();
+  await expect(page.locator("#sidebar")).toHaveAttribute("data-open", "true");
+  const row = page.locator(`#session-list .session-row[data-session-id="${chat.id}"]`);
+  await expect(row).toBeVisible();
+  await row.locator(".session-delete").click();
+  const confirm = row.locator(".inline-confirm");
+  await expect(confirm).toBeVisible();
+  await expect(confirm.locator(".inline-confirm-cancel")).toBeFocused();
+  const overflow = await page.evaluate(() => Math.max(
+    document.documentElement.scrollWidth,
+    document.body.scrollWidth,
+  ) - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Escape");
+  await expect(confirm).toHaveCount(0);
+  await expect(page.locator("#sidebar")).toHaveAttribute("data-open", "true");
+  await expect(page.locator("#sidebar")).toBeVisible();
+  await expect(row).toHaveCount(1);
+  await expect(row.locator(".session-delete")).toBeFocused();
+  await row.locator(".session-delete").click();
+  await row.locator(".inline-confirm-confirm").click();
+  await expect(row).toHaveCount(0);
+});
+
+test("mobile palette chat delete opens the drawer with a visible focused confirmation", async ({ page, app }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const chat = await app.createChat("Palette delete");
+  app.writeHistory(chat.id, [
+    { role: "user", text: "Open chat" },
+    { role: "assistant", text: "Ready" },
+  ]);
+  await signIn(page, app);
+  await page.locator("#sidebar-toggle").click();
+  await page.locator(`#session-list .session-row[data-session-id="${chat.id}"] .session-item`).click();
+  await expect(page.locator("#chat-title")).toHaveText("Palette delete");
+  const sidebar = page.locator("#sidebar");
+  await expect(sidebar).not.toHaveAttribute("data-open", "true");
+
+  const palette = page.locator("#command-palette");
+  const deleteOption = page.locator(
+    "#command-palette-results .palette-option",
+    { hasText: "Delete current conversation" },
+  );
+  await page.locator("#command-palette-open").click();
+  await expect(palette).toBeVisible();
+  await page.locator("#command-palette-input").fill("delete");
+  await deleteOption.click();
+  await expect(palette).toBeHidden();
+  await expect(sidebar).toHaveAttribute("data-open", "true");
+  const row = page.locator(`#session-list .session-row[data-session-id="${chat.id}"]`);
+  const confirm = row.locator(".inline-confirm");
+  await expect(confirm).toBeVisible();
+  await expect(confirm.locator(".inline-confirm-cancel")).toBeFocused();
+  await confirm.locator(".inline-confirm-cancel").click();
+  await expect(confirm).toHaveCount(0);
+  await expect(row.locator(".session-delete")).toBeFocused();
+  await expect(row).toHaveCount(1);
+  await expect(page.locator("#chat-title")).toHaveText("Palette delete");
+
+  await page.keyboard.press("Escape");
+  await expect(sidebar).not.toHaveAttribute("data-open", "true");
+  await page.locator("#command-palette-open").click();
+  await page.locator("#command-palette-input").fill("delete");
+  await deleteOption.click();
+  await expect(sidebar).toHaveAttribute("data-open", "true");
+  await expect(confirm.locator(".inline-confirm-cancel")).toBeFocused();
+  await confirm.locator(".inline-confirm-confirm").click();
+  await expect(row).toHaveCount(0);
+  await expect(page.locator("#chat-title")).toHaveText("New chat");
 });
 
 test("ignores a stale chat snapshot during rapid selection", async ({ page, app }) => {

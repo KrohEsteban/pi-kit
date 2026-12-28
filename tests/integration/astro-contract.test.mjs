@@ -298,7 +298,8 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(script, /load-older/);
   assert.match(script, /session-rename-form/);
   assert.match(script, /session-delete/);
-  assert.match(script, /window\.confirm/);
+  assert.doesNotMatch(script, /window\.confirm/);
+  assert.match(script, /inline-confirm/);
   assert.match(script, /validateChatTitle/);
   assert.match(script, /session-error/);
   assert.doesNotMatch(script, /innerHTML/);
@@ -857,6 +858,8 @@ test("chat Tasks panel, chat-scoped BFF routes, catalogs, and CSP are wired", ()
     "chat.tasks_action_resolve",
     "chat.tasks_action_delete",
     "chat.tasks_action_delete_confirm",
+    "chat.confirm_cancel",
+    "chat.files_replace",
   ]) {
     assert.ok(Object.hasOwn(catalogs.en, key), `missing EN key ${key}`);
     assert.ok(Object.hasOwn(catalogs.es, key), `missing ES key ${key}`);
@@ -1178,6 +1181,9 @@ test("chat artifacts routes, panel markup, relative links, and CSP iframe suppor
   assert.match(script, /artifactRelativeUrl/);
   assert.match(script, /chat\.files_conflict/);
   assert.match(script, /chat\.files_delete_confirm/);
+  assert.doesNotMatch(script, /window\.confirm/);
+  assert.match(script, /inline-confirm/);
+  assert.match(css, /\.inline-confirm/);
   assert.doesNotMatch(script, /innerHTML/);
   assert.match(css, /grid-template-columns: 286px minmax\(0, 1fr\) 6px var\(--side-panel-width\)/);
   assert.match(css, /\.artifacts-panel \{[^}]*position: fixed;/s);

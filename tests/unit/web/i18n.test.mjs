@@ -46,6 +46,7 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
     "chat.rename_title",
     "chat.rename_save",
     "chat.rename_cancel",
+    "chat.confirm_cancel",
     "chat.delete",
     "chat.delete_label",
     "chat.delete_confirm",
@@ -151,6 +152,10 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
   assert.equal(translate("en", "chat.error_network"), "Could not connect to the server. Try again.");
   assert.equal(translate("es", "chat.error_timeout"), "La solicitud tardó demasiado. Intentá de nuevo.");
   assert.equal(translate("en", "chat.error_timeout"), "The request took too long. Try again.");
+  assert.equal(translate("es", "chat.confirm_cancel"), "Cancelar");
+  assert.equal(translate("en", "chat.confirm_cancel"), "Cancel");
+  assert.equal(translate("es", "chat.files_replace"), "Reemplazar");
+  assert.equal(translate("en", "chat.files_replace"), "Replace");
 
   assert.equal(web.DEFAULT_LOCALE, "es");
   assert.deepEqual(web.catalogs, catalogs);
@@ -226,7 +231,8 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
   assert.match(chat, /formatMessage\("chat\.delete_label"/);
   assert.match(chat, /formatMessage\("chat\.delete_confirm"/);
   assert.match(chat, /validateChatTitle/);
-  assert.match(chat, /window\.confirm/);
+  assert.doesNotMatch(chat, /window\.confirm/);
+  assert.match(chat, /inline-confirm/);
   assert.match(chat, /session-error/);
   assert.match(chat, /t\("chat\.extension_ui_confirm"\)/);
   assert.match(chat, /t\("chat\.extension_ui_decline"\)/);
