@@ -517,3 +517,9 @@ transición
 permitida
 Copiar
 Copiado
+resizer
+valuenow
+pointerup
+pointercancel
+lostpointercapture
+Redimensionar

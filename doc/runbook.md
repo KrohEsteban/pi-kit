@@ -1736,10 +1736,13 @@ any other type as a name/size card with Download only. There is no editing in th
 
 While the panel is open and the tab is visible, the listing refreshes every 2.5 seconds; returning
 to the tab refreshes immediately. When the selected file's mtime or size changes, the preview
-reloads with a `?v=<mtimeMs>-<size>` cache-busting query. On desktop widths (`>=1024px`) the open
-panel becomes the third chat column; below `1024px` it stays a side/full-screen sheet with a visible
-Back button (`<768px` full-screen, `768px-1023px` right-side sheet), and Escape closes the open panel
-from the keyboard. Chat messages can link to artifacts with same-origin relative paths such as
+reloads with a `?v=<mtimeMs>-<size>` cache-busting query. On desktop widths (`>=1024px`) Files and
+Tasks share one resizable right column separated by `#chat-panel-resizer` (default 400px, min 300px,
+max `max(300, min(900, availableWidth - 320))`, persisted in `localStorage` at
+`pi_kit_chat_panel_width_v1`, ArrowLeft/ArrowRight 24px or 96px with Shift, Home/End bounds, and
+double-click reset to 400px); below `1024px` the divider is hidden and it stays a side/full-screen
+sheet with a visible Back button (`<768px` full-screen, `768px-1023px` right-side sheet), and Escape
+closes the open panel from the keyboard. Chat messages can link to artifacts with same-origin relative paths such as
 `[prototype](/artifacts/<chat-id>/prototype.html)`; those links are clickable while
 protocol-relative (`//host`), backslash-normalized, `javascript:`, data, and credentialed URLs are
 rejected. Because every URL is a relative same-origin path, links and panel requests work

@@ -1865,11 +1865,16 @@ an engine error omits them rather than using `proxy`, which drops headers); `GET
 lists entries; `POST /api/artifacts/<chatId>` enforces `MAX_PROMPT_BODY_BYTES` and forwards base64 JSON
 uploads with explicit `?replace=1`; and `DELETE /api/artifacts/<chatId>/<name>` removes one file.
 
-`web/pages/index.astro` adds the `Files (N)` header chip and one `#artifacts-panel` implementation used as a
+`web/pages/index.astro` adds the `Files (N)` header chip, one `#artifacts-panel` implementation used as a
 full-screen mobile sheet (`<768px`) and a right-side sheet (`768px-1023px`), both keeping `#artifacts-back`
-visible, and at desktop width `>=1024px` with the panel open as the third `.app-shell` grid column
-`286px | minmax(0,1fr) | minmax(360px,460px)`; Escape closes an open panel from the keyboard and returns focus
-to the chip. `web/scripts/chat.ts` keeps the listing derived from the directory scan,
+visible, and an accessible resizable desktop divider (`#chat-panel-resizer`, `role="separator"`) between
+`#chat-panel` and the open Files or Tasks panel at desktop widths `>=1024px`; the open `.app-shell` grid uses
+`286px | minmax(0,1fr) | 6px | var(--side-panel-width)` (closed: `286px | minmax(0,1fr)`). The shared panel
+width defaults to 400px, clamps to min 300px and max `max(300, min(900, availableWidth - 320))` on load and
+window resize, persists in `localStorage` under `pi_kit_chat_panel_width_v1`, and supports pointer drag,
+ArrowLeft/ArrowRight 24px (96px with Shift), Home/End bounds, and double-click reset to 400px; below
+`1024px` the divider is hidden and the existing sheets are unchanged. Escape closes an open panel from the
+keyboard and returns focus to the chip. `web/scripts/chat.ts` keeps the listing derived from the directory scan,
 renders Markdown via `renderMarkdown`, HTML in `<iframe sandbox="allow-downloads">` with Open/Download actions,
 images in `<img>`, text/JSON/CSV in escaped `<pre>`, and unknown kinds as a name/size card with Download only.
 Uploads confirm before `?replace=1` on `409 artifact_exists`, deletes confirm, and the open visible panel polls

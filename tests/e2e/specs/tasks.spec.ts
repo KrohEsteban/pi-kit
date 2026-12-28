@@ -265,6 +265,7 @@ test("chat Tasks panel covers mutual exclusion, draft preview vs frozen brief, s
   await expect(filesPanel).toBeVisible();
   await expect(tasksPanel).toBeHidden();
   await expect(tasksChip).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#chat-panel-resizer")).toBeVisible();
 
   const grid = await page.evaluate(() => {
     const shell = document.querySelector<HTMLElement>("#app-shell");
@@ -278,10 +279,59 @@ test("chat Tasks panel covers mutual exclusion, draft preview vs frozen brief, s
         - document.documentElement.clientWidth,
     };
   });
-  expect(grid.columns).toBe(3);
-  expect(grid.panelWidth).toBeGreaterThanOrEqual(359);
-  expect(grid.panelWidth).toBeLessThanOrEqual(461);
+  expect(grid.columns).toBe(4);
+  expect(grid.panelWidth).toBeGreaterThanOrEqual(399);
+  expect(grid.panelWidth).toBeLessThanOrEqual(401);
   expect(grid.overflow).toBeLessThanOrEqual(1);
+});
+
+test("desktop divider keeps one shared width across Files and Tasks", async ({ page, app }) => {
+  await signIn(page, app);
+  const chatId = await seedChat(page, app, "Shared panel width");
+  writeArtifact(app.home, chatId, "report.md", "# Shared\n");
+  seedTask(app.home, chatId, READY_ID, "ready", {
+    title: "Shared width task",
+    directory: "/projects/shared",
+    objective: "Shared panel width objective.",
+    acceptanceCriteria: ["Width persists across panels."],
+    verification: ["Verify shared width."],
+  });
+
+  const resizer = page.locator("#chat-panel-resizer");
+  const filesPanel = page.locator("#artifacts-panel");
+  const tasksPanel = page.locator("#tasks-panel");
+  const panelWidth = async (panel: typeof filesPanel): Promise<number> => (
+    Math.round((await panel.boundingBox())?.width ?? 0)
+  );
+  const storedWidth = async (): Promise<string | null> => page.evaluate(
+    () => localStorage.getItem("pi_kit_chat_panel_width_v1"),
+  );
+
+  await page.locator("#artifacts-toggle").click();
+  await expect(filesPanel).toBeVisible();
+  await expect(resizer).toBeVisible();
+  await resizer.focus();
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect(resizer).toHaveAttribute("aria-valuenow", "592");
+  await expect.poll(() => panelWidth(filesPanel)).toBe(592);
+  expect(await storedWidth()).toBe("592");
+
+  await page.locator("#tasks-toggle").click();
+  await expect(tasksPanel).toBeVisible();
+  await expect(filesPanel).toBeHidden();
+  await expect(resizer).toBeVisible();
+  await expect(resizer).toHaveAttribute("aria-valuenow", "592");
+  await expect.poll(() => panelWidth(tasksPanel)).toBe(592);
+  expect(await storedWidth()).toBe("592");
+  await page.locator(`#tasks-list .task-item[data-task-id="${READY_ID}"]`).click();
+  await expect(page.locator("#task-detail-title")).toHaveText("Shared width task");
+
+  await page.locator("#artifacts-toggle").click();
+  await expect(filesPanel).toBeVisible();
+  await expect(tasksPanel).toBeHidden();
+  await expect(resizer).toHaveAttribute("aria-valuenow", "592");
+  await expect.poll(() => panelWidth(filesPanel)).toBe(592);
 });
 
 test("mobile uses one compact panel button and one sheet with Files and Tasks tabs", async ({ page, app }) => {
@@ -315,6 +365,7 @@ test("mobile uses one compact panel button and one sheet with Files and Tasks ta
   await expect(tabs).toBeVisible();
   await expect(filesTab).toHaveAttribute("aria-selected", "true");
   await expect(page.locator("#artifacts-panel")).toBeVisible();
+  await expect(page.locator("#chat-panel-resizer")).toBeHidden();
   await expect(page.locator("#tasks-panel")).toBeHidden();
   const geometry = await sheet.evaluate((element) => {
     const rect = element.getBoundingClientRect();
@@ -420,7 +471,13 @@ test("chat Files and Tasks panels stay within 320, 390, 768, 1024, and 1280 view
     });
     expect(metrics.left).toBeGreaterThanOrEqual(0);
     expect(metrics.right).toBeLessThanOrEqual(metrics.viewport + 0.5);
-    if (width >= 1024) expect(metrics.columns).toBe(3);
+    if (width >= 1024) {
+      expect(metrics.columns).toBe(4);
+      await expect(page.locator("#chat-panel-resizer")).toBeVisible();
+    } else {
+      expect(metrics.columns).toBeLessThan(4);
+      await expect(page.locator("#chat-panel-resizer")).toBeHidden();
+    }
     if (width >= 768) {
       await page.locator("#artifacts-toggle").click();
       await expect(page.locator("#artifacts-panel")).toBeVisible();

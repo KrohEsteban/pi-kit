@@ -158,6 +158,18 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
         </form>
       </div>
     </main>
+    <div
+      id="chat-panel-resizer"
+      class="chat-panel-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={translate(locale, "chat.panel_resizer_label")}
+      aria-valuemin="300"
+      aria-valuemax="900"
+      aria-valuenow="400"
+      tabindex="0"
+      hidden
+    ></div>
     <div id="chat-side-panels" class="chat-side-panels" role="region" aria-label={translate(locale, "chat.chat_panel_label")}>
       <nav id="chat-panel-tabs" class="chat-panel-tabs" aria-label={translate(locale, "chat.panel_tabs_label")} role="tablist" hidden>
         <button class="chat-panel-tab" type="button" role="tab" data-chat-panel-tab="files" aria-controls="artifacts-panel" aria-selected="false">{translate(locale, "chat.files")}</button>

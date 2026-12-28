@@ -34,6 +34,7 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 [hidden] { display: none !important; }
 
 .app-shell {
+  --side-panel-width: 400px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -542,6 +543,10 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 }
 
 /* ── Chat artifacts and tasks panels ─────────────────────── */
+.chat-panel-resizer { display: none; }
+body.chat-panel-resizing { cursor: col-resize; user-select: none; }
+body.chat-panel-resizing * { cursor: col-resize !important; user-select: none; }
+body.chat-panel-resizing iframe { pointer-events: none; }
 .chat-side-panels { display: contents; }
 .chat-panel-tabs { display: flex; flex: 0 0 auto; gap: .25rem; min-width: 0; padding: max(.45rem, var(--safe-top)) max(.6rem, var(--safe-right)) .45rem max(.6rem, var(--safe-left)); border-bottom: 1px solid var(--border); background: rgba(20, 20, 20, .96); }
 .chat-panel-tab { flex: 1 1 0; min-width: 0; padding: .4rem .6rem; border: 1px solid var(--border); border-radius: .55rem; background: var(--panel); color: var(--muted); font-size: .82rem; font-weight: 600; }
@@ -611,7 +616,13 @@ button:focus-visible, select:focus-visible, a:focus-visible, input:focus-visible
 }
 
 @media (min-width: 1024px) {
-  .app-shell[data-artifacts-open="true"], .app-shell[data-tasks-open="true"] { grid-template-columns: 286px minmax(0, 1fr) minmax(360px, 460px); }
+  .app-shell[data-artifacts-open="true"], .app-shell[data-tasks-open="true"] { grid-template-columns: 286px minmax(0, 1fr) 6px var(--side-panel-width); }
+  .chat-panel-resizer:not([hidden]) { display: block; position: relative; width: 6px; min-width: 0; cursor: col-resize; touch-action: none; user-select: none; background: transparent; }
+  .chat-panel-resizer::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; transform: translateX(-50%); background: var(--border); transition: background-color .12s ease, width .12s ease; }
+  .chat-panel-resizer:hover::before,
+  .chat-panel-resizer:focus-visible::before,
+  body.chat-panel-resizing .chat-panel-resizer::before { width: 2px; background: var(--accent-soft); }
+  .chat-panel-resizer:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: -2px; }
   .app-shell[data-artifacts-open="true"] .artifacts-panel,
   .app-shell[data-tasks-open="true"] .chat-tasks-panel { position: static; inset: auto; width: auto; max-width: none; z-index: auto; height: 100%; box-shadow: none; }
   .artifacts-back { display: none; }
