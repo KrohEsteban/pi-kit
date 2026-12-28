@@ -1,6 +1,7 @@
 ---
 import Base from "../layouts/base.astro";
 import InstallPrompt from "../components/install-prompt.astro";
+import BrandMark from "../components/brand-mark.astro";
 import { isAuthenticated } from "../lib/auth";
 import { getLocale } from "../lib/locale";
 import { translate } from "../i18n/catalogs";
@@ -17,7 +18,7 @@ const returnTo = `${Astro.url.pathname}${Astro.url.search}`;
     <aside id="sidebar" class="sidebar" aria-label={translate(locale, "chat.sidebar_label")}>
       <header class="sidebar-header">
         <div class="brand">
-          <span class="brand-logo">π</span>
+          <BrandMark class="brand-logo" />
           <div class="brand-text">
             <p class="brand-name">{translate(locale, "app.title")}</p>
             <p class="brand-sub">{translate(locale, "app.subtitle")}</p>

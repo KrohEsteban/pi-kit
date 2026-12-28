@@ -33,6 +33,17 @@ async function expectHeadMetadata(page: Page): Promise<void> {
   );
 }
 
+async function expectBrandImage(page: Page, selector: string): Promise<void> {
+  const image = page.locator(selector);
+  await expect(image).toBeVisible();
+  await expect(image).toHaveAttribute("src", "/icons/icon-192.png");
+  await expect(image).toHaveAttribute("alt", "");
+  await expect(image).toHaveAttribute("aria-hidden", "true");
+  await expect.poll(async () => image.evaluate((element: HTMLImageElement) => (
+    element.complete ? element.naturalWidth : 0
+  ))).toBe(192);
+}
+
 async function expectNoHorizontalOverflow(page: Page): Promise<void> {
   await expect.poll(async () => page.evaluate(() => {
     const doc = document.documentElement;
@@ -69,6 +80,8 @@ test("serves manifest, icons, and PWA metadata on login and authenticated pages 
   expect(csp).toContain("manifest-src 'self'");
   expect(csp).toContain("img-src 'self'");
   await expectHeadMetadata(page);
+  await expectBrandImage(page, ".brand-mark");
+  await expectNoHorizontalOverflow(page);
 
   const manifest = await page.evaluate(async () => {
     const response = await fetch("/manifest.webmanifest");
@@ -171,6 +184,7 @@ test("serves manifest, icons, and PWA metadata on login and authenticated pages 
 
   await signIn(page, app);
   await expectHeadMetadata(page);
+  await expectBrandImage(page, ".brand-logo");
   await expectNoHorizontalOverflow(page);
 
   seedExternalNotification(app.home);
@@ -195,6 +209,7 @@ test("mobile standalone-like session keeps login, deep links, drawer logout, and
 
   await page.goto(`${app.webUrl}/login`);
   await expectHeadMetadata(page);
+  await expectBrandImage(page, ".brand-mark");
   await expectNoHorizontalOverflow(page);
   await page.locator("#token").fill(app.webToken);
   await page.locator("form.login-form button[type=submit]").click();
