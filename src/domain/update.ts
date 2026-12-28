@@ -13,7 +13,6 @@ export const CODE_UPDATE_STEPS = [
   "verify",
 ] as const;
 export type UpdateStepName = (typeof RESTART_STEPS)[number] | (typeof CODE_UPDATE_STEPS)[number];
-export const UPDATE_STEPS = RESTART_STEPS;
 
 export function stepsForKind(kind: UpdateOperationKind): readonly UpdateStepName[] {
   return kind === "update" ? CODE_UPDATE_STEPS : RESTART_STEPS;

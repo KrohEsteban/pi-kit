@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -96,6 +97,7 @@ test("preserves pre-existing uploads byte-for-byte on stage and cleanup", (t) =>
   const { paths, uploadsRoot, chatDirectory } = fixture(t);
   mkdirSync(chatDirectory(), { recursive: true, mode: 0o700 });
   writeFileSync(join(chatDirectory(), "existing.txt"), "existing bytes\n", { mode: 0o640 });
+  chmodSync(join(chatDirectory(), "existing.txt"), 0o640);
   const store = new PromptAttachmentStore(paths);
   const result = store.stage("chat-1", [attachment("new.txt", "text/plain", "new")]);
   assert.equal(readFileSync(join(chatDirectory(), "existing.txt"), "utf8"), "existing bytes\n");
@@ -164,6 +166,7 @@ test("exclusive link commit refuses target collisions, preserves existing bytes,
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const existingTarget = join(directory, "1234567890-fixed-id-1-existing.txt");
   writeFileSync(existingTarget, "pre-existing bytes\n", { mode: 0o640 });
+  chmodSync(existingTarget, 0o640);
   const store = new PromptAttachmentStore(paths, {
     now: () => 1234567890,
     randomId: () => "fixed-id",
