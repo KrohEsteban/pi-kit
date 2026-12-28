@@ -1832,9 +1832,18 @@ old web + new engine ignores unknown notice entries and renders retained top-lev
 the legacy no-query shape stays `{ summary, messages, notices, context }`. The composer command
 palette (`#command-palette`) calls
 `GET /v1/sessions/<id>/commands` lazily on the first palette open per chat, caches successful
-results in memory, deduplicates in-flight requests, retries after failures, and invalidates the
-chat cache on resync or delete; stale responses/failures after chat switch, delete, resync, or
-landing reset are ignored; selecting a chat no longer fetches commands or spawns Pi. On the
+results in memory, deduplicates in-flight requests, retries after failures, drops only that chat's
+cache entry on delete; creation and selection only select the per-chat cache entry (empty until the
+palette opens and loads `get_commands`). Reconnect resync invalidates every cached chat's commands
+through `invalidateAllCommands` (clearing
+`commandsCache`, `commandsInFlight`, and `commandsGeneration` and bumping the generation counter),
+reloads the selected chat, and makes cached chats refetch fresh `get_commands` when reopened;
+stale responses/failures from before the reconnect, chat switch, delete, or landing reset are
+ignored, and selecting a chat still does not fetch commands or spawn Pi by itself. Server-side
+chat Pi child respawn from idle reap or context change alone does not notify the web client, and
+the engine does not proactively recycle live children: after an update/restart, resources already
+loaded in a live Pi child may still be old, so a new chat or a reload may be required to pick up
+the updated extensions, prompt templates, and skills. On the
 landing with no selected chat, any palette trigger (typing `/`, the `/` button, or Ctrl/⌘K) opens
 locally with client slash actions, Actions, and Sessions (loaded sessions list/search plus New
 conversation) and creates no chat: opening it or typing `/`, deleting it, Escape, and back/forward
@@ -2195,7 +2204,10 @@ services from the current package with `up -d --build`, including the tunnel pro
 requested. When only the legacy `tasks/pi-kit.sqlite` database exists, the restart stops the
 active engine first, migrates the database while it is stopped, refreshes runtime links, and then
 starts the engine instead of issuing a direct restart, so migration never moves files under a
-live engine. When the unit is inactive or missing, the returned `warning` and warning notification
+live engine. Open web clients reconnect and reconnect resync invalidates every cached chat's
+command list so palettes refetch `get_commands`; resources already loaded in a live Pi child are
+not proactively recycled, so a new chat or a reload may be required to pick up updated
+extensions, prompt templates, and skills. When the unit is inactive or missing, the returned `warning` and warning notification
 tell the operator to run `pi-kit service install`, `systemctl --user start pi-kit-engine.service`,
 or `pi-kit start`. If the optional `package-lock` check in `pi-kit doctor` reports a modified lockfile
 after a Pi update, follow [Package-lock check and recovery](#package-lock-check-and-recovery).

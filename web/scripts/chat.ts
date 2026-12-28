@@ -3258,9 +3258,9 @@ function resyncAfterReconnect(): Promise<void> {
       resyncRunSequence = startSequence;
       for (;;) {
         resyncQueuedSequence = null;
+        invalidateAllCommands();
         if (currentChatId !== null) {
           const chatId = currentChatId;
-          invalidateCommands(chatId);
           hideSlashMenu();
           await selectChat(chatId, { history: "none" });
         }
@@ -4606,6 +4606,13 @@ function invalidateCommands(chatId: string): void {
   commandsCache.delete(chatId);
   commandsInFlight.delete(chatId);
   commandsGeneration.delete(chatId);
+  commandsGenerationCounter += 1;
+}
+
+function invalidateAllCommands(): void {
+  commandsCache.clear();
+  commandsInFlight.clear();
+  commandsGeneration.clear();
   commandsGenerationCounter += 1;
 }
 

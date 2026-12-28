@@ -4719,6 +4719,101 @@ test("stale command responses are ignored after invalidation and resync", { time
   assert.ok(!palette.results.textContent.includes("stale-cmd"));
 });
 
+test("reconnect invalidates all cached chat commands and discards pre-reconnect in-flight responses", { timeout: 20_000 }, async (t) => {
+  const sessions = [
+    { id: "chat-a", title: "Chat A", busy: false },
+    { id: "chat-b", title: "Chat B", busy: false },
+    { id: "chat-c", title: "Chat C", busy: false },
+  ];
+  let releaseStaleC;
+  const staleCGate = new Promise((resolvePromise) => { releaseStaleC = resolvePromise; });
+  const commandCalls = { "chat-a": 0, "chat-b": 0, "chat-c": 0 };
+  const chat = await mountChat(t, {
+    sessions,
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
+      if (path.endsWith("?limit=30")) {
+        const id = path.split("/").pop().split("?")[0];
+        const session = sessions.find((item) => item.id === id);
+        return jsonResponse({ summary: session, messages: [] });
+      }
+      if (path.endsWith("/commands")) {
+        const id = path.split("/")[3];
+        commandCalls[id] += 1;
+        const call = commandCalls[id];
+        if (id === "chat-c" && call === 1) {
+          await staleCGate;
+          return jsonResponse({ commands: [{ name: "stale-c", description: "Stale C", source: "extension" }] });
+        }
+        const label = `${id}-v${call}`;
+        return jsonResponse({ commands: [{ name: label, description: label, source: "extension" }] });
+      }
+      return undefined;
+    },
+  });
+  const palette = paletteOf(chat);
+  const row = (title) => chat.elements["session-list"].querySelectorAll(".session-item")
+    .find((button) => button.textContent === title);
+
+  row("Chat A").click();
+  await flush();
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.ok(palette.results.textContent.includes("chat-a-v1"));
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
+
+  row("Chat B").click();
+  await flush();
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.ok(palette.results.textContent.includes("chat-b-v1"));
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
+
+  row("Chat C").click();
+  await flush();
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.equal(commandCalls["chat-a"], 1, "chat A commands were cached before reconnect");
+  assert.equal(commandCalls["chat-b"], 1, "chat B commands were cached before reconnect");
+  assert.equal(commandCalls["chat-c"], 1, "chat C commands request is in flight before reconnect");
+
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  assert.ok(events);
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.equal(palette.overlay.hidden, true, "reconnect resync closes the open palette");
+  releaseStaleC();
+  await flush();
+  assert.equal(commandCalls["chat-c"], 1, "a stale command response does not trigger a duplicate request");
+  assert.ok(!palette.results.textContent.includes("stale-c"));
+
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.equal(commandCalls["chat-c"], 2);
+  assert.ok(palette.results.textContent.includes("chat-c-v2"));
+  assert.ok(!palette.results.textContent.includes("stale-c"), "pre-reconnect in-flight response is discarded");
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
+
+  row("Chat B").click();
+  await flush();
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.equal(commandCalls["chat-b"], 2, "cached chat B commands are fetched again after reconnect");
+  assert.ok(palette.results.textContent.includes("chat-b-v2"));
+  assert.ok(!palette.results.textContent.includes("chat-b-v1"));
+  palette.input.dispatchEvent("keydown", { key: "Escape" });
+
+  row("Chat A").click();
+  await flush();
+  openPaletteWithSlash(chat);
+  await flush();
+  assert.equal(commandCalls["chat-a"], 2, "cached chat A commands are fetched again after reconnect");
+  assert.ok(palette.results.textContent.includes("chat-a-v2"));
+  assert.ok(!palette.results.textContent.includes("chat-a-v1"));
+});
+
 test("failed reconnect resync closes the open palette and clears its ARIA state immediately", { timeout: 20_000 }, async (t) => {
   let snapshotFails = false;
   const sessions = [{ id: "chat-a", title: "Chat A", busy: false }];
