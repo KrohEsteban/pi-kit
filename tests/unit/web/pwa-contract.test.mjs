@@ -179,6 +179,42 @@ test("base layout exposes shared PWA metadata on all pages", () => {
   }
 });
 
+test("page brand marks render the same asset as the manifest 192px icon", () => {
+  const manifest = JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
+  const manifestIcon = manifest.icons.find((icon) => icon.sizes === "192x192" && icon.purpose === "any");
+  assert.ok(manifestIcon, "manifest must declare an any-purpose 192px icon");
+
+  const component = readFileSync(resolve("web/components/brand-mark.astro"), "utf8");
+  const brandImage = /<img\b[^>]*>/.exec(component)?.[0] ?? "";
+  assert.ok(brandImage, "brand mark component must render an image");
+  assert.equal(/\bsrc="([^"]+)"/.exec(brandImage)?.[1], manifestIcon.src);
+  assert.match(brandImage, /\bwidth="\d+"/);
+  assert.match(brandImage, /\bheight="\d+"/);
+  assert.match(brandImage, /\balt=""/);
+  assert.match(brandImage, /\baria-hidden="true"/);
+  assert.doesNotMatch(component, /<script\b/i);
+
+  for (const page of ["index.astro", "login.astro"]) {
+    const source = readFileSync(resolve("web/pages", page), "utf8");
+    assert.match(source, /import BrandMark from "\.\.\/components\/brand-mark\.astro";/, page);
+    assert.match(source, /<BrandMark\b/, page);
+    assert.doesNotMatch(source, /class="brand-(?:logo|mark)"[^>]*>\s*π/, page);
+    for (const match of source.matchAll(/<img\b[^>]*class="[^"]*brand-(?:logo|mark)[^"]*"[^>]*>/g)) {
+      assert.equal(/\bsrc="([^"]+)"/.exec(match[0])?.[1], manifestIcon.src, page);
+    }
+  }
+
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+  for (const selector of [".brand-logo", ".brand-mark"]) {
+    const escaped = selector.replaceAll(".", "\\.");
+    const block = new RegExp(`${escaped} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    assert.ok(block, `missing CSS block for ${selector}`);
+    assert.doesNotMatch(block, /gradient|font-size|font-weight/, selector);
+    assert.match(block, /object-fit:\s*cover/, selector);
+    assert.match(block, /border-radius:/, selector);
+  }
+});
+
 test("PWA icons are opaque RGB PNGs with correct dimensions and safe maskable geometry", () => {
   for (const icon of ICON_FILES) {
     const file = resolve(ICONS_DIRECTORY, icon.file);
