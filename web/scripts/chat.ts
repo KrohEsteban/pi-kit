@@ -357,6 +357,7 @@ const chatPanelToggle = requiredElement<HTMLButtonElement>("#chat-panel-toggle")
 const chatSidePanels = requiredElement<HTMLElement>("#chat-side-panels");
 const chatPanelTabs = requiredElement<HTMLElement>("#chat-panel-tabs");
 const tasksPanel = requiredElement<HTMLElement>("#tasks-panel");
+const chatPanelResizer = requiredElement<HTMLElement>("#chat-panel-resizer");
 const tasksBack = requiredElement<HTMLButtonElement>("#tasks-back");
 const tasksStatus = requiredElement<HTMLElement>("#tasks-status");
 const tasksError = requiredElement<HTMLElement>("#tasks-error");
@@ -395,6 +396,15 @@ const PALETTE_SEARCH_DEBOUNCE_MS = 200;
 const PALETTE_SEARCH_PAGE_LIMIT = 100;
 const PALETTE_SEARCH_MAX_PAGES = 10;
 const ARTIFACT_POLL_INTERVAL_MS = 2_500;
+const CHAT_PANEL_WIDTH_STORAGE_KEY = "pi_kit_chat_panel_width_v1";
+const CHAT_PANEL_DEFAULT_WIDTH = 400;
+const CHAT_PANEL_MIN_WIDTH = 300;
+const CHAT_PANEL_MAX_WIDTH = 900;
+const CHAT_PANEL_MIN_CHAT_WIDTH = 320;
+const CHAT_PANEL_KEYBOARD_STEP = 24;
+const CHAT_PANEL_KEYBOARD_STEP_LARGE = 96;
+const CHAT_PANEL_SIDEBAR_WIDTH = 286;
+const CHAT_PANEL_DEFAULT_VIEWPORT_WIDTH = 1280;
 
 let currentChatId: string | null = null;
 let sessions: ChatSummary[] = [];
@@ -639,6 +649,9 @@ let tasksDetail: TaskDetail | null = null;
 let tasksListingSequence = 0;
 let tasksDetailSequence = 0;
 let tasksActionInFlight = false;
+let chatPanelWidthPreferred = readStoredChatPanelWidth();
+let chatPanelWidthEffective = CHAT_PANEL_DEFAULT_WIDTH;
+let chatPanelDrag: { pointerId: number; startX: number; startWidth: number } | null = null;
 
 function prefersMobileLayout(): boolean {
   if (typeof window === "undefined") return false;
@@ -911,6 +924,7 @@ function focusAfterDrawerResize(): void {
 
 function syncViewportState(): void {
   syncChatPanelTabs();
+  syncChatPanelResizer();
   if (!prefersMobileLayout()) {
     const wasOpen = drawerOpen;
     const active = typeof document.activeElement === "object"
@@ -1144,6 +1158,184 @@ function startArtifactsPolling(): void {
   }, ARTIFACT_POLL_INTERVAL_MS);
 }
 
+function getChatPanelWidthStorage(): Pick<Storage, "getItem" | "setItem"> | null {
+  try {
+    if (typeof localStorage !== "undefined" && localStorage !== null) return localStorage;
+  } catch {
+    // Browsers can throw when storage is blocked by policy.
+  }
+  if (typeof window !== "undefined") {
+    try {
+      const storage = (window as Window & { localStorage?: Storage | null }).localStorage;
+      if (storage !== undefined && storage !== null) return storage;
+    } catch {
+      // Private-mode or sandboxed windows can throw on access.
+    }
+  }
+  return null;
+}
+
+function readStoredChatPanelWidth(): number {
+  const storage = getChatPanelWidthStorage();
+  if (storage === null) return CHAT_PANEL_DEFAULT_WIDTH;
+  try {
+    const raw = storage.getItem(CHAT_PANEL_WIDTH_STORAGE_KEY);
+    if (typeof raw !== "string") return CHAT_PANEL_DEFAULT_WIDTH;
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return CHAT_PANEL_DEFAULT_WIDTH;
+    const value = Number.parseInt(trimmed, 10);
+    return Number.isFinite(value) ? value : CHAT_PANEL_DEFAULT_WIDTH;
+  } catch {
+    return CHAT_PANEL_DEFAULT_WIDTH;
+  }
+}
+
+function writeStoredChatPanelWidth(width: number): void {
+  const storage = getChatPanelWidthStorage();
+  if (storage === null || !Number.isFinite(width)) return;
+  try {
+    storage.setItem(CHAT_PANEL_WIDTH_STORAGE_KEY, String(Math.round(width)));
+  } catch {
+    // Quota or blocked storage must never break resizing.
+  }
+}
+
+function isDesktopChatPanelLayout(): boolean {
+  const media = matchesMediaQuery("(min-width: 1024px)");
+  if (media !== null) return media;
+  if (
+    typeof window !== "undefined"
+    && typeof window.innerWidth === "number"
+    && Number.isFinite(window.innerWidth)
+  ) {
+    return window.innerWidth >= 1024;
+  }
+  return true;
+}
+
+function chatPanelBounds(): { min: number; max: number } {
+  const shellRect = typeof appShell.getBoundingClientRect === "function"
+    ? appShell.getBoundingClientRect()
+    : null;
+  let shellWidth = shellRect !== null && Number.isFinite(shellRect.width) && shellRect.width > 0
+    ? shellRect.width
+    : 0;
+  if (
+    shellWidth <= 0
+    && typeof window !== "undefined"
+    && typeof window.innerWidth === "number"
+    && Number.isFinite(window.innerWidth)
+    && window.innerWidth > 0
+  ) {
+    shellWidth = window.innerWidth;
+  }
+  if (shellWidth <= 0) shellWidth = CHAT_PANEL_DEFAULT_VIEWPORT_WIDTH;
+  const sidebarRect = typeof sidebar.getBoundingClientRect === "function"
+    ? sidebar.getBoundingClientRect()
+    : null;
+  const sidebarWidth = sidebarRect !== null && Number.isFinite(sidebarRect.width) && sidebarRect.width > 0
+    ? sidebarRect.width
+    : CHAT_PANEL_SIDEBAR_WIDTH;
+  const availableWidth = shellWidth - sidebarWidth;
+  const max = Math.max(
+    CHAT_PANEL_MIN_WIDTH,
+    Math.min(CHAT_PANEL_MAX_WIDTH, Math.floor(availableWidth - CHAT_PANEL_MIN_CHAT_WIDTH)),
+  );
+  return { min: CHAT_PANEL_MIN_WIDTH, max };
+}
+
+function syncChatPanelResizer(): void {
+  const bounds = chatPanelBounds();
+  chatPanelWidthEffective = Math.min(
+    bounds.max,
+    Math.max(bounds.min, Math.round(chatPanelWidthPreferred)),
+  );
+  appShell.style.setProperty("--side-panel-width", `${chatPanelWidthEffective}px`);
+  chatPanelResizer.setAttribute("aria-valuemin", String(bounds.min));
+  chatPanelResizer.setAttribute("aria-valuemax", String(bounds.max));
+  chatPanelResizer.setAttribute("aria-valuenow", String(chatPanelWidthEffective));
+  const visible = activeChatPanel !== null && isDesktopChatPanelLayout();
+  chatPanelResizer.hidden = !visible;
+  if (!visible) endChatPanelDrag();
+}
+
+function setChatPanelWidthFromUser(width: number): void {
+  if (!Number.isFinite(width)) return;
+  chatPanelWidthPreferred = Math.round(width);
+  syncChatPanelResizer();
+  chatPanelWidthPreferred = chatPanelWidthEffective;
+  writeStoredChatPanelWidth(chatPanelWidthEffective);
+}
+
+function endChatPanelDrag(event?: { pointerId?: number }): void {
+  if (chatPanelDrag === null) return;
+  if (
+    event !== undefined
+    && typeof event.pointerId === "number"
+    && event.pointerId !== chatPanelDrag.pointerId
+  ) {
+    return;
+  }
+  const { pointerId } = chatPanelDrag;
+  chatPanelDrag = null;
+  document.body.classList.remove("chat-panel-resizing");
+  try {
+    if (typeof chatPanelResizer.releasePointerCapture === "function") {
+      chatPanelResizer.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // Pointer capture may already be released by the browser.
+  }
+}
+
+function handleChatPanelResizerKeydown(event: KeyboardEvent): void {
+  if (activeChatPanel === null || !isDesktopChatPanelLayout()) return;
+  const bounds = chatPanelBounds();
+  const step = event.shiftKey === true ? CHAT_PANEL_KEYBOARD_STEP_LARGE : CHAT_PANEL_KEYBOARD_STEP;
+  let next: number | null = null;
+  if (event.key === "ArrowLeft") next = chatPanelWidthEffective + step;
+  else if (event.key === "ArrowRight") next = chatPanelWidthEffective - step;
+  else if (event.key === "Home") next = bounds.min;
+  else if (event.key === "End") next = bounds.max;
+  if (next === null) return;
+  event.preventDefault();
+  setChatPanelWidthFromUser(next);
+}
+
+function handleChatPanelResizerPointerDown(event: PointerEvent): void {
+  if (chatPanelDrag !== null) return;
+  if (typeof event.button === "number" && event.button !== 0) return;
+  if (activeChatPanel === null || !isDesktopChatPanelLayout() || chatPanelResizer.hidden) return;
+  const pointerId = typeof event.pointerId === "number" ? event.pointerId : 0;
+  const clientX = typeof event.clientX === "number" ? event.clientX : 0;
+  chatPanelDrag = { pointerId, startX: clientX, startWidth: chatPanelWidthEffective };
+  document.body.classList.add("chat-panel-resizing");
+  try {
+    if (typeof chatPanelResizer.setPointerCapture === "function") {
+      chatPanelResizer.setPointerCapture(pointerId);
+    }
+  } catch {
+    // Pointer capture is best effort; pointer events still resize over the divider.
+  }
+}
+
+function handleChatPanelResizerPointerMove(event: PointerEvent): void {
+  if (chatPanelDrag === null) return;
+  if (typeof event.pointerId === "number" && event.pointerId !== chatPanelDrag.pointerId) return;
+  event.preventDefault();
+  const clientX = typeof event.clientX === "number" ? event.clientX : chatPanelDrag.startX;
+  setChatPanelWidthFromUser(chatPanelDrag.startWidth + (chatPanelDrag.startX - clientX));
+}
+
+function handleChatPanelResizerPointerEnd(event: PointerEvent): void {
+  endChatPanelDrag(event);
+}
+
+function handleChatPanelResizerDoubleClick(): void {
+  if (activeChatPanel === null || !isDesktopChatPanelLayout()) return;
+  setChatPanelWidthFromUser(CHAT_PANEL_DEFAULT_WIDTH);
+}
+
 function syncChatPanelTabs(): void {
   const showTabs = activeChatPanel !== null && prefersMobileLayout();
   chatPanelTabs.hidden = !showTabs;
@@ -1170,6 +1362,7 @@ function setChatPanelOpen(panel: ChatPanelKind | null): void {
   tasksToggle.setAttribute("aria-expanded", String(tasksOpen));
   chatPanelToggle.setAttribute("aria-expanded", String(panel !== null));
   syncChatPanelTabs();
+  syncChatPanelResizer();
   if (artifactsOpen) {
     setArtifactsError(null);
     startArtifactsPolling();
@@ -6541,6 +6734,13 @@ for (const tab of Array.from(chatPanelTabs.querySelectorAll<HTMLButtonElement>("
     handleChatPanelTabKeydown(event as KeyboardEvent, tab);
   });
 }
+chatPanelResizer.addEventListener("keydown", handleChatPanelResizerKeydown);
+chatPanelResizer.addEventListener("dblclick", handleChatPanelResizerDoubleClick);
+chatPanelResizer.addEventListener("pointerdown", handleChatPanelResizerPointerDown);
+chatPanelResizer.addEventListener("pointermove", handleChatPanelResizerPointerMove);
+chatPanelResizer.addEventListener("pointerup", handleChatPanelResizerPointerEnd);
+chatPanelResizer.addEventListener("pointercancel", handleChatPanelResizerPointerEnd);
+chatPanelResizer.addEventListener("lostpointercapture", handleChatPanelResizerPointerEnd);
 artifactsBack.addEventListener("click", () => {
   setArtifactsPanelOpen(false);
   focusElement(prefersMobileLayout() ? chatPanelToggle : artifactsToggle);

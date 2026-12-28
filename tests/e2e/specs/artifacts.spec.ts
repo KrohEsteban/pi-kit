@@ -41,11 +41,21 @@ test("artifacts panel previews edits uploads replaces downloads deletes and rend
   await expect(page.locator("#chat-title")).toHaveText("Artifacts chat");
   const toggle = page.locator("#artifacts-toggle");
   const panel = page.locator("#artifacts-panel");
+  const resizer = page.locator("#chat-panel-resizer");
   await expect(toggle).toHaveText("Files (3)");
   await expect(panel).toBeHidden();
+  await expect(resizer).toBeHidden();
   await toggle.click();
   await expect(panel).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(resizer).toBeVisible();
+  await expect(resizer).toHaveAttribute("role", "separator");
+  await expect(resizer).toHaveAttribute("aria-orientation", "vertical");
+  await expect(resizer).toHaveAttribute("aria-label", "Resize chat side panel");
+  await expect(resizer).toHaveAttribute("aria-valuemin", "300");
+  await expect(resizer).toHaveAttribute("aria-valuemax", "674");
+  await expect(resizer).toHaveAttribute("aria-valuenow", "400");
+  await expect(resizer).toHaveAttribute("tabindex", "0");
   await expect(page.locator("#artifacts-list .artifact-item")).toHaveCount(3);
 
   const item = (name: string) => page.locator(`#artifacts-list .artifact-item[data-name="${name}"]`);
@@ -115,9 +125,9 @@ test("artifacts panel previews edits uploads replaces downloads deletes and rend
         - document.documentElement.clientWidth,
     };
   });
-  expect(grid.columns).toBe(3);
-  expect(grid.panelWidth).toBeGreaterThanOrEqual(359);
-  expect(grid.panelWidth).toBeLessThanOrEqual(461);
+  expect(grid.columns).toBe(4);
+  expect(grid.panelWidth).toBeGreaterThanOrEqual(399);
+  expect(grid.panelWidth).toBeLessThanOrEqual(401);
   expect(grid.overflow).toBeLessThanOrEqual(1);
 
   const link = page.locator("#messages a", { hasText: "prototype" });
@@ -130,6 +140,99 @@ test("artifacts panel previews edits uploads replaces downloads deletes and rend
   expect(await popup.evaluate(() => (window as Window & { pwned?: boolean }).pwned)).toBeUndefined();
   expect(await popup.evaluate(() => document.body.dataset.ran)).toBeUndefined();
   await popup.close();
+});
+
+test("desktop divider drags, persists across reload, supports keyboard bounds, and resets on double-click", async ({ page, app }) => {
+  const chat = await app.createChat("Resizable chat");
+  writeArtifact(app.home, chat.id, "report.md", "# Resizable\n\nBody");
+  app.writeHistory(chat.id, [
+    { role: "user", text: "Open files" },
+    { role: "assistant", text: "Ready" },
+  ]);
+  await signIn(page, app);
+  const selectChat = async (): Promise<void> => {
+    await page.locator(`#session-list .session-row[data-session-id="${chat.id}"] .session-item`).click();
+    await expect(page.locator("#chat-title")).toHaveText("Resizable chat");
+  };
+  await selectChat();
+  const panel = page.locator("#artifacts-panel");
+  const resizer = page.locator("#chat-panel-resizer");
+  const openFiles = async (): Promise<void> => {
+    await page.locator("#artifacts-toggle").click();
+    await expect(panel).toBeVisible();
+    await expect(resizer).toBeVisible();
+  };
+  const panelWidth = async (): Promise<number> => Math.round((await panel.boundingBox())?.width ?? 0);
+  const storedWidth = async (): Promise<string | null> => page.evaluate(() => localStorage.getItem("pi_kit_chat_panel_width_v1"));
+  const expectWidth = async (width: number): Promise<void> => {
+    await expect(resizer).toHaveAttribute("aria-valuenow", String(width));
+    await expect.poll(panelWidth).toBe(width);
+  };
+
+  await openFiles();
+  await expectWidth(400);
+  const box = await resizer.boundingBox();
+  if (!box) throw new Error("missing divider bounds");
+  const startX = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(startX, y);
+  await page.mouse.down();
+  expect(await page.evaluate(() => document.body.classList.contains("chat-panel-resizing"))).toBe(true);
+  await page.mouse.move(startX - 80, y, { steps: 6 });
+  expect(await page.evaluate(() => document.body.classList.contains("chat-panel-resizing"))).toBe(true);
+  await page.mouse.up();
+  expect(await page.evaluate(() => document.body.classList.contains("chat-panel-resizing"))).toBe(false);
+  await expectWidth(480);
+  expect(await storedWidth()).toBe("480");
+
+  await page.reload();
+  await selectChat();
+  await openFiles();
+  await expectWidth(480);
+  expect(await storedWidth()).toBe("480");
+
+  await resizer.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expectWidth(504);
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expectWidth(600);
+  await page.keyboard.press("ArrowRight");
+  await expectWidth(576);
+  await page.keyboard.press("Home");
+  await expectWidth(300);
+  await page.keyboard.press("ArrowRight");
+  await expectWidth(300);
+  await page.keyboard.press("End");
+  await expectWidth(674);
+  await page.keyboard.press("ArrowLeft");
+  await expectWidth(674);
+  expect(await storedWidth()).toBe("674");
+
+  await resizer.dblclick();
+  await expectWidth(400);
+  expect(await storedWidth()).toBe("400");
+
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expectWidth(496);
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expectWidth(592);
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await expect(resizer).toHaveAttribute("aria-valuemax", "418");
+  await expectWidth(418);
+  expect(await storedWidth()).toBe("592");
+  const overflow = await page.evaluate(() => Math.max(
+    document.documentElement.scrollWidth,
+    document.body.scrollWidth,
+  ) - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expectWidth(592);
+
+  await page.evaluate(() => localStorage.setItem("pi_kit_chat_panel_width_v1", "not-a-width"));
+  await page.reload();
+  await selectChat();
+  await openFiles();
+  await expectWidth(400);
 });
 
 test("artifacts panel uploads multiple selected files with per-file conflict confirmation", async ({ page, app }) => {
@@ -196,6 +299,7 @@ test("artifacts panel at tablet width has a visible Back control and Escape clos
   await expect(toggle).toHaveText("Files (1)");
   await toggle.click();
   await expect(panel).toBeVisible();
+  await expect(page.locator("#chat-panel-resizer")).toBeHidden();
   await expect(back).toBeVisible();
   expect(await back.evaluate((element) => getComputedStyle(element).display)).not.toBe("none");
   const layout = await panel.evaluate((element) => {
@@ -245,6 +349,12 @@ test("artifacts panel switches to a full-screen mobile sheet with tabs and a bac
   await expect(page.locator("#chat-panel-tabs")).toBeVisible();
   await expect(page.locator('[data-chat-panel-tab="files"]')).toHaveAttribute("aria-selected", "true");
   await expect(panel).toBeVisible();
+  const resizer = page.locator("#chat-panel-resizer");
+  await expect(resizer).toBeHidden();
+  expect(await resizer.evaluate((element) => {
+    (element as HTMLElement).focus();
+    return document.activeElement === element;
+  })).toBe(false);
   const back = page.locator("#artifacts-back");
   await expect(back).toBeVisible();
   const geometry = await sheet.evaluate((element) => {

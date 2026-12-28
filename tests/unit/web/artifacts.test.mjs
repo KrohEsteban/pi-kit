@@ -245,8 +245,17 @@ test("artifact UI markup and CSP wiring expose the panel and same-origin iframes
   assert.doesNotMatch(script, /innerHTML/);
   assert.doesNotMatch(script, /artifact[^;]*https?:\/\//);
   assert.match(script, /return `\/artifacts\/\$\{encodeURIComponent\(chatId\)\}\//);
-  assert.match(css, /grid-template-columns: 286px minmax\(0, 1fr\) minmax\(360px, 460px\)/);
+  assert.match(css, /grid-template-columns: 286px minmax\(0, 1fr\) 6px var\(--side-panel-width\)/);
   assert.match(css, /\.artifacts-panel \{[^}]*position: fixed;[^}]*inset: 0;/s);
+  assert.match(page, /id="chat-panel-resizer"/);
+  assert.match(page, /role="separator"/);
+  assert.match(page, /aria-orientation="vertical"/);
+  assert.match(page, /aria-valuemin="300"/);
+  assert.match(page, /aria-valuemax="900"/);
+  assert.match(page, /aria-valuenow="400"/);
+  assert.match(script, /pi_kit_chat_panel_width_v1/);
+  assert.match(script, /CHAT_PANEL_DEFAULT_WIDTH = 400/);
+  assert.match(script, /CHAT_PANEL_MIN_WIDTH = 300/);
   const tabletStart = css.lastIndexOf("@media (min-width: 768px)");
   const desktopStart = css.indexOf("@media (min-width: 1024px)");
   assert.ok(tabletStart >= 0 && desktopStart > tabletStart);

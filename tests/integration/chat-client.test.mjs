@@ -78,7 +78,18 @@ class FakeElement {
     this.listeners = new Map();
     this.attributes = {};
     this.dataset = {};
-    this.style = {};
+    this.style = {
+      setProperty(name, value) {
+        this[name] = String(value);
+      },
+      getPropertyValue(name) {
+        return typeof this[name] === "string" ? this[name] : "";
+      },
+      removeProperty(name) {
+        delete this[name];
+      },
+    };
+    this.capturedPointers = new Set();
     this.className = "";
     this.classList = new FakeClassList(this);
     this.hidden = false;
@@ -195,6 +206,18 @@ class FakeElement {
 
   getBoundingClientRect() {
     return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  }
+
+  setPointerCapture(pointerId) {
+    this.capturedPointers.add(pointerId);
+  }
+
+  releasePointerCapture(pointerId) {
+    this.capturedPointers.delete(pointerId);
+  }
+
+  hasPointerCapture(pointerId) {
+    return this.capturedPointers.has(pointerId);
   }
 
   focus() {
@@ -440,6 +463,7 @@ const ELEMENT_TAGS = {
   "tasks-toggle": "button",
   "chat-panel-toggle": "button",
   "chat-side-panels": "div",
+  "chat-panel-resizer": "div",
   "chat-panel-tabs": "nav",
   "tasks-panel": "aside",
   "tasks-back": "button",
@@ -567,6 +591,14 @@ async function mountChat(t, options = {}) {
   elements["chat-panel-toggle"].hidden = true;
   elements["chat-panel-toggle"].setAttribute("aria-expanded", "false");
   elements["chat-panel-tabs"].hidden = true;
+  elements["chat-panel-resizer"].hidden = true;
+  elements["chat-panel-resizer"].setAttribute("role", "separator");
+  elements["chat-panel-resizer"].setAttribute("aria-orientation", "vertical");
+  elements["chat-panel-resizer"].setAttribute("aria-label", options.locale === "es" ? "Redimensionar el panel lateral de la conversación" : "Resize chat side panel");
+  elements["chat-panel-resizer"].setAttribute("aria-valuemin", "300");
+  elements["chat-panel-resizer"].setAttribute("aria-valuemax", "900");
+  elements["chat-panel-resizer"].setAttribute("aria-valuenow", "400");
+  elements["chat-panel-resizer"].setAttribute("tabindex", "0");
   for (const panel of ["files", "tasks"]) {
     const tab = new FakeElement("button");
     tab.type = "button";
@@ -11226,4 +11258,145 @@ test("chat artifacts batch upload stops remaining files when the chat switches",
   assert.equal(chat.elements["artifacts-error"].hidden, true);
   assert.equal(chat.elements["artifacts-status"].hidden, true);
   assert.equal(uploadInput.value, "");
+});
+
+test("chat panel divider resizes Files and Tasks with pointer, keyboard, persistence, reset, and viewport clamping", { timeout: 20_000 }, async (t) => {
+  const storage = memoryStorage();
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [],
+  };
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    storage,
+    innerWidth: 1280,
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+
+  const divider = chat.elements["chat-panel-resizer"];
+  const shell = chat.elements["app-shell"];
+  const body = chat.document.body;
+  assert.equal(divider.hidden, true, "divider is hidden while no panel is open");
+  assert.equal(divider.getAttribute("aria-valuemin"), "300");
+  assert.equal(divider.getAttribute("aria-valuemax"), "674");
+  assert.equal(divider.getAttribute("aria-valuenow"), "400");
+  assert.equal(shell.style["--side-panel-width"], "400px");
+
+  chat.elements["artifacts-toggle"].click();
+  await flush(20);
+  assert.equal(divider.hidden, false);
+  assert.equal(chat.elements["artifacts-panel"].hidden, false);
+
+  divider.dispatchEvent("pointerdown", { button: 0, pointerId: 7, clientX: 500 });
+  assert.equal(body.classList.contains("chat-panel-resizing"), true);
+  assert.equal(divider.hasPointerCapture(7), true);
+  divider.dispatchEvent("pointermove", { pointerId: 7, clientX: 420 });
+  assert.equal(divider.getAttribute("aria-valuenow"), "480");
+  assert.equal(shell.style["--side-panel-width"], "480px");
+  assert.equal(storage.getItem("pi_kit_chat_panel_width_v1"), "480");
+  divider.dispatchEvent("pointerup", { pointerId: 7, clientX: 420 });
+  assert.equal(body.classList.contains("chat-panel-resizing"), false);
+  assert.equal(divider.hasPointerCapture(7), false);
+
+  divider.dispatchEvent("pointerdown", { button: 0, pointerId: 8, clientX: 500 });
+  divider.dispatchEvent("pointermove", { pointerId: 8, clientX: 540 });
+  assert.equal(divider.getAttribute("aria-valuenow"), "440");
+  divider.dispatchEvent("pointercancel", { pointerId: 8 });
+  assert.equal(body.classList.contains("chat-panel-resizing"), false);
+  assert.equal(divider.getAttribute("aria-valuenow"), "440");
+
+  divider.dispatchEvent("pointerdown", { button: 0, pointerId: 9, clientX: 500 });
+  divider.dispatchEvent("pointermove", { pointerId: 9, clientX: 520 });
+  assert.equal(divider.getAttribute("aria-valuenow"), "420");
+  divider.dispatchEvent("lostpointercapture", { pointerId: 9 });
+  assert.equal(body.classList.contains("chat-panel-resizing"), false);
+
+  divider.focus();
+  const aspect = divider.dispatchEvent("keydown", { key: "ArrowLeft" });
+  assert.equal(aspect.defaultPrevented, true);
+  assert.equal(divider.getAttribute("aria-valuenow"), "444");
+  divider.dispatchEvent("keydown", { key: "ArrowLeft", shiftKey: true });
+  assert.equal(divider.getAttribute("aria-valuenow"), "540");
+  divider.dispatchEvent("keydown", { key: "ArrowRight" });
+  assert.equal(divider.getAttribute("aria-valuenow"), "516");
+  divider.dispatchEvent("keydown", { key: "Home" });
+  assert.equal(divider.getAttribute("aria-valuenow"), "300");
+  divider.dispatchEvent("keydown", { key: "ArrowRight" });
+  assert.equal(divider.getAttribute("aria-valuenow"), "300");
+  divider.dispatchEvent("keydown", { key: "End" });
+  assert.equal(divider.getAttribute("aria-valuenow"), "674");
+  divider.dispatchEvent("keydown", { key: "ArrowLeft" });
+  assert.equal(divider.getAttribute("aria-valuenow"), "674");
+  assert.equal(shell.style["--side-panel-width"], "674px");
+
+  divider.dispatchEvent("dblclick");
+  assert.equal(divider.getAttribute("aria-valuenow"), "400");
+  assert.equal(shell.style["--side-panel-width"], "400px");
+  assert.equal(storage.getItem("pi_kit_chat_panel_width_v1"), "400");
+
+  divider.dispatchEvent("keydown", { key: "ArrowLeft", shiftKey: true });
+  assert.equal(divider.getAttribute("aria-valuenow"), "496");
+  chat.elements["tasks-toggle"].click();
+  await flush(20);
+  assert.equal(divider.hidden, false);
+  assert.equal(chat.elements["tasks-panel"].hidden, false);
+  assert.equal(chat.elements["artifacts-panel"].hidden, true);
+  assert.equal(divider.getAttribute("aria-valuenow"), "496");
+  assert.equal(shell.style["--side-panel-width"], "496px");
+  assert.equal(storage.getItem("pi_kit_chat_panel_width_v1"), "496");
+
+  chat.setInnerWidth(1024);
+  chat.dispatchWindowEvent("resize");
+  assert.equal(divider.getAttribute("aria-valuemax"), "418");
+  assert.equal(divider.getAttribute("aria-valuenow"), "418");
+  assert.equal(shell.style["--side-panel-width"], "418px");
+  assert.equal(storage.getItem("pi_kit_chat_panel_width_v1"), "496");
+
+  chat.setInnerWidth(1280);
+  chat.dispatchWindowEvent("resize");
+  assert.equal(divider.getAttribute("aria-valuenow"), "496");
+
+  chat.setInnerWidth(1023);
+  chat.dispatchWindowEvent("resize");
+  assert.equal(divider.hidden, true, "divider is hidden below 1024px");
+  assert.equal(body.classList.contains("chat-panel-resizing"), false);
+
+  chat.setInnerWidth(1024);
+  chat.dispatchWindowEvent("resize");
+  assert.equal(divider.hidden, false);
+  assert.equal(divider.getAttribute("aria-valuenow"), "418");
+
+  chat.elements["tasks-toggle"].click();
+  assert.equal(divider.hidden, true);
+});
+
+test("chat panel divider ignores invalid stored widths and clamps restored widths", { timeout: 20_000 }, async (t) => {
+  const storage = memoryStorage({ pi_kit_chat_panel_width_v1: "not-a-width" });
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    storage,
+    innerWidth: 1280,
+  });
+  assert.equal(chat.elements["chat-panel-resizer"].getAttribute("aria-valuenow"), "400");
+  assert.equal(chat.elements["app-shell"].style["--side-panel-width"], "400px");
+});
+
+test("chat panel divider clamps an oversized restored width to the current maximum", { timeout: 20_000 }, async (t) => {
+  const storage = memoryStorage({ pi_kit_chat_panel_width_v1: "5000" });
+  const chat = await mountChat(t, {
+    sessions: [],
+    locale: "en",
+    storage,
+    innerWidth: 1280,
+  });
+  assert.equal(chat.elements["chat-panel-resizer"].getAttribute("aria-valuenow"), "674");
+  assert.equal(chat.elements["app-shell"].style["--side-panel-width"], "674px");
 });

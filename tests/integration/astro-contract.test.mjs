@@ -736,6 +736,7 @@ test("chat Tasks panel, chat-scoped BFF routes, catalogs, and CSP are wired", ()
     "tasks-toggle",
     "chat-panel-toggle",
     "chat-side-panels",
+    "chat-panel-resizer",
     "chat-panel-tabs",
     "artifacts-panel",
     "tasks-panel",
@@ -762,6 +763,7 @@ test("chat Tasks panel, chat-scoped BFF routes, catalogs, and CSP are wired", ()
   assert.match(page, /data-chat-panel-tab="files"/);
   assert.match(page, /data-chat-panel-tab="tasks"/);
   assert.match(page, /role="tablist"/);
+  assert.match(page, /id="chat-panel-resizer"[^>]*role="separator"[^>]*aria-orientation="vertical"[^>]*aria-label=\{translate\(locale, "chat\.panel_resizer_label"\)\}[^>]*aria-valuemin="300"[^>]*aria-valuemax="900"[^>]*aria-valuenow="400"[^>]*tabindex="0"[^>]*hidden/s);
   assert.match(page, /role="region" aria-label=\{translate\(locale, "chat\.chat_panel_label"\)\}/);
   assert.match(page, /aria-controls="artifacts-panel"/);
   assert.match(page, /aria-controls="tasks-panel"/);
@@ -820,6 +822,17 @@ test("chat Tasks panel, chat-scoped BFF routes, catalogs, and CSP are wired", ()
   assert.match(script, /tab\.addEventListener\("keydown"/);
   assert.match(script, /chat\.tasks_preview_heading/);
   assert.match(script, /taskBrief\.dataset\.mode/);
+  assert.match(script, /pi_kit_chat_panel_width_v1/);
+  assert.match(script, /CHAT_PANEL_DEFAULT_WIDTH = 400/);
+  assert.match(script, /CHAT_PANEL_MIN_WIDTH = 300/);
+  assert.match(script, /CHAT_PANEL_MAX_WIDTH = 900/);
+  assert.match(script, /CHAT_PANEL_MIN_CHAT_WIDTH = 320/);
+  assert.match(script, /CHAT_PANEL_KEYBOARD_STEP = 24/);
+  assert.match(script, /CHAT_PANEL_KEYBOARD_STEP_LARGE = 96/);
+  assert.match(script, /handleChatPanelResizerKeydown/);
+  assert.match(script, /setPointerCapture/);
+  assert.match(script, /lostpointercapture/);
+  assert.match(script, /chat-panel-resizing/);
 
   const taskKeys = Object.keys(catalogs.en).filter((key) => key.startsWith("chat.tasks"));
   const esTaskKeys = Object.keys(catalogs.es).filter((key) => key.startsWith("chat.tasks"));
@@ -829,6 +842,7 @@ test("chat Tasks panel, chat-scoped BFF routes, catalogs, and CSP are wired", ()
   assert.equal(Object.keys(catalogs.es).some((key) => key === "nav.tasks" || key.startsWith("tasks.")), false);
   for (const key of [
     "chat.files_tasks",
+    "chat.panel_resizer_label",
     "chat.tasks",
     "chat.tasks_count",
     "chat.tasks_status_draft",
@@ -1165,7 +1179,7 @@ test("chat artifacts routes, panel markup, relative links, and CSP iframe suppor
   assert.match(script, /chat\.files_conflict/);
   assert.match(script, /chat\.files_delete_confirm/);
   assert.doesNotMatch(script, /innerHTML/);
-  assert.match(css, /grid-template-columns: 286px minmax\(0, 1fr\) minmax\(360px, 460px\)/);
+  assert.match(css, /grid-template-columns: 286px minmax\(0, 1fr\) 6px var\(--side-panel-width\)/);
   assert.match(css, /\.artifacts-panel \{[^}]*position: fixed;/s);
   const tabletStart = css.lastIndexOf("@media (min-width: 768px)");
   const desktopStart = css.indexOf("@media (min-width: 1024px)");
