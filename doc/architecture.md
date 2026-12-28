@@ -1010,7 +1010,9 @@ The **quality build** delegates coding work synchronously within the same chat t
    to split or clarify the task for the orchestrator to take back to the operator. The guard blocks
    writes outside that directory or inside `PI_KIT_HOME` and blocks delivery commands
    (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases/unknown git subcommands),
-   `gh`, and shell indirection. It finishes with the mandatory developer reply template from
+   `gh`, and shell indirection (including `-c` options before `-c` and startup/environment
+   injection through `BASH_ENV`, `ENV`, `env`, `export`/`declare -x`, and startup shell options).
+   It finishes with the mandatory developer reply template from
    `roles/developer.md` (`## Changes`, `## Verification`, `## Out of scope`, `## Risks`), listing
    exact verification commands and observed results or artifacts, or `inconclusive` with the reason
    when the verification surface cannot be reached; it fixes primary causes and patterns rather
@@ -1037,7 +1039,7 @@ The **quality build** delegates coding work synchronously within the same chat t
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its session is separate from the developer
    session even for the same task, so it sees only its own prior rounds and never developer
    history or implementer narrative; its `bash` guard allows only read-only git
-   commands. It receives the issue or request, its acceptance criteria, and the full change since
+   commands and rejects write redirections and `<>`. It receives the issue or request, its acceptance criteria, and the full change since
    the task base commit supplied by explicit `baseSha` or the durable per-task store (committed
    changes with `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and
    `git status`), without implementer narrative, never assumes `HEAD`, and its prompt always shows
@@ -1181,8 +1183,9 @@ turns a definition plus run inputs into the `PiChildRunRequest` consumed by the 
 prompts, tool allowlists, guard env flags, timeouts, artifact policy, workspace, and drift
 supervision stay in one place. Guard profiles select the existing extension handlers without new
 environment variables: `none` registers no guard and relies on the tool allowlist, `developer`
-confines writes to the project and blocks delivery/`gh`/shell indirection, `reviewer` blocks
-write/edit and allows only read-only git bash commands, and `dream` allows writes only under
+confines writes to the project and blocks delivery/`gh`/shell indirection and startup environment
+injection, `reviewer` blocks write/edit and allows only read-only git bash commands while rejecting
+write redirections and `<>`, and `dream` allows writes only under
 `memory/MEMORY.md` and `memory/wiki/`, resolving symlinks through the same path walker as the
 developer guard so symlink escapes and over-budget symlink chains fail closed.
 
@@ -1352,7 +1355,7 @@ Dream and the orchestrator enforce these caps at write time through the extensio
 guard: `write` checks resulting content length, `edit` projects `current + sum(newText - oldText)`
 for Pi's `edits` array (and the legacy single `oldText`/`newText` form) and blocks only growth past
 the cap so shrinking edits stay allowed, and orchestrator `bash` commands that write guarded paths
-through redirections, `tee`, `sed -i`, or `cp`/`mv` destinations are blocked; relative paths resolve
+through output/`<>` redirections, `tee`, `sed -i`, or `cp`/`mv` destinations are blocked; relative paths resolve
 through `resolveGuardedPath`, `memory_propose` staging and `memory/wiki/*.md` topic pages stay
 unrestricted, and the memory health monitor/compactor remains the backstop for out-of-band writers.
 The context is refreshed at engine startup, after a successful Dream run before the cursor
@@ -2342,6 +2345,16 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
   accidental inheritance by child tools, scripts, plugins, telemetry, or crash handlers. They are
   not an OS sandbox: agents and host commands still run as the same OS user and can read
   `~/.pi-kit/.env` and `run/delegation.json` from disk.
+- Bash guard threat model: `src/application/bash-guard.ts` is a guardrail over cooperative Pi
+  `bash` tool calls, not an OS sandbox. Its guaranteed property is scoped to the supported
+  tokenizer subset (quotes, escapes, line continuations, heredoc syntax with quoted bodies not tokenized
+  as shell, assignment/wrapper prefixes, and modeled substitutions): reviewer allows only read-only
+  git and rejects write redirections/`<>`; orchestrator blocks guarded-memory writes through
+  output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`; developer blocks git delivery, `gh`,
+  shell `-c` commands containing them (with options before `-c`), and startup/environment injection
+  (`BASH_ENV`, `ENV`, `env`, `export`/`declare -x`, startup shell options). Unsupported constructs
+  that redirect output to files, change startup or command resolution, or write dynamic targets
+  fail closed.
 - The engine is the only process with access to Pi credentials and the projects.
 - The web container runs read-only, without Linux capabilities, as the `node` user.
 - SearXNG publishes only loopback by default.

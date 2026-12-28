@@ -374,7 +374,7 @@ default or override combination is incoherent with the default 8000 and must be 
 Each injected file cap equals its section budget (`SOUL.md`, `USER.md`, `AGENTS.md`,
 `memory/MEMORY.md`, and the 160-character `memory/wiki/index.md`), and the Dream/orchestrator
 `write`/`edit` guards plus the orchestrator bash guard enforce the configured caps at write time
-(blocking redirections, `tee`, `sed -i`, and `cp`/`mv` destinations to guarded paths) while
+(blocking output and `<>` redirections, dynamic write targets, `tee`, `sed -i`, and `cp`/`mv` destinations to guarded paths) while
 `memory_propose` staging and `memory/wiki/*.md` topic pages stay unrestricted. The legacy `wiki`
 key stays accepted and validated but
 is ignored because the retired wiki index is no longer resident; the pointer section stays within
@@ -1117,9 +1117,17 @@ Branch updates amend the single PR commit with `git commit --amend` and use
 `git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own
 branch only, never a shared or base branch and never a plain `--force`.
 
-Guards are mechanical over Pi tool calls, not an OS sandbox: developer blocks writes outside
-the target directory or inside `PI_KIT_HOME` and blocks git delivery commands and `gh`; reviewer
-allows only read-only git commands in `bash` and rejects write/edit. `web_search` uses the local
+Guards are mechanical guardrails for cooperative agents over Pi tool calls, not an OS sandbox:
+developer blocks writes outside the target directory or inside `PI_KIT_HOME`, git delivery
+commands, `gh`, shell `-c` commands containing them (including options before `-c`), and
+startup/environment injection (`BASH_ENV`, `ENV`, `env` assignments, `export`/`declare -x`, and
+startup shell options); reviewer allows only read-only git commands in `bash`, rejects write
+redirections and `<>`, and rejects write/edit; the orchestrator bash guard blocks writes to guarded
+memory paths through output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`. The bash guard's
+guaranteed property covers only its supported tokenizer subset (quotes, escapes, line
+continuations, heredoc syntax with quoted bodies not tokenized as shell, assignment/wrapper prefixes,
+and modeled substitutions); unsupported constructs that redirect output to files, change startup or
+command resolution, or write dynamic targets fail closed. `web_search` uses the local
 SearXNG service; `PI_KIT_SEARXNG_URL` overrides the `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT`
 values from `PI_KIT_HOME/.env` (default `http://127.0.0.1:8888`), and rejects whitespace-only
 queries. `web_fetch` reads an `http`/`https` page into readable text with a configurable character

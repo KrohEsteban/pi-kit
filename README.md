@@ -558,8 +558,14 @@ management remain follow-ups that are not yet implemented.
   can ask the operator. A mechanical guard blocks writes outside the project directory (including
   `..` and symlink escapes) or inside `PI_KIT_HOME`, and blocks git delivery commands
   (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases and unknown git
-  subcommands), `gh`, and shell indirection. It is a guardrail over Pi tool calls, not an OS
-  sandbox. The developer finishes with the root cause, changes, and exact verification commands
+  subcommands), `gh`, and shell indirection, including shell `-c` invocations with options before
+  `-c` and startup/environment injection (`BASH_ENV`, `ENV`, `env` assignments,
+  `export`/`declare -x`, and startup shell options). The guard is a guardrail for a cooperative
+  agent over Pi tool calls, not an OS sandbox; it tokenizes the supported shell subset (quotes,
+  escapes, line continuations, heredoc syntax with quoted bodies skipped as shell, assignment/wrapper
+  prefixes, and modeled substitutions) and fails closed on unsupported constructs that redirect
+  output to files, change startup/command resolution, or write dynamic targets. The developer
+  finishes with the root cause, changes, and exact verification commands
   and observed results or artifacts, or explicitly reports `inconclusive` with the reason when the
   verification surface cannot be reached; it fixes primary causes and patterns rather than
   symptoms and stops to verify the shared premise when repeated fixes fail the same check.
@@ -576,7 +582,8 @@ management remain follow-ups that are not yet implemented.
   comments, or open pull requests.
 - `reviewer` runs a read-only invocation with a clean context per task, resumed within the same
   task across review rounds (`read,grep,find,ls,bash,web_search,web_fetch`), where `bash`
-  is restricted mechanically to read-only git commands. Its session is separate from the
+  is restricted mechanically to read-only git commands and rejects write redirections and `<>`.
+  Its session is separate from the
   developer session even for the same task, so it sees only its own prior rounds and never
   developer history or implementer narrative. It receives the issue or request, its
   acceptance criteria, and the full change since the task's base commit (committed changes with
@@ -915,7 +922,8 @@ minimum overhead must fit `memory_context_max_chars`; config load rejects incohe
 with `invalid_memory_context_budget` and an actionable minimum instead of silently clamping. Each
 injected file cap equals its section budget (SOUL/USER/AGENTS/MEMORY and the 160-character wiki
 index), and Dream plus orchestrator `write`/`edit` guards and the orchestrator bash guard enforce
-those configured caps at write time; `memory_propose` staging and `memory/wiki/*.md` topic pages
+those configured caps at write time (blocking output and `<>` redirections, dynamic write targets,
+`tee`, `sed -i`, and `cp`/`mv` destinations); `memory_propose` staging and `memory/wiki/*.md` topic pages
 stay unrestricted. The legacy `wiki` key stays accepted and validated for
 backward compatibility but is ignored because the retired wiki index is no longer resident; the
 pointer section always stays within its small fixed budget. Each section is truncated with its own

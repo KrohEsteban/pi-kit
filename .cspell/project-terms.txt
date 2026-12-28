@@ -524,3 +524,8 @@ pointerup
 pointercancel
 lostpointercapture
 Redimensionar
+BASHOPTS
+SHELLOPTS
+norc
+noprofile
+rcfile
