@@ -400,7 +400,7 @@ export function assertRepeatedClassBrakeContract(content, { label = "document" }
   assert.match(flat, /concrete in-scope mechanisms remain Findings/i, `${label} must keep concrete in-scope mechanisms as Findings`);
 }
 
-export function assertBatchRepeatedClassBrakeContract(content, { label = "prompts/pi-kit-batch.md" } = {}) {
+export function assertBatchRepeatedClassBrakeContract(content, { label = "prompts/task-loop.md" } = {}) {
   assertRepeatedClassBrakeContract(content, { label });
   const flat = content.replace(/\s+/g, " ");
   assert.match(

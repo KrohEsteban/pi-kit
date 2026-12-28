@@ -417,7 +417,7 @@ test("command and capability coverage audit keeps its structure and surface inve
     "`invalid_command_usage`",
     "`secret_rotation_requires_host_terminal`",
     "`/pi-kit-status`",
-    "`/pi-kit-batch`",
+    "`/task-loop`",
   ]) {
     assert.ok(commandsAudit.includes(token.replaceAll("\\|", "|")), `audit must document ${token}`);
   }
@@ -465,9 +465,9 @@ test("review and role contract helpers reject stale wording and keep contract su
     "the boundary helper must reject a surface without the threat-model boundary rule",
   );
 
-  const batch = readFileSync(resolve("prompts/pi-kit-batch.md"), "utf8");
-  assertBatchRepeatedClassBrakeContract(batch, { label: "prompts/pi-kit-batch.md" });
-  assertThreatModelBoundaryContract(batch, { label: "prompts/pi-kit-batch.md" });
+  const taskLoop = readFileSync(resolve("prompts/task-loop.md"), "utf8");
+  assertBatchRepeatedClassBrakeContract(taskLoop, { label: "prompts/task-loop.md" });
+  assertThreatModelBoundaryContract(taskLoop, { label: "prompts/task-loop.md" });
 
   const escalationSurfaces = [
     ["doc/workflow-contract.md", workflowContract],

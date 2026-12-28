@@ -1129,7 +1129,12 @@ private, link-local, and cloud-metadata addresses on every hop.
 ## Durable tasks
 
 Quality-build loop tasks are stored durably per chat under `PI_KIT_HOME/tasks/<chatId>/<taskId>/`
-(`~/.pi-kit/tasks/<chatId>/<taskId>/` by default), never inside the target repository. Each mode
+(`~/.pi-kit/tasks/<chatId>/<taskId>/` by default), never inside the target repository. `/task-loop`
+takes its work only from the current chat's active stored tasks (`draft` or `ready`, excluding
+`resolved`), optionally filtered by `dir=`, and fails closed when none exist by telling the operator
+to create or describe the tasks first and stopping without creating or delegating anything; it never
+ingests issues, files, URLs, or inline text as task sources, so any issue or external origin must be
+recorded explicitly inside the task's description/objective, `links.issueUrl`, or brief. Each mode
 0700 chat and task directory contains atomic mode 600 `task.json` (schema version 2 with exactly
 `version`, `id`, `title`, absolute `directory`, `status`, `objective`, `acceptanceCriteria`,
 `scope`, `decisions`, `threatModel`, `verification`, `deliverable`, `links`,

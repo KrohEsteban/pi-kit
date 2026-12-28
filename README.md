@@ -1057,10 +1057,15 @@ Quality-build loop tasks live in a durable, chat-scoped store under
 `PI_KIT_HOME/tasks/<chatId>/<taskId>/` and belong to the chat that created them
 (`PI_KIT_CHAT_ID`), with mode 0700 directories and atomic mode 0600 `task.json` and `brief.md`
 files. The store mirrors per-chat artifacts: deleting a chat removes `tasks/<chatId>/`.
-The store is the unit of work for the quality-build loop and `/pi-kit-batch`: the orchestrator
+The store is the unit of work for the quality-build loop and `/task-loop`: the orchestrator
 creates an individual task in `draft` with `directory`, fills the canonical task-brief template
 documented once in `roles/AGENTS.md`, and transitions it to `ready` before the first delegation so
-`brief.md`/`briefSha256` freeze. Tasks are individual with no parent/child links: splits create independent tasks,
+`brief.md`/`briefSha256` freeze. `/task-loop` reads only the current chat's active tasks (`draft`
+or `ready`, excluding `resolved`), optionally filtered by `dir=`, and fails closed by telling the
+operator to create the tasks first and stopping without creating or delegating anything when none
+are active; it never ingests issues, files, URLs, or inline text as task sources, and any issue or
+external origin must be recorded explicitly in the task's description/objective, `links.issueUrl`,
+or brief. Tasks are individual with no parent/child links: splits create independent tasks,
 Follow-ups are issues or pull request comments, and an issue is only an optional `links.issueUrl`
 reference. The frozen brief text is passed verbatim as the delegation `task` across review rounds
 and rework with deltas in `feedback`. Status has three states only: `draft` -> `ready` ->
@@ -1319,7 +1324,7 @@ engine working directory, so absolute paths are recommended). Dream history/rest
 | `web/` | Astro pages, BFF endpoints, client script, and ES/EN catalogs |
 | `.docker/` | Compose file, toolchain and web images, SearXNG settings |
 | `service/` | systemd user unit template |
-| `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions; `prompts/` ships the `/pi-kit-status` and `/pi-kit-batch` prompt templates) |
+| `roles/`, `prompts/` | Pi resources shipped by the package (`roles/AGENTS.md` is the shared orchestrator instructions; `prompts/` ships the `/pi-kit-status` and `/task-loop` prompt templates) |
 | `skills/` | Fifteen packaged skills (fourteen developer skills plus `pi-kit-maintenance`) shipped as `skills/<name>/SKILL.md` |
 | `tests/` | Unit, integration, and browser E2E tests |
 | `doc/` | Architecture, runbook, and workflow contract |

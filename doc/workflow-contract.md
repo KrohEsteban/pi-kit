@@ -8,7 +8,7 @@ identity context; the optional bounded developer-only `delegation_memory_chars`
 slice remains a future follow-up), by issue #250 with the developer
 local-verification completion rule, by issue #254 with per-task delegated
 sessions (clean context per task, resumed within the same task), and by the
-durable loop-task store wiring the quality-build loop and `/pi-kit-batch`. This is a
+durable loop-task store wiring the quality-build loop and `/task-loop`. This is a
 documentation and instruction decision record; the runtime now uses
 orchestrator-owned review loops with single-pass read-only reviewer invocations.
 Issue #285 collapses the former blocking/non-blocking split into Findings and
@@ -97,17 +97,24 @@ before ready, and Notes are style/taste/speculation only.
 ## Stored loop tasks
 
 The durable chat-scoped loop-task store under `PI_KIT_HOME/tasks/<chatId>/<taskId>/` is the
-unit of work for the quality-build loop and `/pi-kit-batch`. Tasks are individual and belong to
+unit of work for the quality-build loop and `/task-loop`. Tasks are individual and belong to
 the current chat (`PI_KIT_CHAT_ID`); there are no parent/child task links or follow-up task
 relationships. An issue is only an optional reference in `links.issueUrl`: never required, and never
 created in a third-party repository unless the operator asks. The stored task is the durable
 record with its frozen brief, and the pull request is the delivery artifact linked through
 `links` (`issueUrl`, `pr`, `branch`). Deleting a chat removes `tasks/<chatId>/`.
 
+`/task-loop` takes its work exclusively from the current chat's task store: active `draft` and
+`ready` tasks, excluding `resolved`, optionally filtered by `dir=`. It never ingests issues, files,
+URLs, or inline text as task sources; any issue or external origin is recorded explicitly inside
+the task's description/objective, `links.issueUrl`, or brief. If the chat has no active tasks it
+fails closed, tells the operator to create or describe the tasks first, and stops without creating
+or delegating anything.
+
 The canonical task-brief template is documented once in `roles/AGENTS.md` (matching the task
 store's brief-bearing fields, including numbered acceptance criteria, scope in/out, threat-model
 guidance for guards/parsers, exact verification commands or recipe, and deliverable) and
-referenced by `skills/create-pr/SKILL.md` and `prompts/pi-kit-batch.md` instead of being copied
+referenced by `skills/create-pr/SKILL.md` and `prompts/task-loop.md` instead of being copied
 into each.
 
 Before starting work the orchestrator creates the task in `draft` with `directory` and fills the
