@@ -36,19 +36,23 @@ adding or changing a discovered resource, terminal Pi's `/reload` refreshes
 keybindings, extensions, skills, templates, themes, and context files; `/reload`
 is terminal-only and does not reload the engine's per-chat Pi RPC child.
 Project-local resources load only after project trust is granted. In web chat,
-the client caches each chat's `get_commands` result. Prompt templates returned
-by `get_commands` appear in the slash menu/command palette only after a new
-chat, a full page reload, or invalidation of that chat's command cache
-(reconnect resync of the selected chat or chat deletion); server-side chat Pi
-child respawn from idle reap or context change alone does not refresh an
-already-cached chat palette, while an engine restart closes the proxied
-`/api/events` SSE stream and refreshes the currently selected chat through
-reconnect resync and `invalidateCommands`. Cached chats remain stale until a
-full page reload or until they are selected for a reconnect resync; creating a
-new chat only populates its own fresh cache entry and does not refresh existing
-cached chats; deleting a chat only drops that chat's cache entry. No web code
-change is needed and changing cache invalidation behavior
-is a separate follow-up.
+the client caches each chat's `get_commands` result lazily when the palette
+opens. Creating a chat and selecting a chat never fetch commands; opening the
+palette in that chat populates only that chat's fresh cache entry, and
+deleting a chat drops only its entry. An engine restart or SSE reconnect
+resync invalidates every cached chat's commands through `invalidateAllCommands`
+(clearing `commandsCache`, `commandsInFlight`, and `commandsGeneration` and
+bumping the generation counter), so cached chats refetch fresh `get_commands`
+when their palettes are opened and a pre-reconnect in-flight response is
+discarded. A server-side chat Pi child respawn from idle reap or context change
+alone does not notify the web client, so an already-cached palette remains
+until the next reconnect resync, deletion of that chat, or full page reload;
+creating a new chat only populates a fresh entry for that chat and does not
+refresh existing cached chats. After an update/restart, resources already
+loaded in a live Pi child may still be the old ones because the engine does not
+proactively
+recycle live children; a new chat or a reload may be required to pick up the
+updated extensions, prompt templates, and skills.
 
 Pi's `get_commands` returns available commands in deterministic order:
 extension commands first, then prompt templates, then skills named
@@ -452,7 +456,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/pi-kit rotate-secrets` | Extension/CLI host-only | absent | not exposed | Out of web scope; refused in web chat and engine scope (`secret_rotation_requires_host_terminal`); #261 palette hides it. |
 | `/pi-kit service install` | Extension/CLI host-oriented | partial | execute prompt | Callable through the chat extension but rewrites and enables host systemd units; keep host-terminal operational guidance and do not add a web button; #261 palette hides it. |
 | `/pi-kit-status` | Prompt template | available | insert text / execute prompt | #261 palette entry inserts `/pi-kit-status` plus a space; Pi expands the template on submit. |
-| `/task-loop` | Prompt template | available | insert text / execute prompt | Intake takes only the current chat's active loop-task store entries (`draft`/`ready`, excluding `resolved`), optionally filtered by `dir=`, and never ingests issues, files, URLs, or inline text as task sources; external origins must be recorded inside the stored task (`links.issueUrl`/description/brief), and when no active tasks exist it fails closed, tells the operator to create them first, and stops without creating or delegating anything. It readies draft tasks, passes frozen briefs as `task`, keeps each task's own `directory`, tracks `draft` -> `ready` -> `resolved` states and `links` (`issueUrl`, `pr`, `branch`), records Follow-ups as issues/PR comments and splits as independent tasks, and records skipped tasks in the report/PR comment (no blocked status); returned by `get_commands` and available through the web slash menu/command palette only after a new chat, a full page reload, or invalidation of that chat's command cache (reconnect resync of the selected chat or chat deletion); server-side chat Pi child respawn from idle reap or context change alone does not refresh an already-cached palette, while an engine restart refreshes the currently selected chat through SSE reconnect resync and `invalidateCommands`; cached chats remain stale until a full page reload or until selected for a reconnect resync, a new chat only populates its own fresh cache entry, and deletion only drops that chat's cache entry; inserted text executes on submit and Pi expands the task-loop template. |
+| `/task-loop` | Prompt template | available | insert text / execute prompt | Intake takes only the current chat's active loop-task store entries (`draft`/`ready`, excluding `resolved`), optionally filtered by `dir=`, and never ingests issues, files, URLs, or inline text as task sources; external origins must be recorded inside the stored task (`links.issueUrl`/description/brief), and when no active tasks exist it fails closed, tells the operator to create them first, and stops without creating or delegating anything. It readies draft tasks, passes frozen briefs as `task`, keeps each task's own `directory`, tracks `draft` -> `ready` -> `resolved` states and `links` (`issueUrl`, `pr`, `branch`), records Follow-ups as issues/PR comments and splits as independent tasks, and records skipped tasks in the report/PR comment (no blocked status); returned by `get_commands` and available through the web slash menu/command palette once that chat's fresh command cache is loaded (selection/new chat or after reconnect resync, which invalidates all cached chats via `invalidateAllCommands`, or chat deletion); server-side chat Pi child respawn from idle reap or context change alone does not notify the web client, and after an update/restart resources already loaded in a live child may require a new chat or a reload; inserted text executes on submit and Pi expands the task-loop template. |
 | `/skill:<name>` (15 skills) | Skills | available | insert text / execute prompt | #261 palette entries insert `/skill:<name>` plus a space; submit loads skill instructions. |
 | `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | Pi built-in tools | available | model tool call | Out of web scope; model-facing tools invoked during turns, not composer commands. |
 | `codemode`, `tool_search` | Pi built-in extension tools | absent | not exposed | Out of web scope; off by default and not configured for chat. |
@@ -481,7 +485,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | Chat Tasks panel (`Tasks (M)`, `#tasks-panel`, mobile `Files` / `Tasks` tabs) | pi-kit web | available | page/button/link | Chat-scoped task list/detail beside Files with mutually exclusive desktop/tablet panels, safe metadata/links, frozen brief or draft preview via the shared Markdown sanitizer, `draft` -> `ready` and `ready` -> `resolved` actions, confirmed delete, and one mobile sheet with tabs. |
 | Chat task BFF routes (`GET /api/tasks/<chatId>`, `GET`/`PATCH`/`DELETE /api/tasks/<chatId>/<taskId>`) | pi-kit web | available | HTTP | Web-session authenticated same-origin proxy to engine `GET`/`POST /v1/tasks/<chatId>` (list/detail via GET) and `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>` with chat-id/UUID validation, bounded patch body validation (`status`, `links` with `issueUrl`/`pr`/`branch`), sanitized bounded upstream errors, and server-side engine bearer only. |
 | `/login` web auth | pi-kit web | available | page/button/link | Existing pi-kit web login; distinct from Pi provider `/login`. |
-| Composer command palette (`#command-palette`, replacing `#slash-menu`) | pi-kit web | available | insert text / execute prompt / client action / page/button/link | #261 implements the accessible palette overlay (`/` button, Ctrl/⌘K, typing `/`) with combobox/listbox, generic `chat.palette_label`, inert/aria-hidden background, `/` button ARIA mirroring, groups Commands (active-chat `get_commands`, explicit `/pi-kit` catalog, client `/nuevo` `/idioma` `/limpiar`), Actions, and Sessions, draft-preserving slash input and insert, slash-mode Send message for slash-prefixed prompts, direct-execute composer focus, debounced/paginated `/api/sessions?q=` with local fallback, rename dialog independent of sidebar filter/pagination, clear-draft ingestion invalidation, locale `return_to` refresh, stale command cache guards, focus trap/return, mobile sheet, ES/EN, lazy command caching, landing Option A zero-session behavior with identical composition on all landing triggers, draft-safe session switching, and direct vs insert command semantics. |
+| Composer command palette (`#command-palette`, replacing `#slash-menu`) | pi-kit web | available | insert text / execute prompt / client action / page/button/link | #261 implements the accessible palette overlay (`/` button, Ctrl/⌘K, typing `/`) with combobox/listbox, generic `chat.palette_label`, inert/aria-hidden background, `/` button ARIA mirroring, groups Commands (active-chat `get_commands`, explicit `/pi-kit` catalog, client `/nuevo` `/idioma` `/limpiar`), Actions, and Sessions, draft-preserving slash input and insert, slash-mode Send message for slash-prefixed prompts, direct-execute composer focus, debounced/paginated `/api/sessions?q=` with local fallback, rename dialog independent of sidebar filter/pagination, clear-draft ingestion invalidation, locale `return_to` refresh, stale command cache guards and global reconnect invalidation, focus trap/return, mobile sheet, ES/EN, lazy command caching, landing Option A zero-session behavior with identical composition on all landing triggers, draft-safe session switching, and direct vs insert command semantics. |
 
 ## Gaps and next steps
 
