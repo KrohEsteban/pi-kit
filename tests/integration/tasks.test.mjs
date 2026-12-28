@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -39,6 +39,48 @@ async function stopEngine(child) {
     new Promise((resolvePromise) => setTimeout(resolvePromise, 8_000)),
   ]);
   if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+}
+
+async function slowJsonTaskRequest(url, method, body, token, between) {
+  const payload = JSON.stringify(body);
+  const target = new URL(url);
+  return new Promise((resolvePromise, rejectPromise) => {
+    const request = httpRequest({
+      host: target.hostname,
+      port: target.port,
+      method,
+      path: `${target.pathname}${target.search}`,
+      agent: false,
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(payload),
+        expect: "100-continue",
+        connection: "close",
+      },
+    }, (response) => {
+      let raw = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { raw += chunk; });
+      response.once("end", () => {
+        resolvePromise({
+          status: response.statusCode,
+          body: raw.length === 0 ? null : JSON.parse(raw),
+        });
+      });
+      response.once("error", rejectPromise);
+    });
+    request.once("error", rejectPromise);
+    request.once("continue", () => {
+      Promise.resolve()
+        .then(between)
+        .then(() => { request.end(payload); }, (error) => {
+          request.destroy();
+          rejectPromise(error);
+        });
+    });
+    request.flushHeaders();
+  });
 }
 
 function completeFields(overrides = {}) {
@@ -327,6 +369,49 @@ test("chat-scoped task engine routes enforce shared credentials, validate bodies
   const crossChatDelete = await deleteTask(chatB.id, ID_OTHER, chatHeaders);
   assert.equal(crossChatDelete.status, 403);
 
+  const racePostChat = await createChat("Task race POST");
+  const latePost = await slowJsonTaskRequest(
+    taskUrl(racePostChat.id),
+    "POST",
+    { title: "Late create", directory: "/projects/late" },
+    token,
+    async () => {
+      const deleted = await fetch(`${baseUrl}/v1/sessions/${racePostChat.id}`, {
+        method: "DELETE",
+        headers,
+      });
+      assert.equal(deleted.status, 200);
+    },
+  );
+  assert.equal(latePost.status, 404);
+  assert.equal(latePost.body.code, "chat_not_found");
+  assert.equal(existsSync(join(home, "tasks", racePostChat.id)), false);
+
+  const racePatchChat = await createChat("Task race PATCH");
+  assert.equal((await createTask(racePatchChat.id, {
+    id: ID_LOW,
+    title: "Race draft",
+    directory: "/projects/race",
+  })).status, 201);
+  assert.equal(existsSync(join(home, "tasks", racePatchChat.id, ID_LOW)), true);
+  const latePatch = await slowJsonTaskRequest(
+    taskUrl(racePatchChat.id, ID_LOW),
+    "PATCH",
+    { title: "Late edit" },
+    token,
+    async () => {
+      const deleted = await fetch(`${baseUrl}/v1/sessions/${racePatchChat.id}`, {
+        method: "DELETE",
+        headers,
+      });
+      assert.equal(deleted.status, 200);
+      assert.equal(existsSync(join(home, "tasks", racePatchChat.id)), false);
+    },
+  );
+  assert.equal(latePatch.status, 404);
+  assert.equal(latePatch.body.code, "chat_not_found");
+  assert.equal(existsSync(join(home, "tasks", racePatchChat.id)), false);
+
   const deletedChat = await fetch(`${baseUrl}/v1/sessions/${chatB.id}`, { method: "DELETE", headers });
   assert.equal(deletedChat.status, 200);
   assert.equal(existsSync(join(home, "tasks", chatB.id)), false);
@@ -353,6 +438,8 @@ test("chat-scoped task engine routes enforce shared credentials, validate bodies
   for (const request of [
     () => listTasks(chatA.id),
     () => listTasks(chatA.id, operatorHeaders),
+    () => createTask(chatA.id, { title: "After delete", directory: "/projects/gone" }),
+    () => patchTask(chatA.id, ID_LOW, { links: { branch: "y" } }),
   ]) {
     const response = await request();
     assert.equal(response.status, 404);

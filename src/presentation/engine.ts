@@ -540,9 +540,12 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
             403,
           );
         }
-        if (repository.find(chatId) === null) {
-          throw new AppError("chat_not_found", "Chat not found", 404);
-        }
+        const requireChat = (): void => {
+          if (repository.find(chatId) === null) {
+            throw new AppError("chat_not_found", "Chat not found", 404);
+          }
+        };
+        requireChat();
         const rawId = taskMatch[2];
         if (rawId === undefined) {
           if (request.method === "GET") {
@@ -550,6 +553,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           }
           if (request.method === "POST") {
             const input = await body(request, MAX_TASK_BODY_BYTES);
+            requireChat();
             const task = taskStore.create(chatId, input);
             return json(response, 201, taskStore.readWithBrief(chatId, task.id));
           }
@@ -563,6 +567,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         }
         if (request.method === "PATCH") {
           const input = await body(request, MAX_TASK_BODY_BYTES);
+          requireChat();
           const task = taskStore.update(chatId, id, input);
           return json(response, 200, taskStore.readWithBrief(chatId, task.id));
         }
