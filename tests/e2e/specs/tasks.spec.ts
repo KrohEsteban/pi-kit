@@ -303,6 +303,36 @@ test("chat Tasks panel covers mutual exclusion, draft preview vs frozen brief, s
   expect(grid.overflow).toBeLessThanOrEqual(1);
 });
 
+test("numeric task PR references link through the repository issue URL", async ({ page, app }) => {
+  const NUMERIC_ID = "33333333-3333-4333-8333-333333333333";
+  const FALLBACK_ID = "44444444-4444-4444-8444-444444444444";
+  await signIn(page, app);
+  const chatId = await seedChat(page, app, "Numeric PR links");
+  seedTask(app.home, chatId, NUMERIC_ID, "ready", {
+    title: "Numeric PR task",
+    links: {
+      pr: "315",
+      issueUrl: "https://github.com/KrohEsteban/pi-kit/issues/307",
+      branch: "feat/numeric-pr",
+    },
+  });
+  seedTask(app.home, chatId, FALLBACK_ID, "ready", {
+    title: "Fallback PR task",
+    links: { pr: "#401", issueUrl: "https://example.test/issues/9" },
+  });
+  await page.locator("#tasks-toggle").click();
+  await page.locator(`#tasks-list .task-item[data-task-id="${NUMERIC_ID}"]`).click();
+  const prLink = page.locator('#task-links a.task-link-anchor', { hasText: "315" });
+  await expect(prLink).toHaveAttribute("href", "https://github.com/KrohEsteban/pi-kit/pull/315");
+  await expect(prLink).toHaveAttribute("target", "_blank");
+  await expect(prLink).toHaveAttribute("rel", "noopener noreferrer");
+  await expect(page.locator("#task-links")).toContainText("feat/numeric-pr");
+
+  await page.locator(`#tasks-list .task-item[data-task-id="${FALLBACK_ID}"]`).click();
+  await expect(page.locator('#task-links a[href*="example.test/pull"]')).toHaveCount(0);
+  await expect(page.locator("#task-links")).toContainText("#401");
+});
+
 test("desktop divider keeps one shared width across Files and Tasks", async ({ page, app }) => {
   await signIn(page, app);
   const chatId = await seedChat(page, app, "Shared panel width");
