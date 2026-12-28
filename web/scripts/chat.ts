@@ -5245,13 +5245,18 @@ function reconcileUserMessage(chatId: string, message: ChatMessage): boolean {
     });
     if (renderedMatch !== null) {
       node = renderedMatch;
-    } else if (node !== null) {
-      if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
-      messages.append(node);
     } else {
-      node = renderMessage({ id: message.id, role: "user", text: message.text });
-      if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
-      messages.append(node);
+      const existing = findRenderedNodeForSnapshotMessage(message.id);
+      if (existing !== null) {
+        node = existing;
+      } else if (node !== null) {
+        if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+        messages.append(node);
+      } else {
+        node = renderMessage({ id: message.id, role: "user", text: message.text });
+        if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+        messages.append(node);
+      }
     }
   }
   if (node === null) return false;
@@ -5314,6 +5319,7 @@ function integratePromptOverlaysWithSnapshot(chatId: string): void {
   const activePendingList = Array.from(pendingPrompts.values())
     .filter((pending) => pending.chatId === chatId)
     .reverse();
+  const reattachedPending: Array<{ node: HTMLElement; recordSequence: number }> = [];
   for (const pending of activePendingList) {
     activeLocalIds.add(pending.localId);
     const track = syncPromptTrackFromPending(pending);
@@ -5344,12 +5350,16 @@ function integratePromptOverlaysWithSnapshot(chatId: string): void {
     }
     const node = pending.node;
     if (!isNodeInMessages(node)) {
-      if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
-      messages.append(node);
+      reattachedPending.push({ node, recordSequence: pending.recordSequence });
     }
     track.node = node;
     pending.identityEpoch = state.identityEpoch;
     track.identityEpoch = state.identityEpoch;
+  }
+  reattachedPending.sort((left, right) => left.recordSequence - right.recordSequence);
+  for (const entry of reattachedPending) {
+    if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
+    messages.append(entry.node);
   }
   const settledTracks = Array.from(promptTracks.values())
     .filter((track) => track.chatId === chatId && !activeLocalIds.has(track.localId))
@@ -5366,19 +5376,14 @@ function integratePromptOverlaysWithSnapshot(chatId: string): void {
       const snapshotId = typeof match.dataset.messageId === "string" && match.dataset.messageId.length > 0
         ? match.dataset.messageId
         : null;
+      if (snapshotId !== null) track.snapshotMessageId = snapshotId;
       if (track.messageId !== null) match.dataset.messageId = track.messageId;
-      else {
-        if (snapshotId !== null) track.snapshotMessageId = snapshotId;
-        track.messageId = snapshotId;
-      }
+      else track.messageId = snapshotId;
       track.identityEpoch = state.identityEpoch;
       stripPendingIndicator(match);
-    } else if (track.unresolved) {
+    } else {
       if (isNodeInMessages(track.node)) track.node.remove();
       removePromptTrack(track.localId);
-    } else if (!isNodeInMessages(track.node)) {
-      if (messages.querySelector(".empty-state") !== null) messages.replaceChildren();
-      messages.append(track.node);
     }
   }
 }

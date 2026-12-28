@@ -8115,6 +8115,155 @@ test("SSE before snapshot and double resync preserve one user bubble and live id
   await flush();
 });
 
+test("resync snapshot pages excluding settled user prompts do not reinsert them and load older restores them once", { timeout: 20_000 }, async (t) => {
+  let phase = "initial";
+  const currentEntries = () => phase === "newer"
+    ? [{ type: "message", id: "entry-c", role: "assistant", text: "newer reply" }]
+    : [];
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: { entries: currentEntries(), nextCursor: "older-page" },
+          notices: [],
+        });
+      }
+      if (path === "/api/sessions/chat-a?limit=30&cursor=older-page") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: {
+            entries: [
+              { type: "message", id: "entry-a", role: "user", text: "prompt A" },
+              { type: "message", id: "entry-b", role: "user", text: "prompt B" },
+            ],
+            nextCursor: null,
+          },
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  const input = chat.elements["prompt-input"];
+  const userTexts = () => chat.elements.messages
+    .querySelectorAll(".message-user")
+    .map((node) => node.querySelector(".message-text").textContent);
+  const messageTexts = () => chat.elements.messages
+    .querySelectorAll(".message")
+    .map((node) => node.querySelector(".message-text").textContent);
+  const sendSettledPrompt = async (text, liveId) => {
+    input.value = text;
+    input.dispatchEvent("input");
+    chat.elements["prompt-form"].requestSubmit();
+    await flush();
+    events.emit({ type: "message", chatId: "chat-a", message: { id: liveId, role: "user", text } });
+    await flush();
+    events.emit({ type: "status", chatId: "chat-a", busy: false });
+    await flush();
+  };
+  await sendSettledPrompt("prompt A", "live-a");
+  await sendSettledPrompt("prompt B", "live-b");
+  assert.deepEqual(userTexts(), ["prompt A", "prompt B"]);
+
+  phase = "newer";
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.deepEqual(userTexts(), [], "a snapshot page excluding A and B must not reinsert them");
+  assert.deepEqual(messageTexts(), ["newer reply"]);
+
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.deepEqual(messageTexts(), ["newer reply"], "repeated resync keeps the page stable");
+
+  chat.elements["load-older"].click();
+  await flush();
+  assert.deepEqual(userTexts(), ["prompt A", "prompt B"], "loading older pages shows A and B once in order");
+  assert.deepEqual(messageTexts(), ["prompt A", "prompt B", "newer reply"]);
+
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.deepEqual(messageTexts(), ["newer reply"], "resync after loading older still replaces with the current page");
+  chat.elements["load-older"].click();
+  await flush();
+  assert.deepEqual(userTexts(), ["prompt A", "prompt B"], "reloading older pages does not duplicate A or B");
+});
+
+test("resync snapshot including only B keeps one B in order and persists its snapshot id across live SSE", { timeout: 20_000 }, async (t) => {
+  let phase = "initial";
+  const currentEntries = () => phase === "includes-b"
+    ? [
+      { type: "message", id: "entry-b", role: "user", text: "prompt B" },
+      { type: "message", id: "entry-c", role: "assistant", text: "reply after B" },
+    ]
+    : [];
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({
+          summary: { id: "chat-a", title: "Chat A", busy: false },
+          history: { entries: currentEntries(), nextCursor: null },
+          notices: [],
+        });
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  const input = chat.elements["prompt-input"];
+  const userTexts = () => chat.elements.messages
+    .querySelectorAll(".message-user")
+    .map((node) => node.querySelector(".message-text").textContent);
+  const messageTexts = () => chat.elements.messages
+    .querySelectorAll(".message")
+    .map((node) => node.querySelector(".message-text").textContent);
+  const sendSettledPrompt = async (text, liveId) => {
+    input.value = text;
+    input.dispatchEvent("input");
+    chat.elements["prompt-form"].requestSubmit();
+    await flush();
+    events.emit({ type: "message", chatId: "chat-a", message: { id: liveId, role: "user", text } });
+    await flush();
+    events.emit({ type: "status", chatId: "chat-a", busy: false });
+    await flush();
+  };
+  await sendSettledPrompt("prompt A", "live-a");
+  await sendSettledPrompt("prompt B", "live-b");
+
+  phase = "includes-b";
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.deepEqual(userTexts(), ["prompt B"], "a page including only B shows B once without A");
+  assert.deepEqual(messageTexts(), ["prompt B", "reply after B"], "B keeps its chronological order before the reply");
+  let bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles[0].dataset.messageId, "live-b", "the live identity is kept");
+  assert.equal(bubbles[0].dataset.entryId, "entry-b", "the snapshot entry id is preserved");
+
+  events.fail();
+  events.emit({ type: "ready" });
+  await flush();
+  assert.deepEqual(userTexts(), ["prompt B"], "repeated resync does not duplicate B");
+  assert.deepEqual(messageTexts(), ["prompt B", "reply after B"], "repeated resync keeps B in order");
+
+  events.emit({ type: "message", chatId: "chat-a", message: { id: "entry-b", role: "user", text: "prompt B" } });
+  await flush();
+  bubbles = chat.elements.messages.querySelectorAll(".message-user");
+  assert.equal(bubbles.length, 1, "live SSE carrying the persisted snapshot id reuses B");
+  assert.equal(bubbles[0].dataset.messageId, "entry-b");
+  assert.deepEqual(messageTexts(), ["prompt B", "reply after B"]);
+});
+
 test("same-chat resync keeps the draft revision intact for a later rejection after the snapshot", { timeout: 20_000 }, async (t) => {
   const promptGate = deferred();
   let snapshotCalls = 0;

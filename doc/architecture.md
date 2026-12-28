@@ -375,11 +375,14 @@ its `finally`, and `cancelButton.disabled` follows `cancelInFlight.has(chatId)`.
 snapshot on selection or reconnect resync settles only confirmed (`started`/`queued`/`reconciled`
 or snapshot-confirmed) prompts; unconfirmed `pending`/`requesting` prompts are aborted and rolled
 back with their intact draft and attachments restored so a stale POST cannot dispatch without a
-bubble or lock. Same-chat snapshots and resyncs preserve the canonical history plus optimistic
-overlay: a snapshot that already rendered the prompt message adopts that node (keeping its history
-`entryId` while updating `dataset.messageId` to a live replay id) and a snapshot that omits it
-re-inserts exactly one pending or canonical bubble, with a prompt track retaining content identity
-across settlement so a later live SSE updates the same node instead of adding a duplicate. Only a
+bubble or lock. Same-chat snapshots and resyncs preserve the canonical history plus active
+pending/unconfirmed overlays: a snapshot that already rendered the prompt message adopts that node
+(keeping its history `entryId` while updating `dataset.messageId` to a live replay id), and active
+pending overlays omitted from the current page are re-inserted once in ascending chronological
+order. Settled confirmed prompts omitted from the current history page belong to earlier pages and
+are dropped without re-appending at the transcript end, while tracks retain content identity for
+matched nodes and snapshot matches persist `snapshotMessageId` even when `track.messageId` already
+exists so a later live SSE updates the same node instead of adding a duplicate. Only a
 actual composer edit increments that chat's composer revision, while switching preserves a
 separate per-chat draft snapshot, so a same-chat resync keeps the intact draft snapshot for a
 delayed rejection or cancel. Composer drafts are stored per chat id plus the landing key (text,
