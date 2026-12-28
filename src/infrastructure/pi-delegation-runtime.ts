@@ -164,6 +164,7 @@ export class PiDelegationRuntime {
   readonly #baseEnv: NodeJS.ProcessEnv;
   readonly #childRunner: PiChildRunner;
   readonly #baseStore: DelegationBaseStore;
+  readonly #chatExists: (chatId: string) => boolean;
 
   public constructor(
     private readonly packageRoot: string,
@@ -178,6 +179,7 @@ export class PiDelegationRuntime {
       locks?: DirectoryLocks;
       childRunner?: PiChildRunner;
       baseStore?: DelegationBaseStore;
+      chatExists?: (chatId: string) => boolean;
     } = {},
   ) {
     this.#roles = loadRoleRegistry(packageRoot);
@@ -189,6 +191,7 @@ export class PiDelegationRuntime {
     this.#baseEnv = options.baseEnv ?? process.env;
     this.#childRunner = options.childRunner ?? new RpcPiChildRunner(runner, { now: this.#now });
     this.#baseStore = options.baseStore ?? new FileDelegationBaseStore(paths.delegationBaseFile);
+    this.#chatExists = options.chatExists ?? (() => true);
   }
 
   public issueChatToken(chatId: string): string {
@@ -200,8 +203,20 @@ export class PiDelegationRuntime {
     return token;
   }
 
+  public revokeChat(chatId: string): void {
+    const token = this.#chatTokens.get(chatId);
+    this.#chatTokens.delete(chatId);
+    if (token !== undefined) this.#tokensToChat.delete(token);
+  }
+
   public authorizeToken(token: string): string | undefined {
-    return this.#tokensToChat.get(token);
+    const chatId = this.#tokensToChat.get(token);
+    if (chatId === undefined) return undefined;
+    if (!this.#chatExists(chatId)) {
+      this.revokeChat(chatId);
+      return undefined;
+    }
+    return chatId;
   }
 
   public validate(input: unknown): DelegationRequest {

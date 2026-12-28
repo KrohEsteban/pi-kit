@@ -174,7 +174,10 @@ Delete is a hard delete with no archive step. `ChatService.deleteChat` checks th
 `409 chat_busy`, then synchronously removes the chat's `uploads/<chat-id>/` directory (complete
 and partial `.tmp` files), `artifacts/<chat-id>/`, matching Pi session JSONL files
 (`<timestamp>_<id>.jsonl` and
-`<id>.jsonl`), and the SQLite row before awaiting `PiRpcBackend.removeChat`. The backend re-checks
+`<id>.jsonl`), and the SQLite row before awaiting `PiRpcBackend.removeChat`. Deletion also revokes
+the chat's in-memory delegation token through `PiDelegationRuntime.revokeChat`; token authorization
+checks that the chat still exists and fails closed otherwise, so a retained token from a deleted
+chat cannot start delegations or authenticate chat-scoped routes. The backend re-checks
 busy, clears resident process/context/lease/busy/seen state, logs `chat_process_stop` with reason
 `deleted`, and stops the child. Cleanup is contained to those chat artifacts and never touches
 other chats, `memory/history.jsonl`, or Dream memory; scheduled jobs keep their `chat_id` and fail
@@ -1204,7 +1207,9 @@ directory), which the engine writes and rotates at every start; the extension re
 call. Every request carries `sessionId` and `sessionMode` from the Pi tool context
 (`ctx.sessionManager.getSessionId()` and `ctx.mode`); the engine authorizes either credential, uses
 `chatId` for per-chat tokens and the validated Pi session id for the operator credential, and
-records the origin in `meta.json`. The local channel is same-user trust, not a sandbox.
+records the origin in `meta.json`. Per-chat token authorization fails closed when the chat no
+longer exists, and chat deletion revokes its token, so tokens retained after deletion are
+rejected. The local channel is same-user trust, not a sandbox.
 The engine exposes no delivery tool or `/v1/deliveries` route. The extension client uses `node:http`/`node:https` rather
 than global `fetch`, so Pi's global undici dispatcher and its `httpIdleTimeoutMs` setting (default
 `300000` ms) do not cancel long NDJSON delegation streams; an explicit tool abort still destroys
@@ -1933,8 +1938,10 @@ in draft) plus a rendered preview of the current draft fields.
 
 The engine exposes chat-scoped authenticated routes using the same shared credential rules as
 artifacts (engine bearer or local operator for any chat; chat delegation token only for its own
-chat, `403` cross-chat; unknown or deleted chats return `404 chat_not_found` before touching the
-task store): `GET`/`POST /v1/tasks/<chatId>` list sorted task summaries and create a
+chat, `403` cross-chat; a retained chat delegation token for a deleted chat is rejected with `401
+unauthorized` on `/v1/delegations` and chat-scoped routes, while valid engine/operator credentials
+receive `404 chat_not_found` for unknown or deleted chats before touching the task store):
+`GET`/`POST /v1/tasks/<chatId>` list sorted task summaries and create a
 draft (`201`); `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>` read `{ task, brief, preview }`,
 edit draft or mutable fields/status, or delete (`{ deleted: true, id }`). The old global
 `/v1/tasks` routes are removed. Bodies are bounded by `MAX_TASK_BODY_BYTES`; invalid chat ids, task

@@ -889,8 +889,9 @@ Delegation works from the web chat and from a terminal `pi` session. Web chat RP
 a per-chat token in `PI_KIT_DELEGATION_URL`/`PI_KIT_DELEGATION_TOKEN`; terminal sessions read the
 local operator credential at `PI_KIT_HOME/run/delegation.json` (mode 600 in a mode 700 directory) on
 each tool call. The engine writes and rotates that credential whenever it starts, accepts either
-credential on `/v1/delegations`, and records the caller's Pi session id and mode. Restarting the
-engine does not require restarting a terminal `pi` session. The local credential is same-user trust,
+credential on `/v1/delegations`, and records the caller's Pi session id and mode. Deleting a chat
+revokes its per-chat token, and token authorization fails closed when the chat no longer exists.
+Restarting the engine does not require restarting a terminal `pi` session. The local credential is same-user trust,
 not a sandbox. Missing engine or credential produces an actionable error; `pi-kit doctor` reports a
 `delegation-credential` check. Both paths share the same single-flight lock, artifacts, timeouts and
 cancellation semantics.
@@ -1176,8 +1177,10 @@ edits fail with `task_brief_frozen`; only status transitions (`draft` -> `ready`
 `links` (`issueUrl`, `pr`, `branch`), and `updatedAt` remain mutable. `resolved` is terminal and
 adjustments mean delete and recreate. Engine routes are chat-scoped: `GET`/`POST /v1/tasks/<chatId>`
 and `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>`, authenticated with the engine bearer token,
-local operator credential (any chat), or chat delegation token (own chat only; `403` cross-chat);
-unknown or deleted chats return `404 chat_not_found` before the task store is touched.
+local operator credential (any chat), or chat delegation token (own chat only; `403` cross-chat). A
+retained chat delegation token for a deleted chat is rejected with `401 unauthorized` on
+`/v1/delegations` and chat-scoped routes; with valid engine/operator credentials, unknown or
+deleted chats return `404 chat_not_found` before the task store is touched.
 Deleting any task in any status removes its task directory; deleting a chat removes
 `tasks/<chatId>/` alongside its artifacts.
 

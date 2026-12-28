@@ -140,7 +140,8 @@ async function chatDelegationChannel(context) {
   }, "chat response");
   assert.ok(snapshot);
   const entries = readFileSync(context.envLog, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  const chatEntry = entries[0];
+  const chatEntry = entries.find((entry) => entry.PI_KIT_CHAT_ID === chatId);
+  assert.ok(chatEntry);
   assert.equal(typeof chatEntry.PI_KIT_DELEGATION_TOKEN, "string");
   return {
     chatId,
@@ -262,6 +263,52 @@ test("engine backs authenticated streaming delegation and artifacts", { timeout:
     headers: chatHeaders,
   });
   assert.equal(crossChatTasks.status, 403);
+});
+
+test("deleting a chat revokes its delegation token while live chats keep delegating", { timeout: 60_000 }, async (t) => {
+  const context = setupContext(t);
+  await context.start();
+  const deleted = await chatDelegationChannel(context);
+  const live = await chatDelegationChannel(context);
+
+  const deletedResponse = await fetch(`${context.baseUrl}/v1/sessions/${deleted.chatId}`, {
+    method: "DELETE",
+    headers: deleted.headers,
+  });
+  assert.equal(deletedResponse.status, 200);
+  assert.deepEqual(await deletedResponse.json(), { deleted: true, id: deleted.chatId });
+
+  const rejected = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${deleted.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      role: "developer",
+      directory: context.project,
+      task: "Retained token from a deleted chat must not start work.",
+    }),
+  });
+  assert.equal(rejected.status, 401);
+  assert.equal((await rejected.json()).code, "unauthorized");
+
+  const rejectedTasks = await fetch(`${context.baseUrl}/v1/tasks/${deleted.chatId}`, {
+    headers: { authorization: `Bearer ${deleted.token}` },
+  });
+  assert.equal(rejectedTasks.status, 401);
+
+  const accepted = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${live.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      role: "developer",
+      directory: context.project,
+      task: "Live chat token keeps delegating after another chat is deleted.",
+    }),
+  });
+  assert.equal(accepted.status, 200);
+  const result = ndjson(await accepted.text()).find((record) => record.type === "result")?.result;
+  assert.ok(result);
+  assert.equal(result.role, "developer");
+  assert.match(result.output, /implemented delegated feature/);
 });
 
 test("aborting the extension delegation transport cancels its child and releases the directory", { timeout: 45_000 }, async (t) => {
