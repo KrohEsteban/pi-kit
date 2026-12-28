@@ -22,8 +22,8 @@ Pi has several operator-facing command sources:
   and assigns numeric suffixes in load order (`/review:1`, `/review:2`).
 - **Prompt templates** discovered from user/project/package paths, where the
   Markdown filename becomes the command name. pi-kit ships
-  `prompts/pi-kit-status.md` and `prompts/pi-kit-batch.md`, available as
-  `/pi-kit-status` and `/pi-kit-batch`.
+  `prompts/pi-kit-status.md` and `prompts/task-loop.md`, available as
+  `/pi-kit-status` and `/task-loop`.
 - **Skills** loaded from user/project/package paths and exposed as
   `/skill:<name>` when skill commands are enabled. pi-kit ships fifteen
   packaged skills.
@@ -175,12 +175,14 @@ what the web wrapper currently calls, including `new_session`,
   by `src/pi/extension.ts`).
 - **Prompt templates:** `/pi-kit-status` (from `prompts/pi-kit-status.md`,
   expands to operational status instructions and references `/pi-kit status`
-  and `/pi-kit doctor`) and `/pi-kit-batch` (from `prompts/pi-kit-batch.md`,
+  and `/pi-kit doctor`) and `/task-loop` (from `prompts/task-loop.md`,
   runs the quality-build published-PR batch loop with merge-after-review
-  opt-in for multi-task batches only, accepting stored task ids (UUIDs, e.g.
-  `tasks: <id> [more ids]`) in addition to issue numbers/URLs, file paths,
-  http(s) URLs, and inline text, and tracking work in the durable loop-task
-  store).
+  opt-in for multi-task batches only, taking only the current chat's active
+  stored tasks (`draft`/`ready`, excluding `resolved`, optionally filtered by
+  `dir=`), never ingesting issues, files, URLs, or inline text as task
+  sources, requiring any issue or external origin to be recorded inside the
+  task, and failing closed without creating or delegating anything when the
+  chat has no active tasks).
 - **Skills:** fifteen packaged skills under `skills/<name>/SKILL.md`, exposed as
   `/skill:<name>`: `architecture`, `autonomous-run`, `build-project`, `ci-cd`,
   `code-review`, `conventions`, `create-pr`, `docker`, `pi-kit-maintenance`,
@@ -292,7 +294,7 @@ needs.
   `developer` and `reviewer` delegate bounded coding and read-only review runs.
   Developer and reviewer tool allowlists stay narrower than the orchestrator's
   and do not include the task tools.
-- Prompt templates `/pi-kit-status` and `/pi-kit-batch` and all fifteen
+- Prompt templates `/pi-kit-status` and `/task-loop` and all fifteen
   `/skill:<name>` commands.
 - Durable jobs are engine-owned with cron, interval, and one-shot schedules;
   each executed or interrupted run publishes one `job` notification and the
@@ -450,7 +452,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/pi-kit rotate-secrets` | Extension/CLI host-only | absent | not exposed | Out of web scope; refused in web chat and engine scope (`secret_rotation_requires_host_terminal`); #261 palette hides it. |
 | `/pi-kit service install` | Extension/CLI host-oriented | partial | execute prompt | Callable through the chat extension but rewrites and enables host systemd units; keep host-terminal operational guidance and do not add a web button; #261 palette hides it. |
 | `/pi-kit-status` | Prompt template | available | insert text / execute prompt | #261 palette entry inserts `/pi-kit-status` plus a space; Pi expands the template on submit. |
-| `/pi-kit-batch` | Prompt template | available | insert text / execute prompt | Intake accepts stored task ids (UUIDs, `tasks: <id> [more ids]`) in the current chat's loop-task store in addition to issue numbers/URLs, file paths, http(s) URLs, and inline text, and the batch creates/readies chat-scoped tasks, passes frozen briefs as `task`, tracks `draft` -> `ready` -> `resolved` states and `links` (`issueUrl`, `pr`, `branch`), records Follow-ups as issues/PR comments and splits as independent tasks, and records skipped tasks in the report/PR comment (no blocked status); returned by `get_commands` and available through the web slash menu/command palette only after a new chat, a full page reload, or invalidation of that chat's command cache (reconnect resync of the selected chat or chat deletion); server-side chat Pi child respawn from idle reap or context change alone does not refresh an already-cached palette, while an engine restart refreshes the currently selected chat through SSE reconnect resync and `invalidateCommands`; cached chats remain stale until a full page reload or until selected for a reconnect resync, a new chat only populates its own fresh cache entry, and deletion only drops that chat's cache entry; inserted text executes on submit and Pi expands the batch template. |
+| `/task-loop` | Prompt template | available | insert text / execute prompt | Intake takes only the current chat's active loop-task store entries (`draft`/`ready`, excluding `resolved`), optionally filtered by `dir=`, and never ingests issues, files, URLs, or inline text as task sources; external origins must be recorded inside the stored task (`links.issueUrl`/description/brief), and when no active tasks exist it fails closed, tells the operator to create them first, and stops without creating or delegating anything. It readies draft tasks, passes frozen briefs as `task`, keeps each task's own `directory`, tracks `draft` -> `ready` -> `resolved` states and `links` (`issueUrl`, `pr`, `branch`), records Follow-ups as issues/PR comments and splits as independent tasks, and records skipped tasks in the report/PR comment (no blocked status); returned by `get_commands` and available through the web slash menu/command palette only after a new chat, a full page reload, or invalidation of that chat's command cache (reconnect resync of the selected chat or chat deletion); server-side chat Pi child respawn from idle reap or context change alone does not refresh an already-cached palette, while an engine restart refreshes the currently selected chat through SSE reconnect resync and `invalidateCommands`; cached chats remain stale until a full page reload or until selected for a reconnect resync, a new chat only populates its own fresh cache entry, and deletion only drops that chat's cache entry; inserted text executes on submit and Pi expands the task-loop template. |
 | `/skill:<name>` (15 skills) | Skills | available | insert text / execute prompt | #261 palette entries insert `/skill:<name>` plus a space; submit loads skill instructions. |
 | `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | Pi built-in tools | available | model tool call | Out of web scope; model-facing tools invoked during turns, not composer commands. |
 | `codemode`, `tool_search` | Pi built-in extension tools | absent | not exposed | Out of web scope; off by default and not configured for chat. |

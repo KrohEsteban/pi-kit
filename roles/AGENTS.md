@@ -84,15 +84,21 @@ single-pass reviewer and the orchestrator-owned review loop unchanged.
 ## Stored loop tasks
 
 Before starting quality-build work (including the `create-pr` published-PR flow and
-`/pi-kit-batch`), create a durable task in the loop-task store with `task_create` for the current
+`/task-loop`), create a durable task in the loop-task store with `task_create` for the current
 chat (`PI_KIT_CHAT_ID`) under `PI_KIT_HOME/tasks/<chatId>/<taskId>/`
 (`~/.pi-kit/tasks/<chatId>/<taskId>/`), with `directory` (absolute project path). Tasks are
 individual and chat-scoped: there are no parent/child task links or follow-up task relationships.
 An issue is only an optional reference in `links.issueUrl`: never required, and never create an
 issue in a third-party repository unless the operator asks. Splits create independent tasks, and
 Follow-ups are recorded as issues or pull request comments, not as parent/child task links.
+`/task-loop` takes its work only from the current chat's task store: its active tasks (`draft` or
+`ready`, excluding `resolved`), optionally filtered by a `dir=` argument. It never ingests issues,
+files, URLs, or inline text as task sources; any issue or external origin belongs explicitly inside
+the stored task's description/objective, `links.issueUrl`, or brief. When the chat has no active
+tasks, `/task-loop` tells the operator to create or describe them first and stops without creating
+or delegating anything.
 
-Canonical task brief template (single source; `create-pr` and `/pi-kit-batch` reference this section
+Canonical task brief template (single source; `create-pr` and `/task-loop` reference this section
 instead of copying it):
 
 - `title` — short task name.

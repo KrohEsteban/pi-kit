@@ -1941,7 +1941,11 @@ frozen brief or draft preview through `web/lib/markdown.ts` without `innerHTML`,
 `ready` and `ready` -> `resolved` actions plus confirmed delete, and uses a single mobile button and
 `Files | Tasks` tabs in one sheet; opening Files or Tasks closes the other so both panels are never
 open at once. The standalone `/tasks` page, its BFF routes, client script, and navigation links are
-removed. The task store is the unit of work for the quality-build loop and `/pi-kit-batch`; the
+removed. The task store is the unit of work for the quality-build loop and `/task-loop`; `/task-loop`
+reads only the current chat's active stored tasks (`draft`/`ready`, excluding `resolved`), optionally
+filtered by `dir=`, never ingests issues, files, URLs, or inline text as task sources, requires any issue
+or external origin to be recorded inside the task's description/objective, `links.issueUrl`, or brief,
+and fails closed without creating or delegating anything when the chat has no active tasks. The
 task store is not a retention or prune category — pruning never counts or touches `tasks/`, and deleting a
 chat removes `tasks/<chatId>/`. Backups include `tasks/` because the whole `PI_KIT_HOME` is staged,
 and `pi-kit doctor` adds an optional read-only `task-store` check that validates tasks-root

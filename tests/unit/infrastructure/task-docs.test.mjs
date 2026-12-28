@@ -92,6 +92,34 @@ test("docs document the chat-scoped three-state task store, routes, UI, retentio
   assert.match(workflow, /`draft` -> `ready` -> `resolved`/);
   assert.match(workflow, /no parent\/child tasks|Tasks are individual/i);
   assert.match(workflow, /delete/i);
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/commands.md", commands],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+    ["doc/workflow-contract.md", workflow],
+  ]) {
+    assert.match(content, /\/task-loop/, `${label} must document /task-loop`);
+  }
+  for (const [label, content] of [
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+    ["doc/workflow-contract.md", workflow],
+    ["README.md", readme],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+    ["doc/commands.md", commands],
+  ]) {
+    assert.match(
+      flat(content),
+      /active.*`draft`.*`ready`.*(?:excluding|excludes?|without) `resolved`/i,
+      `${label} must document /task-loop intake of chat draft/ready tasks only`,
+    );
+    assert.match(
+      flat(content),
+      /never ingests? (?:issues|GitHub issues)|not ingest (?:issues|GitHub issues)/i,
+      `${label} must document that /task-loop does not ingest external task sources`,
+    );
+  }
 
   const unreleased = changelog.slice(
     changelog.indexOf("## [Unreleased]"),
@@ -123,18 +151,18 @@ test("contract: canonical task brief template and developer reply template cover
   const reviewer = readFileSync(resolve("roles/reviewer.md"), "utf8");
   const createPr = readFileSync(resolve("skills/create-pr/SKILL.md"), "utf8");
   const codeReview = readFileSync(resolve("skills/code-review/SKILL.md"), "utf8");
-  const batch = readFileSync(resolve("prompts/pi-kit-batch.md"), "utf8");
+  const taskLoop = readFileSync(resolve("prompts/task-loop.md"), "utf8");
 
   assertTaskBriefTemplateContract(agents, { label: "roles/AGENTS.md" });
   assertDeveloperReplyTemplateContract(developer, { label: "roles/developer.md" });
   assert.match(flat(createPr), /canonical task brief template in `roles\/AGENTS\.md`/i);
-  assert.match(flat(batch), /canonical task-brief template defined in `roles\/AGENTS\.md`/i);
+  assert.match(flat(taskLoop), /canonical task-brief template defined in `roles\/AGENTS\.md`/i);
   for (const [label, content] of [
     ["roles/AGENTS.md", agents],
     ["roles/reviewer.md", reviewer],
     ["skills/create-pr/SKILL.md", createPr],
     ["skills/code-review/SKILL.md", codeReview],
-    ["prompts/pi-kit-batch.md", batch],
+    ["prompts/task-loop.md", taskLoop],
   ]) {
     const normalized = flat(content);
     assert.match(normalized, /independent tasks/i, `${label} must describe splits as independent tasks`);
@@ -146,13 +174,21 @@ test("contract: canonical task brief template and developer reply template cover
   assert.match(flat(agents), /`draft` -> `ready` -> `resolved`/);
   assert.match(flat(agents), /resolved` is terminal/i);
   assert.match(flat(agents), /task_delete/);
-  assert.match(flat(batch), /current chat's loop-task store/i);
-  assert.match(flat(batch), /`draft` -> `ready` -> `resolved`/);
-  assert.match(flat(batch), /`links` \(`issueUrl`, `pr`, `branch`\)/);
-  assert.match(flat(batch), /task_delete/);
-  assert.match(flat(batch), /skipped tasks/i);
-  assert.match(flat(batch), /no blocked status/i);
-  assert.match(flat(batch), /independent tasks/i);
+  assert.match(flat(taskLoop), /current chat's loop-task store/i);
+  assert.match(flat(taskLoop), /only task source is the current chat's loop-task store/i);
+  assert.match(flat(taskLoop), /`draft` or `ready`/);
+  assert.match(flat(taskLoop), /exclude `resolved`/i);
+  assert.match(flat(taskLoop), /optional `dir=<path>` argument/i);
+  assert.match(flat(taskLoop), /never ingest GitHub issues, files, file paths, http\(s\) URLs, inline task ids, or free-form inline text as task sources/i);
+  assert.match(flat(taskLoop), /no active tasks.*fail closed.*stop without creating or delegating anything/i);
+  assert.match(flat(taskLoop), /description\/objective, `links\.issueUrl`, or brief/i);
+  assert.match(flat(taskLoop), /each task keeps its own recorded `directory`/i);
+  assert.match(flat(taskLoop), /`draft` -> `ready` -> `resolved`/);
+  assert.match(flat(taskLoop), /`links` \(`issueUrl`, `pr`, `branch`\)/);
+  assert.match(flat(taskLoop), /task_delete/);
+  assert.match(flat(taskLoop), /skipped tasks/i);
+  assert.match(flat(taskLoop), /no blocked status/i);
+  assert.match(flat(taskLoop), /independent tasks/i);
   assert.match(flat(createPr), /`draft` -> `ready` -> `resolved`/);
   assert.match(flat(createPr), /`resolved` after merge|mark the task `resolved`/i);
   assert.match(flat(createPr), /task_delete/);
