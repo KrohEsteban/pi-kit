@@ -176,6 +176,7 @@ export interface PromptSubmission {
 
 export interface ChatServiceOptions {
   logger?: Logger;
+  onChatDeleted?: (chatId: string) => void;
 }
 
 interface DispatchPromptInput {
@@ -197,6 +198,7 @@ function requiresImageOnlyFallback(
 
 export class ChatService {
   readonly #logger: Logger;
+  readonly #onChatDeleted: ((chatId: string) => void) | undefined;
 
   public constructor(
     private readonly repository: ChatRepository,
@@ -208,6 +210,7 @@ export class ChatService {
     options: ChatServiceOptions = {},
   ) {
     this.#logger = options.logger ?? defaultLogger;
+    this.#onChatDeleted = options.onChatDeleted;
   }
 
   public async createChat(title?: unknown): Promise<ChatSummary> {
@@ -240,6 +243,7 @@ export class ChatService {
     }
     this.artifacts.remove(chatId);
     this.repository.delete(chatId);
+    this.#onChatDeleted?.(chatId);
     await this.backend.removeChat(chatId);
   }
 

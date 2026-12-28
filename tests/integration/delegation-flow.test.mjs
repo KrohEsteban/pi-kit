@@ -335,3 +335,26 @@ test("cancellation during base-SHA resolution prevents spawning and releases the
   );
   assert.match(next.output, /implemented delegated feature/);
 });
+
+test("revoked and nonexistent-chat tokens are rejected while live chat tokens authorize", (t) => {
+  const context = setup(t);
+  const existingChats = new Set(["chat-missing-later", "chat-live", "chat-revoked"]);
+  const runtime = new PiDelegationRuntime(process.cwd(), context.paths, new SystemProcessRunner(), {
+    baseEnv: process.env,
+    chatExists: (chatId) => existingChats.has(chatId),
+  });
+  const missingToken = runtime.issueChatToken("chat-missing-later");
+  const liveToken = runtime.issueChatToken("chat-live");
+  const revokedToken = runtime.issueChatToken("chat-revoked");
+
+  assert.equal(runtime.authorizeToken(missingToken), "chat-missing-later");
+  assert.equal(runtime.authorizeToken(liveToken), "chat-live");
+  existingChats.delete("chat-missing-later");
+  assert.equal(runtime.authorizeToken(missingToken), undefined);
+  existingChats.add("chat-missing-later");
+  assert.equal(runtime.authorizeToken(missingToken), undefined, "failed-closed tokens stay revoked");
+
+  runtime.revokeChat("chat-revoked");
+  assert.equal(runtime.authorizeToken(revokedToken), undefined);
+  assert.equal(runtime.authorizeToken(liveToken), "chat-live");
+});

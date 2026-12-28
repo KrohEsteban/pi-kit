@@ -249,6 +249,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     progressIntervalMs: delegationRuntimeConfig.progressIntervalMs,
     supervision: supervisionInputFromDelegationConfig(delegationRuntimeConfig),
     childRunner,
+    chatExists: (chatId) => repository.find(chatId) !== null,
   });
   const delegationUrl = `http://${engineUrlHost(settings.bind)}:${settings.port}`;
   const operatorToken = createDelegationCredential();
@@ -275,6 +276,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     () => new Date(),
     new PiSessionHistory(paths),
     new PromptAttachmentStore(paths),
+    { onChatDeleted: (chatId) => { delegations.revokeChat(chatId); } },
   );
   const artifactStore = new ArtifactStore(paths);
   const taskStore = new TaskStore(paths);
@@ -289,6 +291,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     isAgentRunActive: (runId) => delegations.isRunActive(runId) || dreamService.isRunActive(runId),
     isDelegatedSessionActive: (_role, sessionId) => delegations.isSessionActive(sessionId),
     onChatDeleted: (chatId) => {
+      delegations.revokeChat(chatId);
       retentionRemovals.push(backend.removeChat(chatId).catch((error: unknown) => {
         console.error(JSON.stringify({
           level: "error",

@@ -347,6 +347,14 @@ test("chat-scoped task engine routes enforce shared credentials, validate bodies
     () => deleteTask(chatA.id, ID_LOW, chatHeaders),
   ]) {
     const response = await request();
+    assert.equal(response.status, 401);
+    assert.equal((await response.json()).code, "unauthorized");
+  }
+  for (const request of [
+    () => listTasks(chatA.id),
+    () => listTasks(chatA.id, operatorHeaders),
+  ]) {
+    const response = await request();
     assert.equal(response.status, 404);
     assert.equal((await response.json()).code, "chat_not_found");
   }
