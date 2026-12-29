@@ -206,6 +206,8 @@ test("service install writes the same launcher and points the units at it", () =
     const unitDirectory = join(root, ".config", "systemd", "user");
     const engineUnit = readFileSync(join(unitDirectory, "pi-kit-engine.service"), "utf8");
     assert.ok(engineUnit.includes(`ExecStart=${launcher} serve`), engineUnit);
+    assert.match(engineUnit, /^StartLimitIntervalSec=60$/m);
+    assert.match(engineUnit, /^StartLimitBurst=5$/m);
     const dreamUnit = readFileSync(join(unitDirectory, "pi-kit-dream.service"), "utf8");
     assert.ok(dreamUnit.includes(`ExecStart=${launcher} dream`), dreamUnit);
     assert.ok(existsSync(join(unitDirectory, "pi-kit-dream.timer")));

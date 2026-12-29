@@ -3,6 +3,8 @@ Description=pi-kit host engine
 Documentation=https://github.com/KrohEsteban/pi-kit
 After=network-online.target docker.service
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple

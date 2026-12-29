@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChatEvent, ChatNotice } from "../domain/chat.js";
-import { AppError, errorMessage, errorStack } from "../domain/errors.js";
+import { AppError, errorMessage } from "../domain/errors.js";
+import { logError } from "./logger.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import {
   MAX_UPDATE_ERROR_CHARS,
@@ -169,34 +170,28 @@ export class HostUpdateService {
         });
         recorded = true;
       } catch (recordError) {
-        this.#log({
-          level: "error",
+        logError(this.#log, recordError, {
           event: "update_dispatch_record_failed",
           operationId,
           message: boundDiagnostic(errorMessage(recordError), MAX_UPDATE_ERROR_CHARS),
-          stack: errorStack(recordError),
         });
       }
       if (recorded && this.#notifications !== undefined) {
         try {
           this.#mirrorDispatchFailure(store, operationId);
         } catch (deliveryError) {
-          this.#log({
-            level: "error",
+          logError(this.#log, deliveryError, {
             event: "update_delivery_failed",
             operationId,
             message: boundDiagnostic(errorMessage(deliveryError), MAX_UPDATE_ERROR_CHARS),
-            stack: errorStack(deliveryError),
           });
         }
       }
-      this.#log({
-        level: "error",
+      logError(this.#log, error, {
         event: "update_dispatch_failed",
         operationId,
         code: "update_dispatch_unavailable",
         message,
-        stack: errorStack(error),
       });
       throw new AppError("update_dispatch_unavailable", message, 503);
     }
@@ -269,12 +264,10 @@ export class HostUpdateService {
       this.#operationProducer.publish({ operation, steps, chatExists }, this.#notifications);
       return true;
     } catch (error) {
-      this.#log({
-        level: "error",
+      logError(this.#log, error, {
         event: "notification_publish_failed",
         operationId: operation.id,
         message: boundDiagnostic(errorMessage(error), MAX_UPDATE_ERROR_CHARS),
-        stack: errorStack(error),
       });
       return false;
     }

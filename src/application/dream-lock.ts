@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { hostname as systemHostname } from "node:os";
 import { AppError, errorMessage } from "../domain/errors.js";
+import { defaultLogger, logError } from "./logger.js";
 import {
   DREAM_LOCK_POST_RUN_GRACE_MS,
   DREAM_LOCK_RECOVERY_HINT,
@@ -393,13 +394,11 @@ export class DreamLease {
         }
       }
     }
-    console.error(JSON.stringify({
-      level: "error",
+    logError(defaultLogger, lastError, {
       code: "dream_lock_release_failed",
-      message: errorMessage(lastError),
       runId: this.runId,
       attempts: this.#releaseAttempts,
-    }));
+    });
   }
 
   public close(): void {

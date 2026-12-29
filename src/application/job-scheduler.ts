@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AppError, errorMessage, errorStack } from "../domain/errors.js";
+import { defaultLogger, logError } from "./logger.js";
 import {
   JOB_LATE_GRACE_MS,
   JOB_NO_TEXT_SUMMARY,
@@ -56,9 +57,7 @@ export class JobScheduler {
     this.#now = options.now ?? (() => new Date());
     this.#runTimeoutMs = options.runTimeoutMs ?? DEFAULT_JOB_RUN_TIMEOUT_SECONDS * 1000;
     this.#maxConcurrentRuns = options.maxConcurrentRuns ?? MAX_CONCURRENT_JOB_RUNS;
-    this.#logger = options.logger ?? ((entry) => {
-      console.log(JSON.stringify(entry));
-    });
+    this.#logger = options.logger ?? defaultLogger;
   }
 
   public async recoverInterrupted(): Promise<number> {
@@ -118,13 +117,10 @@ export class JobScheduler {
     try {
       this.#producer.publish(event, this.notifications);
     } catch (error) {
-      this.#log({
-        level: "error",
+      logError(this.#logger, error, {
         event: "notification_publish_failed",
         job_id: event.jobId,
         run_id: event.runId,
-        message: errorMessage(error),
-        stack: errorStack(error),
       });
     }
   }
@@ -183,13 +179,7 @@ export class JobScheduler {
         }
         this.#launch(claimed, policyLine, missed.capped);
       } catch (error) {
-        this.#log({
-          level: "error",
-          event: "job_claim_failed",
-          job_id: candidate.id,
-          message: errorMessage(error),
-          stack: errorStack(error),
-        });
+        logError(this.#logger, error, { event: "job_claim_failed", job_id: candidate.id });
       }
     }
   }
@@ -199,13 +189,10 @@ export class JobScheduler {
     const entry: InFlightRun = { controller, promise: Promise.resolve() };
     entry.promise = this.#execute(claimed, policyLine, missedCapped, controller)
       .catch((error: unknown) => {
-        this.#log({
-          level: "error",
+        logError(this.#logger, error, {
           event: "job_run_failed",
           job_id: claimed.job.id,
           run_id: claimed.runId,
-          message: errorMessage(error),
-          stack: errorStack(error),
         });
       })
       .finally(() => {
@@ -297,13 +284,7 @@ export class JobScheduler {
     try {
       this.#advanceAfterCompletion(claimed.job.id);
     } catch (error) {
-      this.#log({
-        level: "error",
-        event: "job_run_skipped",
-        job_id: claimed.job.id,
-        message: errorMessage(error),
-        stack: errorStack(error),
-      });
+      logError(this.#logger, error, { event: "job_run_skipped", job_id: claimed.job.id });
     }
   }
 

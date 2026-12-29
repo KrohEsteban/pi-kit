@@ -553,6 +553,10 @@ sqlite3 ~/.pi-kit/state/pi-kit.sqlite "SELECT * FROM dream_locks WHERE id=1;"
 A rejected CLI or timer run logs the typed JSON error (`code`, `message`) to stderr and exits 1;
 HTTP errors return JSON with `code` and `message` (and `Retry-After: 1` for
 `dream_lock_unavailable`); the extension shows the same typed error as an error notification.
+Engine, CLI, and Dream log structured JSON lines on stderr with `level`, `code`/`event`, `message`,
+and a bounded `stack` for unexpected non-`AppError` failures (expected typed errors keep code/message
+without stack); `uncaughtException`/`unhandledRejection` are logged with stack and exit 1 instead of
+being swallowed, and `notification_publish_failed` keeps its existing `code`/`event` key.
 Unverifiable-owner errors include the owner identity and an explicit `--recover-lock` hint.
 Successful runs and no-ops keep the existing output and exit 0. If recording the child identity or
 releasing the lease fails after acquisition, the process logs `dream_lock_child_record_failed` or,
@@ -1927,7 +1931,7 @@ to page older messages when inspecting history manually or in logs.
 
 | Service | Managed by | Restart policy |
 | --- | --- | --- |
-| `pi-kit-engine` | systemd user unit | `Restart=on-failure` |
+| `pi-kit-engine` | systemd user unit | `Restart=on-failure`, `StartLimitIntervalSec=60`, `StartLimitBurst=5` |
 | `pi-kit-web` | Docker Compose | `unless-stopped` |
 | `pi-kit-searxng` | Docker Compose | `unless-stopped` |
 | `pi-kit-tunnel` | Docker Compose profile `tunnel` | `unless-stopped` |
@@ -1935,7 +1939,9 @@ to page older messages when inspecting history manually or in logs.
 The engine unit creates the private `pi-kit_pi_kit_net` bridge if it does not exist, then binds
 `10.102.0.1:8787`. The web container reaches it on that address. `pi-kit-tunnel` is not attached to
 `pi_kit_net`; it uses host networking and reaches the web UI through the host-published loopback
-port.
+port. The engine restarts after failures with `RestartSec=3`, but a deterministic crash stops after
+five failed starts within 60 seconds; inspect `journalctl --user -u pi-kit-engine.service`, fix the
+cause, then `systemctl --user reset-failed pi-kit-engine.service` and start it again.
 
 ## Cloudflare Tunnel
 

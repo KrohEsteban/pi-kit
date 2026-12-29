@@ -1,4 +1,5 @@
 import { AppError, errorMessage } from "../domain/errors.js";
+import { defaultLogger, logError } from "./logger.js";
 import {
   CODE_UPDATE_STEPS,
   MAX_UPDATE_ERROR_CHARS,
@@ -204,9 +205,7 @@ export class UpdateTransaction {
     this.#selfIdentity = options.selfIdentity;
     this.#now = options.now ?? (() => new Date());
     this.#sleep = options.sleep ?? abortableSleep;
-    this.#log = options.log ?? ((record) => {
-      console.error(JSON.stringify(record));
-    });
+    this.#log = options.log ?? defaultLogger;
     this.#verifyTimeoutMs = options.verifyTimeoutMs ?? UPDATE_VERIFY_TIMEOUT_MS;
     this.#verifyIntervalMs = options.verifyIntervalMs ?? UPDATE_VERIFY_INTERVAL_MS;
     this.#webProbeIntervalMs = options.webProbeIntervalMs ?? UPDATE_WEB_SERVICE_PROBE_INTERVAL_MS;
@@ -543,8 +542,7 @@ export class UpdateTransaction {
       errorMessage: message,
       finishedAt,
     });
-    this.#log({
-      level: "error",
+    logError(this.#log, error, {
       event: "update_failed",
       operationId,
       step,
