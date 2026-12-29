@@ -834,6 +834,11 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     "echo hi > ${X:-$(echo hi > memory/MEMORY.md)}",
     "echo hi > ${X:-`echo hi > memory/MEMORY.md`}",
     `cp /tmp/notes.md /tmp/MEMORY.md ${join(home, "memory")}/`,
+    "find . -exec tee memory/MEMORY.md \\;",
+    "find . -execdir tee memory/MEMORY.md \\;",
+    "find . -ok tee memory/MEMORY.md \\;",
+    "find . -okdir tee memory/MEMORY.md \\;",
+    "find . -exec sh -c 'echo hi > memory/MEMORY.md' \\;",
   ]) {
     const blocked = orchestratorToolCall({ toolName: "bash", input: { command } });
     assert.equal(blocked?.block, true, `orchestrator bash must block guarded write: ${command}`);
@@ -855,6 +860,13 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     "mv --target-dir=$DIR /tmp/MEMORY.md",
     "sed --in-pl 's/a/b/' $TARGET",
     "sed --in 's/a/b/' \"$DIR/MEMORY.md\"",
+    "find . -exec tee $TARGET \\;",
+    "find . -exec $CMD memory/MEMORY.md \\;",
+    "find . -exec $(echo tee) memory/MEMORY.md \\;",
+    "find . -$OPT tee memory/MEMORY.md \\;",
+    "find . $OPT tee memory/MEMORY.md \\;",
+    "find . $(echo -exec) tee memory/MEMORY.md \\;",
+    "find . \"${OPT}\" tee memory/MEMORY.md \\;",
     "echo hi > ${X:-$(echo hi > $TARGET)}",
   ]) {
     const dynamicTarget = orchestratorToolCall({ toolName: "bash", input: { command } });
@@ -898,6 +910,10 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     "sed --expression='s/a/b/' notes.txt",
     "echo hello",
     "npm test",
+    "find . -name '*.ts'",
+    "find . -exec echo {} \\;",
+    "find . -exec tee notes.txt \\;",
+    "find . -exec sh -c 'echo hi > notes.txt' \\;",
   ]) {
     assert.equal(
       orchestratorToolCall({ toolName: "bash", input: { command } }),

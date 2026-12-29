@@ -1858,7 +1858,14 @@ function analyzeOrchestratorSegment(
   for (const prefix of resolvePrefixes(rawTokens, rawMetadata)) {
     const tokens = prefix.tokens;
     if (tokens.length === 0) continue;
-    const name = commandName(tokens[0] ?? "");
+    const commandToken = tokens[0] ?? "";
+    const commandMetadata = prefix.tokenMetadata[0] ?? EMPTY_TOKEN_META;
+    if (commandToken.includes(COMMAND_SUBSTITUTION_MARKER) || commandMetadata.dynamicSpans.length > 0) {
+      return blocked(
+        `Blocked by the pi-kit orchestrator guard: command position "${commandToken}" uses an unsupported dynamic expansion`,
+      );
+    }
+    const name = commandName(commandToken);
     const args = tokens.slice(1);
     const argMetadata = prefix.tokenMetadata.slice(1);
     if (SHELL_INTERPRETERS.has(name)) {
@@ -1871,6 +1878,21 @@ function analyzeOrchestratorSegment(
         if (nestedVerdict.blocked) return nestedVerdict;
       }
       continue;
+    }
+    if (name === "find") {
+      for (let index = 0; index < args.length; index += 1) {
+        const token = args[index] ?? "";
+        const metadata = argMetadata[index] ?? EMPTY_TOKEN_META;
+        if (token.includes(COMMAND_SUBSTITUTION_MARKER) || metadata.dynamicSpans.length > 0) {
+          return blocked(
+            `Blocked by the pi-kit orchestrator guard: find argument "${token}" uses an unsupported dynamic expansion`,
+          );
+        }
+      }
+      for (const exec of findExecSegments(args, argMetadata)) {
+        const findVerdict = analyzeOrchestratorSegment(exec, context);
+        if (findVerdict !== null) return findVerdict;
+      }
     }
     const verdict = analyzeGuardedCommandWrite(name, args, argMetadata, context);
     if (verdict !== null) return verdict;
@@ -1903,16 +1925,30 @@ function forbiddenReviewerOption(args: string[]): string | undefined {
   return undefined;
 }
 
-function analyzeFindExec(args: string[], mode: BashGuardMode): BashGuardVerdict | null {
+function findExecSegments(
+  args: string[],
+  argMetadata: TokenMeta[] = args.map(() => EMPTY_TOKEN_META),
+): TokenizedSegment[] {
+  const segments: TokenizedSegment[] = [];
   for (let index = 0; index < args.length; index += 1) {
     if (!FIND_EXEC_OPTIONS.has(args[index] ?? "")) continue;
     let end = index + 1;
     while (end < args.length && args[end] !== ";" && args[end] !== "+") end += 1;
     if (end > index + 1) {
-      const verdict = analyzeSegment(args.slice(index + 1, end), mode);
-      if (verdict !== null) return verdict;
+      segments.push({
+        tokens: args.slice(index + 1, end),
+        tokenMetadata: argMetadata.slice(index + 1, end),
+      });
     }
     index = end;
+  }
+  return segments;
+}
+
+function analyzeFindExec(args: string[], mode: BashGuardMode): BashGuardVerdict | null {
+  for (const exec of findExecSegments(args)) {
+    const verdict = analyzeSegment(exec.tokens, mode);
+    if (verdict !== null) return verdict;
   }
   return null;
 }
