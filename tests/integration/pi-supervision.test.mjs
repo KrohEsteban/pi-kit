@@ -45,7 +45,24 @@ function fakePiFixture(t) {
   mkdirSync(project, { recursive: true });
   mkdirSync(bin, { recursive: true });
   const fakePi = join(bin, "pi");
-  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  const fakePiScript = join(bin, "fake-pi.mjs");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePiScript);
+  // Keep the child active while Node boots, then stop once the fixture reports
+  // that it emitted the partial output and reached its hang. This makes the stall
+  // window start at the partial regardless of host load.
+  writeFileSync(fakePi, `#!/bin/sh
+if [ -n "\${FAKE_ROLE_HANG_READY_FILE:-}" ] && [ "\${FAKE_ROLE_HANG:-}" = "1" ]; then
+  printf '{"type":"session_info_changed"}\\n'
+  (
+    parent=$$
+    while [ ! -e "\${FAKE_ROLE_HANG_READY_FILE}" ] && kill -0 "$parent" 2>/dev/null; do
+      printf '{"type":"session_info_changed"}\\n'
+      sleep 0.05
+    done
+  ) &
+fi
+exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakePiScript)} "$@"
+`);
   chmodSync(fakePi, 0o755);
   setEnv(t, "PATH", `${bin}:${process.env.PATH}`);
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -146,9 +163,11 @@ function readSteerLog(path) {
 test("hanging child emits stall warning then aborts with partial output and durable metadata", { timeout: 30_000 }, async (t) => {
   const context = fakePiFixture(t);
   const pidFile = join(context.root, "role.pid");
+  const readyFile = join(context.root, "role.ready");
   setEnv(t, "FAKE_ROLE_HANG", "1");
   setEnv(t, "FAKE_ROLE_PARTIAL_OUTPUT", "partial stalled work");
   setEnv(t, "FAKE_ROLE_PID_FILE", pidFile);
+  setEnv(t, "FAKE_ROLE_HANG_READY_FILE", readyFile);
   const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
   ensureRuntimeConfig(paths);
   const runner = new RpcPiChildRunner(new SystemProcessRunner(), {
@@ -156,7 +175,7 @@ test("hanging child emits stall warning then aborts with partial output and dura
     supervisionTickMs: 25,
   });
   const progress = [];
-  const outcome = await runner.run(buildRequest("stall-run", context.project, {
+  const pendingOutcome = runner.run(buildRequest("stall-run", context.project, {
     artifactDirectory: runDirectory(paths, "stall-run"),
     onProgress: (event) => progress.push(event),
     supervision: {
@@ -167,6 +186,8 @@ test("hanging child emits stall warning then aborts with partial output and dura
       driftHardMaxChangedFiles: 0,
     },
   }));
+  await waitFor(() => existsSync(readyFile), "hanging child ready after partial output");
+  const outcome = await pendingOutcome;
   assert.equal(outcome.status, "failed");
   assert.equal(outcome.failureReason, "stalled");
   assert.match(outcome.error, /stalled/i);
@@ -200,9 +221,11 @@ test("hanging child emits stall warning then aborts with partial output and dura
 test("reviewer and Dream stall map to typed errors while Dream timeout maps to dream_timeout", { timeout: 40_000 }, async (t) => {
   const context = fakePiFixture(t);
   const pidFile = join(context.root, "role.pid");
+  const reviewerReadyFile = join(context.root, "reviewer.ready");
   setEnv(t, "FAKE_ROLE_HANG", "1");
   setEnv(t, "FAKE_ROLE_PARTIAL_OUTPUT", "partial stalled work");
   setEnv(t, "FAKE_ROLE_PID_FILE", pidFile);
+  setEnv(t, "FAKE_ROLE_HANG_READY_FILE", reviewerReadyFile);
   const initialSha = initGitProject(context.project);
   const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
   ensureRuntimeConfig(paths);
@@ -224,7 +247,7 @@ test("reviewer and Dream stall map to typed errors while Dream timeout maps to d
     },
   });
   const progress = [];
-  await assert.rejects(
+  const reviewerRejection = assert.rejects(
     () => runtime.run(
       "reviewer-stall",
       runtime.validate({
@@ -237,6 +260,8 @@ test("reviewer and Dream stall map to typed errors while Dream timeout maps to d
     ),
     (error) => error.code === "delegation_stalled" && /stalled/i.test(error.message),
   );
+  await waitFor(() => existsSync(reviewerReadyFile), "reviewer child ready after partial output");
+  await reviewerRejection;
   assert.ok(progress.some((event) => event.kind === "stall_warning"));
   assert.ok(progress.some((event) => event.kind === "stall_abort"));
   const runs = readdirSync(paths.agentRunsDirectory);
@@ -264,10 +289,14 @@ test("reviewer and Dream stall map to typed errors while Dream timeout maps to d
     },
   });
   const dreamProgress = [];
-  await assert.rejects(
+  const dreamReadyFile = join(context.root, "dream.ready");
+  process.env.FAKE_ROLE_HANG_READY_FILE = dreamReadyFile;
+  const dreamRejection = assert.rejects(
     () => dream.run((event) => dreamProgress.push(event)),
     (error) => error.code === "dream_stalled" && /stalled/i.test(error.message),
   );
+  await waitFor(() => existsSync(dreamReadyFile), "Dream child ready after partial output");
+  await dreamRejection;
   assert.ok(dreamProgress.some((event) => event.kind === "stall_warning"));
   const dreamRuns = readdirSync(paths.agentRunsDirectory);
   const failedDreamId = dreamRuns.find((id) => id !== runs[0]);
@@ -285,6 +314,7 @@ test("reviewer and Dream stall map to typed errors while Dream timeout maps to d
   assert.equal(existsSync(join(paths.memoryDirectory, "staging", "pending.md")), true);
   assert.equal(existsSync(join(paths.memoryDirectory, "archive")), false);
 
+  delete process.env.FAKE_ROLE_HANG_READY_FILE;
   const timeoutDream = new DreamService(memory, store, paths, childRunner, process.cwd(), {
     timeoutMs: 150,
     progressIntervalMs: 60_000,
