@@ -1062,8 +1062,9 @@ The **quality build** delegates coding work synchronously within the same chat t
    to split or clarify the task for the orchestrator to take back to the operator. The guard blocks
    writes outside that directory or inside `PI_KIT_HOME` and blocks delivery commands
    (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases/unknown git subcommands),
-   `gh`, and shell indirection (including `-c` options before `-c` and startup/environment
-   injection through `BASH_ENV`, `ENV`, `env`, `export`/`declare -x`, and startup shell options).
+   `gh`, and shell indirection (including `-c` options before `-c` and startup/trace environment
+   injection through `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4`, `env`
+   assignments, `export`/`declare`/`typeset`, and startup shell options).
    It finishes with the mandatory developer reply template from
    `roles/developer.md` (`## Changes`, `## Verification`, `## Out of scope`, `## Risks`), listing
    exact verification commands and observed results or artifacts, or `inconclusive` with the reason
@@ -1235,8 +1236,9 @@ turns a definition plus run inputs into the `PiChildRunRequest` consumed by the 
 prompts, tool allowlists, guard env flags, timeouts, artifact policy, workspace, and drift
 supervision stay in one place. Guard profiles select the existing extension handlers without new
 environment variables: `none` registers no guard and relies on the tool allowlist, `developer`
-confines writes to the project and blocks delivery/`gh`/shell indirection and startup environment
-injection, `reviewer` blocks write/edit and allows only read-only git bash commands, permitting fd
+confines writes to the project and blocks delivery/`gh`/shell indirection and startup/trace
+environment injection (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4`), `reviewer`
+blocks write/edit and allows only read-only git bash commands, permitting fd
 redirection duplication (`2>&1`, `>&2`) and `/dev/null` output redirection while rejecting
 write redirections to real files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and
 `<>`, and `dream` allows writes only under
@@ -2435,11 +2437,14 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
   as shell, assignment/wrapper prefixes, and modeled substitutions): reviewer allows only read-only
   git, permits fd duplication (`2>&1`, `>&2`) and `/dev/null` output redirection, and rejects write
   redirections to real files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and `<>`; orchestrator blocks guarded-memory writes through
-  output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`; developer blocks git delivery, `gh`,
-  shell `-c` commands containing them (with options before `-c`), and startup/environment injection
-  (`BASH_ENV`, `ENV`, `env`, `export`/`declare -x`, startup shell options). Unsupported constructs
-  that redirect output to files, change startup or command resolution, or write dynamic targets
-  fail closed.
+  output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv` and blocks startup/trace environment
+  injection before executing supported shells; developer blocks git delivery, `gh`, shell `-c`
+  commands containing them (with options before `-c`), and startup/trace environment injection.
+  Developer and orchestrator block the exact variables `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`,
+  `ZDOTDIR`, and `PS4` before executing supported shells (`bash`, `sh`, `zsh`, `dash`, `ksh`)
+  through assignment prefixes, `env` assignments, and `export`/`declare`/`typeset`. Unknown shell
+  startup options and unsupported constructs that redirect output to files, change startup or
+  command resolution, or write dynamic targets fail closed.
 - The engine is the only process with access to Pi credentials and the projects.
 - The web container runs read-only, without Linux capabilities, as the `node` user.
 - SearXNG publishes only loopback by default.

@@ -527,6 +527,8 @@ lostpointercapture
 Redimensionar
 BASHOPTS
 SHELLOPTS
+ZDOTDIR
+PS4
 norc
 noprofile
 rcfile
