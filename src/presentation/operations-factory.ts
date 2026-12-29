@@ -8,9 +8,7 @@ import { NotificationService } from "../application/notification-service.js";
 import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
 import { Operations } from "../application/operations.js";
 import { SecretRotationService } from "../application/secret-rotation-service.js";
-import { RetentionService } from "../application/retention-service.js";
 import { isInEngineScope } from "../application/engine-scope.js";
-import { probeProcessStatus } from "../application/dream-lock.js";
 import type { ProcessLiveness, UpdateStore } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { detectUpdateOrigin } from "../application/update-origin.js";
@@ -85,21 +83,6 @@ export function createLazyNotificationPublisher(): NotificationPublisher {
         service.close();
       }
     },
-  };
-}
-
-export function createEngineRunning(
-  paths: RuntimePaths,
-  liveness: ProcessLiveness,
-  systemd: Pick<SystemdManager, "engineActive">,
-): () => Promise<boolean> {
-  return async (): Promise<boolean> => {
-    const record = readEngineRecord(paths);
-    if (record !== null) {
-      const status = probeProcessStatus(liveness, record.pid, record.starttime, record.bootId);
-      if (status !== "dead") return true;
-    }
-    return await systemd.engineActive();
   };
 }
 
@@ -286,7 +269,6 @@ export function createOperations(
     liveness,
   });
   const backup = new BackupService(paths, runner, undefined, undefined, notifications);
-  const retention = new RetentionService(paths, { notifications });
   const originDeps = {
     env,
     currentPid: process.pid,
@@ -348,7 +330,6 @@ export function createOperations(
     notifications,
   });
   const detectOrigin = () => detectUpdateOrigin(originDeps);
-  const engineRunning = createEngineRunning(paths, liveness, systemd);
   return new Operations(
     compose,
     systemd,
@@ -361,8 +342,6 @@ export function createOperations(
     detectOrigin,
     closeResources,
     notifications,
-    retention,
-    engineRunning,
     {
       pending: () => existsSync(legacyDatabasePath(paths)),
       migrate: () => migrateDatabaseLocation(paths),

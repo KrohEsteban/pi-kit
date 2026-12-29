@@ -281,11 +281,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       tokenForChat: (chatId) => delegations.issueChatToken(chatId),
     },
   });
-  const doctorService = new DoctorService(packageRoot, paths, processRunner, {
-    isBusy: (chatId) => backend.isBusy(chatId),
-    isAgentRunActive: (runId) => delegations.isRunActive(runId) || dreamService.isRunActive(runId),
-    isDelegatedSessionActive: (_role, sessionId) => delegations.isSessionActive(sessionId),
-  });
+  const doctorService = new DoctorService(packageRoot, paths, processRunner);
   const chats = new ChatService(
     repository,
     backend,
@@ -297,25 +293,9 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   );
   const artifactStore = new ArtifactStore(paths);
   const taskStore = new TaskStore(paths);
-  const retentionRemovals: Promise<void>[] = [];
   const retentionService = new RetentionService(paths, {
-    chats: {
-      listAll: () => repository.listAll(),
-      delete: (chatId) => repository.delete(chatId),
-    },
-    notifications,
-    isBusy: (chatId) => backend.isBusy(chatId),
     isAgentRunActive: (runId) => delegations.isRunActive(runId) || dreamService.isRunActive(runId),
     isDelegatedSessionActive: (_role, sessionId) => delegations.isSessionActive(sessionId),
-    onChatDeleted: (chatId) => {
-      delegations.revokeChat(chatId);
-      retentionRemovals.push(backend.removeChat(chatId).catch((error: unknown) => {
-        logError(defaultLogger, error, {
-          event: "retention_chat_cleanup_failed",
-          chat_id: chatId,
-        });
-      }));
-    },
   });
   const runRetention = async (): Promise<void> => {
     try {
@@ -330,13 +310,11 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       logError(defaultLogger, error, { event: "notifications_purge_failed" });
     }
     try {
-      retentionService.run({ isBusy: (chatId) => backend.isBusy(chatId) });
+      retentionService.run();
     } catch (error) {
       logError(defaultLogger, error, { event: "retention_failed" });
     }
     memoryHealth.check();
-    const removals = retentionRemovals.splice(0);
-    if (removals.length > 0) await Promise.allSettled(removals);
   };
   void runRetention();
   const jobScheduler = new JobScheduler(jobsRepository, new ChatJobActionRunner(chats), notifications, {

@@ -5,11 +5,9 @@ import { dirname, join, resolve } from "node:path";
 import {
   DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
   DEFAULT_AGENT_RUN_RETENTION_DAYS,
-  DEFAULT_ARTIFACT_RETENTION_DAYS,
+  DEFAULT_DELEGATED_SESSION_RETENTION_DAYS,
   DEFAULT_JOB_RUN_TIMEOUT_SECONDS,
   DEFAULT_MAX_RESIDENT_CHATS,
-  DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
-  DEFAULT_SESSION_RETENTION_DAYS,
   MAX_PROGRESS_INTERVAL_MS,
   type ChatLifecycleConfig,
   type DelegationRuntimeConfig,
@@ -227,10 +225,8 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
         chat_idle_timeout_seconds: DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
         max_resident_chats: DEFAULT_MAX_RESIDENT_CHATS,
         job_run_timeout_seconds: DEFAULT_JOB_RUN_TIMEOUT_SECONDS,
-        session_retention_days: DEFAULT_SESSION_RETENTION_DAYS,
+        delegated_session_retention_days: DEFAULT_DELEGATED_SESSION_RETENTION_DAYS,
         agent_run_retention_days: DEFAULT_AGENT_RUN_RETENTION_DAYS,
-        memory_history_retention_days: DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
-        artifact_retention_days: DEFAULT_ARTIFACT_RETENTION_DAYS,
       }, null, 2)}\n`,
       0o600,
     );
@@ -452,10 +448,8 @@ function retentionDays(
 export function readRetentionConfig(paths: RuntimePaths): RetentionConfig {
   if (!existsSync(paths.configFile)) {
     return {
-      sessionRetentionDays: DEFAULT_SESSION_RETENTION_DAYS,
+      delegatedSessionRetentionDays: DEFAULT_DELEGATED_SESSION_RETENTION_DAYS,
       agentRunRetentionDays: DEFAULT_AGENT_RUN_RETENTION_DAYS,
-      memoryHistoryRetentionDays: DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
-      artifactRetentionDays: DEFAULT_ARTIFACT_RETENTION_DAYS,
     };
   }
   let parsed: unknown;
@@ -469,29 +463,17 @@ export function readRetentionConfig(paths: RuntimePaths): RetentionConfig {
   }
   const config = parsed as Record<string, unknown>;
   return {
-    sessionRetentionDays: retentionDays(
+    delegatedSessionRetentionDays: retentionDays(
       config,
-      "session_retention_days",
-      DEFAULT_SESSION_RETENTION_DAYS,
-      "invalid_session_retention",
+      "delegated_session_retention_days",
+      DEFAULT_DELEGATED_SESSION_RETENTION_DAYS,
+      "invalid_delegated_session_retention",
     ),
     agentRunRetentionDays: retentionDays(
       config,
       "agent_run_retention_days",
       DEFAULT_AGENT_RUN_RETENTION_DAYS,
       "invalid_agent_run_retention",
-    ),
-    memoryHistoryRetentionDays: retentionDays(
-      config,
-      "memory_history_retention_days",
-      DEFAULT_MEMORY_HISTORY_RETENTION_DAYS,
-      "invalid_memory_history_retention",
-    ),
-    artifactRetentionDays: retentionDays(
-      config,
-      "artifact_retention_days",
-      DEFAULT_ARTIFACT_RETENTION_DAYS,
-      "invalid_artifact_retention",
     ),
   };
 }

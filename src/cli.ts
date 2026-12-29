@@ -8,7 +8,6 @@ import {
 } from "./presentation/operations-factory.js";
 import { parseCommandArgs, type CommandInvocation } from "./presentation/command-args.js";
 import { JOB_USAGE, parseJobArgs } from "./presentation/job-args.js";
-import { PRUNE_USAGE, parsePruneArgs } from "./presentation/prune-args.js";
 import { startEngine } from "./presentation/engine.js";
 import { migrateDatabaseLocation } from "./infrastructure/database-migration.js";
 import { resolveRuntimePaths } from "./infrastructure/runtime-config.js";
@@ -27,22 +26,6 @@ function runJobCommand(argv: string[]): unknown {
     return { jobId: invocation.jobId, runs: service.history(invocation.jobId, invocation.limit) };
   } finally {
     service.close();
-  }
-}
-
-async function runPruneCommand(argv: string[]): Promise<unknown> {
-  const invocation = parsePruneArgs(argv);
-  const operations = createOperations();
-  try {
-    return await operations.prune({
-      sessions: invocation.sessions,
-      agentRuns: invocation.agentRuns,
-      artifacts: invocation.artifacts,
-      dryRun: invocation.dryRun,
-      ...(invocation.olderThanDays === undefined ? {} : { olderThanDays: invocation.olderThanDays }),
-    });
-  } finally {
-    operations.close();
   }
 }
 
@@ -110,21 +93,7 @@ async function main(): Promise<void> {
     }
     return;
   }
-  if (argv[0] === "prune") {
-    try {
-      const result = await runPruneCommand(argv.slice(1));
-      console.log(JSON.stringify(result, null, 2));
-    } catch (error) {
-      if (error instanceof AppError && error.code === "invalid_prune_usage") {
-        console.log(JSON.stringify({ code: error.code, message: error.message, usage: PRUNE_USAGE }, null, 2));
-        process.exitCode = 2;
-        return;
-      }
-      throw error;
-    }
-    return;
-  }
-  const usage = "pi-kit <start|stop|restart|update|status|doctor|memory status|dream [--recover-lock]|backup|rotate-secrets|serve|service install|job ...|prune ...> [--tunnel]";
+  const usage = "pi-kit <start|stop|restart|update|status|doctor|memory status|dream [--recover-lock]|backup|rotate-secrets|serve|service install|job ...> [--tunnel]";
   let invocation: CommandInvocation;
   try {
     invocation = parseCommandArgs(argv);

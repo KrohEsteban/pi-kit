@@ -165,8 +165,9 @@ resource isolation (`--no-extensions --extension extensions/index.ts` plus
 `--no-prompt-templates` for every role, keeping package skills for developer and
 reviewer; `--no-skills` for Dream) are unchanged on first run and resume.
 Delegated session files live under
-`PI_KIT_HOME/sessions/delegated/<role>/` and are cleaned by the session
-retention window and archive/remove policy (including the active-run guard).
+`PI_KIT_HOME/sessions/delegated/<role>/` and are purged by the
+`delegated_session_retention_days` window (including the active-session and
+active-run guards).
 
 ## Review protocol
 

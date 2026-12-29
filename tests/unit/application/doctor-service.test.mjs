@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { DoctorService } from "../../../dist/application/doctor-service.js";
-import { ChatRepository } from "../../../dist/infrastructure/chat-repository.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 import { UpdateRepository } from "../../../dist/infrastructure/update-repository.js";
-import { SystemProcessLiveness } from "../../../dist/infrastructure/process-liveness.js";
-import { openSqliteDatabase } from "../../../dist/infrastructure/sqlite-database.js";
 import { MAX_DOCTOR_UPDATE_DETAIL_CHARS } from "../../../dist/domain/update.js";
 
 class FakeRunner {
@@ -399,86 +396,50 @@ test("doctor preserves all eight update step statuses in bounded detail for a fa
   assert.ok(check.detail.includes("verify:skipped"), "verify status must be present");
 });
 
-test("doctor reports retention sizes and a non-mutating dry-run", async (t) => {
+test("doctor reports delegated session and agent run sizes without deleting them", async (t) => {
   const { paths, doctor } = fixture(t);
   const initial = (await doctor.check()).find((check) => check.name === "retention");
   assert.equal(initial.required, false);
   assert.equal(initial.ok, true);
-  assert.match(initial.detail, /sessions 0 files\/0B/);
+  assert.match(initial.detail, /delegated-sessions 0 files\/0B/);
   assert.match(initial.detail, /agent-runs 0 dirs\/0B/);
-  assert.match(initial.detail, /uploads 0 dirs\/0B/);
-  assert.match(initial.detail, /artifacts 0 dirs\/0B/);
-  assert.match(initial.detail, /memory-history 0 records\/0B/);
-  assert.match(initial.detail, /dry-run sessions 0 files\/0B/);
 
   ensureRuntimeConfig(paths);
-  const session = join(paths.sessionsDirectory, "old-chat.jsonl");
-  writeFileSync(session, "old session\n");
   const old = new Date("2026-01-01T00:00:00.000Z");
-  utimesSync(session, old, old);
+  const delegated = join(paths.sessionsDirectory, "delegated", "developer", "old.jsonl");
+  mkdirSync(dirname(delegated), { recursive: true, mode: 0o700 });
+  writeFileSync(delegated, "old delegated\n");
+  utimesSync(delegated, old, old);
+  const runFile = join(paths.agentRunsDirectory, "11111111-1111-4111-8111-111111111111", "prompt.md");
+  mkdirSync(dirname(runFile), { recursive: true, mode: 0o700 });
+  writeFileSync(runFile, "old run");
+  utimesSync(runFile, old, old);
+  utimesSync(dirname(runFile), old, old);
+  const chatSession = join(paths.sessionsDirectory, "old-chat.jsonl");
+  writeFileSync(chatSession, "old chat\n");
+  utimesSync(chatSession, old, old);
   const artifact = join(paths.artifactsDirectory, "chat-old", "report.md");
   mkdirSync(dirname(artifact), { recursive: true, mode: 0o700 });
   writeFileSync(artifact, "old artifact\n");
   utimesSync(artifact, old, old);
   writeFileSync(paths.configFile, JSON.stringify({
+    delegated_session_retention_days: 30,
+    agent_run_retention_days: 30,
     session_retention_days: 30,
     artifact_retention_days: 30,
   }));
+
   const check = (await doctor.check()).find((item) => item.name === "retention");
   assert.equal(check.required, false);
-  assert.equal(check.ok, false);
-  assert.match(check.detail, /sessions 1 files\/12B/);
-  assert.match(check.detail, /artifacts 1 dirs\/13B/);
-  assert.match(check.detail, /dry-run sessions 1 files\/12B \(0 chats, 1 orphans/);
-  assert.match(check.detail, /artifacts 1 files in 1 dirs\/13B \(0 busy skipped\)/);
-  assert.ok(existsSync(session), "doctor dry-run must not archive or remove the session");
-  assert.ok(existsSync(artifact), "doctor dry-run must not archive or remove artifacts");
-  assert.equal(existsSync(join(paths.home, "archive")), false);
+  assert.equal(check.ok, true);
+  assert.match(check.detail, /delegated-sessions 1 files\/14B/);
+  assert.match(check.detail, /agent-runs 1 dirs\/7B/);
+  assert.ok(existsSync(delegated), "doctor must not delete delegated sessions");
+  assert.ok(existsSync(runFile), "doctor must not delete agent runs");
+  assert.ok(existsSync(chatSession));
+  assert.ok(existsSync(artifact));
   const report = await doctor.report({ force: true });
-  assert.equal(report.ok, true, "optional retention warning does not change required-only ok");
-});
-
-test("doctor retention detail surfaces the Dream lease skip reason", async (t) => {
-  const { paths, doctor } = fixture(t);
-  ensureRuntimeConfig(paths);
-  writeFileSync(paths.configFile, JSON.stringify({ agent_run_retention_days: 30 }));
-  const old = new Date("2026-01-01T00:00:00.000Z");
-  const oldRun = join(paths.agentRunsDirectory, "run-old", "prompt.md");
-  mkdirSync(dirname(oldRun), { recursive: true, mode: 0o700 });
-  writeFileSync(oldRun, "old run");
-  utimesSync(oldRun, old, old);
-  utimesSync(dirname(oldRun), old, old);
-  const liveness = new SystemProcessLiveness();
-  const database = openSqliteDatabase(paths.databaseFile);
-  try {
-    database.prepare(
-      `INSERT INTO dream_locks (
-        id, run_id, owner_host, owner_pid, owner_starttime, owner_boot_id,
-        child_pid, child_starttime, child_boot_id, acquired_at, expires_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      "dream-active",
-      hostname(),
-      process.pid,
-      liveness.selfStarttime(),
-      liveness.currentBootId(),
-      null,
-      null,
-      null,
-      new Date().toISOString(),
-      new Date(Date.now() + 60_000).toISOString(),
-    );
-  } finally {
-    database.close();
-  }
-
-  const check = (await doctor.check()).find((item) => item.name === "retention");
-  assert.equal(check.required, false);
-  assert.match(
-    check.detail,
-    /live-state pruning skipped while Dream lease is active\/unverifiable\/corrupt: owner process is alive/,
-  );
-  assert.ok(existsSync(oldRun), "doctor dry-run must not prune agent runs");
+  assert.equal(report.ok, true);
 });
 
 test("doctor reports the optional task-store check and flags corrupt task.json with its path", async (t) => {
@@ -526,26 +487,4 @@ test("doctor task-store check requires execute/search permission on the tasks di
   }
   const restored = (await doctor.check()).find((check) => check.name === "task-store");
   assert.equal(restored.ok, true);
-});
-
-test("doctor reports overdue row-only inactive chats through the retention dry-run", async (t) => {
-  const { paths, doctor } = fixture(t);
-  ensureRuntimeConfig(paths);
-  const old = new Date("2026-01-01T00:00:00.000Z");
-  writeFileSync(paths.configFile, JSON.stringify({ session_retention_days: 30 }));
-  const repository = new ChatRepository(paths.databaseFile);
-  repository.create({
-    id: "chat-row-only",
-    title: "Row only",
-    createdAt: old.toISOString(),
-    updatedAt: old.toISOString(),
-    busy: false,
-  });
-  repository.close();
-  const check = (await doctor.check()).find((item) => item.name === "retention");
-  assert.equal(check.required, false);
-  assert.equal(check.ok, false);
-  assert.match(check.detail, /dry-run sessions 0 files\/0B \(1 chats, 0 orphans/);
-  assert.match(check.detail, /1 chats/);
-  assert.ok(existsSync(paths.databaseFile));
 });

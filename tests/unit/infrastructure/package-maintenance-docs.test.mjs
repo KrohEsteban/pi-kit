@@ -111,8 +111,8 @@ function packagedSkillInventory(label, content) {
 test("documentation files expose the expected sections", () => {
   const required = [
     [readme, "README.md", ["# pi-kit", "## Prerequisites", "## Quickstart", "## Updating", "## Orchestrator delegation", "### Available commands", "## Developer skills", "## Docs", "## Configuration and secrets", "## Retention and pruning", "## Durable tasks", "## Context usage and compaction"]],
-    [runbook, "doc/runbook.md", ["# Runbook", "## New host", "## Health checks", "## Upgrades", "### Detached in-chat code update", "### Restart semantics", "### Rollback", "## Package-lock check and recovery", "## Image pins", "## Secrets and rotation", "## Retention and archive recovery", "## Doctor"]],
-    [architecture, "doc/architecture.md", ["# Architecture", "## Layers in `src/`", "## Orchestrator delegation", "## Package code updates and restart transactions", "## Retention and artifact pruning", "## Durable task store", "## In-chat host update transactions"]],
+    [runbook, "doc/runbook.md", ["# Runbook", "## New host", "## Health checks", "## Upgrades", "### Detached in-chat code update", "### Restart semantics", "### Rollback", "## Package-lock check and recovery", "## Image pins", "## Secrets and rotation", "## Retention and purge maintenance", "## Doctor"]],
+    [architecture, "doc/architecture.md", ["# Architecture", "## Layers in `src/`", "## Orchestrator delegation", "## Package code updates and restart transactions", "## Retention and pruning", "## Durable task store", "## In-chat host update transactions"]],
     [workflowContract, "doc/workflow-contract.md", ["# Workflow contract", "## Principles", "## Roles and boundaries", "## Review protocol", "## Review and merge authority", "## Flows"]],
     [commandsAudit, "doc/commands.md", ["# Commands and capability coverage", "## How Pi handles commands", "## Pi capabilities", "## pi-kit surfaces", "## Web surfaces today", "## Coverage table", "## Gaps and next steps"]],
     [changelog, "CHANGELOG.md", ["# Changelog", "## [Unreleased]"]],
@@ -207,7 +207,6 @@ test("docs document the canonical commands, configuration keys, and error codes"
     for (const token of [
       "pi-kit doctor",
       "pi-kit status",
-      "pi-kit prune",
       "pi-kit serve",
       "PI_KIT_WEB_TOKEN",
       "PI_KIT_WEB_SECURE_COOKIES",
@@ -217,20 +216,24 @@ test("docs document the canonical commands, configuration keys, and error codes"
       "memory:health:",
       "notification_publish_failed",
       "memory_health_state_write_failed",
-      "session_retention_days",
+      "delegated_session_retention_days",
       "agent_run_retention_days",
-      "memory_history_retention_days",
-      "artifact_retention_days",
       "chat_idle_timeout_seconds",
       "max_resident_chats",
       "delegation_timeout",
       "dream_timeout",
-      "invalid_prune_usage",
-      "prune_requires_engine_stopped",
       "409 chat_busy",
     ]) {
       assert.ok(content.includes(token), `${label} must document ${token}`);
     }
+  }
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/runbook.md", runbook],
+    ["doc/architecture.md", architecture],
+    ["doc/commands.md", commandsAudit],
+  ]) {
+    assert.doesNotMatch(content, /`pi-kit prune \[/, `${label} must not document the removed pi-kit prune CLI`);
   }
   assert.ok(architecture.includes("delegation_memory_chars"), "doc/architecture.md must document delegation_memory_chars");
   for (const token of ["compaction.enabled", "compaction.reserveTokens", "compaction.keepRecentTokens", "compaction.modelOverrides"]) {
