@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ChatEvent, ChatNotice } from "../domain/chat.js";
 import { AppError, errorMessage } from "../domain/errors.js";
-import { logError } from "./logger.js";
+import { defaultLogger, logError } from "./logger.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import {
   MAX_UPDATE_ERROR_CHARS,
@@ -32,6 +32,7 @@ export interface HostUpdateServiceOptions {
   liveness: ProcessLiveness;
   broadcast: (event: ChatEvent) => void;
   now?: () => Date;
+  /** Structured log sink; defaults to defaultLogger (JSON lines on stderr). */
   log?: (record: Record<string, unknown>) => void;
   scheduledGraceMs?: number;
   deliveryBatchLimit?: number;
@@ -109,7 +110,7 @@ export class HostUpdateService {
     this.#liveness = options.liveness;
     this.#broadcast = options.broadcast;
     this.#now = options.now ?? (() => new Date());
-    this.#log = options.log ?? (() => {});
+    this.#log = options.log ?? defaultLogger;
     this.#scheduledGraceMs = options.scheduledGraceMs ?? UPDATE_SCHEDULED_GRACE_MS;
     this.#deliveryBatchLimit = options.deliveryBatchLimit ?? UPDATE_DELIVERY_BATCH_LIMIT;
     this.#notifications = options.notifications;

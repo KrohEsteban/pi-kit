@@ -61,7 +61,7 @@ function fixture(t, options = {}) {
     },
     broadcast: options.broadcast ?? ((event) => broadcasts.push(event)),
     now: () => new Date(nowMs),
-    log: (record) => logs.push(record),
+    ...(options.useDefaultLogger ? {} : { log: (record) => logs.push(record) }),
     scheduledGraceMs: 30_000,
     deliveryBatchLimit: 20,
     ...(options.notifications === undefined ? {} : { notifications: options.notifications }),
@@ -224,6 +224,51 @@ test("dispatch failures finalize failed with a redacted actionable error and rel
   const second = await context.service.schedule({ tunnel: false, chatId: null, sessionId: null });
   assert.equal(second.scheduled, true);
   assert.notEqual(second.operationId, failed.operation.id);
+});
+
+test("default logger writes dispatch failure to stderr without changing the failed operation outcome", async (t) => {
+  const context = fixture(t, { useDefaultLogger: true });
+  context.state.detachError = new Error("systemd bus unavailable TOKEN=top-secret");
+  const entries = [];
+  const originalError = console.error;
+  console.error = (value) => { entries.push(JSON.parse(String(value))); };
+  t.after(() => { console.error = originalError; });
+  await assert.rejects(
+    () => context.service.schedule({ tunnel: false, chatId: "chat-1", sessionId: "chat-1" }),
+    (error) => error instanceof AppError && error.code === "update_dispatch_unavailable",
+  );
+  const entry = entries.find((record) => record.event === "update_dispatch_failed");
+  assert.ok(entry);
+  assert.equal(entry.level, "error");
+  assert.equal(entry.code, "update_dispatch_unavailable");
+  assert.match(entry.operationId, /^[0-9a-f-]{36}$/);
+  assert.match(entry.message, /Failed to dispatch detached update transaction/);
+  assert.ok(!JSON.stringify(entry).includes("top-secret"));
+  const failed = context.openUpdates().latestOperation();
+  assert.equal(failed.operation.id, entry.operationId);
+  assert.equal(failed.operation.status, "failed");
+  assert.equal(failed.operation.errorCode, "update_dispatch_unavailable");
+  assert.equal(failed.operation.activeKey, null);
+});
+
+test("default logger writes mirror failure to stderr and leaves delivery pending", async (t) => {
+  const notifications = fakePublisher({ fail: true });
+  const context = fixture(t, { useDefaultLogger: true, notifications });
+  seedChat(context);
+  seedTerminalOperation(context);
+  const entries = [];
+  const originalError = console.error;
+  console.error = (value) => { entries.push(JSON.parse(String(value))); };
+  t.after(() => { console.error = originalError; });
+  await context.service.deliverOutcomes();
+  const entry = entries.find((record) => record.event === "notification_publish_failed");
+  assert.ok(entry);
+  assert.equal(entry.level, "error");
+  assert.equal(entry.operationId, "11111111-1111-4111-8111-111111111111");
+  assert.match(entry.message, /notification store offline/);
+  const operation = context.openUpdates().findById("11111111-1111-4111-8111-111111111111");
+  assert.equal(operation.noticeDelivery, null);
+  assert.equal(notifications.published.length, 0);
 });
 
 test("reconcile interrupts a running operation whose runner is dead and skips unfinished steps", async (t) => {

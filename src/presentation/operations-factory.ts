@@ -2,6 +2,7 @@ import { BackupService } from "../application/backup-service.js";
 import { DoctorService } from "../application/doctor-service.js";
 import { DreamService } from "../application/dream-service.js";
 import { HostUpdateService } from "../application/host-update-service.js";
+import { defaultLogger } from "../application/logger.js";
 import { JobService } from "../application/job-service.js";
 import { MemoryService } from "../application/memory-service.js";
 import { NotificationService } from "../application/notification-service.js";
@@ -327,6 +328,7 @@ export function createOperations(
     dispatcher: systemd,
     liveness,
     broadcast: () => {},
+    log: defaultLogger,
     notifications,
   });
   const detectOrigin = () => detectUpdateOrigin(originDeps);
