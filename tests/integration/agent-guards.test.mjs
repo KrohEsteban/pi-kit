@@ -1170,6 +1170,24 @@ test("docs, roles, and skills match the workflow contract", () => {
     assertDraftPrFirstContract(content, { label: relativePath });
     assertNoNineReviewCap(content, { label: relativePath });
   }
+  const delegationRunbook = readFileSync(resolve("doc/runbook.md"), "utf8");
+  assert.match(
+    delegationRunbook,
+    /\[Orchestrator delegation\]\(architecture\.md#orchestrator-delegation\)/,
+    "doc/runbook.md must link the delegation procedure to the architecture contract",
+  );
+  for (const duplicatedBlock of [
+    /Findings are every real in-scope defect/i,
+    /Repeated-class loop brake:/i,
+    /soft review-round cap of 10/i,
+    /`review\.action` is `approved`/i,
+  ]) {
+    assert.doesNotMatch(
+      delegationRunbook,
+      duplicatedBlock,
+      "doc/runbook.md must link the delegation contract instead of duplicating architecture",
+    );
+  }
   const contract = readFileSync(resolve("doc/workflow-contract.md"), "utf8");
   assertWorkflowContractDoc(contract);
   for (const [relativePath, content] of [

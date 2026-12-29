@@ -17,7 +17,6 @@ export const SAFE_FORCE_PUSH_DOCS = [
 export const DELEGATION_CONTRACT_DOCS = [
   "roles/AGENTS.md",
   "doc/architecture.md",
-  "doc/runbook.md",
 ];
 
 export const CURRENT_RUNTIME_GUIDANCE_DOCS = ["src/pi/extension.ts"];
@@ -25,6 +24,7 @@ export const CURRENT_RUNTIME_GUIDANCE_DOCS = ["src/pi/extension.ts"];
 export const WORKFLOW_CONTRACT_DOCS = [
   "doc/workflow-contract.md",
   ...DELEGATION_CONTRACT_DOCS,
+  "doc/runbook.md",
   "roles/developer.md",
   "roles/reviewer.md",
   "skills/create-pr/SKILL.md",

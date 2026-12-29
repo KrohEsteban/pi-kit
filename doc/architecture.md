@@ -1009,192 +1009,112 @@ pass `--no-context-files`, so they never receive the orchestrator file.
 
 ## Orchestrator delegation
 
-The operator talks only to the orchestrator in the main chat. The orchestrator has the full Pi
-toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
-`web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`,
-`list_artifacts`, `task_create`, `task_list`, `task_get`, `task_update`, and `task_delete`. It acts directly when the
-operator asks and asks the operator before decisions; only the operator defines the task and
-confirms delivery. It builds directly on the fast path or delegates a
-quality build synchronously in the same chat turn. The [workflow contract](workflow-contract.md)
-records the agreed two-flow target contract (issue #179, updated by issues #231 and #233): a
-**fast build (orchestrator)** with priority speed for MVPs, spikes, proofs of a simple thing, one-off scripts,
-small low-risk changes, or an explicit operator request, and a **quality build (developer +
-reviewer)** with priority quality and not breaking the rest for real project code, changes to an
-existing app, production features or bugs, multi-file work, regression risk, or when the operator
-wants review. The decision rule: ephemeral/MVP/probe -> fast; durable code or an existing app ->
-quality; the operator can force either; when in doubt in an existing app, choose quality. Runtime
-behavior below remains the current implementation, and engine enforcement/config of reviewer
-policy and cap, per-project workflow policy configuration, optional task notes, the optional bounded
+The operator talks only to the orchestrator in the main chat; only the operator defines the task and
+confirms delivery. The orchestrator has the full Pi toolset (`read,bash,edit,write,grep,find,ls`)
+plus `memory_search`, `memory_propose`, `web_search`, `web_fetch`, `developer`, `reviewer`,
+`notifications_list`, `notify`, `cron`, `write_artifact`, `list_artifacts`, `task_create`,
+`task_list`, `task_get`, `task_update`, and `task_delete`. It acts directly on the fast path or
+delegates a quality build synchronously in the same chat turn. The
+[workflow contract](workflow-contract.md) records the agreed two-flow target contract (issue #179,
+updated by issues #231, #233, #237, #250, and #254). **Fast build (orchestrator)** has priority
+speed for ephemeral/MVP/probe work, spikes, proofs, one-off scripts, small low-risk changes, or an
+explicit operator request, and edits directly with no reviewer, no plan approval, and no review
+loop; delivery defaults to the working tree/local demo, and a PR only when the operator asks and
+without a review loop. **Quality build (developer + reviewer)** has priority quality for durable
+code, an existing app, production features or bugs, multi-file work, regression risk, or when the
+operator wants review. Decision rule: ephemeral/MVP/probe -> fast; durable code or an existing app ->
+quality; the operator can force either; when in doubt in an existing app, choose quality. Delivery
+options after explicit operator confirmation are working tree/local, local branch + single commit,
+draft PR -> ready -> merge (the published delivery option), and service deploy/restart/update.
+Runtime behavior below is the current implementation; engine enforcement/config of reviewer policy
+and cap, per-project workflow policy configuration, optional task notes, the optional bounded
 developer-only memory slice (`delegation_memory_chars` from issue #237), and local service
-management are follow-ups that are not yet implemented.
+management remain follow-ups that are not yet implemented.
 
-The **fast build** is the orchestrator editing directly, verifying cheaply (running the work or
-reading output), and showing the result: no reviewer, no plan approval, no review loop. Delivery
-defaults to the working tree / local demo; a PR only when the operator asks and without a review
-loop. The shared evidence rule and the root-cause rule for bugs still apply.
+### Review and delivery contract
 
-The **quality build** delegates coding work synchronously within the same chat turn:
+Quality-build coding work is delegated synchronously with a chat-scoped stored loop task created in
+`draft`, filled from the canonical task brief in `roles/AGENTS.md`, and transitioned to `ready` so
+`brief.md`/`briefSha256` freeze before the first delegation; the frozen brief text is passed verbatim
+as `task` and deltas/Findings travel in `feedback`. Tasks are individual: splits create independent
+tasks and Follow-ups are issues or pull request comments. Fast-build work has no review loop. After
+the build finishes the orchestrator shows the result and waits for explicit operator confirmation.
+For the published PR option it branches from the base, commits the built working-tree changes,
+pushes, and opens a draft PR with `gh pr create --draft` before review; `developer` and `reviewer`
+never commit, push, post comments, or call `gh`.
 
-1. `developer` runs in the project directory with a clean context per task, resumed within the same
-   task across continuations, using `roles/developer.md`,
-   `read,write,edit,grep,find,ls,bash,web_search,web_fetch`, `PI_KIT_DEVELOPER_MODE=1`, and
-   `PI_KIT_DELEGATION_CWD=<directory>`. It inspects repository instructions, existing patterns,
-   tests, constraints, and task scope before editing; there is no separate plan mode or plan
-   approval. It either implements and verifies a short bounded task, or declines work that is too
-   large, spans independent changes, needs a broad refactor/migration, is ambiguous, or cannot be
-   verified in one short cycle: on decline it does not edit files, explains why, and proposes how
-   to split or clarify the task for the orchestrator to take back to the operator. The guard blocks
-   writes outside that directory or inside `PI_KIT_HOME` and blocks delivery commands
-   (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases/unknown git subcommands),
-   `gh`, and shell indirection (including `-c` options before `-c` and startup/environment
-   injection through `BASH_ENV`, `ENV`, `env`, `export`/`declare -x`, and startup shell options).
-   It finishes with the mandatory developer reply template from
-   `roles/developer.md` (`## Changes`, `## Verification`, `## Out of scope`, `## Risks`), listing
-   exact verification commands and observed results or artifacts, or `inconclusive` with the reason
-   when the verification surface cannot be reached; it fixes primary causes and patterns rather
-   than symptoms and verifies the shared premise when repeated fixes fail the same check. Before
-   delegating step 1, the orchestrator creates the chat-scoped durable loop task in `draft` with
-   `directory`, fills the canonical task-brief template in `roles/AGENTS.md`, and transitions it
-   to `ready` so `brief.md`/`briefSha256` freeze; the frozen brief text is passed verbatim as the
-   delegation `task` and never changed across review rounds or rework (deltas go in `feedback`),
-   and `links` (`issueUrl`, `pr`, `branch`) plus the `ready` -> `resolved` transition are updated
-   as the loop and batch progress. Tasks are individual: splits create independent tasks and
-   Follow-ups are issues or pull request comments.
-2. After the build finishes, the orchestrator shows the result and waits for explicit operator
-   confirmation. The quality build's delivery options are working tree/local, local branch + single
-   commit, draft PR -> ready -> merge (the published delivery option), and service
-   deploy/restart/update. For the published PR option, only after that confirmation it acts as the
-   git and `gh` hands following the shared `roles/AGENTS.md` recipe and the `create-pr` skill: check
-   status and current branch, create a descriptive feature branch from the base branch (for example
-   `feat/<short-slug>`), stage and commit the built working-tree changes, push, and open a draft PR
-   with `gh pr create --draft` (commit or push only when asked). The original branch is restored if
-   PR creation fails. A PR requested from a fast build has no review loop. `developer` and
-   `reviewer` never commit, push, post PR comments, or open PRs.
-3. `reviewer` runs a read-only invocation with a clean context per task, resumed within the same
-   task across review rounds (`read,grep,find,ls,bash,web_search,web_fetch`) with
-   `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its session is separate from the developer
-   session even for the same task, so it sees only its own prior rounds and never developer
-   history or implementer narrative; its `bash` guard allows only read-only git
-   commands and rejects write redirections and `<>`. It receives the task brief or request, its acceptance criteria, and the full change since
-   the task base commit supplied by explicit `baseSha` or the durable per-task store (committed
-   changes with `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and
-   `git status`), without implementer narrative, never assumes `HEAD`, and its prompt always shows
-   `Base commit: <sha>`. The first non-empty line must be a verdict (`VERDICT: APPROVE` only when
-   Findings is `None.`, or `VERDICT: REQUEST CHANGES` when Findings exist;
-   `REQUEST_CHANGES` and case/markdown emphasis normalized), plus an optional
-   `SCOPE: OK | SPLIT <one-line reason>` line (default `OK`), followed by `## Findings`,
-   `## Follow-ups`, and `## Notes` sections in that order. Within a section only bullet lines are
-   collected; `None.` closes the section (`no follow-ups` also closes Follow-ups), and trailing
-   prose is ignored. Every Finding must demonstrate a concrete failure
-   mechanism or scenario with a `file:line` reference, expected versus actual behavior, the
-   violated acceptance criterion or task requirement, and a reproduction or evidence when runtime
-   proof is needed; because reviewers are read-only, evidence may be a demonstrable code path from
-   the diff or a reproduction command for the orchestrator/developer. Any concrete failure
-   mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a Note; speculation
-   without evidence is a Note only when it is style/taste/speculation without a concrete failure
-   mechanism. The review is
-   gated in three phases (architecture and design alignment; contracts, interfaces, and
-   correctness; implementation details), stops at the first phase with a Finding, loads each
-   changed file type's governing packaged skill before judging it, and uses `git blame` to place
-   pre-existing unmodified-line findings in Follow-ups with the blamed commit.
-4. The reviewer delegation call performs one read-only review pass (resuming its own per-task
-   session within the same task) and returns a structured `review` object; it does not call
-   `developer` and never auto-reworks. The orchestrator owns the
-   review loop, review completion, round count, and delivery as the delivery authority; the
-   reviewer remains the independent read-only review gate and never merges. `review.action` is
-   `approved` (APPROVE with no Findings),
-   `request_changes` (REQUEST CHANGES with Findings), or `escalate` only for ambiguous or
-   contradictory requirements with an explicit `review.question` (`QUESTION:` line), a missing or
-   invalid verdict after the orchestrator's one format re-prompt to the reviewer in the same task,
-   the repeated-class loop brake applied by the orchestrator, or the soft round cap; escalation
-   returns an explicit `review.question` only for a real operator
-   decision (never for format slips, Follow-ups, Notes, or scope splits), and the orchestrator asks that
-   question in chat instead of retrying or failing silently. There is no routine
-   `VERDICT: COMMENT`; the reviewer must conclude. A verdict that contradicts Findings (`APPROVE`
-   with Findings, or `REQUEST CHANGES` with no Findings) violates the output contract and is
-   treated as an invalid verdict on the format-slip path, never `approved`. `SCOPE: SPLIT` is an
-   orchestrator scope signal and does not by itself prevent approval when the verdict is `APPROVE`
-   with no Findings; `APPROVE` with no Findings is `approved` even when Follow-ups or Notes are
-   present. Reviewer policy: Findings are every real
-   in-scope defect that must be fixed before merge — bugs, security risks, unmet acceptance
-   criteria, failing checks, or the change's own stated purpose left incomplete on the surfaces it
-   touches (for example, a guard or contract the change adds does not reject a variant of the case
-   it exists to reject, stale wording of the model the change replaces remains in a file the
-   change already modifies, or the change's own docs or changelog misdescribe what changed,
-   including omitting coverage it adds), plus root-cause classes: duplicated logic that can drift,
-   dead code, swallowed errors, unbounded growth, guard/test coverage holes, and docs drift in
-   touched surfaces. Every Finding must include a `file:line` reference, a concrete failure
-   mechanism or scenario, expected versus actual behavior, the violated criterion, and reproduction
-   or evidence when runtime proof is needed. Findings are looped to zero before merge.
-   Guard/parser threat-model boundary: a guard or parser task's frozen brief Threat model declares
-   the exact guaranteed property, the supported subset/constructs, and the fail-closed policy for
-   everything else. A concrete counterexample outside the declared supported subset where the
-   guard fails closed (rejects or blocks instead of allowing) is a Follow-up or a Note about
-   subset boundary/documentation, not a Finding; a counterexample inside the declared supported
-   subset, or any case where the guard fails open (allows what the declared guarantee says it
-   blocks), is a Finding. No declared threat model in the brief means the default in-scope
-   Findings bar applies.
-   Follow-ups are real defects or risks outside this PR's scope: pre-existing defects on unmodified
-   lines with the blamed commit (`git blame` traceability), adjacent variants beyond the declared
-   threat model, and hardening with a concrete failure mechanism. Each Follow-up bullet starts
-   with a severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
-   Follow-ups do not block this PR and are never looped, but the orchestrator relays them in the
-   pull request comment and must register every Follow-up before marking the PR ready (open a
-   follow-up issue when the project uses issues and link the issue in the PR comment, record it in
-   the pull request comment, or fold a small same-surface Follow-up into the same PR when it
-   stays small); unrecorded Follow-ups block ready. Notes are
-   style/taste/speculation only without a concrete failure mechanism: style, taste, naming polish,
-   or speculative future risk. Notes never trigger rework, never block ready or merge, and never
-   escalate; the orchestrator relays them in the pull request comment and final message, never
-   loops them, and never sends them to the developer. Any concrete failure mechanism must be a
-   Finding (in-scope) or a Follow-up (out-of-scope), never a Note. Findings are looped to zero
-   before merge; Follow-ups are never looped; Notes are explicitly not looped.
-   Repeated-class loop brake: if two consecutive review rounds return Findings of the same class
-   (same subsystem or same failure family, for example shell-syntax variants of one parser) or the
-   change grows beyond roughly twice the scope/brief intent, the orchestrator stops patching round
-   by round before the soft review-round cap, shows the repeated class and current Findings, and
-   escalates a design decision to the operator with explicit options: declare or limit the threat
-   model, re-scope or split, redesign or set a fail-closed policy, or stop. The reviewer must not
-   emit another same-class variant silently: when a Finding is a variant of an unbounded or
-   incomplete guarantee, the reviewer says so in the Finding or emits `SCOPE: SPLIT <reason>`/`QUESTION:`
-   so the orchestrator can apply the brake; concrete in-scope mechanisms remain Findings.
-   `SCOPE: SPLIT <reason>` means the change is too
-   large or mixes unrelated responsibilities; the orchestrator decides the split (creates
-   independent tasks in the loop-task store queued in the batch, creates issues or pull requests
-   when needed, keeps `Part of`/`Closes` references) and continues, never stopping for the
-   operator. Routine review bookkeeping and trivial scope decisions are orchestrator
-   decisions recorded in the pull request comment; operator escalation is reserved for ambiguous or
-   contradictory requirements, irreversible or operator-only decisions, the repeated-class loop
-   brake before the cap, and the soft review-round cap. In the quality build's published PR
-   delivery option, the soft review-round cap of 10 completed rounds
-   applies (historical max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3
-   margin rounded to 10), with the repeated-class loop brake escalating non-converging classes as a
-   design decision before it does; at the cap escalate to the operator with status and options (continue,
-   revise scope or task, stop), never cut the flow mid-way. On `request_changes`, the orchestrator
-   relays reviewer Findings, Follow-ups, and Notes as a pull request comment, sends Findings and
-   their evidence and reproduction back to `developer` with feedback (same `task` text, deltas in
-   `feedback`) to fix in the working tree, updates the draft PR branch with `git commit --amend`
-   and a lease push, and calls `reviewer` again until APPROVE with no remaining Findings;
-   Follow-ups are relayed in the pull request comment and registered before ready; Notes are
-   relayed in the pull request comment and final message but never sent as required feedback,
-   never looped, and never block ready or merge. Checks and review
-   target the same commit SHA that is later marked ready.
-5. Only after review.action is approved with no remaining Findings, every Follow-up is recorded,
-   and required checks are green on
-   that same commit SHA, the orchestrator marks the PR ready with `gh pr ready`. Default (operator-only) path: stop and
-   ask the operator to review and merge. With a repository or task merge-after-review opt-in,
-   follow the [review and merge authority](workflow-contract.md#review-and-merge-authority) to
-   squash-merge without another operator confirmation round; never automatically mark a pull
-   request ready or merge outside those conditions. Merge only when approved under that policy
-   and `Open points` (or pending template items) is empty. Branch
-   updates amend the single PR commit with `git commit --amend` and use `git push --force-with-lease=<branch>:<sha>
-   --force-if-includes origin <branch>` on the PR's own branch only, never a shared or base branch,
-   and never a plain `--force`.
+The reviewer runs one clean-context read-only pass, resumed within the same task, against the full
+change since the task's base commit (`git diff <base>..HEAD` plus uncommitted `git diff <base>` and
+`git status`, prompt showing `Base commit: <sha>`), the task brief or request, and acceptance
+criteria, without implementer narrative; it does not call `developer` and never auto-reworks. The
+orchestrator owns the review loop and round count. `review.action` is `approved` (APPROVE with no
+Findings), `request_changes` (REQUEST CHANGES with Findings), or `escalate` only for ambiguous or
+contradictory requirements with an explicit `review.question` (`QUESTION:` line), a missing or
+invalid verdict after the orchestrator's one format re-prompt in the same task, the repeated-class
+loop brake applied by the orchestrator, or the soft round cap; escalation returns an explicit
+`review.question` only for a real operator decision and never widens scope, retries, or delivers on
+its own. A verdict that contradicts Findings (`APPROVE` with Findings, or `REQUEST CHANGES` with no
+Findings) is an invalid verdict on the format-slip path, never `approved`. `SCOPE: SPLIT` is an
+orchestrator scope signal and does not by itself prevent approval when the verdict is `APPROVE`
+with no Findings. Findings are every real in-scope defect that must be fixed before merge — bugs,
+security risks, unmet acceptance criteria, failing checks, or the change's own stated purpose left
+incomplete on the surfaces it touches — plus root-cause classes: duplicated logic that can drift,
+dead code, swallowed errors, unbounded growth, guard/test coverage holes, and docs drift in touched
+surfaces; each Finding carries `file:line`, a concrete failure mechanism or scenario, expected vs
+actual, the violated criterion, and reproduction/evidence. Findings are looped to zero before
+merge. Guard/parser threat-model boundary: a guard or parser task's frozen brief Threat model
+declares the exact guaranteed property, supported subset/constructs, and fail-closed policy for
+everything else; a counterexample outside the declared supported subset where the guard fails
+closed is a Follow-up or a Note about subset boundary/documentation, not a Finding, while a
+counterexample inside the declared supported subset or where the guard fails open is a Finding; no
+declared threat model in the brief means the default in-scope Findings bar applies. Follow-ups are
+real defects or risks outside this PR's scope (pre-existing defects on unmodified lines with the
+blamed commit via `git blame`, adjacent variants beyond the declared threat model, hardening with a
+concrete failure mechanism) with severity-tagged bullets; Follow-ups never block this PR and are
+never looped, the orchestrator relays them in the pull request comment and must register every
+Follow-up before marking the PR ready (open a follow-up issue when the project uses issues, record
+it in the PR comment, or fold a small same-surface Follow-up into the same PR), and unrecorded
+Follow-ups block ready. Notes are style/taste/speculation only without a concrete failure
+mechanism; the orchestrator relays them in the pull request comment and final message, never loops
+them, and never sends them to the developer; Notes never trigger rework, block ready/merge, or
+escalate. Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up
+(out-of-scope), never a Note. Findings are looped to zero, Follow-ups are never looped, and Notes
+are explicitly not looped. Repeated-class loop brake: if two consecutive review rounds return
+Findings of the same class (same subsystem or same failure family, for example shell-syntax variants
+of one parser) or the change grows beyond roughly twice the scope/brief intent, the orchestrator
+stops patching round by round before the soft review-round cap, shows the repeated class and
+current Findings, and escalates a design decision to the operator with explicit options: declare or
+limit the threat model, re-scope or split, redesign or set a fail-closed policy, or stop. The
+reviewer must not emit another same-class variant silently: a Finding that is a variant of an
+unbounded or incomplete guarantee is flagged, or the reviewer emits `SCOPE: SPLIT <reason>`/`QUESTION:`;
+concrete in-scope mechanisms remain Findings. `SCOPE: SPLIT <reason>` leaves the split decision to
+the orchestrator (orchestrator decides the split into independent tasks/issues/PRs and continues).
+Routine bookkeeping and trivial scope decisions are orchestrator decisions recorded in the pull
+request comment; operator escalation is reserved for ambiguous or contradictory requirements,
+irreversible or operator-only decisions, the repeated-class loop brake before the cap, and the soft
+review-round cap. In the published PR option the soft review-round cap of 10 completed rounds
+applies; at the cap escalate to the operator with status and options (continue, revise scope or
+task, stop), never cut the flow mid-way. On `request_changes`, the orchestrator relays reviewer
+Findings, Follow-ups, and Notes as a pull request comment, sends Findings and evidence back to
+`developer` with feedback to fix in the working tree, updates the draft PR branch with
+`git commit --amend` and a lease push (`git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>`
+on the PR's own branch only, never a shared or base branch and never a plain `--force`), and calls
+`reviewer` again until APPROVE with no remaining Findings. Checks and review target the same commit
+SHA that is later marked ready. Only after review.action is approved with no remaining Findings,
+every Follow-up is recorded, and required checks are green on that same commit SHA does the
+orchestrator mark the PR ready with `gh pr ready`; never automatically mark a pull request ready or
+merge outside those conditions. Default (operator-only) path: stop and ask the operator to review
+and merge. With a repository or task merge-after-review opt-in, follow the
+[review and merge authority](workflow-contract.md#review-and-merge-authority) to squash-merge
+without another operator confirmation round. Merge only when approved under that policy and `Open
+points` (or pending template items) is empty. Branch updates amend the single PR commit with
+`git commit --amend` and a lease push on the PR's own branch only. Operational step-by-step usage is
+in [Orchestrator delegation runbook](runbook.md#orchestrator-delegation).
 
-### Role definitions
+### Runtime and role design
 
 `roles/roles.json` (manifest version 1) is the single validated source for the closed set of three
-role definitions. Provider Markdown prompts (`roles/developer.md`, `roles/reviewer.md`,
+role definitions; provider Markdown prompts (`roles/developer.md`, `roles/reviewer.md`,
 `roles/dream.md`) remain the byte-identical `--append-system-prompt` files:
 
 | Role ID | Prompt | Tools | Guard profile / extra env | Context | Timeout | Artifacts / workspace |
@@ -1203,85 +1123,69 @@ role definitions. Provider Markdown prompts (`roles/developer.md`, `roles/review
 | `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean per task, resumed within task, no append | 30 min | `output.md`, git workspace, no drift |
 | `dream` | `dream.md` | `read,write,edit,grep,find,ls,memory_search` | `dream` / `PI_KIT_DREAM_MODE=1` | clean, `--no-session`, append `memory/context.md` | 15 min | `output.md`, `report.md`, no workspace/drift |
 
-`PiDelegationRuntime` and `DreamService` load and validate the manifest eagerly in their
-constructors, so a malformed or inconsistent manifest fails loudly at startup with typed `AppError`
-codes (`invalid_role_manifest`, `missing_role_prompt`, `unknown_role_tool`,
-`unknown_guard_profile`, `invalid_role_timeout`, `invalid_role_context`,
-`invalid_role_artifact_policy`). The validator rejects unknown fields, tools, profiles, duplicate
-or missing IDs, unsafe prompt/context/artifact paths, and guard-profile mismatches; adding a role
-requires code support and is outside the closed three-ID validation. `src/domain/role.ts` also holds
-the explicit delegated-role policy table (`DELEGATED_ROLES`: `developer` captures a fresh base and
-returns text, `reviewer` requires a base and returns a structured review); generic base resolution,
-prompt envelope, result formatting, and tool registration in the runtime and extension are driven
-by that table, so a future delegated role needs a manifest entry, a policy entry, and tool metadata
-with its own explicit guard/capability support. `src/application/role-spec.ts`
-turns a definition plus run inputs into the `PiChildRunRequest` consumed by the shared runner, so
-prompts, tool allowlists, guard env flags, timeouts, artifact policy, workspace, and drift
-supervision stay in one place. Guard profiles select the existing extension handlers without new
-environment variables: `none` registers no guard and relies on the tool allowlist, `developer`
-confines writes to the project and blocks delivery/`gh`/shell indirection and startup environment
-injection, `reviewer` blocks write/edit and allows only read-only git bash commands while rejecting
-write redirections and `<>`, and `dream` allows writes only under
-`memory/MEMORY.md` and `memory/wiki/`, resolving symlinks through the same path walker as the
-developer guard so symlink escapes and over-budget symlink chains fail closed.
+`PiDelegationRuntime` and `DreamService` validate the manifest eagerly in their constructors and
+fail loudly with typed `AppError` codes (`invalid_role_manifest`, `missing_role_prompt`,
+`unknown_role_tool`, `unknown_guard_profile`, `invalid_role_timeout`, `invalid_role_context`,
+`invalid_role_artifact_policy`). The validator rejects unknown fields/tools/profiles, duplicate or
+missing IDs, unsafe prompt/context/artifact paths, and guard-profile mismatches; adding a role or
+changing a guard requires code support in `DELEGATED_ROLES` and its tool metadata. Guard profiles
+select extension handlers without new env vars: `developer` confines writes to the project and
+blocks delivery/`gh`/shell indirection and startup environment injection; `reviewer` blocks
+write/edit and allows only read-only git bash while rejecting write redirections and `<>`; `dream`
+allows writes only under `memory/MEMORY.md` and `memory/wiki/` with symlink escape and over-budget
+symlink chain checks. `src/application/role-spec.ts` turns a definition plus run inputs into the
+`PiChildRunRequest` consumed by the shared runner, so prompts, tool allowlists, guard env flags,
+timeouts, artifact policy, workspace, and drift supervision stay in one place. The engine exposes
+no delivery tool or `/v1/deliveries` route.
 
-Delegation tools in the extension post to `/v1/delegations` on the engine. A web chat's Pi RPC
-child authenticates with its per-chat token injected through `PI_KIT_DELEGATION_URL` and
-`PI_KIT_DELEGATION_TOKEN`. Any other Pi session (a terminal `pi` session) has no env token and
-reads the local operator credential from `PI_KIT_HOME/run/delegation.json` (mode 600 in a mode 700
-directory), which the engine writes and rotates at every start; the extension re-reads it on each
-call. Every request carries `sessionId` and `sessionMode` from the Pi tool context
-(`ctx.sessionManager.getSessionId()` and `ctx.mode`); the engine authorizes either credential, uses
-`chatId` for per-chat tokens and the validated Pi session id for the operator credential, and
-records the origin in `meta.json`. Per-chat token authorization fails closed when the chat no
-longer exists, and chat deletion revokes its token, so tokens retained after deletion are
-rejected. The local channel is same-user trust, not a sandbox.
-The engine exposes no delivery tool or `/v1/deliveries` route. The extension client uses `node:http`/`node:https` rather
-than global `fetch`, so Pi's global undici dispatcher and its `httpIdleTimeoutMs` setting (default
-`300000` ms) do not cancel long NDJSON delegation streams; an explicit tool abort still destroys
-the request and cancels the run. The engine validates the request, resolves the per-task base
-commit through the durable store, and launches every delegated invocation and Dream run through one shared
-streaming child runner (`src/application/pi-child.ts` contracts and `src/infrastructure/pi-child-runner.ts`
-RPC executor) with developer/reviewer runs launched as `pi --mode rpc --session-dir
+Delegation tools post to `/v1/delegations`. Web chat Pi RPC children use per-chat credentials in
+`PI_KIT_DELEGATION_URL`/`PI_KIT_DELEGATION_TOKEN`; terminal sessions read
+`PI_KIT_HOME/run/delegation.json` (mode 600 in mode 700 directory) on each call. Requests carry
+`sessionId` and `sessionMode`; per-chat token authorization fails closed when the chat no longer
+exists, chat deletion revokes its token, and the local channel is same-user trust, not a sandbox.
+The extension client uses `node:http`/`node:https` rather than global `fetch`, so Pi's global
+undici dispatcher and its `httpIdleTimeoutMs` setting (default `300000` ms) do not cancel long
+NDJSON delegation streams; an explicit tool abort still destroys the request and cancels the run.
+The engine validates the request, resolves the per-task base commit through the durable store, and
+launches every delegated invocation and Dream run through one shared streaming child runner
+(`src/application/pi-child.ts` contracts and `src/infrastructure/pi-child-runner.ts` RPC executor)
+with developer/reviewer runs launched as `pi --mode rpc --session-dir
 <PI_KIT_HOME>/sessions/delegated/<role> --session-id <sessionId> --no-context-files
 --no-extensions --extension extensions/index.ts --no-prompt-templates --tools <allowlist>
 --append-system-prompt <role prompt>` and Dream launched with `--no-session --no-context-files
 --no-extensions --extension extensions/index.ts --no-skills --no-prompt-templates --tools
-<allowlist> --append-system-prompt <role or memory context>`. The
-session id is the lowercase SHA-256 of role, chat id, resolved directory, and normalized task
-fingerprint (`delegationSessionId`); a new id has no history, so each task starts with a clean
-context, while the same task's continuations (rework feedback, re-review, timeout resume) resume
-the role's session with its history retained. Keep the same `task` text and put deltas in
-`feedback` to resume; a different `task` (new task or split task) starts a fresh session.
-Developer and reviewer use separate role directories and ids even for the same task, so the
-reviewer never sees developer history or implementer narrative, and sessions never cross chats
-or directories. The runner creates the session directory with mode 0700, pre-creates a new Pi
-session JSONL header with mode 0600 (Pi finds it by session id and appends without changing its
-mode), and tightens existing session JSONL files to mode 0600, without altering the delegated
-child's umask so its tool subprocesses create project and test files with the host umask, while
-keeping guard profiles, tools, prompts, and `--no-context-files` unchanged on first run and
-resume. The prompt
-travels as a `prompt` RPC command on stdin, completion waits for `agent_settled` (not the first
-`agent_end`), extension UI dialogs (`select`, `confirm`, `input`, `editor`) are auto-cancelled so a
-headless child cannot block, stdout is framed strictly on LF/CR with `StringDecoder`, and the child
-process group is terminated with SIGTERM then SIGKILL on cancel, timeout, or shutdown on POSIX. A
-child that reports `agent_settled` and ignores stdin EOF is terminated by the post-settlement
-shutdown timer and still classified `completed` when required output is present (empty required
-output still fails as `empty_output`), recording the exit status as-is (`exitCode: null` when
+<allowlist> --append-system-prompt <role or memory context>`. The session id is the lowercase
+SHA-256 of role, chat id, resolved directory, and normalized task fingerprint
+(`delegationSessionId`); a new id has no history, so each task starts with a clean context, while
+the same task's continuations (rework feedback, re-review, timeout resume) resume the role's
+session with its history retained. Keep the same `task` text and put deltas in `feedback` to
+resume; a different `task` (new task or split task) starts a fresh session. Developer and reviewer
+use separate role directories and ids even for the same task, so the reviewer never sees developer
+history or implementer narrative, and sessions never cross chats or directories. The runner
+creates the session directory with mode 0700, pre-creates a new Pi session JSONL header with mode
+0600 (Pi finds it by session id and appends without changing its mode), and tightens existing
+session JSONL files to mode 0600, without altering the delegated child's umask so its tool
+subprocesses create project and test files with the host umask, while keeping guard profiles,
+tools, prompts, and `--no-context-files` unchanged on first run and resume. The prompt travels as
+a `prompt` RPC command on stdin, completion waits for `agent_settled` (not the first `agent_end`),
+extension UI dialogs (`select`, `confirm`, `input`, `editor`) are auto-cancelled so a headless
+child cannot block, stdout is framed strictly on LF/CR with `StringDecoder`, and the child process
+group is terminated with SIGTERM then SIGKILL on cancel, timeout, or shutdown on POSIX. A child
+that reports `agent_settled` and ignores stdin EOF is terminated by the post-settlement shutdown
+timer and still classified `completed` when required output is present (empty required output
+still fails as `empty_output`), recording the exit status as-is (`exitCode: null` when
 signal-terminated, otherwise its numeric exit code); non-escalated genuine non-zero exits or
 unexpected signal terminations remain failed and never reuse assistant output as the error string.
 The runner updates child activity only for valid RPC records, emits concise progress at start/end
-milestones and every 180 s of a running invocation, and maps progress to NDJSON records `{type:"progress", message}`
-with optional `kind` and `elapsedMs` fields that the extension turns into tool updates; progress
-is ephemeral and never written to `memory/history.jsonl`. Child timeouts come from
-`roles/roles.json` (60 minutes for developer, 30 minutes for reviewer, 15 minutes for Dream);
-active children
-are cancelled on session stop,
-client request abort, or engine shutdown; a second
-concurrent delegated run on the same directory is rejected. The runner writes atomic mode-600
-`prompt.md`, `output.md`, and `meta.json` under a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory
-and preserves partial output with `cancelled`/`timed_out` metadata. On `delegation_timeout`
-(developer/reviewer), the orchestrator inspects the run artifacts
+milestones and every 180 s of a running invocation, and maps progress to NDJSON records
+`{type:"progress", message}` with optional `kind` and `elapsedMs` fields that the extension turns
+into tool updates; progress is ephemeral and never written to `memory/history.jsonl`. Child
+timeouts come from `roles/roles.json` (60 minutes for developer, 30 minutes for reviewer, 15
+minutes for Dream); active children are cancelled on session stop, client request abort, or engine
+shutdown; a second concurrent delegated run on the same directory is rejected. The runner writes
+atomic mode-600 `prompt.md`, `output.md`, and `meta.json` under a mode-700
+`PI_KIT_HOME/agent-runs/<id>/` directory and preserves partial output with `cancelled`/`timed_out`
+metadata. On `delegation_timeout` (developer/reviewer), the orchestrator inspects the run artifacts
 (`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`), error/exit details, and worktree state
 (`git status` and `git diff`), splits the task when much remains, or re-calls the subagent in the
 same conversation/worktree with the previous run's artifact paths and a concise done/remaining
@@ -1290,72 +1194,70 @@ artifacts (`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`, `report.md`), 
 Dream notifications, and the Dream lock lease; Dream has no `feedback` parameter and no git
 worktree, so the orchestrator re-runs Dream or lets the next scheduled run continue instead of
 passing `feedback` or inspecting a git worktree. It never treats a timeout as success or silently
-discards partial work. Delegated children do not
-inherit the delegation token or other engine secrets. There is no task database, queue, approval
-state machine, or background task runner.
+discards partial work. Delegated children do not inherit the delegation token or other engine
+secrets. There is no task database, queue, approval state machine, or background task runner.
 
 Base commit state is durable and per task rather than per chat session or directory. `contextKey`
 is the SHA-256 of a versioned JSON tuple containing the chat id, resolved directory, and task
 fingerprint; the task fingerprint is the SHA-256 of the NFC-normalized task with trimmed edges,
 collapsed whitespace, and preserved case. Explicit `request.baseSha` always wins for developer and
-reviewer calls and updates or creates the task record; otherwise a persisted record is reused; a new developer
-task resolves repository `HEAD` and persists it, while non-git directories have no captured base
-(`developer` returns `null` and records none). A reviewer requires an explicit or persisted base and
-fails closed with `delegation_base_required` before any child spawn or artifact, never calling
-`resolveHead` or assuming `HEAD`. Because `/v1/delegations` opens an HTTP 200 NDJSON stream before calling `run()`,
-the engine reports this failure as an in-stream error record `{type:"error",
-code:"delegation_base_required", message}` rather than an HTTP 400, and the extension preserves the
-code in the thrown tool error. Each reviewer invocation resolves the base once and persists it; an
-orchestrator review/rework loop passes the same base to every reviewer and developer rework
-invocation. Records persist across commits, engine/Pi restarts, and review loops.
-
-| Component | Contract | Persistence and behavior |
-| --- | --- | --- |
-| `src/domain/delegation-base.ts` | Task normalization, fingerprint/context key hashing, record validation and sanitization | Pure SHA-256 hashing (lowercase hex keys/fingerprints), schema version 1, bounds 256 entries and 262144 bytes, canonical timestamps, no raw task/directory/chat fields |
-| `DelegationBaseStore` / `FileDelegationBaseStore` | `get(contextKey)`, `put(record)` | `PI_KIT_HOME/delegation/bases.json` (`RuntimePaths.delegationBaseFile`), mode 0600 in mode 0700 directory, `{version:1, entries}`; no cache, re-read per call, unlocked read-modify-write assuming a single engine process per home, atomic sibling tmp + rename + cleanup; malformed, wrong-version, oversized, non-regular, invalid, or evicted entries/records treated absent |
-| `PiDelegationRuntime` | Per-task base resolution and loop propagation | Explicit base wins and writes the record with `updatedAt`; persisted record reused; new developer task captures HEAD; reviewer missing base fails before spawn with `delegation_base_required` in the NDJSON error stream and never assumes HEAD; reviewer prompt shows `Base commit: <sha>` and requests full committed plus uncommitted change since base |
-
-Store writes are an unlocked read-modify-write: the atomic sibling temporary file and rename
-prevent torn files, but not lost updates between concurrent writers. The supported deployment is
-one engine process per `PI_KIT_HOME`; multiple engine instances sharing a home are outside
-supported deployment and could lose entries.
-
-Records contain only `contextKey`, `taskFingerprint`, `baseSha`, and `updatedAt`; raw tasks,
-directories, and chat ids are never persisted or used in filenames. Explicit `baseSha` remains
-7-64 hex syntax-validated only. The extension `developer` and `reviewer` tools accept optional
-`baseSha` and forward it only when supplied.
+reviewer calls and updates or creates the task record; otherwise a persisted record is reused; a
+new developer task resolves repository `HEAD` and persists it, while non-git directories have no
+captured base (`developer` returns `null` and records none). A reviewer requires an explicit or
+persisted base and fails closed with `delegation_base_required` before any child spawn or artifact,
+never calling `resolveHead` or assuming `HEAD`. Because `/v1/delegations` opens an HTTP 200 NDJSON
+stream before calling `run()`, the engine reports this failure as an in-stream error record
+`{type:"error", code:"delegation_base_required", message}` rather than an HTTP 400, and the
+extension preserves the code in the thrown tool error. Each reviewer invocation resolves the base
+once and persists it; an orchestrator review/rework loop passes the same base to every reviewer and
+developer rework invocation. Records persist across commits, engine/Pi restarts, and review loops.
+`src/domain/delegation-base.ts` owns normalization, fingerprint/context-key hashing, record
+validation, and sanitization (`DelegationBaseStore`/`FileDelegationBaseStore` expose `get` and
+`put`; `PiDelegationRuntime` resolves per-task bases and propagates them through loops). Records
+live in `PI_KIT_HOME/delegation/bases.json` (`RuntimePaths.delegationBaseFile`), mode 0600 in a mode
+0700 directory, schema version 1 `{version: 1, entries}` bounded to 256 entries and 262144 bytes,
+with canonical timestamps, no cache, re-read per call, and atomic sibling temporary file + rename +
+cleanup. Store writes are an unlocked read-modify-write: the atomic rename prevents torn files but
+not lost updates, so the supported deployment is one engine process per `PI_KIT_HOME`; multiple
+engine instances sharing a home are outside supported deployment and could lose entries. Records
+contain only `contextKey`, `taskFingerprint`, `baseSha`, and `updatedAt`; raw tasks, directories,
+and chat ids are never persisted or used in filenames. Explicit `baseSha` remains 7-64 hex
+syntax-validated only. The extension `developer` and `reviewer` tools accept optional `baseSha` and
+forward it only when supplied. Malformed, wrong-version, oversized, non-regular, invalid, or
+evicted entries/records are treated as absent.
 
 The shared runner also performs deterministic supervision with no second model and no new tool.
 Supervision values are fixed constants rather than `config.json` entries: 180 s progress interval,
-600 s stall timeout, abort multiplier 2, drift disabled (soft and hard changed-file limits 0), and
-120 s drift grace; retired supervision keys in existing config files are ignored, while internal
-harness and role-capability inputs retain validated bounded ranges.
+600 s stall warning, abort multiplier 2 (1200 s default abort), drift disabled (soft and hard
+changed-file limits 0), and 120 s drift grace; retired supervision keys in existing config files
+are ignored, while internal harness and role-capability inputs retain validated bounded ranges.
 Stall supervision applies to every delegated role and Dream: only valid child RPC records refresh
 activity, and inactivity emits a one-per-episode immediate progress warning (`stall_warning`) at
-600 s then aborts at timeout × 2 (20 minutes) with `stall_abort`, process-group
-SIGTERM→SIGKILL, partial artifact preservation, and typed
-`delegation_stalled`/`dream_stalled`. Long in-flight `bash` calls and compaction emit no child RPC
-events between start and end, so those workloads can reach the fixed 600 s warning and 1200 s abort.
-Drift supervision applies only to definitions with `driftSupervision: true` (`developer`) in git
-repositories with a valid captured `baseSha`; reviewer, Dream, and non-git directories report
-changed files without drift steering. Runtime configuration keeps drift disabled; the developer
-capability remains internally available for harness and role support, and small scoped tasks remain
-the preferred workflow. The runner unions path-limited `git status --porcelain=v1 -z
---untracked-files=all`, working-tree `git diff`, and `git diff <baseSha>` paths without overlapping
-probes. When enabled internally, crossing the soft limit records `drift_warning` and sends
-exactly one bounded RPC `steer` (`drift_steer`, wrap-up wording, no revert instruction) per
-invocation; grace is 120 s, reset only when changed files return to the soft limit, and a rejected
-steer records `drift_steer_failed` without retry. Crossing the hard max aborts immediately without
-sending a steer from the abort tick, though an earlier tick below the hard max may already have sent
-the single steer; grace expiry or hard max records `drift_abort` and maps to `delegation_drift`.
-Probes are unchanged and use the per-task base, so prior committed tasks already captured in a new
-base are excluded while pre-existing uncommitted changes remain counted intentionally.
-Supervision events are written atomically to `meta.json` (`supervision` array, timestamped
-`kind`/`detail`/`inactiveMs`/`changedFiles`/`limit`, and `failureReason`) as they happen so they
-survive a mid-run engine exit, and successful delegation results expose them only as the optional
-`supervision` array while `review` fields stay unchanged. Supervision milestones are
-immediate `{type:"progress", message, kind?, elapsedMs?}` alerts that the extension renders as
-plain progress text without client changes; they never enter `memory/history.jsonl`.
+600 s then aborts at timeout × 2 (20 minutes) with `stall_abort`, process-group SIGTERM→SIGKILL,
+partial artifact preservation, and typed `delegation_stalled`/`dream_stalled`. Long in-flight
+`bash` calls and compaction emit no child RPC events between start and end, so those workloads can
+reach the fixed 600 s warning and 1200 s abort. Drift supervision applies only to definitions with
+`driftSupervision: true` (`developer`) in git repositories with a valid captured `baseSha`; reviewer,
+Dream, and non-git directories report changed files without drift steering. Runtime configuration
+keeps drift disabled; the developer capability remains internally available for harness and role
+support, and small scoped tasks remain the preferred workflow. The runner unions path-limited
+`git status --porcelain=v1 -z --untracked-files=all`, working-tree `git diff`, and
+`git diff <baseSha>` paths without overlapping probes. When enabled internally, crossing the soft
+limit records `drift_warning` and sends exactly one bounded RPC `steer` (`drift_steer`, wrap-up
+wording, no revert instruction) per invocation; grace is 120 s, reset only when changed files
+return to the soft limit, and a rejected steer records `drift_steer_failed` without retry.
+Crossing the hard max aborts immediately without sending a steer from the abort tick, though an
+earlier tick below the hard max may already have sent the single steer; grace expiry or hard max
+records `drift_abort` and maps to `delegation_drift`. Probes use the per-task base, so prior
+committed tasks already captured in a new base are excluded while pre-existing uncommitted changes
+remain counted intentionally. Supervision events are written atomically to `meta.json`
+(`supervision` array, timestamped `kind`/`detail`/`inactiveMs`/`changedFiles`/`limit`, and
+`failureReason`) as they happen so they survive a mid-run engine exit, and successful delegation
+results expose them only as the optional `supervision` array while `review` fields stay unchanged.
+Supervision milestones are immediate `{type:"progress", message, kind?, elapsedMs?}` alerts that the
+extension renders as plain progress text without client changes; they never enter
+`memory/history.jsonl`. Cross-process isolation and environment scrubbing are in
+[Isolation](#isolation).
 
 ## Memory foundation
 
@@ -1630,19 +1532,6 @@ Clearing an unreadable lease requires confirming that no Dream is active on anot
 process. Normal runs, artifacts, cursor advance, archive and notification semantics, and the
 unchanged `pi-kit-dream.timer` cadence remain the same.
 
-Unit tests cover the lock domain/classifier, `DreamLockManager`/`DreamLease` including single-attempt
-release failure and manager close cleanup, SQLite repository and migration v6, Dream service
-lifecycle and close ownership, OperationService lease ordering and rejection before snapshot
-creation, and process liveness; they do not exercise `RpcPiChildRunner`/`buildRoleRunRequest`
-`onSpawn`. Integration tests (`dream-lock`, `dream-service`, `dream-cli`) cover real cross-process
-contention, two `DreamService` instances serializing through the shared lease and
-`DreamService.recoverLock` with real `SystemProcessLiveness`, real child `onSpawn` and orphan
-identity from the shared child runner, SIGKILL auto-recovery, orphan expiry, unreadable recovery
-with `--recover-lock`, engine-versus-CLI contention, and the unchanged timer contract;
-`memory-tools` covers extension per-invocation `Operations` closure and CLI
-`dream`/`--recover-lock` close their per-invocation resources; `make check` and
-`make test-integration` pass.
-
 ## Scheduled jobs
 
 Durable jobs share the same SQLite database and `openSqliteDatabase` migration runner. Migration
@@ -1657,13 +1546,12 @@ loss, and reopening is idempotent and WAL-safe.
 `src/domain/cron.ts` is a self-contained 5-field cron parser/evaluator (Vixie day-of-month or
 day-of-week semantics, local host timezone, bounded five-year search, missed-occurrence count with
 cap) with no new dependency. `src/domain/job.ts` defines job/run records, constants, interval and
-one-shot parsing/canonicalization (intervals stored as canonical integer seconds), next-occurrence
-calculation, and the `run_once` catch-up policy line. `JobRepository` uses explicit column mapping
-and parameterized SQL with transactional claims (`BEGIN IMMEDIATE` re-check of enabled state,
-due time, and no running run), run finish, overlap-skip bookkeeping, interrupted-run recovery, and
-per-job pruning to 200 runs. `JobService` validates names, messages, schedules, existing target
-chats, history limits, caps at 100 jobs, recomputes `next_run_at` on enable, and rejects removing a
-job with an active run (`job_running`).
+one-shot parsing/canonicalization, next-occurrence calculation, and the `run_once` catch-up policy
+line. `JobRepository` uses explicit column mapping and parameterized SQL with transactional claims
+(`BEGIN IMMEDIATE` re-check of enabled state, due time, and no running run), run finish, overlap-skip
+bookkeeping, interrupted-run recovery, and per-job pruning to 200 runs. `JobService` validates
+names, messages, schedules, existing target chats, history limits, caps at 100 jobs, recomputes
+`next_run_at` on enable, and rejects removing a job with an active run (`job_running`).
 
 `JobScheduler` lives in the engine process, reads SQLite on every tick (no cached job list), and
 exposes `recoverInterrupted`, `tick`, `settle`, and `stop` with injected clock, timeout, concurrency
@@ -1677,27 +1565,28 @@ records one `skipped` row with no notification; busy target chats fail with `cha
 error notification; interrupted `running` rows become failed with one error notification each.
 Runs time out via `job_run_timeout_seconds` (default 600) and abort through an `AbortSignal`.
 
-`ChatJobActionRunner` adapts the `JobActionRunner` port to `ChatService.runTurn`, which reuses the
+`ChatJobActionRunner` adapts the `JobActionRunner` port to `ChatService.runTurn`, reusing the
 normal chat prompt path (subscription before prompt, last assistant text as summary, immediate
 handling for command dispositions, backend cancel on abort/timeout), so the turn appears in the
-target chat, streams over SSE, appends to `memory/history.jsonl`, and uses the orchestrator
-`cron` tool. Recursion is documented as a known limitation rather than mechanically blocked in
-issue #54. `JobRunNotificationProducer` maps each executed/interrupted run to one notification with
-source `job`, level `info`/`error`, English title `Job succeeded/failed: <name>`, job name/id and
-chat metadata plus summary or error and catch-up line, and safe `ref: /?chat=<chatId>` so the
-operator can open the session and review it; `notifications_list` exposes those rows to the agent.
-Publish failures log `notification_publish_failed` without altering the run record. A failed job
-tick (top-level tick rejection or per-candidate claim failure) logs `job_tick_failed` or
-`job_claim_failed` with stack and publishes at most one warning per failure class and UTC day with
-source `job` and `ref: /operations`; the normal poll path publishes nothing extra. The CLI exposes
-`pi-kit job add|list|enable|disable|remove|history`; the extension registers one orchestrator-only
-`cron` tool whose `action=add` defaults `chatId` to the current chat (`harness.chatId` from
-`PI_KIT_CHAT_ID`) when omitted, rejects an omitted `chatId` in a terminal session without a current
-chat with a clear error, and validates explicit chat ids (including target chat existence) while
-returning structured tool errors. Its prompt guidance tells the orchestrator to create a durable
-job in the current chat for later, reminder, or periodic requests instead of replying in text only,
-confirming id, name, schedule, chat, and next run; `roles/roles.json` keeps delegated roles without
-`cron`. `pi-kit-dream.timer` is untouched and coexists with the engine's job poller.
+target chat, streams over SSE, appends to `memory/history.jsonl`, and uses the orchestrator `cron`
+tool. Recursion is documented as a known limitation rather than mechanically blocked in issue #54.
+`JobRunNotificationProducer` maps each executed/interrupted run to one notification with source
+`job`, level `info`/`error`, English title `Job succeeded/failed: <name>`, job name/id and chat
+metadata plus summary or error and catch-up line, and safe `ref: /?chat=<chatId>` so the operator
+can open the session; `notifications_list` exposes those rows to the agent. Publish failures log
+`notification_publish_failed` without altering the run record. A failed job tick (top-level tick
+rejection or per-candidate claim failure) logs `job_tick_failed` or `job_claim_failed` with stack
+and publishes at most one warning per failure class and UTC day with source `job` and
+`ref: /operations`; the normal poll path publishes nothing extra.
+
+The operational CLI (`pi-kit job add|list|enable|disable|remove|history`) and orchestrator `cron`
+tool are documented in [Scheduled jobs runbook](runbook.md#scheduled-jobs): `cron` `action=add`
+defaults `chatId` to the current chat (`PI_KIT_CHAT_ID`) when omitted and requires an explicit
+existing `chatId` in a terminal session without a current chat, validates explicit chat ids, and
+returns structured tool errors. Its prompt guidance tells the orchestrator to create a durable job
+for later, reminder, or periodic requests instead of answering in text only, confirming id, name,
+schedule, chat, and next run; `roles/roles.json` keeps delegated roles without `cron`.
+`pi-kit-dream.timer` is untouched and coexists with the engine's job poller.
 
 ## Notifications
 
@@ -2090,11 +1979,33 @@ The engine composes the existing `MemoryService`, `DreamService`, `DoctorService
 - `GET /v1/doctor` returns `DoctorReport { checks, ok, checkedAt, cached }`; `?refresh=1` (or
   `true`) bypasses the cache. Commands run in parallel with a 5 s per-command timeout, reports are
   cached for 10 s, and `ok` is true only when every required check passes. CLI `doctor` still
-  returns `DoctorCheck[]` and exits non-zero on required failure.
+  returns `DoctorCheck[]` and exits non-zero on required failure. Doctor includes required tools
+  (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`), optional `gh`, runtime config, the
+  engine entrypoint, the CLI launcher, `orchestrator-instructions`, `delegation-credential`, the
+  read-only `package-lock` check (git rev-parse/status only; skips non-git as ok; reports a modified
+  package `package-lock.json` with a POSIX-quoted path-limited restore command; never mutates
+  files), optional `packaged-skills`/`packaged-prompts` shadowing diagnostics, optional
+  `memory-context`, optional read-only `retention`, optional read-only `task-store`, and the latest
+  host update transaction (`update-operation`, reporting `status`, `id`, `kind`, `finished`,
+  `error`, `previous`, `current`, and per-step statuses). Optional failures never change
+  required-only overall `ok` or CLI exit status. Operational check list and commands are in
+  [Doctor](runbook.md#doctor) and [Package-lock check and recovery](runbook.md#package-lock-check-and-recovery).
 - `POST /v1/backup` validates `{ destination? }` synchronously through the shared
   `BackupService.destinationPath()` used by the CLI, rejecting empty/oversized/malformed paths and
   destinations inside `PI_KIT_HOME` with `400 invalid_backup_path` before creating any operation;
-  concurrent starts fail with `409 backup_running`.
+  concurrent starts fail with `409 backup_running`. `BackupService` resolves the default
+  destination under runtime `paths.userHome`, snapshots SQLite online with `VACUUM INTO` into a
+  private mode-700 staging directory outside `PI_KIT_HOME` (mode 600, opened read-only), copies the
+  rest of the state (including `tasks/<chatId>/<taskId>/task.json` and `brief.md`) into a filtered
+  staging tree excluding the live database, sidecars, and `*.tmp` files, and creates a hidden
+  same-directory mode-600 `.pi-kit-backup-<pid>-<uuid>.tmp` archive with portable `tar -czf`.
+  The final target stays untouched until commit verifies a non-empty temp, rechecks abort, enforces
+  mode 600, and atomically renames; non-zero tar/empty/abort/timeout/finalization failures leave any
+  previous destination unchanged, cleanup failures log `backup_staging_cleanup_failed` or
+  `backup_temp_cleanup_failed` without masking the outcome, and staging is always removed. Explicit
+  destinations keep atomic overwrite semantics, relative paths resolve against the engine working
+  directory, and the archive format and `run/` contents are unchanged. Commands, restore steps, and
+  guarantees are in [Backup and restore](runbook.md#backup-and-restore).
 - `GET /v1/operations` lists recent in-memory snapshots newest-first (bounded to 50);
   `GET /v1/operations/:id` returns one snapshot or `404 operation_not_found`.
 
@@ -2104,73 +2015,17 @@ The Astro BFF exposes `/api/operations`, `/api/operations/:id`, `/api/operations
 session check with `isAuthenticated` and proxies with the server-side engine token. The authenticated
 `/operations` page renders DOM-only accessible native controls and live regions, confirms Dream
 before mutating memory, and loads initial state from the operations list plus the memory/doctor
-endpoints.
-
-`OperationService` coordinates asynchronous Dream and backup runs without duplicating service
-logic. It captures in-memory snapshots (`id`, `kind`, `status`, `startedAt`, `finishedAt`,
-`progress`, `result`, `error`), enforces single-flight per kind, and leaves Dream's durable
+endpoints. `OperationService` captures in-memory snapshots (`id`, `kind`, `status`, `startedAt`,
+`finishedAt`, `progress`, `result`, `error`), enforces single-flight per kind, leaves Dream's
 cross-process lease to `DreamLockManager` (acquired before snapshot creation so rejected triggers
-create no operation), emits `{ type: "operation",
-operation }` events over the existing `/v1/events` SSE stream on start/progress/completion/failure,
-publishes completion/failure notifications through the shared producers, and aborts active work in
-`dispose()` during engine shutdown before SQLite closes. There is no HTTP cancel endpoint; the UI
-disables submit while an operation is active, and Dream failures remain owned by
+create no operation), emits `{ type: "operation", operation }` over `/v1/events` on
+start/progress/completion/failure, publishes completion/failure notifications through the shared
+producers, and aborts active work in `dispose()` during shutdown before SQLite closes. There is no
+HTTP cancel endpoint; the UI disables submit while active, and Dream failures remain owned by
 `DreamFailureProducer` so exactly one error notification is published. `SystemProcessRunner`
-honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL escalation.
-
-- `doctor` checks required commands (`node`, `pi`, `docker`, `docker-daemon`, `compose`, `git`),
-  optional `gh`, runtime config, the engine entrypoint, the CLI launcher, the shared
-  orchestrator instructions (`orchestrator-instructions`), the local delegation credential, an
-  optional read-only `package-lock` check, and the latest host update transaction
-  (`update-operation`, reporting `status`, `id`, `kind`, `finished`, `error`, `previous`, `current`,
-  and per-step statuses). The `package-lock` check runs only `git rev-parse` and `git status`,
-  never mutates files, skips non-git checkouts as ok, reports a modified package
-  `package-lock.json` with a POSIX-quoted path-limited restore command, and warns to review and
-  preserve intentional `package.json`/dependency changes (never blanket checkout/reset) when
-  other tracked files also differ; optional failure does not change required-only overall `ok`
-  or CLI exit status. The optional read-only `packaged-skills` diagnostic discovers package skills
-  under `skills/*/SKILL.md` and scans Pi's default user auto roots (`<agentDirectory>/skills` then
-  `~/.agents/skills`) for same-name host skills, reporting the winning and package paths without
-  mutating files or precedence; extra host-only skills are ignored, and project-local skills or
-  custom settings roots remain covered by Pi's startup collision warning. The optional read-only
-  `packaged-prompts` diagnostic discovers package prompts under `prompts/*.md` and reports user
-  prompt templates under `<agentDirectory>/prompts/<name>.md` (respecting `PI_CODING_AGENT_DIR`)
-  shadowing a packaged prompt by filename with the winning and package paths without modifying
-  files; extra host-only prompts are ignored. The optional
-  `memory-context` check composes the bounded memory context read-only and reports `ok: false`
-  with the truncated/omitted section summary when an injected section overflows its budget or
-  `memory/MEMORY.md` exceeds its cap, so the operator can prune the source; a `memory/wiki/index.md`
-  over cap is reported as a hygiene advisory without failing context health. The optional read-only
-  `retention` check reports delegated-session and agent-run counts/bytes without mutating files or
-  the database. The optional read-only `task-store` check verifies the tasks directory is
-  readable/writable and reports corrupt `task.json` paths. Optional failure does not change
-  required-only overall `ok` or CLI exit status.
-- `BackupService` (`pi-kit backup [path]`) resolves the default destination under the runtime
-  `paths.userHome` (`join(paths.userHome, "pi-kit-backups", "pi-kit-<timestamp>.tar.gz")`) rather
-  than an ambient OS account-home lookup, while explicit destinations keep trim/validate/resolve
-  semantics; any destination inside `PI_KIT_HOME` (including a default when `userHome` is inside
-  it) is rejected with `invalid_backup_path`. It snapshots SQLite online with `VACUUM INTO` into a
-  private mode-700 staging directory outside `PI_KIT_HOME`, copies the rest of the state (including
-  `tasks/<chatId>/<taskId>/task.json` and `brief.md`) into a filtered staging tree excluding the live
-  database, its `-wal`/`-shm`/`-journal` sidecars, and `*.tmp` files, installs the snapshot at the same relative path derived from
-  `relative(home, paths.databaseFile)` (mode 600 in a mode 700 directory), then creates a hidden
-  same-directory `.pi-kit-backup-<pid>-<uuid>.tmp` archive temp
-  with exclusive mode-600 file creation and descriptor permission enforcement to mode 600 before
-  running portable
-  `tar -czf <temp> -C <staging> <basename(PI_KIT_HOME)>`. The final target stays untouched until
-  commit: after exit 0 and a non-empty temp check it rechecks abort, enforces temp mode 600, reads
-  size, and atomically renames the temp over the destination (marking committed); staged cleanup is
-  logged as `backup_staging_cleanup_failed`, and a separate finally removes any uncommitted temp
-  and logs cleanup failures as `backup_temp_cleanup_failed` without masking the primary error or
-  success. Non-zero tar, empty or missing archive, abort, timeout, and finalization failures leave
-  any previous destination unchanged, map validation/finalization errors to bounded sanitized
-  outcomes, keep one
-  completed/failed notification per started run with no notification for validation or pre-abort,
-  and always remove staging. Explicit destinations keep atomic overwrite semantics, relative paths
-  resolve against the engine working directory, and the archive format, top-level directory, `run/`
-  contents, routes, and notification schema are unchanged.
-- `.github/workflows/release.yml` creates a GitHub release for `v*.*.*` tags.
-- Dream change history/restore (`/dream-log`, `/dream-restore`) remains a documented follow-up.
+honours the optional `AbortSignal` for `tar` with SIGTERM then SIGKILL escalation. Dream
+change history/restore (`/dream-log`, `/dream-restore`) remains a documented follow-up; the
+release workflow creates GitHub releases for `v*.*.*` tags.
 
 ## Package code updates and restart transactions
 
@@ -2181,52 +2036,48 @@ outside the detached update transaction. The canonical external host-terminal up
 an unpinned git package Pi fetches upstream HEAD and, when the commit changes, runs
 `git reset --hard`, `git clean -fdx`, and `npm install --omit=dev --legacy-peer-deps --no-audit
 --no-fund` in its managed checkout. Do not edit or develop in that checkout; keep development in a
-separate clone or worktree, and never run `pi update` from web chat or an engine-managed process because the reset/clean can replace files under a live process. Runtime
-state in `~/.pi-kit` is separate and is not touched by `pi update`; the dirty-`package-lock.json`
-caveat is documented in the runbook.
+separate clone or worktree, and never run `pi update` from web chat or an engine-managed process
+because reset/clean can replace files under a live process. Runtime state in `~/.pi-kit` is separate
+and untouched by `pi update`; the dirty-`package-lock.json` caveat is documented in the
+[package-lock runbook](runbook.md#package-lock-check-and-recovery). The second external command is `pi-kit restart --tunnel` (omit `--tunnel` on hosts without the tunnel profile or on a personal PC).
 
 Restart never fetches package code or runs `pi update`. From an external terminal,
 `pi-kit restart [--tunnel]` synchronously refreshes runtime config, the launcher (embedding the
-package entrypoint), and shared instructions, restarts
-the active engine unit, and runs Compose `up -d --build` (with the tunnel profile when requested).
-`--tunnel` is optional on lifecycle commands and is omitted on hosts without a tunnel or on a
-personal PC. From web chat or another engine-managed process, `/pi-kit restart [--tunnel]`
-schedules the detached in-chat restart transaction described below (#128), which runs the ordered
-`refresh-links`, `compose-up`, `restart-engine`, `verify` steps in SQLite and reports outcomes as
-durable chat notices. The detached in-chat update transaction (`/pi-kit update [--tunnel]`, or a
-CLI `pi-kit update` from an engine-managed scope) instead records `kind = update`, stops the
-engine, runs the package update with `pi update git:github.com/KrohEsteban/pi-kit` only after
-sanitizing the environment, reconciles the lockfile, and `execve`s the updated CLI in the same
-PID before finishing the restart-equivalent steps. An external terminal `pi-kit update` is refused
-with `update_requires_host_pi_cli` and guidance to use the canonical external flow. Both restart
-and update share the durable single-flight lock, and neither path has automatic rollback; update
-operations record previous/current revisions for manual recovery and leave the engine stopped
-after a post-stop failure. Terminal failed rows are immutable: a retry creates a new operation row,
-`pi-kit doctor` reports the latest operation (so a newer in-chat operation clears an earlier failure
-from that view), and an external `pi-kit restart` does not create a row. The same host-terminal rule applies to direct `pi update`/rollback and
-to `rotate-secrets`, which refuses engine-scoped callers with
-`secret_rotation_requires_host_terminal` (#131). README, runbook, maintenance skill, and this
-architecture document keep install/update prerequisites, canonical commands, optional-tunnel
-semantics, and detached update behavior consistent.
+package entrypoint), and shared instructions, restarts the active engine unit, and runs Compose
+`up -d --build` (with the tunnel profile when requested). From web chat or another engine-managed
+process, `/pi-kit restart [--tunnel]` schedules a detached in-chat `restart` transaction. The
+detached in-chat update transaction (`/pi-kit update [--tunnel]`, or a CLI `pi-kit update` from an
+engine-managed scope) records `kind = update`, stops the engine, runs `pi update
+git:github.com/KrohEsteban/pi-kit` only after the managed-checkout preflight, reconciles the
+lockfile, and `execve`s the updated CLI in the same PID before finishing restart-equivalent steps.
+Both share the durable single-flight lock (`409 update_in_progress`) and have no automatic rollback.
+An external terminal `pi-kit update` is refused with `update_requires_host_pi_cli`; engine-scoped
+callers of `rotate-secrets` are refused with `secret_rotation_requires_host_terminal` (#131), the
+same host-terminal rule as direct `pi update`/rollback. Migration v8 additively adds `kind` (default
+`restart` for legacy rows, or `update`), `previous_revision`, and `current_revision` to
+`update_operations`; v9 drops the retired legacy `tasks` table after its rows are archived by the
+database location migration.
 
-Migration v8 additively adds `kind` (default `restart` for legacy rows, or `update`),
-`previous_revision`, and `current_revision` to `update_operations`; the migration is additive and
-idempotent, and legacy rows read as `restart`. Migration v9 drops the retired legacy `tasks`
-table after its rows are archived by the database location migration.
-
-`update` is a two-phase transaction across `execve`: the old CLI prep phase stops the engine,
-runs `pi update` and lockfile reconciliation, then `reload-cli` validates the new
+`update` is a two-phase transaction across `execve`: the prep phase stops the engine, runs the
+checkout preflight and `pi update`, reconciles `package-lock`, and `reload-cli` validates the new
 `bin/pi-kit.mjs` and `execve`s the updated CLI; the activation phase writes marker
-`pi-kit-update-activate-v1` and completes the restart-equivalent steps. The child runs with only
-the four fixed runtime variables (`PATH`, `HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`) plus
-optional non-secret systemd user-bus variables (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`) when
-present and no engine/web/SearXNG/
-Cloudflare/delegation tokens. A `mixed` lockfile fails
-`package_lock_dirty` with no restore.
-Failure policy is fail-loud with no automatic rollback: the engine remains stopped after a
-post-stop failure and previous/current revisions stay recorded. `pi-kit doctor` exposes the latest
-operation as an optional `update-operation` check (status, id, kind, revisions, finish, error,
-step statuses).
+`pi-kit-update-activate-v1` and completes the restart-equivalent steps. Child processes run with
+only the four fixed runtime variables (`PATH`, `HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`) plus
+optional non-secret systemd user-bus variables (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`)
+forwarded explicitly with `systemd-run --setenv`, and no engine/web/SearXNG/Cloudflare/delegation
+tokens. The managed-checkout preflight fails closed with `package_update_checkout_dirty` when the
+checkout is dirty and `package_update_preflight_failed` on git errors without resetting or cleaning;
+a `mixed` lockfile fails `package_lock_dirty` with no restore, a `lock_only` lockfile restores only
+its exact path, and lock inspection/restore failures use `package_lock_check_failed` /
+`package_lock_restore_failed`. Verification always requires the active engine unit, engine
+`/healthz`, Compose `web` running, and web `/healthz`, with failures reported as
+`update_verify_failed`. Failure is fail-loud with no automatic rollback: after any post-stop failure
+the engine stays stopped until the operator repairs or rolls back manually, previous/current
+revisions stay recorded, and terminal rows are immutable (a retry creates a new row). `pi-kit
+doctor` exposes the latest operation as an optional `update-operation` check (status, id, kind,
+revisions, finish, error, step statuses); an external `pi-kit restart` creates no row. Full
+step-by-step commands, verification, and rollback are in
+[Upgrades](runbook.md#upgrades) and [Rollback](runbook.md#rollback).
 
 ## In-chat host update transactions
 
@@ -2237,17 +2088,13 @@ Origin detection in `src/application/update-origin.ts` uses the shared
 `PI_KIT_ENGINE_PID` is present, the current `/proc/self/cgroup` contains an exact
 `pi-kit-engine.service` path component (including nested subgroups; similar names, transient
 update units, Docker, and ordinary user cgroups do not match), or `/proc` ancestry reaches the
-pid, starttime, and boot id recorded in `PI_KIT_HOME/run/engine.json` (the engine writes the
-record only after its listener binds, removes the record on graceful shutdown and failed start,
-and ancestry detection ignores stale records whose recorded pid is no longer alive with the same
-starttime and boot id; the chat RPC child receives `PI_KIT_CHAT_ID`). An external terminal remains
-on the existing synchronous `restart` path and output, while an external terminal `pi-kit update`
-is refused with typed `update_requires_host_pi_cli`, actionable guidance to run the canonical
-`pi update` then `pi-kit restart --tunnel` commands, and no host mutation. In-tree requests require
-the active `pi-kit-engine.service` user unit before any mutation; update preflight additionally
-probes `systemd-run --version`. Inactive or missing units or an unavailable dispatcher fail with
-typed `503 update_dispatch_unavailable` and an actionable hint (`pi-kit service install`, start the
-unit, or run from an external terminal) before recording state or changing the host.
+pid, starttime, and boot id recorded in `PI_KIT_HOME/run/engine.json` (written only after the
+listener binds, removed on graceful shutdown/failed start, stale records ignored; the chat RPC
+child receives `PI_KIT_CHAT_ID`). An external terminal stays on the synchronous restart path, and
+an external terminal `pi-kit update` is refused with `update_requires_host_pi_cli` and no host
+mutation. In-tree requests require the active `pi-kit-engine.service` user unit; update preflight
+also probes `systemd-run --version`. Inactive/missing units or an unavailable dispatcher fail with
+typed `503 update_dispatch_unavailable` before recording state or changing the host.
 
 SQLite migration v5 adds `update_operations` (`status` `scheduled|running|succeeded|failed|
 interrupted|cancelled`, `tunnel`, `package_root`, nullable `chat_id`/`session_id`, `current_step`,
@@ -2256,10 +2103,9 @@ runner pid/starttime/boot id, `error_code`/`error_message`, `notice_delivery`
 single-flight lock shared by restart and update, timestamps), `update_steps` (ordered rows per
 operation kind with status, timestamps, exit code, and a bounded sanitized summary), and
 `chat_notices` (chat-scoped durable outcomes with `UNIQUE(operation_id, chat_id)`). Migration v8
-additively adds `kind` (default `restart` for legacy rows, or `update`), `previous_revision`, and
-`current_revision` to `update_operations`. Summaries and errors pass through
-`boundDiagnostic`/`boundNoticeBody` (whitespace/control collapsing, URL userinfo and
-token/secret/password assignment redaction, and length bounds).
+adds `kind`, `previous_revision`, and `current_revision`; v9 drops the retired legacy `tasks` table
+after archive. Summaries and errors pass through `boundDiagnostic`/`boundNoticeBody` (whitespace
+and control collapsing, URL userinfo and token/secret/password redaction, length bounds).
 
 `HostUpdateService.schedule` records the scheduled operation with its four `restart` steps or eight
 `update` steps only after preflight, then dispatches `systemd-run --user --collect --quiet
@@ -2271,92 +2117,45 @@ present and valid, then `node bin/pi-kit.mjs internal update-run <operationId>` 
 passing no engine, web, or delegation secrets and never synthesizing bus paths when absent.
 Concurrent schedules fail with typed `409 update_in_progress` (cross-kind); a dispatch failure
 finalizes the operation as failed with `update_dispatch_unavailable`, skips the steps, clears
-`active_key`, mirrors one failed notification/chat notice, and makes no host change. External
-terminals never create update state for restart and are refused before any state for update.
+`active_key`, mirrors one failed notification/chat notice, and makes no host change.
 
-The hidden `internal update-run` command runs a separate transient unit with the same OS user but
-no engine tokens. Only `scheduled` operations start (`running`/terminal rows are idempotent or
-rejected); each step records start/end/exit/summary and updates `current_step`. `restart` runs
-`refresh-links` (runtime config, launcher embedding the package entrypoint, shared
-instructions), `compose-up`
-(Docker Compose `up -d --build`, preserving tunnel profile when requested), `restart-engine`
-(requires an active unit; normally runs `systemctl --user restart pi-kit-engine.service`, while
-for a legacy `tasks/pi-kit.sqlite` database it stops the unit, migrates the database to
-`state/pi-kit.sqlite` after the engine is inactive, and starts the unit again), then
-`verify` (bounded polling that always requires the active engine unit, engine `/healthz`, Compose
-reporting the `web` service running, and web `/healthz`; Compose web-service status is probed once
-and then at a coarser interval, web health is skipped only until Compose confirms web running,
-probe errors (Compose failures and unreachable, timed-out, or non-JSON health endpoints) are
-reported distinctly from not-running/not-listed and unhealthy HTTP responses, and failure or
-timeout uses `update_verify_failed` with bounded sanitized diagnostics).
-
-`update` is a two-phase transaction across `execve`. The old CLI prep phase runs `stop-engine`
-(stops the active unit and waits for inactivity, then migrates any legacy `tasks/pi-kit.sqlite`
-database to `state/pi-kit.sqlite` while the engine is stopped; failure `systemd_stop_failed`,
-leaving the engine running and performing no package mutation), `package-update` (records
-`previous_revision`, then runs the managed-checkout preflight before invoking `pi update`: it verifies
-`packageRoot` is itself a git repository root and runs `git -C <packageRoot> status --porcelain
---untracked-files=normal` so tracked changes or non-ignored untracked files fail with typed
-`package_update_checkout_dirty`, git execution errors or other non-zero statuses fail closed with
-typed `package_update_preflight_failed`, non-git installations or nested non-root directories skip
-the check without inspecting an ancestor repository, ignored paths are excluded, and no
-reset/clean or auto-commit/stash occurs; then runs
-`pi update git:github.com/KrohEsteban/pi-kit` only, never `--all` or Pi core, in `PI_KIT_HOME`
-with only the four fixed runtime variables (`PATH`, `HOME`, `PI_KIT_HOME`, `PI_CODING_AGENT_DIR`)
-plus optional non-secret systemd user-bus variables (`XDG_RUNTIME_DIR`,
-`DBUS_SESSION_BUS_ADDRESS`) when present and no engine/web/SearXNG/Cloudflare/delegation tokens;
-failure `package_update_failed`, then records `current_revision`),
-`reconcile-lockfile` (clean or skipped succeeds; `lock_only` restores only the exact lock path
-with `git -C '<root>' restore --source=HEAD --staged --worktree -- '<lockPath>'`, leaving
-`package.json` and other changes alone; `mixed` fails `package_lock_dirty` with no restore;
-inspection/restore failures use `package_lock_check_failed`/`package_lock_restore_failed`), and
-`reload-cli` (validates the new `bin/pi-kit.mjs` and `execve`s the updated CLI in the same PID as
-hidden `pi-kit internal update-activate <operationId>`; missing entrypoint or execve/activation
-failures use `update_activate_failed`, with state/owner guards
-`update_operation_not_found`/`update_operation_running`/`update_operation_kind_mismatch`/
-`update_operation_state_invalid`/`update_operation_owner_mismatch`/`update_step_unknown`). The
-new CLI activation phase validates owner/state and prior succeeded steps, writes the `reload-cli`
-summary with marker `pi-kit-update-activate-v1`, `version`, `root`, and `revision` proving the
-updated code is executing, then completes `refresh-links` (`update_refresh_failed`),
-`compose-up` (`compose_start_failed`, tunnel profile when requested), `start-engine`
-(`systemd_start_failed`), and `verify` (`update_verify_failed`; always requires the active engine
-unit, engine `/healthz`, running Compose `web`, and web `/healthz`, with bounded sanitized
-diagnostics that distinguish probe errors from unhealthy responses and no conditional web skip).
+The hidden `internal update-run` command runs in a separate transient unit with the same OS user
+and no engine tokens. Only `scheduled` operations start. `restart` runs `refresh-links`,
+`compose-up`, `restart-engine`, and `verify`; `update` additionally runs `stop-engine` (migrating
+any legacy database while inactive), `package-update` (checkout preflight, `pi update` with the
+sanitized environment, `previous_revision`/`current_revision`), `reconcile-lockfile`, and
+`reload-cli` across `execve` with marker `pi-kit-update-activate-v1` before the same final steps.
+Failure codes include `package_update_checkout_dirty`, `package_update_preflight_failed`,
+`package_update_failed`, `package_lock_dirty`, `package_lock_check_failed`,
+`package_lock_restore_failed`, `update_activate_failed`, `update_refresh_failed`,
+`compose_start_failed`, `systemd_start_failed`, `systemd_stop_failed`, `systemd_restart_failed`,
+and `update_verify_failed`; state/owner guards cover `update_operation_not_found`,
+`update_operation_running`, `update_operation_kind_mismatch`,
+`update_operation_state_invalid`, `update_operation_owner_mismatch`, and `update_step_unknown`.
+Exact ordered steps, commands, and recovery are in
+[Detached in-chat code update](runbook.md#detached-in-chat-code-update) and
+[Restart semantics](runbook.md#restart-semantics).
 
 Failure policy is fail-loud with no automatic rollback: a failed step marks remaining steps
 `skipped`, finalizes `failed`, releases `active_key`, and never reports success; previous/current
-revisions stay recorded for manual recovery, and after any post-stop failure the engine remains
-stopped until the operator repairs the cause or rolls back manually and restarts it. SIGTERM/
-SIGINT marks the active step cancelled, skips pending steps, finalizes
-`cancelled`/`update_cancelled`, and exits 143.
-
-At engine startup and on each 2 s unref'd tick, `HostUpdateService.reconcileInFlight` leaves live
-runners alone and marks a `running` operation whose runner pid/starttime/boot id is no longer alive
-as `interrupted` (and stale `scheduled` rows past the 30 s grace as interrupted), skipping
+revisions remain for manual recovery, and after a post-stop failure the engine stays stopped until
+the operator repairs or rolls back and restarts it. SIGTERM/SIGINT marks the active step cancelled,
+skips pending steps, finalizes `cancelled`/`update_cancelled`, and exits 143. At engine startup and
+on each 2 s unref'd tick, `HostUpdateService.reconcileInFlight` leaves live runners alone and marks
+dead `running` runners (and stale `scheduled` rows past the 30 s grace) as `interrupted`, skipping
 unfinished steps and clearing `active_key`; terminal rows are never rewritten. `deliverOutcomes`
 selects terminal operations with no `notice_delivery`: for an existing chat it inserts the notice
-idempotently (`UNIQUE(operation_id, chat_id)`), emits a `notice` SSE event carrying `noticeId`,
-and marks `delivered`; for a deleted chat it records `chat_missing` without a notice and uses
-`/operations` in the notification. The same terminal outcome is mirrored into the global
-notification centre as a source `update` notification through
-`UpdateOperationNotificationProducer` (deduped by `update:<operationId>:outcome`, with a `Kind:`
-diagnostic), and external terminal restarts publish source `update` notifications with
-`update:external:<invocationId>:outcome`.
-The chat snapshot returns the newest 50 notices chronologically: legacy no-query responses keep
-`{ summary, messages, notices, context }`, structured history merges the typed `notice` entries with
-`createdAt` timestamps and sets `noticesMerged: true` while retaining the same top-level `notices`
-array for old web clients, and the UI renders initial/older history, snapshot/top-level fallback,
-SSE notices, reload/switch/resync, and older pages once each with per-chat
-`renderedNoticeIds`/`renderedHistoryEntryIds` dedupe and `data-notice-id`; chat-scoped notices stay
-separate from notification-centre rows (projected into both channels for host updates) and neither
-is injected into Pi session transcripts. Chat notices have no source field and remain level-coded
-only; source color coding applies to `/notifications` cards. Deleting a chat removes its
-`chat_notices` rows in the same transaction while the update operation record and
-notification-centre row remain. `pi-kit
-doctor` exposes the latest operation as an optional `update-operation` check (status, id, kind,
-revisions, finish, error, step statuses; `ok` false for failed, interrupted, or cancelled) and
-operators inspect rows directly with SQLite; cancellation is the documented `systemctl --user stop
-pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
+idempotently (`UNIQUE(operation_id, chat_id)`), emits a `notice` SSE event carrying `noticeId`, and
+marks `delivered`; for a deleted chat it records `chat_missing` without a notice and uses
+`/operations` in the notification. The same terminal outcome mirrors into the notification centre
+as a source `update` notification through `UpdateOperationNotificationProducer` (deduped by
+`update:<operationId>:outcome`); external terminal restarts publish source `update` notifications
+with `update:external:<invocationId>:outcome`. Chat notices stay separate from notification-centre
+rows (projected into both channels for host updates) and neither enters Pi session transcripts;
+deleting a chat removes its `chat_notices` rows while the operation record and notification remain.
+`pi-kit doctor` exposes the latest operation as an optional `update-operation` check and
+cancellation is the documented `systemctl --user stop pi-kit-update-<id>.service` path (SIGTERM,
+never a success outcome).
 
 ## Isolation
 

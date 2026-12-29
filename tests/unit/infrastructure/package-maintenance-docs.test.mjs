@@ -513,7 +513,6 @@ test("review and role contract helpers reject stale wording and keep contract su
     ["doc/workflow-contract.md", workflowContract],
     ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
     ["README.md", readme],
-    ["doc/runbook.md", runbook],
     ["doc/architecture.md", architecture],
   ];
   for (const [label, content] of escalationSurfaces) {
