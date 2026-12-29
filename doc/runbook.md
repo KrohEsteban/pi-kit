@@ -1252,7 +1252,11 @@ non-negative numbers, errors `invalid_delegated_session_retention` and
 in existing config files. Retention only deletes delegated session JSONL files under
 `sessions/delegated/<role>/` and `agent-runs/<runId>/` directories older than their configured
 windows; there is no archive/gzip copy, retention lock, per-run success notification, or CLI prune
-command.
+command. Listing and deletion re-validate every path component from `PI_KIT_HOME` with no-follow
+checks right before use, and fail closed when a swapped symlinked component is detected; Node exposes
+no `openat`/dirfd binding, so a narrow check-then-use window remains between the last re-validation
+and the syscall. Unexpected deletion filesystem errors propagate to the janitor failure path, while
+an already-removed entry (`ENOENT`) is treated as removed.
 
 The janitor runs once at engine startup and every 24 hours while the engine is running. Each
 category is skipped when its configured days are 0; the same cycle always purges notifications

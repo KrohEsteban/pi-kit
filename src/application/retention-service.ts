@@ -1,6 +1,6 @@
-import { lstatSync, readdirSync, rmSync, rmdirSync } from "node:fs";
+import { lstatSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import type { Dirent, Stats } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import type { DreamLockReadResult } from "../domain/dream-lock.js";
 import { errorMessage } from "../domain/errors.js";
@@ -92,19 +92,29 @@ function emptyTree(): TreeInfo {
   return { files: [], bytes: 0, newestMtimeMs: 0 };
 }
 
-function inspectTree(root: string): TreeInfo {
+function inspectTree(home: string, root: string): TreeInfo {
   const result = emptyTree();
+  if (rootDirectoryState(home, root) !== "directory") return result;
   let rootStats: Stats;
   try {
     rootStats = lstatSync(root);
   } catch {
     return result;
   }
+  if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) return result;
   result.newestMtimeMs = Number(rootStats.mtimeMs);
   const visit = (path: string, stats: Stats): void => {
     if (stats.isSymbolicLink()) return;
     if (stats.isDirectory()) {
-      result.newestMtimeMs = Math.max(result.newestMtimeMs, Number(stats.mtimeMs));
+      if (rootDirectoryState(home, path) !== "directory") return;
+      let currentStats: Stats;
+      try {
+        currentStats = lstatSync(path);
+      } catch {
+        return;
+      }
+      if (!currentStats.isDirectory() || currentStats.isSymbolicLink()) return;
+      result.newestMtimeMs = Math.max(result.newestMtimeMs, Number(currentStats.mtimeMs));
       let entries: Dirent[];
       try {
         entries = readdirSync(path, { withFileTypes: true });
@@ -112,45 +122,141 @@ function inspectTree(root: string): TreeInfo {
         return;
       }
       for (const entry of entries) {
+        const child = join(path, entry.name);
         let childStats: Stats;
         try {
-          childStats = lstatSync(join(path, entry.name));
+          childStats = lstatSync(child);
         } catch {
           continue;
         }
-        visit(join(path, entry.name), childStats);
+        visit(child, childStats);
       }
       return;
     }
     if (stats.isFile()) {
+      const parent = dirname(path);
+      if (rootDirectoryState(home, parent) !== "directory") return;
+      let currentStats: Stats;
+      try {
+        currentStats = lstatSync(path);
+      } catch {
+        return;
+      }
+      if (!currentStats.isFile() || currentStats.isSymbolicLink()) return;
       result.files.push(path);
-      result.bytes += Number(stats.size);
-      result.newestMtimeMs = Math.max(result.newestMtimeMs, Number(stats.mtimeMs));
+      result.bytes += Number(currentStats.size);
+      result.newestMtimeMs = Math.max(result.newestMtimeMs, Number(currentStats.mtimeMs));
     }
   };
   visit(root, rootStats);
   return result;
 }
 
-function removeTree(root: string): void {
+function safeRegularFileStats(home: string, path: string): Stats | null {
+  const parent = dirname(path);
+  if (rootDirectoryState(home, parent) !== "directory") return null;
   let stats: Stats;
   try {
-    stats = lstatSync(root);
+    stats = lstatSync(path);
   } catch {
-    return;
+    return null;
   }
-  if (stats.isDirectory() && !stats.isSymbolicLink()) {
-    let entries: string[];
+  if (!stats.isFile() || stats.isSymbolicLink()) return null;
+  if (rootDirectoryState(home, parent) !== "directory") return null;
+  return stats;
+}
+
+type EntryRemoval =
+  | { status: "removed"; stats: Stats }
+  | { status: "missing" }
+  | { status: "unsafe" };
+
+function isEnoent(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException).code === "ENOENT";
+}
+
+function removeEntryNoFollow(
+  home: string,
+  path: string,
+  accept: (stats: Stats) => boolean,
+): EntryRemoval {
+  const parent = dirname(path);
+  const parentState = rootDirectoryState(home, parent);
+  if (parentState === "missing") return { status: "missing" };
+  if (parentState !== "directory") return { status: "unsafe" };
+  let stats: Stats;
+  try {
+    stats = lstatSync(path);
+  } catch (error) {
+    if (isEnoent(error)) return { status: "missing" };
+    throw error;
+  }
+  if (!accept(stats)) return { status: "unsafe" };
+  const beforeDelete = rootDirectoryState(home, parent);
+  if (beforeDelete === "missing") return { status: "missing" };
+  if (beforeDelete !== "directory") return { status: "unsafe" };
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if (isEnoent(error)) return { status: "missing" };
+    throw error;
+  }
+  return { status: "removed", stats };
+}
+
+function removeRegularFile(home: string, path: string): number | null {
+  const result = removeEntryNoFollow(
+    home,
+    path,
+    (stats) => stats.isFile() && !stats.isSymbolicLink(),
+  );
+  return result.status === "removed" ? Number(result.stats.size) : null;
+}
+
+function removeTree(home: string, root: string): boolean {
+  const rootState = rootDirectoryState(home, root);
+  if (rootState === "missing") return true;
+  if (rootState !== "directory") return false;
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch (error) {
+    if (isEnoent(error)) return true;
+    throw error;
+  }
+  for (const entry of entries) {
+    const parentState = rootDirectoryState(home, root);
+    if (parentState === "missing") return true;
+    if (parentState !== "directory") return false;
+    const child = join(root, entry);
+    let stats: Stats;
     try {
-      entries = readdirSync(root);
-    } catch {
-      entries = [];
+      stats = lstatSync(child);
+    } catch (error) {
+      if (isEnoent(error)) continue;
+      throw error;
     }
-    for (const entry of entries) removeTree(join(root, entry));
-    rmdirSync(root);
-    return;
+    if (stats.isDirectory() && !stats.isSymbolicLink()) {
+      if (!removeTree(home, child)) return false;
+      continue;
+    }
+    const outcome = removeEntryNoFollow(
+      home,
+      child,
+      (current) => !current.isDirectory() || current.isSymbolicLink(),
+    );
+    if (outcome.status === "unsafe") return false;
   }
-  rmSync(root, { force: true });
+  const finalState = rootDirectoryState(home, root);
+  if (finalState === "missing") return true;
+  if (finalState !== "directory") return false;
+  try {
+    rmdirSync(root);
+  } catch (error) {
+    if (isEnoent(error)) return true;
+    throw error;
+  }
+  return true;
 }
 
 function relativePosix(root: string, path: string): string {
@@ -168,10 +274,6 @@ function directoryState(path: string): DirectoryState {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unsafe";
   }
-}
-
-function isRealDirectory(path: string): boolean {
-  return directoryState(path) === "directory";
 }
 
 function rootDirectoryState(home: string, root: string): DirectoryState {
@@ -227,6 +329,7 @@ function delegatedSessionFiles(
     if (!SAFE_DELEGATED_ROLE.test(roleEntry.name)) continue;
     const roleDirectory = resolve(root, roleEntry.name);
     if (!roleDirectory.startsWith(`${root}${sep}`)) continue;
+    if (rootDirectoryState(paths.home, roleDirectory) !== "directory") continue;
     let entries: Dirent[];
     try {
       entries = readdirSync(roleDirectory, { withFileTypes: true });
@@ -239,19 +342,15 @@ function delegatedSessionFiles(
       if (sessionId === null) continue;
       const path = resolve(roleDirectory, entry.name);
       if (!path.startsWith(`${roleDirectory}${sep}`)) continue;
-      try {
-        const stats = lstatSync(path);
-        if (!stats.isFile() || stats.isSymbolicLink()) continue;
-        files.push({
-          name: entry.name,
-          role: roleEntry.name,
-          sessionId,
-          path,
-          mtimeMs: Number(stats.mtimeMs),
-        });
-      } catch {
-        continue;
-      }
+      const stats = safeRegularFileStats(paths.home, path);
+      if (stats === null) continue;
+      files.push({
+        name: entry.name,
+        role: roleEntry.name,
+        sessionId,
+        path,
+        mtimeMs: Number(stats.mtimeMs),
+      });
     }
   }
   return files;
@@ -303,11 +402,8 @@ export class RetentionService {
     };
     const delegated = delegatedSessionFiles(this.paths, rejectRoot);
     const delegatedBytes = delegated.reduce((total, file) => {
-      try {
-        return total + Number(lstatSync(file.path).size);
-      } catch {
-        return total;
-      }
+      const stats = safeRegularFileStats(this.paths.home, file.path);
+      return total + (stats === null ? 0 : Number(stats.size));
     }, 0);
 
     const agentRunsRoot = this.paths.agentRunsDirectory;
@@ -327,8 +423,10 @@ export class RetentionService {
       for (const entry of entries) {
         if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
         if (!isValidAgentRunId(entry.name)) continue;
+        const runDirectory = join(agentRunsRoot, entry.name);
+        if (rootDirectoryState(this.paths.home, runDirectory) !== "directory") continue;
         agentRunDirectories += 1;
-        const tree = inspectTree(join(agentRunsRoot, entry.name));
+        const tree = inspectTree(this.paths.home, runDirectory);
         agentRunFiles += tree.files.length;
         agentRunBytes += tree.bytes;
       }
@@ -382,13 +480,8 @@ export class RetentionService {
           result.delegatedSessions.skippedActive += 1;
           continue;
         }
-        let size: number;
-        try {
-          size = Number(lstatSync(file.path).size);
-        } catch {
-          continue;
-        }
-        rmSync(file.path, { force: true });
+        const size = removeRegularFile(this.paths.home, file.path);
+        if (size === null) continue;
         result.delegatedSessions.files += 1;
         result.delegatedSessions.bytes += size;
         result.delegatedSessions.items.push(relativePosix(this.paths.home, file.path));
@@ -405,7 +498,7 @@ export class RetentionService {
       result.dreamLease = dreamLease;
       if (dreamLease.active) {
         result.agentRuns.skippedActiveDream = true;
-      } else if (rootState === "directory") {
+      } else if (rootDirectoryState(this.paths.home, root) === "directory") {
         const cutoffMs = nowMs - config.agentRunRetentionDays * DAY_MS;
         let entries: Dirent[];
         try {
@@ -421,10 +514,10 @@ export class RetentionService {
             continue;
           }
           const runDirectory = join(root, entry.name);
-          if (!isRealDirectory(runDirectory)) continue;
-          const tree = inspectTree(runDirectory);
+          if (rootDirectoryState(this.paths.home, runDirectory) !== "directory") continue;
+          const tree = inspectTree(this.paths.home, runDirectory);
           if (tree.newestMtimeMs >= cutoffMs) continue;
-          removeTree(runDirectory);
+          if (!removeTree(this.paths.home, runDirectory)) continue;
           result.agentRuns.runs += 1;
           result.agentRuns.files += tree.files.length;
           result.agentRuns.bytes += tree.bytes;
