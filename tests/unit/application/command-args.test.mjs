@@ -91,20 +91,10 @@ test("parses every valid command with an exact strict invocation", () => {
   }
 });
 
-test("rejects extension-only compact in the CLI parser with a typed usage error", () => {
+test("rejects the removed compact subcommand as an unknown command", () => {
   for (const argv of [["compact"], ["compact", "extra"], ["compact", "--tunnel"]]) {
-    expectUsageError(argv, "invalid_command_usage", ["compact", "extension-only", "/pi-kit compact"]);
+    expectUsageError(argv, "invalid_command", ["compact"]);
   }
-  assert.deepEqual(
-    parseCommandArgs(["compact"], { allowExtensionOnly: true }),
-    { ...BASE, command: "compact" },
-  );
-  expectUsageError(
-    ["compact", "--tunnel"],
-    "invalid_command_usage",
-    ["compact", "--tunnel"],
-    { allowExtensionOnly: true },
-  );
 });
 
 test("rejects unknown and CLI-only commands with invalid_command", () => {
@@ -116,6 +106,7 @@ test("rejects unknown and CLI-only commands with invalid_command", () => {
     [["prune"], "prune"],
     [["prune", "--dry-run"], "prune"],
     [["unknown"], "unknown"],
+    [["compact"], "compact"],
     [["--tunnel"], "--tunnel"],
   ]) {
     expectUsageError(argv, "invalid_command", [fragment]);
@@ -142,8 +133,6 @@ test("rejects disallowed, unknown, duplicated, and misplaced flags per command",
     ["stop", "--tunnel"],
     ["status", "--tunnel"],
     ["doctor", "--tunnel"],
-    ["compact", "--tunnel"],
-    ["compact", "--recover-lock"],
     ["rotate-secrets", "--tunnel"],
     ["dream", "--tunnel"],
     ["dream", "--recover-lock", "--recover-lock"],
@@ -164,7 +153,6 @@ test("rejects unexpected positionals, missing subcommands, and extra subcommand 
     ["stop", "extra"],
     ["status", "extra"],
     ["doctor", "extra"],
-    ["compact", "extra"],
     ["rotate-secrets", "extra"],
     ["dream", "extra"],
     ["dream", "--recover-lock", "extra"],
@@ -192,7 +180,6 @@ test("completes /pi-kit top-level subcommands, nested arguments, and flags by pr
       "doctor",
       "memory",
       "dream",
-      "compact",
       "backup",
       "rotate-secrets",
       "service",

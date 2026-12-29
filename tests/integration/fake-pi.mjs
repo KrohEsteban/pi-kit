@@ -241,22 +241,24 @@ function appendSessionCompaction(summary, tokensBefore) {
 function emitCompaction(reason) {
   const summary = "Fake compaction summary";
   const tokensBefore = contextUsage.tokens ?? 68000;
+  const result = {
+    summary,
+    firstKeptEntryId: "fake-kept",
+    tokensBefore,
+    estimatedTokensAfter: 12000,
+    details: {},
+  };
   write({ type: "compaction_start", reason });
   appendSessionCompaction(summary, tokensBefore);
   contextUsage = { tokens: null, contextWindow, percent: null };
   write({
     type: "compaction_end",
     reason,
-    result: {
-      summary,
-      firstKeptEntryId: "fake-kept",
-      tokensBefore,
-      estimatedTokensAfter: 12000,
-      details: {},
-    },
+    result,
     aborted: false,
     willRetry: false,
   });
+  return result;
 }
 
 function promptMessage(command) {
@@ -922,18 +924,18 @@ function handleChatCommand(command) {
   } else if (command.type === "get_session_stats") {
     response(command, { contextUsage, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost: 0 });
   } else if (command.type === "compact") {
-    const summary = "Fake compaction summary";
-    const tokensBefore = contextUsage.tokens ?? 68000;
-    const result = {
-      summary,
-      firstKeptEntryId: "fake-kept",
-      tokensBefore,
-      estimatedTokensAfter: 12000,
-      details: {},
-    };
-    response(command, result);
-    appendSessionCompaction(summary, tokensBefore);
-    contextUsage = { tokens: null, contextWindow, percent: null };
+    const failure = process.env.FAKE_PI_COMPACT_FAILURE;
+    if (failure !== undefined && failure.length > 0) {
+      write({ type: "response", id: command.id, command: command.type, success: false, error: failure });
+      return;
+    }
+    const result = emitCompaction("manual");
+    const delayMs = Number(process.env.FAKE_PI_COMPACT_DELAY_MS ?? "0");
+    if (Number.isFinite(delayMs) && delayMs > 0) {
+      setTimeout(() => { response(command, result); }, delayMs);
+    } else {
+      response(command, result);
+    }
   } else if (command.type === "get_messages") {
     response(command, { messages: loadHistory() });
   } else if (command.type === "get_commands") {
@@ -963,12 +965,6 @@ function handleChatCommand(command) {
         ]),
       ],
     });
-  } else if (command.type === "prompt" && command.message.startsWith("/pi-kit compact")) {
-    if (process.env.FAKE_PROMPT_LOG) {
-      appendFileSync(process.env.FAKE_PROMPT_LOG, `${JSON.stringify({ message: command.message, images: 0 })}\n`);
-    }
-    response(command, { disposition: "handled" });
-    emitCompaction("manual");
   } else if (command.type === "prompt" && command.message.startsWith("/pi-kit")) {
     if (process.env.FAKE_PROMPT_LOG) {
       appendFileSync(process.env.FAKE_PROMPT_LOG, `${JSON.stringify({ message: command.message, images: 0 })}\n`);

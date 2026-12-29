@@ -636,6 +636,7 @@ let renamingChatId: string | null = null;
 let createChatInFlight: Promise<CreateChatResult> | null = null;
 let chatBusy = false;
 let compactionActive = false;
+let compactionFailureNoticeShown = false;
 let attachmentReservationSequence = 0;
 let promptSubmitInFlight = false;
 let pendingPromptSequence = 0;
@@ -3687,7 +3688,6 @@ const PI_KIT_PALETTE_COMMANDS: ReadonlyArray<{
   { label: "/pi-kit status", descriptionKey: "chat.cmd_pi_kit_status", execute: true },
   { label: "/pi-kit doctor", descriptionKey: "chat.cmd_pi_kit_doctor", execute: true },
   { label: "/pi-kit memory status", descriptionKey: "chat.cmd_pi_kit_memory_status", execute: true },
-  { label: "/pi-kit compact", descriptionKey: "chat.cmd_pi_kit_compact", execute: true },
   { label: "/pi-kit dream", descriptionKey: "chat.cmd_pi_kit_dream", execute: false, insertText: "/pi-kit dream " },
   { label: "/pi-kit backup", descriptionKey: "chat.cmd_pi_kit_backup", execute: false, insertText: "/pi-kit backup " },
   { label: "/pi-kit start", descriptionKey: "chat.cmd_pi_kit_start", execute: false, insertText: "/pi-kit start " },
@@ -4008,6 +4008,22 @@ function insertPaletteText(text: string): void {
   focusElement(promptInput);
 }
 
+async function compactActiveChat(): Promise<void> {
+  const chatId = currentChatId;
+  if (chatId === null) return;
+  compactionFailureNoticeShown = false;
+  try {
+    await api<{ accepted?: boolean }>(`/api/sessions/${encodeURIComponent(chatId)}/compact`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+  } catch {
+    if (currentChatId !== chatId || deletedChatIds.has(chatId)) return;
+    if (!compactionFailureNoticeShown) showNotice(t("chat.compaction_failed"), "error");
+  }
+}
+
 function submitPalettePrompt(text: string): void {
   if (currentChatId === null) return;
   const chatId = currentChatId;
@@ -4260,10 +4276,10 @@ function buildPaletteEntries(rawQuery: string): PaletteEntry[] {
         badge: "◫",
         label: t("chat.palette_compact"),
         description: t("chat.palette_compact_desc"),
-        haystack: `compact compactar contexto context ${t("chat.palette_compact")} ${t("chat.palette_compact_desc")} /pi-kit compact`,
+        haystack: `compact compactar contexto context ${t("chat.palette_compact")} ${t("chat.palette_compact_desc")}`,
         run: () => {
           closeCommandPalette({ restoreFocus: false });
-          submitPalettePrompt("/pi-kit compact");
+          void compactActiveChat();
           focusElement(promptInput);
         },
       });
@@ -6646,6 +6662,7 @@ function resetSelectedChat(
   hideSlashMenu();
   chatTitle.textContent = t("chat.new");
   compactionActive = false;
+  compactionFailureNoticeShown = false;
   contextUsage.hidden = true;
   renderContextUsage(null);
   cancelButton.disabled = false;
@@ -6757,6 +6774,7 @@ async function selectChat(
   hideSlashMenu();
   chatTitle.textContent = snapshot.summary.title;
   compactionActive = false;
+  compactionFailureNoticeShown = false;
   contextUsage.hidden = false;
   renderContextUsage(snapshot.context ?? null);
   messages.replaceChildren();
@@ -7312,11 +7330,13 @@ function openEventStream(): EventSource {
     } else if (event.type === "compaction") {
       if (event.phase === "start") {
         compactionActive = true;
+        compactionFailureNoticeShown = false;
         updateChatStatus();
       } else {
         compactionActive = false;
         updateChatStatus();
         if (event.errorMessage !== undefined && event.errorMessage.length > 0) {
+          compactionFailureNoticeShown = true;
           showNotice(t("chat.compaction_failed"), "error");
         } else if (event.aborted === true) {
           showNotice(t("chat.compaction_aborted"), "info");

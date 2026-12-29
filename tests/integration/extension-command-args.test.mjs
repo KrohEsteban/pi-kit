@@ -54,7 +54,6 @@ test("extension dispatches strict /pi-kit arguments without leaking flags into b
       "doctor",
       "memory",
       "dream",
-      "compact",
       "backup",
       "rotate-secrets",
       "service",
@@ -145,7 +144,7 @@ test("extension /pi-kit preserves Error code values at the command border", { ti
   assert.equal(payload.message, "status probe failed");
 });
 
-test("extension /pi-kit compact triggers Pi compaction without creating host operations", { timeout: 20_000 }, async (t) => {
+test("extension /pi-kit rejects the removed compact subcommand without calling Pi compaction", { timeout: 20_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-extension-compact-"));
   const previousHome = process.env.PI_KIT_HOME;
   const previousChatId = process.env.PI_KIT_CHAT_ID;
@@ -153,15 +152,7 @@ test("extension /pi-kit compact triggers Pi compaction without creating host ope
   delete process.env.PI_KIT_CHAT_ID;
   const jiti = createJiti(import.meta.url);
   const extension = await jiti.import(resolve("extensions/index.ts"));
-  const operationsModule = await jiti.import(resolve("src/application/operations.ts"));
-  const originalClose = operationsModule.Operations.prototype.close;
-  let closeCalls = 0;
-  operationsModule.Operations.prototype.close = function () {
-    closeCalls += 1;
-    return originalClose.call(this);
-  };
   t.after(() => {
-    operationsModule.Operations.prototype.close = originalClose;
     if (previousHome === undefined) delete process.env.PI_KIT_HOME;
     else process.env.PI_KIT_HOME = previousHome;
     if (previousChatId === undefined) delete process.env.PI_KIT_CHAT_ID;
@@ -181,48 +172,11 @@ test("extension /pi-kit compact triggers Pi compaction without creating host ope
     compact: (options) => { compactCalls.push(options); },
   };
   await commands.get("pi-kit").handler("compact", ctx);
-  assert.equal(compactCalls.length, 1);
-  assert.equal(typeof compactCalls[0], "object");
+  assert.equal(compactCalls.length, 0, "the removed compact subcommand must not call Pi compaction");
   assert.equal(notices.length, 1);
   assert.equal(notices[0].level, "info");
-  assert.equal(notices[0].message, "Compactando contexto…");
-  assert.ok(!notices[0].message.includes("{"), "compact must not emit raw JSON");
-  compactCalls[0].onComplete({ summary: "done" });
-  assert.deepEqual(notices[1], { message: "Compactación finalizada", level: "info" });
-  compactCalls[0].onError(new Error("Compaction failed: provider down"));
-  assert.deepEqual(notices[2], { message: "Falló la compactación", level: "error" });
-  compactCalls[0].onError(new Error("Compaction cancelled"));
-  assert.deepEqual(notices[3], { message: "Compactación cancelada", level: "info" });
-  assert.equal(notices.length, 4);
-
-  writeFileSync(join(home, "config.json"), JSON.stringify({ locale: "en" }));
-  await commands.get("pi-kit").handler("compact", ctx);
-  assert.equal(notices[4].message, "Compacting context…");
-  compactCalls[1].onComplete({ summary: "done" });
-  assert.deepEqual(notices[5], { message: "Compaction finished", level: "info" });
-  compactCalls[1].onError(new Error("Compaction failed: provider down"));
-  assert.deepEqual(notices[6], { message: "Compaction failed", level: "error" });
-
-  process.env.PI_KIT_CHAT_ID = "chat-1";
-  const webJiti = createJiti(import.meta.url, { moduleCache: false });
-  const webExtension = await webJiti.import(resolve("extensions/index.ts"));
-  const webCommands = new Map();
-  webExtension.default({
-    registerCommand: (name, options) => webCommands.set(name, options),
-    registerTool: () => {},
-    on: () => () => {},
-  });
-  const noticesBeforeWebCompact = notices.length;
-  await webCommands.get("pi-kit").handler("compact", ctx);
-  assert.equal(compactCalls.length, 3);
-  assert.equal(notices.length, noticesBeforeWebCompact, "web chat suppresses duplicate extension compaction notices");
-  compactCalls[2].onComplete({ summary: "done" });
-  compactCalls[2].onError(new Error("Compaction cancelled"));
-  compactCalls[2].onError(new Error("Compaction failed: provider down"));
-  assert.equal(
-    notices.length,
-    noticesBeforeWebCompact,
-    "web chat compaction end events are left to localized SSE notices",
-  );
-  assert.equal(closeCalls, 0, "compact must not create host operations");
+  const payload = JSON.parse(notices[0].message);
+  assert.equal(payload.code, "invalid_command");
+  assert.doesNotMatch(payload.message, /\bcompact\b/);
+  assert.equal(commands.get("pi-kit").getArgumentCompletions("c"), null);
 });

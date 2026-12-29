@@ -83,9 +83,9 @@ replaces that text with the selected item's `value`.
 pi-kit implements this for `/pi-kit` through the exported
 `getPiKitArgumentCompletions` helper in `src/presentation/command-args.ts`:
 
-- An empty prefix returns all twelve top-level subcommands with short
+- An empty prefix returns all eleven top-level subcommands with short
   descriptions: `start`, `stop`, `restart`, `update`, `status`, `doctor`,
-  `memory`, `dream`, `compact`, `backup`, `rotate-secrets`, and `service`.
+  `memory`, `dream`, `backup`, `rotate-secrets`, and `service`.
   Top-level values include a trailing space so the editor continues into the
   argument.
 - Prefixes filter top-level commands (`d` returns `doctor` and `dream`).
@@ -132,9 +132,9 @@ template or skill command into a prompt, or starts a normal agent turn.
 Extension notifications stream back as inline `notice` SSE events, and
 interactive `select`/`confirm`/`input`/`editor` requests open the web extension
 UI dialog. The palette also lists the explicit `/pi-kit` subcommand catalog
-with argument hints: `/pi-kit status`, `/pi-kit doctor`, `/pi-kit memory
-status`, and `/pi-kit compact` execute directly through the optimistic prompt
-path (preserving the composer draft), while `/pi-kit dream [--recover-lock]`,
+with argument hints: `/pi-kit status`, `/pi-kit doctor`, and `/pi-kit memory
+status` execute directly through the optimistic prompt path (preserving the
+composer draft), while `/pi-kit dream [--recover-lock]`,
 `/pi-kit backup [path]`, `/pi-kit start [--tunnel]`, `/pi-kit stop`, `/pi-kit
 restart [--tunnel]`, and `/pi-kit update [--tunnel]` insert `/pi-kit …` with a trailing space for
 operator confirmation/flags. Host-only `/pi-kit rotate-secrets` and
@@ -289,13 +289,19 @@ needs.
 - `pi-kit serve` runs the engine in the foreground for hosts without systemd.
 - Hidden `pi-kit internal update-run <id>` and `pi-kit internal update-activate
   <id>` execute detached update transactions.
-- `compact` is extension-only: `/pi-kit compact` works in Pi sessions and web
-  chat, while the CLI rejects it with `invalid_command_usage`.
+- Strict per-command argument parsing rejects misplaced, duplicated, or unknown
+  flags/arguments with `invalid_command_usage` (HTTP/CLI exit 2); unknown,
+  CLI-only, and removed subcommands such as `compact` are rejected with
+  `invalid_command`.
+- Manual compaction is not a `/pi-kit` subcommand: terminal Pi uses its built-in
+  `/compact [instructions]`, and web chat uses `POST /api/sessions/:id/compact`
+  (BFF) → `POST /v1/sessions/:id/compact` (engine), which sends Pi's `compact`
+  RPC with optional `customInstructions`.
 
 ### Extension command, tools, template, jobs, and notifications
 
 - `/pi-kit` supports `start [--tunnel]`, `stop`, `restart [--tunnel]`,
-  `update [--tunnel]`, `status`, `compact`, `doctor`, `memory status`,
+  `update [--tunnel]`, `status`, `doctor`, `memory status`,
   `dream [--recover-lock]`, `backup [path]`, `rotate-secrets`, and
   `service install`, with strict per-command argument parsing and terminal
   argument completions. CLI-only `job` and `serve` are rejected by `/pi-kit`.
@@ -443,8 +449,8 @@ The web UI already expresses several Pi commands through other controls:
 the palette **New conversation** / `/nuevo` action; **session list/search** is
 the sidebar filter, pagination, and selection plus the palette Sessions group;
 **rename/delete** are sidebar row actions and palette current-session actions;
-**compact** is `/pi-kit compact` through the palette/prompt path and palette
-**Compact context** action; **notifications** are the `/notifications` page, sidebar badge, and inline chat
+**compact** is Pi's terminal `/compact` and the palette **Compact context**
+action, which calls `POST /api/sessions/:id/compact` (engine `compact` RPC); **notifications** are the `/notifications` page, sidebar badge, and inline chat
 notices plus the palette action; **operations/memory**
 are the `/operations` page and palette action; **language** is the locale
 select and palette action; and **logout** is the sidebar/logout route that
@@ -472,7 +478,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/tree` | Pi built-in | absent | not exposed | Follow-up using RPC `get_tree`/`navigateTree` and a web tree dialog; not in #261 alone. |
 | `/fork` | Pi built-in | absent | not exposed | Follow-up using RPC `get_fork_messages`/`fork` plus engine/BFF routes. |
 | `/clone` | Pi built-in | absent | not exposed | Follow-up using RPC `clone` plus engine/BFF routes. |
-| `/compact [instructions]` | Pi built-in | partial | insert text / execute prompt | Base compaction is available through extension-only `/pi-kit compact`; custom instructions are unsupported (`compact` `maxPositionals: 0` in `command-args.ts`, so `/pi-kit compact focus on X` is rejected with `invalid_command_usage`, and `ctx.compact` is called without custom instructions). Follow-up: add instruction pass-through to `/pi-kit compact` or an RPC route; #261 lists `/pi-kit compact` from `get_commands` and palette catalog/action (built-in `/compact` is not in `get_commands`). |
+| `/compact [instructions]` | Pi built-in | available | client action | Terminal Pi keeps its built-in `/compact [instructions]`; web chat's palette **Compact context** action calls `POST /api/sessions/:id/compact` → `POST /v1/sessions/:id/compact`, which emits Pi's `compact` RPC with optional `customInstructions`, returns `202 { accepted: true }` after the RPC is accepted, propagates typed immediate errors (`chat_not_found` 404, `chat_not_running` 409, `chat_busy` 409, `invalid_compact_instructions` 400, `pi_not_running` 503, `pi_rpc_error` 502), and reuses the existing compaction SSE events, context refresh, and persisted history entry. |
 | `/import <path>` | Pi built-in | absent | not exposed | Follow-up session import upload/API, otherwise out of web scope because it accepts host paths. |
 | `/copy` | Pi built-in | absent | not exposed | Follow-up client clipboard action on the last assistant message; not added in #261 because no safe implementation was defined. |
 | `/export [path]` | Pi built-in | absent | not exposed | Follow-up download endpoint using RPC `export_html` or session JSONL, with review warning. |
@@ -493,7 +499,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `/pi-kit doctor` | Extension/CLI | available | execute prompt / page/button/link | `/operations` doctor panel and #261 palette catalog direct execution of `/pi-kit doctor`. |
 | `/pi-kit memory status` | Extension/CLI | available | execute prompt / page/button/link | `/operations` memory panel and #261 palette catalog direct execution of `/pi-kit memory status`. |
 | `/pi-kit dream [--recover-lock]` | Extension/CLI | available | page/button/link / insert text | `/operations` Dream trigger plus #261 palette catalog inserts `/pi-kit dream` plus a space (argument hint `[--recover-lock]`) for confirmation; `--recover-lock` is chat/CLI only and explicitly clears a stale or unreadable lock (refusing a proven-live one) without running Dream. |
-| `/pi-kit compact` | Extension-only | available | insert text / execute prompt | #261 lists it in `get_commands` insertion, palette catalog direct execution, and Compact context action; header shows compaction state. |
+| Engine compact route (`POST /v1/sessions/:id/compact`, BFF `POST /api/sessions/:id/compact`) | pi-kit engine/HTTP | available | client action | Web-session authenticated BFF proxies to authenticated engine route; optional `{ customInstructions }` string body; sends Pi's `compact` RPC to the running chat child, returns `202 { accepted: true }`, propagates typed immediate errors, and relies on the existing `compaction`/`context` SSE events and history. |
 | `/pi-kit backup [path]` | Extension/CLI | available | page/button/link / insert text | `/operations` backup form plus #261 palette catalog inserts `/pi-kit backup` plus a space (argument hint `[path]`) for confirmation. |
 | `/pi-kit rotate-secrets` | Extension/CLI host-only | absent | not exposed | Out of web scope; refused in web chat and engine scope (`secret_rotation_requires_host_terminal`); #261 palette hides it. |
 | `/pi-kit service install` | Extension/CLI host-oriented | partial | execute prompt | Callable through the chat extension but rewrites and enables host systemd units; keep host-terminal operational guidance and do not add a web button; #261 palette hides it. |
@@ -533,7 +539,7 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 Issue #261 now covers the web command palette over capabilities that already
 work through the composer or existing pages/actions, including argument hints
 for `/pi-kit` and client-action entries for new chat, session search, rename,
-delete, compact, notifications, operations, locale (with current-URL
+delete, compact (via the engine compact route), notifications, operations, locale (with current-URL
 `return_to`), and local `/nuevo`, `/idioma`, and `/limpiar` slash actions. It
 shows only the Pi resources returned by `get_commands` plus an explicit pi-kit
 web catalog and local actions; it does not pretend terminal-UI built-ins are Pi

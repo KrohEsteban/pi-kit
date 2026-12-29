@@ -292,7 +292,7 @@ explicit `/pi-kit` subcommand catalog with argument hints and local client slash
 actions `/nuevo`, `/idioma`, `/limpiar`; the active-chat list scrolls inside bounded
 results (`overflow-y: auto`, `overflow-x: hidden`, `overscroll-behavior: contain`).
 Enter/click/tap inserts `/name` plus a space without submitting for Pi commands; `/pi-kit status`,
-`/pi-kit doctor`, `/pi-kit memory status`, and `/pi-kit compact` execute through the
+`/pi-kit doctor`, and `/pi-kit memory status` execute through the
 optimistic prompt path while preserving the composer draft; lifecycle/flagged catalog
 entries insert `/pi-kit …` with a trailing space for confirmation and host-only `rotate-secrets` /
 `service install` stay hidden. Actions cover new conversation, clear draft/attachments
@@ -536,7 +536,7 @@ chat, all palette triggers open locally with client slash actions, Actions, and 
 session POST, no `?chat=`, and no URL/history change (issue #203 Option A). All matching
 commands render without a cap, with source badges, plus the explicit `/pi-kit`
 subcommand catalog with argument hints and local client slash actions; `/pi-kit status`,
-`/pi-kit doctor`, `/pi-kit memory status`, and `/pi-kit compact` execute through the
+`/pi-kit doctor`, and `/pi-kit memory status` execute through the
 optimistic prompt path while preserving the composer draft, while lifecycle/flagged
 entries insert `/pi-kit …` with a trailing space for confirmation and host-only
 `rotate-secrets`/`service install` stay hidden. Enter/Tab/click/tap inserts `/name` plus a
@@ -651,12 +651,20 @@ errorMessage? }` and refreshes stats on `agent_settled` and `compaction_end` as
 context per chat, updates it from context events, refreshes it from a resident process when
 `ChatService.getChat` builds either the legacy `{ summary, messages, notices, context }` or
 structured `{ summary, history, notices, context }` snapshot without spawning Pi, and clears it
-on delete/dispose. No SQLite schema or table stores context usage. `/pi-kit compact` invokes Pi's
-extension-context compaction directly, and pi-kit never writes Pi's settings file or sends
-runtime compaction-setting RPCs. The web client renders the snapshot/context SSE value in the
-localized header indicator (warning at 80%+, explicit unknown when `percent` is null), shows a
-compacting status and completion/abort/failure notice from compaction events, and keeps rendering
-persisted compaction history blocks on reload. Pi's `compaction.enabled` and
+on delete/dispose. No SQLite schema or table stores context usage. Manual compaction uses
+`POST /v1/sessions/:id/compact` (web BFF `POST /api/sessions/:id/compact`): after session
+auth and chat/busy validation, the engine sends Pi's `compact` RPC (optional string
+`customInstructions` in the `{}` body) to the running chat child and returns `202 { accepted:
+true }` when Pi accepts it; immediate failures propagate as typed AppError (`chat_not_found`
+404, `chat_not_running` 409, `chat_busy` 409, `invalid_compact_instructions` 400, `pi_not_running`
+503, `pi_rpc_error` 502), while asynchronous completion/failure and context changes continue over
+the existing `compaction`/`context` SSE events and persisted history. Terminal Pi keeps its
+built-in `/compact [instructions]`; `/pi-kit compact` no longer exists. pi-kit never writes Pi's
+settings file or sends runtime compaction-setting RPCs. The web client renders the
+snapshot/context SSE value in the localized header indicator (warning at 80%+, explicit unknown
+when `percent` is null), shows a compacting status and completion/abort/failure notice from
+compaction events, shows localized palette compact failures, and keeps rendering persisted
+compaction history blocks on reload. Pi's `compaction.enabled` and
 `compaction.{reserveTokens,keepRecentTokens,modelOverrides}` thresholds remain in
 `~/.pi/agent/settings.json`, owned by Pi and never written or merged by pi-kit; the web chat cwd
 is home so project `.pi/settings.json` does not apply.

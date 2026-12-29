@@ -182,7 +182,7 @@ export function chatRpcSpec(
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
-  timer: NodeJS.Timeout;
+  timer: NodeJS.Timeout | null;
 }
 
 interface PendingExtensionUi {
@@ -382,6 +382,22 @@ export class PiRpcProcess {
     return parseContextUsage(data.contextUsage);
   }
 
+  public async compact(customInstructions?: string): Promise<void> {
+    try {
+      await this.start();
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError("pi_not_running", `Pi is not available: ${errorMessage(error)}`, 503);
+    }
+    const command: Record<string, unknown> = { type: "compact" };
+    if (customInstructions !== undefined && customInstructions.length > 0) {
+      command.customInstructions = customInstructions;
+    }
+    // Pi responds to `compact` only after summarization completes; it must not be cut off by the
+    // generic 30-second RPC timeout, while process exit/stop still rejects pending requests.
+    await this.request(command, { timeoutMs: null });
+  }
+
   public async commands(): Promise<PiCommand[]> {
     await this.start();
     const data = await this.request({ type: "get_commands" }) as { commands?: unknown };
@@ -469,7 +485,7 @@ export class PiRpcProcess {
     }
     this.#stopping = true;
     for (const pending of this.#pending.values()) {
-      clearTimeout(pending.timer);
+      if (pending.timer !== null) clearTimeout(pending.timer);
       pending.reject(new AppError("pi_process_stopped", "Pi process stopped", 503));
     }
     this.#pending.clear();
@@ -531,7 +547,7 @@ export class PiRpcProcess {
       const pending = this.#pending.get(record.id);
       if (pending === undefined) return;
       this.#pending.delete(record.id);
-      clearTimeout(pending.timer);
+      if (pending.timer !== null) clearTimeout(pending.timer);
       if (record.success === true) pending.resolve(record.data);
       else pending.reject(new AppError("pi_rpc_error", record.error ?? "Pi RPC command failed", 502));
       return;
@@ -746,7 +762,7 @@ export class PiRpcProcess {
 
   private request(
     command: Record<string, unknown>,
-    options?: { isCancelled?: () => boolean; onWritten?: () => void },
+    options?: { isCancelled?: () => boolean; onWritten?: () => void; timeoutMs?: number | null },
   ): Promise<unknown> {
     const id = this.#requestId();
     return new Promise((resolvePromise, rejectPromise) => {
@@ -754,11 +770,15 @@ export class PiRpcProcess {
         rejectPromise(promptCancelledError());
         return;
       }
-      const timer = setTimeout(() => {
-        this.#pending.delete(id);
-        rejectPromise(new AppError("pi_rpc_timeout", "Pi RPC command timed out", 504));
-      }, 30_000);
-      timer.unref?.();
+      const timeoutMs = options?.timeoutMs === undefined ? 30_000 : options.timeoutMs;
+      let timer: NodeJS.Timeout | null = null;
+      if (timeoutMs !== null && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          this.#pending.delete(id);
+          rejectPromise(new AppError("pi_rpc_timeout", "Pi RPC command timed out", 504));
+        }, timeoutMs);
+        timer.unref?.();
+      }
       this.#pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer });
       const written = this.#write({ ...command, id });
       if (written) options?.onWritten?.();
@@ -773,7 +793,7 @@ export class PiRpcProcess {
     const child = this.#child;
     if (child === null || child.stdin.destroyed) {
       for (const pending of this.#pending.values()) {
-        clearTimeout(pending.timer);
+        if (pending.timer !== null) clearTimeout(pending.timer);
         pending.reject(new AppError("pi_not_running", "Pi is not running", 503));
       }
       this.#pending.clear();
@@ -791,7 +811,7 @@ export class PiRpcProcess {
     const token = this.#activeTurnAttempt;
     this.#activeTurnAttempt = null;
     for (const pending of this.#pending.values()) {
-      clearTimeout(pending.timer);
+      if (pending.timer !== null) clearTimeout(pending.timer);
       pending.reject(error);
     }
     this.#pending.clear();

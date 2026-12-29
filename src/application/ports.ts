@@ -47,6 +47,7 @@ export interface ChatBackend {
    * to `DEFAULT_PROMPT_DISPOSITION` ("started") by `ChatService`.
    */
   prompt(chatId: string, text: string, images?: ImageAttachment[]): Promise<PromptDisposition | void>;
+  compact(chatId: string, customInstructions?: string): Promise<void>;
   commands(chatId: string): Promise<PiCommand[]>;
   cancel(chatId: string): Promise<void>;
   respondExtensionUi(chatId: string, requestId: string, response: ExtensionUiReply): Promise<void>;

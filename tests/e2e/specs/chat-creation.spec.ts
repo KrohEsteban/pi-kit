@@ -175,7 +175,7 @@ test("slash input on the landing opens a local palette and waits for submit whil
   await expect(overlay).toBeVisible();
   await expect(search).toHaveValue("/");
   await expect(search).toHaveAttribute("aria-expanded", "true");
-  await expect(results.locator(".slash-item")).toHaveCount(27);
+  await expect(results.locator(".slash-item")).toHaveCount(26);
   expect(commandRequests).toBe(1);
   await page.unroute(SESSIONS_PATH);
 });

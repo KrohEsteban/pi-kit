@@ -155,7 +155,7 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(script, /"\/pi-kit status"/);
   assert.match(script, /"\/pi-kit doctor"/);
   assert.match(script, /"\/pi-kit memory status"/);
-  assert.match(script, /"\/pi-kit compact"/);
+  assert.doesNotMatch(script, /"\/pi-kit compact"/);
   assert.match(script, /"\/pi-kit dream"/);
   assert.match(script, /"\/pi-kit backup"/);
   assert.match(script, /"\/pi-kit start"/);
@@ -182,7 +182,10 @@ test("chat composer exposes icon controls and file attachments", () => {
   assert.match(script, /function clearActiveComposerDraft\(\): void \{/);
   assert.match(script, /navigateFromPalette\("\/notifications"\)/);
   assert.match(script, /navigateFromPalette\("\/operations"\)/);
-  assert.match(script, /submitPalettePrompt\("\/pi-kit compact"\)/);
+  assert.match(script, /\/api\/sessions\/\$\{encodeURIComponent\(chatId\)\}\/compact/);
+  assert.match(script, /void compactActiveChat\(\);/);
+  assert.ok(!Object.hasOwn(catalogs.en, "chat.cmd_pi_kit_compact"));
+  assert.ok(!Object.hasOwn(catalogs.es, "chat.cmd_pi_kit_compact"));
   assert.match(script, /isClientSlashAction\(token\)/);
   assert.doesNotMatch(script, /ensureCommandsSession|moveLandingDraftIntoActiveChat/);
   assert.match(css, /\.command-palette-overlay \{/);

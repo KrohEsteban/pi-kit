@@ -173,6 +173,19 @@ export class PiRpcBackend implements ChatBackend {
     return this.#withLease(chatId, undefined, (process) => process.commands());
   }
 
+  public async compact(chatId: string, customInstructions?: string): Promise<void> {
+    if (this.#busy.has(chatId)) {
+      throw new AppError("chat_busy", "This chat already has an active run", 409);
+    }
+    await this.#withLease(
+      chatId,
+      undefined,
+      (process) => process.compact(customInstructions),
+      undefined,
+      { requireExisting: true },
+    );
+  }
+
   public async cancel(chatId: string): Promise<void> {
     const attempt = this.#attempts.get(chatId);
     if (attempt !== undefined) {
@@ -446,11 +459,17 @@ export class PiRpcBackend implements ChatBackend {
     chatId: string,
     digest?: string,
     attempt?: PromptAttempt,
+    options: { requireExisting?: boolean } = {},
   ): Promise<{ process: PiRpcProcess; created: boolean }> {
     return this.#withAllocationLock(async () => {
       this.#throwIfCancelled(attempt);
       let process = this.#processes.get(chatId);
-      if (process === undefined && this.#tainted.has(chatId)) this.#tainted.delete(chatId);
+      if (process === undefined) {
+        if (this.#tainted.has(chatId)) this.#tainted.delete(chatId);
+        if (options.requireExisting === true) {
+          throw new AppError("chat_not_running", "Chat is not running", 409);
+        }
+      }
       if (process !== undefined && this.#tainted.has(chatId)) {
         await this.#awaitCancellation(this.#forgetAndStop(chatId, "cancelled"), attempt);
         this.#throwIfCancelled(attempt);
@@ -537,8 +556,9 @@ export class PiRpcBackend implements ChatBackend {
     digest: string | undefined,
     operation: (process: PiRpcProcess) => Promise<T>,
     attempt?: PromptAttempt,
+    options: { requireExisting?: boolean } = {},
   ): Promise<T> {
-    const { process, created } = await this.#leaseProcess(chatId, digest, attempt);
+    const { process, created } = await this.#leaseProcess(chatId, digest, attempt, options);
     let discard = false;
     try {
       this.#throwIfCancelled(attempt);
