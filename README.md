@@ -153,7 +153,7 @@ enabled while disabling discovered and built-in extensions (including `/llama` a
 | `/pi-kit service install` | Install and enable the systemd user units |
 | `pi-kit job` (`add`, `list`, `enable`, `disable`, `remove`, `history`) | Manage durable scheduled jobs from the CLI; the orchestrator uses the `cron` tool |
 
-Every command in the table exists in the `pi-kit` CLI and `/pi-kit`; terminal Pi handles manual
+Every command in the table except the CLI-only `job` row exists in the `pi-kit` CLI and `/pi-kit`; terminal Pi handles manual
 context compaction with its built-in `/compact [instructions]`. Arguments are strict per command:
 only the flags shown are accepted (`--tunnel` only for `start`, `restart`, and `update`;
 `--recover-lock` only for `dream`), `memory` requires `status`, `service` requires `install`, and
