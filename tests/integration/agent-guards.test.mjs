@@ -606,6 +606,146 @@ test("bash guard blocks delivery for developer and only allows read-only git for
   }
 });
 
+test("bash guard closes exchange, find, glob/brace, and env bypasses fail-closed", () => {
+  const orchestratorBlocked = [
+    "mv --exch memory/MEMORY.md /tmp/other",
+    "mv --exchange memory/MEMORY.md /tmp/other",
+    "mv --exch /tmp/other memory/MEMORY.md",
+    "find . -maxdepth 0 -fprint memory/MEMORY.md",
+    "find . -maxdepth 0 -fprint0 memory/MEMORY.md",
+    "find . -maxdepth 0 -fls memory/MEMORY.md",
+    "find . -maxdepth 0 -fprintf memory/MEMORY.md '%p'",
+    "find . -maxdepth 0 -fprint memory/MEMORY*.md",
+    "find . -name -fprint -fprint memory/MEMORY.md",
+    "find . -name -fprint -delete",
+    "find . -name -exec -exec sh /tmp/w.sh \\;",
+    "find . -name -fprint -fprint memory/MEMORY*.md",
+    "find . -bogus",
+    "find . -fprint",
+    "find . -delete",
+    "find . -exec sh /tmp/w.sh \\;",
+    "find . -execdir sh /tmp/w.sh \\;",
+    "find . -exec eval 'echo hi > memory/MEMORY.md' \\;",
+    "tee memory/MEMORY*.md",
+    "tee memory/{MEMORY.md,x}",
+    "echo hi > memory/MEMORY*.md",
+    "echo hi > memory/{MEMORY.md,x}",
+    "cp /tmp/note.md memory/MEMORY*.md",
+    "sed -i 's/a/b/' memory/MEMORY*.md",
+    "env 'BASH_FUNC_foo%%=() { git push; }' bash -c foo",
+    "env -- 'BASH_FUNC_foo%%=() { git push; }' bash -c foo",
+    "env -S \"'BASH_FUNC_foo%%=() { git push; }' bash -c foo\"",
+    "env -x bash -c ':'",
+    "t*e memory/MEMORY.md",
+  ];
+  for (const command of orchestratorBlocked) {
+    const verdict = analyzeBashCommand(command, "orchestrator");
+    assert.equal(verdict.blocked, true, `orchestrator should block: ${command}`);
+    assert.match(verdict.reason, /guard/);
+  }
+  for (const command of [
+    "tee memory/MEMORY*.md",
+    "tee memory/{MEMORY.md,x}",
+    "echo hi > memory/MEMORY*.md",
+    "echo hi > memory/{MEMORY.md,x}",
+    "cp /tmp/note.md memory/MEMORY*.md",
+    "cp /tmp/note.md memory/{MEMORY.md,x}",
+    "sed -i 's/a/b/' memory/MEMORY*.md",
+    "find . -maxdepth 0 -fprint memory/MEMORY*.md",
+    "find . -name -fprint -fprint memory/MEMORY*.md",
+  ]) {
+    const verdict = analyzeBashCommand(command, "orchestrator");
+    assert.equal(verdict.blocked, true, `orchestrator should fail closed on glob/brace: ${command}`);
+    assert.match(verdict.reason, /unquoted glob or brace expansion/);
+  }
+
+  const developerBlocked = [
+    "tee memory/MEMORY*.md",
+    "tee memory/{MEMORY.md,x}",
+    "echo hi > memory/MEMORY*.md",
+    "echo hi > memory/{MEMORY.md,x}",
+    "cp /tmp/note.md memory/MEMORY*.md",
+    "sed -i 's/a/b/' memory/MEMORY*.md",
+    "find . -maxdepth 0 -fprint memory/MEMORY*.md",
+    "find . -name -exec -exec sh /tmp/w.sh \\;",
+    "find . -name -fprint -fprint memory/MEMORY*.md",
+    "find . -bogus",
+    "find . -delete",
+    "find . -exec sh /tmp/w.sh \\;",
+    "find . -exec eval 'echo hi > memory/MEMORY.md' \\;",
+    "mv --exch /tmp/note memory/MEMORY*.md",
+    "mv --exchange /tmp/note memory/MEMORY.md",
+    "mv --exch /tmp/note memory/{MEMORY.md,x}",
+    "mv --exchange /tmp/note memory/{MEMORY.md,x}",
+    "env 'BASH_FUNC_foo%%=() { git push; }' bash -c foo",
+    "env -- 'BASH_FUNC_foo%%=() { git push; }' bash -c foo",
+    "env -S \"'BASH_FUNC_foo%%=() { git push; }' bash -c foo\"",
+    "env -x bash -c ':'",
+    "t*e notes.txt",
+  ];
+  for (const command of developerBlocked) {
+    const verdict = analyzeBashCommand(command, "developer");
+    assert.equal(verdict.blocked, true, `developer should block: ${command}`);
+    assert.match(verdict.reason, /developer guard/);
+  }
+
+  const reviewerBlocked = [
+    "tee memory/MEMORY*.md",
+    "tee memory/{MEMORY.md,x}",
+    "echo hi > memory/MEMORY*.md",
+    "find . -name -exec -exec sh /tmp/w.sh \\;",
+    "find . -name -fprint -fprint memory/MEMORY*.md",
+    "find . -exec sh /tmp/w.sh \\;",
+    "find . -exec eval 'echo hi > memory/MEMORY.md' \\;",
+    "mv --exch memory/MEMORY.md /tmp/other",
+    "env 'BASH_FUNC_foo%%=() { git push; }' bash -c foo",
+    "env -- 'BASH_FUNC_foo%%=() { git push; }' bash -c foo",
+  ];
+  for (const command of reviewerBlocked) {
+    const verdict = analyzeBashCommand(command, "reviewer");
+    assert.equal(verdict.blocked, true, `reviewer should block: ${command}`);
+    assert.match(verdict.reason, /reviewer guard/);
+  }
+
+  for (const command of [
+    "find . -name '*.ts'",
+    "find . -maxdepth 0 -fprint /tmp/find-out.txt",
+    "find . -name -fprint",
+    "find . -type f -name '*.ts' -print",
+    "find . -exec echo {} \\;",
+    "tee /tmp/notes.txt",
+    "echo *.ts",
+    "echo hi > 'memory/MEMORY*.md'",
+    "mv /tmp/a /tmp/b",
+    "env FOO=1 bash -c 'echo ok'",
+  ]) {
+    const verdict = analyzeBashCommand(command, "orchestrator");
+    assert.equal(verdict.blocked, false, `orchestrator should allow: ${command} (${verdict.reason})`);
+  }
+  for (const command of [
+    "find . -name '*.ts'",
+    "find . -maxdepth 0 -fprint /tmp/find-out.txt",
+    "find . -name -fprint",
+    "tee notes.txt",
+    "echo *.ts",
+    "sed -i 's/a*/b/' notes.txt",
+    "mv /tmp/a /tmp/b",
+    "env FOO=1 git status",
+  ]) {
+    const verdict = analyzeBashCommand(command, "developer");
+    assert.equal(verdict.blocked, false, `developer should allow: ${command} (${verdict.reason})`);
+  }
+  for (const command of [
+    "git diff 2>&1",
+    "git log 2>/dev/null",
+    "git show >/dev/null 2>&1",
+    "git diff *.ts",
+  ]) {
+    const verdict = analyzeBashCommand(command, "reviewer");
+    assert.equal(verdict.blocked, false, `reviewer should allow: ${command} (${verdict.reason})`);
+  }
+});
+
 test("memory write guard follows symlinked guarded files and directories", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-memory-write-guard-symlinks-"));
   const home = join(root, "home");

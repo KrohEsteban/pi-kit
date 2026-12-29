@@ -124,6 +124,95 @@ const GIT_FORBIDDEN_REVIEWER_OPTIONS = new Set([
 
 const ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const FIND_EXEC_OPTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+const FIND_WRITE_ACTIONS: Record<string, number> = {
+  "-fprint": 1,
+  "-fprint0": 1,
+  "-fls": 1,
+  "-fprintf": 2,
+};
+const FIND_LEADING_FLAG_OPTIONS = new Set(["-H", "-L", "-P"]);
+const FIND_LEADING_VALUE_OPTIONS = new Set(["-D", "-maxdepth", "-mindepth", "-regextype", "-files0-from"]);
+const FIND_NEWER_TIME_CHARS = new Set(["a", "B", "c", "m", "t"]);
+const FIND_PREDICATE_ARITY: Readonly<Record<string, number>> = {
+  "-a": 0,
+  "-and": 0,
+  "-o": 0,
+  "-or": 0,
+  "-not": 0,
+  "!": 0,
+  "(": 0,
+  ")": 0,
+  ",": 0,
+  "-amin": 1,
+  "-anewer": 1,
+  "-atime": 1,
+  "-cmin": 1,
+  "-cnewer": 1,
+  "-ctime": 1,
+  "-mmin": 1,
+  "-mtime": 1,
+  "-newer": 1,
+  "-used": 1,
+  "-empty": 0,
+  "-executable": 0,
+  "-readable": 0,
+  "-writable": 0,
+  "-false": 0,
+  "-true": 0,
+  "-fstype": 1,
+  "-gid": 1,
+  "-group": 1,
+  "-uid": 1,
+  "-user": 1,
+  "-inum": 1,
+  "-links": 1,
+  "-perm": 1,
+  "-samefile": 1,
+  "-size": 1,
+  "-ilname": 1,
+  "-iname": 1,
+  "-ipath": 1,
+  "-iregex": 1,
+  "-iwholename": 1,
+  "-lname": 1,
+  "-name": 1,
+  "-path": 1,
+  "-regex": 1,
+  "-wholename": 1,
+  "-type": 1,
+  "-xtype": 1,
+  "-context": 1,
+  "-flags": 1,
+  "-nouser": 0,
+  "-nogroup": 0,
+  "-prune": 0,
+  "-quit": 0,
+  "-print": 0,
+  "-print0": 0,
+  "-ls": 0,
+  "-printf": 1,
+  "-depth": 0,
+  "-d": 0,
+  "-help": 0,
+  "--help": 0,
+  "-version": 0,
+  "--version": 0,
+  "-maxdepth": 1,
+  "-mindepth": 1,
+  "-mount": 0,
+  "-xdev": 0,
+  "-noleaf": 0,
+  "-ignore_readdir_race": 0,
+  "-noignore_readdir_race": 0,
+  "-daystart": 0,
+  "-follow": 0,
+  "-regextype": 1,
+  "-files0-from": 1,
+  "-warn": 0,
+  "-nowarn": 0,
+};
+const SHELL_GLOB_CHARS = new Set(["*", "?", "[", "]", "{", "}"]);
+const ENV_SHORT_FLAGS = new Set(["0", "i", "v"]);
 const COMMAND_SUBSTITUTION_MARKER = "\u0000";
 const MAX_ENV_SPLIT_EXPANSIONS = 32;
 const MAX_PREFIX_CANDIDATES = 64;
@@ -139,21 +228,29 @@ interface DynamicSpan {
 
 interface TokenMeta {
   dynamicSpans: DynamicSpan[];
+  expansionSpans: DynamicSpan[];
 }
 
-const EMPTY_TOKEN_META: TokenMeta = { dynamicSpans: [] };
+const EMPTY_TOKEN_META: TokenMeta = { dynamicSpans: [], expansionSpans: [] };
 
-function sliceMeta(meta: TokenMeta, start: number, end: number): TokenMeta {
-  if (meta.dynamicSpans.length === 0) return EMPTY_TOKEN_META;
-  const spans: DynamicSpan[] = [];
-  for (const span of meta.dynamicSpans) {
+function sliceSpans(spans: DynamicSpan[], start: number, end: number): DynamicSpan[] {
+  const sliced: DynamicSpan[] = [];
+  for (const span of spans) {
     const overlapStart = Math.max(span.start, start);
     const overlapEnd = Math.min(span.end, end);
     if (overlapStart < overlapEnd) {
-      spans.push({ start: overlapStart - start, end: overlapEnd - start });
+      sliced.push({ start: overlapStart - start, end: overlapEnd - start });
     }
   }
-  return spans.length === 0 ? EMPTY_TOKEN_META : { dynamicSpans: spans };
+  return sliced;
+}
+
+function sliceMeta(meta: TokenMeta, start: number, end: number): TokenMeta {
+  if (meta.dynamicSpans.length === 0 && meta.expansionSpans.length === 0) return EMPTY_TOKEN_META;
+  const dynamicSpans = sliceSpans(meta.dynamicSpans, start, end);
+  const expansionSpans = sliceSpans(meta.expansionSpans, start, end);
+  if (dynamicSpans.length === 0 && expansionSpans.length === 0) return EMPTY_TOKEN_META;
+  return { dynamicSpans, expansionSpans };
 }
 
 interface TokenizedSegment {
@@ -613,6 +710,7 @@ function tokenize(command: string): TokenizedCommand {
   let tokenMetadata: TokenMeta[] = [];
   let token = "";
   let dynamicSpans: DynamicSpan[] = [];
+  let expansionSpans: DynamicSpan[] = [];
   let hasToken = false;
   let tokenQuoted = false;
   let error: string | undefined;
@@ -650,9 +748,14 @@ function tokenize(command: string): TokenizedCommand {
         pendingHeredocOperator = null;
       }
       tokens.push(token);
-      tokenMetadata.push(dynamicSpans.length === 0 ? EMPTY_TOKEN_META : { dynamicSpans });
+      tokenMetadata.push(
+        dynamicSpans.length === 0 && expansionSpans.length === 0
+          ? EMPTY_TOKEN_META
+          : { dynamicSpans, expansionSpans },
+      );
       token = "";
       dynamicSpans = [];
+      expansionSpans = [];
       hasToken = false;
       tokenQuoted = false;
     }
@@ -850,6 +953,7 @@ function tokenize(command: string): TokenizedCommand {
         descriptor = token;
         token = "";
         dynamicSpans = [];
+        expansionSpans = [];
         hasToken = false;
       } else {
         pushToken();
@@ -921,6 +1025,9 @@ function tokenize(command: string): TokenizedCommand {
       pushToken();
       index += 1;
       continue;
+    }
+    if (SHELL_GLOB_CHARS.has(character)) {
+      expansionSpans.push({ start: token.length, end: token.length + 1 });
     }
     token += character;
     hasToken = true;
@@ -1219,20 +1326,39 @@ function parseEnvPrefix(tokens: string[], tokenMetadata: TokenMeta[], start: num
       return false;
     }
     const splitMetadata = split.tokens.map((splitToken) => {
-      if (sourceMeta.dynamicSpans.length === 0) return EMPTY_TOKEN_META;
+      const hasDynamic = sourceMeta.dynamicSpans.length > 0;
+      const hasExpansion = sourceMeta.expansionSpans.length > 0;
+      if (!hasDynamic && !hasExpansion) return EMPTY_TOKEN_META;
       if (split.tokens.length === 1 && splitToken === value) return sourceMeta;
-      return { dynamicSpans: [{ start: 0, end: splitToken.length }] };
+      return {
+        dynamicSpans: hasDynamic ? [{ start: 0, end: splitToken.length }] : [],
+        expansionSpans: hasExpansion ? [{ start: 0, end: splitToken.length }] : [],
+      };
     });
     stream = [...stream.slice(0, index), ...split.tokens, ...stream.slice(index + consumed)];
     metaStream = [...metaStream.slice(0, index), ...splitMetadata, ...metaStream.slice(index + consumed)];
     return true;
   };
+  let optionsEnded = false;
   while (index < stream.length) {
     const token = stream[index] ?? "";
     const tokenMeta = metaStream[index] ?? EMPTY_TOKEN_META;
-    if (token === "--") {
-      index += 1;
+    if (optionsEnded) {
+      if (ASSIGNMENT_PATTERN.test(token)) {
+        assignments.push(token);
+        index += 1;
+        continue;
+      }
+      if (token.includes("=")) {
+        errors.push(`unsupported env assignment token "${token}"`);
+        return { commandTokens: [], commandMetadata: [], assignments, errors };
+      }
       break;
+    }
+    if (token === "--") {
+      optionsEnded = true;
+      index += 1;
+      continue;
     }
     if (token === "-") {
       index += 1;
@@ -1242,6 +1368,10 @@ function parseEnvPrefix(tokens: string[], tokenMetadata: TokenMeta[], start: num
       assignments.push(token);
       index += 1;
       continue;
+    }
+    if (token.includes("=") && !token.startsWith("-")) {
+      errors.push(`unsupported env assignment token "${token}"`);
+      return { commandTokens: [], commandMetadata: [], assignments, errors };
     }
     if (!token.startsWith("-")) break;
     if (token.startsWith("--")) {
@@ -1327,6 +1457,10 @@ function parseEnvPrefix(tokens: string[], tokenMetadata: TokenMeta[], start: num
         index += consumed;
         advanced = true;
         break;
+      }
+      if (!ENV_SHORT_FLAGS.has(option)) {
+        errors.push(`unsupported env option -${option}`);
+        return { commandTokens: [], commandMetadata: [], assignments, errors };
       }
       cursor += 1;
     }
@@ -1531,12 +1665,29 @@ function expandShellPathToken(value: string, meta: TokenMeta, home: string): Exp
   return { normalized: `${replacement}${remainder}`, unsupported: false };
 }
 
+function writeDestinationExpansionVerdict(
+  token: PathToken,
+  mode: BashGuardMode,
+  source: string,
+): BashGuardVerdict | null {
+  if (token.value.length === 0 || token.meta.expansionSpans.length === 0) return null;
+  const guard = mode === "orchestrator" ? "orchestrator guard (memory guard)" : `${mode} guard`;
+  return blocked(
+    `Blocked by the pi-kit ${guard}: ${source} destination "${token.value}" uses an unquoted glob or brace expansion`,
+  );
+}
+
 function guardedBashWriteVerdict(
   token: PathToken,
   context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
   source: string,
 ): BashGuardVerdict | null {
-  if (token.value.length === 0 || token.value.startsWith("-")) return null;
+  if (token.value.length === 0) return null;
+  if (!token.value.startsWith("-")) {
+    const expansionVerdict = writeDestinationExpansionVerdict(token, "orchestrator", source);
+    if (expansionVerdict !== null) return expansionVerdict;
+  }
+  if (token.value.startsWith("-")) return null;
   const expanded = expandShellPathToken(token.value, token.meta, context.home);
   if (expanded.unsupported) {
     return blocked(
@@ -1662,6 +1813,13 @@ function parseCopyMoveOperands(
       if ("error" in resolved) {
         return { sources: [], targetDirectory: false, error: resolved.error };
       }
+      if (resolved.option === "exchange") {
+        return {
+          sources: [],
+          targetDirectory: false,
+          error: "option --exchange is not allowed because it swaps source and destination",
+        };
+      }
       if (resolved.option === "target-directory") {
         if (equalsIndex !== -1) {
           const start = equalsIndex + 1;
@@ -1713,37 +1871,57 @@ function parseCopyMoveOperands(
 
 interface ParsedSedOptions {
   inPlace: boolean;
+  fileIndices: number[];
   error?: string;
 }
 
 function parseSedOptions(args: string[]): ParsedSedOptions {
   let inPlace = false;
+  let scriptProvided = false;
+  const fileIndices: number[] = [];
+  let optionsEnded = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
-    if (arg === "--") break;
-    if (arg.startsWith("--")) {
+    if (!optionsEnded && arg === "--") {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && arg.startsWith("--")) {
       const equalsIndex = arg.indexOf("=");
       const name = equalsIndex === -1 ? arg.slice(2) : arg.slice(2, equalsIndex);
       const resolved = resolveGuardedLongOption(name, SED_LONG_OPTIONS);
-      if ("error" in resolved) return { inPlace, error: resolved.error };
+      if ("error" in resolved) return { inPlace, fileIndices: [], error: resolved.error };
       if (resolved.option === "in-place") inPlace = true;
+      if (resolved.option === "expression" || resolved.option === "file") scriptProvided = true;
       if (resolved.kind === "required" && equalsIndex === -1) index += 1;
       continue;
     }
-    if (!arg.startsWith("-") || arg === "-") continue;
-    for (let cursor = 1; cursor < arg.length; cursor += 1) {
-      const flag = arg[cursor] ?? "";
-      if (flag === "i") {
-        inPlace = true;
-        break;
+    if (!optionsEnded && arg.startsWith("-") && arg !== "-") {
+      for (let cursor = 1; cursor < arg.length; cursor += 1) {
+        const flag = arg[cursor] ?? "";
+        if (flag === "i") {
+          inPlace = true;
+          break;
+        }
+        if (flag === "e" || flag === "f") {
+          scriptProvided = true;
+          if (cursor + 1 >= arg.length) index += 1;
+          break;
+        }
+        if (flag === "l") {
+          if (cursor + 1 >= arg.length) index += 1;
+          break;
+        }
       }
-      if (flag === "e" || flag === "f" || flag === "l") {
-        if (cursor + 1 >= arg.length) index += 1;
-        break;
-      }
+      continue;
     }
+    if (!scriptProvided) {
+      scriptProvided = true;
+      continue;
+    }
+    fileIndices.push(index);
   }
-  return { inPlace };
+  return { inPlace, fileIndices };
 }
 
 function isDirectoryOperand(
@@ -1773,29 +1951,45 @@ function sourceBasename(token: PathToken): PathToken | undefined {
 
 function joinTokens(destination: PathToken, base: PathToken): PathToken {
   const value = join(destination.value, base.value);
-  const spans: DynamicSpan[] = [];
-  if (destination.meta.dynamicSpans.length > 0) {
-    const destinationTrimmed = destination.value.replace(/\/+$/, "");
+  const destinationTrimmed = destination.value.replace(/\/+$/, "");
+  const mapDestinationSpans = (spans: DynamicSpan[]): DynamicSpan[] => {
+    const mapped: DynamicSpan[] = [];
     if (destinationTrimmed.length > 0 && value.startsWith(destinationTrimmed)) {
-      for (const span of destination.meta.dynamicSpans) {
+      for (const span of spans) {
         const end = Math.min(span.end, destinationTrimmed.length);
-        if (span.start < end) spans.push({ start: span.start, end });
+        if (span.start < end) mapped.push({ start: span.start, end });
       }
-    } else {
-      spans.push({ start: 0, end: Math.max(1, value.length) });
+    } else if (spans.length > 0) {
+      mapped.push({ start: 0, end: Math.max(1, value.length) });
     }
-  }
-  if (base.meta.dynamicSpans.length > 0) {
+    return mapped;
+  };
+  const mapBaseSpans = (spans: DynamicSpan[]): DynamicSpan[] => {
+    const mapped: DynamicSpan[] = [];
     if (value.endsWith(base.value)) {
       const offset = value.length - base.value.length;
-      for (const span of base.meta.dynamicSpans) {
-        spans.push({ start: span.start + offset, end: span.end + offset });
+      for (const span of spans) {
+        mapped.push({ start: span.start + offset, end: span.end + offset });
       }
-    } else {
-      spans.push({ start: 0, end: Math.max(1, value.length) });
+    } else if (spans.length > 0) {
+      mapped.push({ start: 0, end: Math.max(1, value.length) });
     }
-  }
-  return { value, meta: spans.length === 0 ? EMPTY_TOKEN_META : { dynamicSpans: spans } };
+    return mapped;
+  };
+  const dynamicSpans = [
+    ...mapDestinationSpans(destination.meta.dynamicSpans),
+    ...mapBaseSpans(base.meta.dynamicSpans),
+  ];
+  const expansionSpans = [
+    ...mapDestinationSpans(destination.meta.expansionSpans),
+    ...mapBaseSpans(base.meta.expansionSpans),
+  ];
+  return {
+    value,
+    meta: dynamicSpans.length === 0 && expansionSpans.length === 0
+      ? EMPTY_TOKEN_META
+      : { dynamicSpans, expansionSpans },
+  };
 }
 
 function analyzeGuardedCommandWrite(
@@ -1821,7 +2015,7 @@ function analyzeGuardedCommandWrite(
       return blocked(`Blocked by the pi-kit memory guard: sed ${sedOptions.error}; it may change the write target`);
     }
     if (!sedOptions.inPlace) return null;
-    for (let index = 0; index < args.length; index += 1) {
+    for (const index of sedOptions.fileIndices) {
       const verdict = guardedBashWriteVerdict(tokenAt(index), context, "sed -i");
       if (verdict !== null) return verdict;
     }
@@ -1879,6 +2073,11 @@ function analyzeOrchestratorSegment(
         `Blocked by the pi-kit orchestrator guard: command position "${commandToken}" uses an unsupported dynamic expansion`,
       );
     }
+    if (commandMetadata.expansionSpans.length > 0) {
+      return blocked(
+        `Blocked by the pi-kit orchestrator guard: command position "${commandToken}" uses an unquoted glob or brace expansion`,
+      );
+    }
     const name = commandName(commandToken);
     const args = tokens.slice(1);
     const argMetadata = prefix.tokenMetadata.slice(1);
@@ -1892,8 +2091,20 @@ function analyzeOrchestratorSegment(
       if (shell.nestedCommand !== undefined) {
         const nestedVerdict = analyzeBashCommand(shell.nestedCommand, "orchestrator", context);
         if (nestedVerdict.blocked) return nestedVerdict;
+        continue;
       }
-      continue;
+      if (shell.scriptArgument !== undefined) {
+        return blocked(
+          `Blocked by the pi-kit orchestrator guard: shell script execution (${shell.scriptArgument}) is not allowed; run commands directly`,
+        );
+      }
+      return blocked(`Blocked by the pi-kit orchestrator guard: interactive shell ${name} is not allowed`);
+    }
+    if (name === "eval") {
+      return blocked("Blocked by the pi-kit orchestrator guard: eval is not allowed");
+    }
+    if (name === "source" || name === ".") {
+      return blocked("Blocked by the pi-kit orchestrator guard: sourcing scripts is not allowed");
     }
     if (name === "find") {
       for (let index = 0; index < args.length; index += 1) {
@@ -1905,7 +2116,20 @@ function analyzeOrchestratorSegment(
           );
         }
       }
-      for (const exec of findExecSegments(args, argMetadata)) {
+      const parsedFind = parseFindExpression(args, argMetadata);
+      if (parsedFind.error !== undefined) {
+        return blocked(`Blocked by the pi-kit orchestrator guard: find ${parsedFind.error}`);
+      }
+      if (parsedFind.hasDelete) {
+        return blocked(
+          "Blocked by the pi-kit orchestrator guard: find -delete is not allowed because it modifies files outside the modeled write actions",
+        );
+      }
+      for (const target of parsedFind.writeTargets) {
+        const verdict = guardedBashWriteVerdict(target.token, context, `find ${target.action}`);
+        if (verdict !== null) return verdict;
+      }
+      for (const exec of parsedFind.execSegments) {
         const findVerdict = analyzeOrchestratorSegment(exec, context);
         if (findVerdict !== null) return findVerdict;
       }
@@ -1941,30 +2165,160 @@ function forbiddenReviewerOption(args: string[]): string | undefined {
   return undefined;
 }
 
-function findExecSegments(
+interface FindWriteTarget {
+  action: string;
+  token: PathToken;
+}
+
+interface ParsedFindExpression {
+  writeTargets: FindWriteTarget[];
+  execSegments: TokenizedSegment[];
+  hasDelete: boolean;
+  error?: string;
+}
+
+function findPredicateArity(token: string): number | undefined {
+  if (Object.hasOwn(FIND_PREDICATE_ARITY, token)) return FIND_PREDICATE_ARITY[token];
+  if (token.startsWith("-newer") && token.length === 8) {
+    const timeChars = [...token.slice(6)];
+    if (timeChars.every((char) => FIND_NEWER_TIME_CHARS.has(char))) return 1;
+  }
+  return undefined;
+}
+
+function parseFindExpression(
   args: string[],
   argMetadata: TokenMeta[] = args.map(() => EMPTY_TOKEN_META),
-): TokenizedSegment[] {
-  const segments: TokenizedSegment[] = [];
-  for (let index = 0; index < args.length; index += 1) {
-    if (!FIND_EXEC_OPTIONS.has(args[index] ?? "")) continue;
-    let end = index + 1;
-    while (end < args.length && args[end] !== ";" && args[end] !== "+") end += 1;
-    if (end > index + 1) {
-      segments.push({
+): ParsedFindExpression {
+  const parsed: ParsedFindExpression = { writeTargets: [], execSegments: [], hasDelete: false };
+  let index = 0;
+  while (index < args.length) {
+    const token = args[index] ?? "";
+    if (token === "--") {
+      index += 1;
+      continue;
+    }
+    if (FIND_LEADING_FLAG_OPTIONS.has(token)) {
+      index += 1;
+      continue;
+    }
+    if (FIND_LEADING_VALUE_OPTIONS.has(token)) {
+      if (index + 1 >= args.length) return { ...parsed, error: `option ${token} requires a value` };
+      index += 2;
+      continue;
+    }
+    if (token === "-O") {
+      if (index + 1 >= args.length || !/^\d+$/.test(args[index + 1] ?? "")) {
+        return { ...parsed, error: "option -O requires a numeric level" };
+      }
+      index += 2;
+      continue;
+    }
+    if (/^-O\d+$/.test(token)) {
+      index += 1;
+      continue;
+    }
+    if (token.startsWith("-") || token === "(" || token === "!" || token === ")" || token === ",") break;
+    index += 1;
+  }
+  while (index < args.length) {
+    const token = args[index] ?? "";
+    if (FIND_EXEC_OPTIONS.has(token)) {
+      let end = index + 1;
+      while (end < args.length && args[end] !== ";" && args[end] !== "+") end += 1;
+      if (end >= args.length) {
+        return { ...parsed, error: `action ${token} is missing a ';' or '+' terminator` };
+      }
+      if (end === index + 1) return { ...parsed, error: `action ${token} requires a command` };
+      parsed.execSegments.push({
         tokens: args.slice(index + 1, end),
         tokenMetadata: argMetadata.slice(index + 1, end),
       });
+      index = end + 1;
+      continue;
     }
-    index = end;
+    if (token === "-delete") {
+      parsed.hasDelete = true;
+      index += 1;
+      continue;
+    }
+    const writeConsumed = FIND_WRITE_ACTIONS[token];
+    if (writeConsumed !== undefined) {
+      if (index + writeConsumed >= args.length) {
+        return {
+          ...parsed,
+          error: `action ${token} requires ${writeConsumed} argument${writeConsumed === 1 ? "" : "s"}`,
+        };
+      }
+      parsed.writeTargets.push({
+        action: token,
+        token: {
+          value: args[index + 1] ?? "",
+          meta: argMetadata[index + 1] ?? EMPTY_TOKEN_META,
+        },
+      });
+      index += writeConsumed + 1;
+      continue;
+    }
+    const arity = findPredicateArity(token);
+    if (arity !== undefined) {
+      if (index + arity >= args.length) {
+        return {
+          ...parsed,
+          error: `predicate ${token} requires ${arity} argument${arity === 1 ? "" : "s"}`,
+        };
+      }
+      index += arity + 1;
+      continue;
+    }
+    if (token.startsWith("-")) return { ...parsed, error: `unsupported predicate "${token}"` };
+    return { ...parsed, error: `unexpected expression token "${token}"` };
   }
-  return segments;
+  return parsed;
 }
 
-function analyzeFindExec(args: string[], mode: BashGuardMode): BashGuardVerdict | null {
-  for (const exec of findExecSegments(args)) {
-    const verdict = analyzeSegment(exec.tokens, mode);
-    if (verdict !== null) return verdict;
+function writeDestinationExpansionForCommand(
+  name: string,
+  args: string[],
+  argMetadata: TokenMeta[],
+  mode: BashGuardMode,
+): BashGuardVerdict | null {
+  const tokenAt = (index: number): PathToken => ({
+    value: args[index] ?? "",
+    meta: argMetadata[index] ?? EMPTY_TOKEN_META,
+  });
+  if (name === "tee") {
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index] ?? "";
+      if (arg.startsWith("-") && arg !== "-") continue;
+      const verdict = writeDestinationExpansionVerdict(tokenAt(index), mode, "tee");
+      if (verdict !== null) return verdict;
+    }
+    return null;
+  }
+  if (name === "sed") {
+    const parsed = parseSedOptions(args);
+    if (parsed.error !== undefined) {
+      return blocked(`Blocked by the pi-kit ${mode} guard: sed ${parsed.error}; it may change the write target`);
+    }
+    if (!parsed.inPlace) return null;
+    for (const index of parsed.fileIndices) {
+      const verdict = writeDestinationExpansionVerdict(tokenAt(index), mode, "sed -i");
+      if (verdict !== null) return verdict;
+    }
+    return null;
+  }
+  if (name === "cp" || name === "mv") {
+    const parsed = parseCopyMoveOperands(
+      args,
+      argMetadata,
+      name === "cp" ? COPY_LONG_OPTIONS : MOVE_LONG_OPTIONS,
+    );
+    if (parsed.error !== undefined) {
+      return blocked(`Blocked by the pi-kit ${mode} guard: ${name} ${parsed.error}; it may change the write target`);
+    }
+    if (parsed.destination === undefined) return null;
+    return writeDestinationExpansionVerdict(parsed.destination, mode, name);
   }
   return null;
 }
@@ -2099,12 +2453,36 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
       `Blocked by the pi-kit ${mode} guard: command substitution in command position is not allowed`,
     );
   }
+  const commandMetadata = prefixes.tokenMetadata[0] ?? EMPTY_TOKEN_META;
+  if (commandMetadata.expansionSpans.length > 0) {
+    return blocked(
+      `Blocked by the pi-kit ${mode} guard: command position "${tokens[0] ?? ""}" uses an unquoted glob or brace expansion`,
+    );
+  }
   const name = commandName(tokens[0] ?? "");
   const args = tokens.slice(1);
+  const argMetadata = prefixes.tokenMetadata.slice(1);
+  const writeExpansionVerdict = writeDestinationExpansionForCommand(name, args, argMetadata, mode);
+  if (writeExpansionVerdict !== null) return writeExpansionVerdict;
 
   if (name === "find") {
-    const findVerdict = analyzeFindExec(args, mode);
-    if (findVerdict !== null) return findVerdict;
+    const parsedFind = parseFindExpression(args, argMetadata);
+    if (parsedFind.error !== undefined) {
+      return blocked(`Blocked by the pi-kit ${mode} guard: find ${parsedFind.error}`);
+    }
+    if (parsedFind.hasDelete) {
+      return blocked(
+        `Blocked by the pi-kit ${mode} guard: find -delete is not allowed because it modifies files outside the modeled write actions`,
+      );
+    }
+    for (const target of parsedFind.writeTargets) {
+      const verdict = writeDestinationExpansionVerdict(target.token, mode, `find ${target.action}`);
+      if (verdict !== null) return verdict;
+    }
+    for (const exec of parsedFind.execSegments) {
+      const verdict = analyzeSegment(exec.tokens, mode, exec.tokenMetadata);
+      if (verdict !== null) return verdict;
+    }
   }
 
   if (SHELL_INTERPRETERS.has(name)) {
@@ -2177,8 +2555,12 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
   return null;
 }
 
-function analyzeSegment(rawTokens: string[], mode: BashGuardMode): BashGuardVerdict | null {
-  for (const prefixes of resolvePrefixes(rawTokens)) {
+function analyzeSegment(
+  rawTokens: string[],
+  mode: BashGuardMode,
+  rawMetadata: TokenMeta[] = rawTokens.map(() => EMPTY_TOKEN_META),
+): BashGuardVerdict | null {
+  for (const prefixes of resolvePrefixes(rawTokens, rawMetadata)) {
     const verdict = analyzeResolvedPrefix(prefixes, mode);
     if (verdict !== null) return verdict;
   }
@@ -2209,6 +2591,10 @@ export function analyzeBashCommand(
   }
   for (const segment of tokenized.segments) {
     const tokens = segment.tokens;
+    for (const target of redirectionTargets(tokens, segment.tokenMetadata)) {
+      const expansionVerdict = writeDestinationExpansionVerdict(target, mode, "output redirection");
+      if (expansionVerdict !== null) return expansionVerdict;
+    }
     if (mode === "reviewer") {
       for (let index = 0; index < tokens.length; index += 1) {
         const token = tokens[index] ?? "";
@@ -2223,7 +2609,7 @@ export function analyzeBashCommand(
         );
       }
     }
-    const verdict = analyzeSegment(tokens, mode);
+    const verdict = analyzeSegment(tokens, mode, segment.tokenMetadata);
     if (verdict !== null) return verdict;
   }
   return { blocked: false };
