@@ -557,8 +557,10 @@ HTTP errors return JSON with `code` and `message` (and `Retry-After: 1` for
 `dream_lock_unavailable`); the extension shows the same typed error as an error notification.
 Engine, CLI, and Dream log structured JSON lines on stderr with `level`, `code`/`event`, `message`,
 and a bounded `stack` for unexpected non-`AppError` failures (expected typed errors keep code/message
-without stack); `uncaughtException`/`unhandledRejection` are logged with stack and exit 1 instead of
-being swallowed, and `notification_publish_failed` keeps its existing `code`/`event` key.
+without stack, except background failures and best-effort `appendHistory` failures which always log
+a bounded stack through the shared helper); `uncaughtException`/`unhandledRejection` are logged with
+stack and exit 1 instead of being swallowed, and `notification_publish_failed` keeps its existing
+`code`/`event` key.
 Unreadable-owner errors include the owner identity and an explicit `--recover-lock` hint.
 Successful runs and no-ops keep the existing output and exit 0. If recording the child identity or
 releasing the lease fails after acquisition, the process logs `dream_lock_child_record_failed` or
@@ -653,7 +655,10 @@ completed`) on the next engine start with one error notification each. Only exec
 runs notify (`source: job`, title `Job succeeded: <name>` or `Job failed: <name>`, body with job
 name/id, chat, summary or error, and `ref: /?chat=<chatId>` so the operator can open and review the
 session; skipped rows do not). Inspect job notifications with `notifications_list` or job history
-with `cron` `action=history`.
+with `cron` `action=history`. Failed scheduler ticks (`job_tick_failed`) and due-job claim failures
+(`job_claim_failed`) log with a bounded stack and publish one `warning` per failure class and UTC
+day with source `job`, `ref: /operations`, and dedupe key `background:<failureClass>:<YYYY-MM-DD>`;
+normal ticks publish no background notification.
 
 Scheduled turns run with the normal orchestrator tools, including `cron`, so a scheduled turn can
 add or edit jobs; recursion is documented as a known limitation with no mechanical guard in #54.
@@ -673,7 +678,8 @@ and on the 24-hour janitor cycle, all notifications with `created_at` older than
 deleted whether read or unread. This purge runs even when both opt-in purge categories are 0, and
 each pass logs one bounded structured
 `notifications_purged` line with the deleted count and `retention_days` (`notifications_purge_failed`
-on failure). It deletes only from `notifications` — never `chat_notices`, `jobs`, or `chats` — and
+on failure, which also publishes a daily deduplicated `retention` warning). It deletes only from
+`notifications` — never `chat_notices`, `jobs`, or `chats` — and
 does not change the contract for recent rows, unread counts, `notifications_list`,
 `/v1/notifications`, or the `/notifications` page.
 
@@ -687,8 +693,9 @@ does not change the contract for recent rows, unread counts, `notifications_list
 | Engine-managed host update transaction (`/pi-kit restart`, `/pi-kit update`, in-engine CLI restart/update, reconciliation/cancel) | `update` | `Host update succeeded`/`failed`/`interrupted`/`cancelled` with status, operation id, `Kind: restart\|update`, and step diagnostics; `ref: /?chat=<chatId>` while the chat exists, else `/operations` | `update:<operationId>:outcome` |
 | External-terminal `pi-kit restart` | `update` | Succeeded/failed with invocation and engine/compose or error detail; `ref: /operations` | `update:external:<invocationId>:outcome` |
 | Scheduled job run | `job` | One row per executed or recovered run (`Job succeeded: <name>` info or `Job failed: <name>` error, job name/id, chat, summary/error and catch-up policy); `ref: /?chat=<chatId>`; inspect with `notifications_list` | `job:<runId>:outcome` |
+| Background job/update ticks and retention/notification-purge janitor failures | `job`, `update`, or `retention` | One `warning` per failure class and UTC day with source matched to the subsystem, a bounded body naming source, failure class, UTC day, and error, and `ref: /operations`; the log keeps the existing `job_tick_failed`/`job_claim_failed`/`update_tick_failed`/`retention_failed`/`notifications_purge_failed` event with a bounded stack; normal ticks/purges publish nothing extra | `background:<failureClass>:<YYYY-MM-DD>` (UTC; no extra state) |
 | Memory health check (startup, daily retention pass, debounced memory-context refresh) | `memory` | One `Memory context unhealthy` warning on the transition to unhealthy naming truncated/omitted sections (included/raw/budget chars) and over-cap paths (raw/max chars), plus `Memory context healthy` resolution info when recovered; `ref: /operations` | Dedupe by health state with no cooldown or cause-class hash; simplified `{version: 2, state}` state (`healthy`/`unhealthy`) persisted in `PI_KIT_HOME/run/memory-health.json` (mode 600); repeated checks/restarts with the same state publish nothing; legacy v1 state with cause signature/epoch/transition is read tolerantly and rewritten without deleting memory; Dream maintenance escalations keep the `memory:health:dream-<runId>` dedupe key |
-| Skipped/overlap job occurrences, Dream progress/stall warnings, and rejected single-flight triggers | — | No notification row | — |
+| Skipped/overlap job occurrences, Dream progress/stall warnings, rejected single-flight triggers, benign background failures (`chat_not_found`, missing-file cleanup errors), and best-effort `appendHistory` failures (`history_append_failed`, logged with stack) | — | No notification row | — |
 
 Publish failures log `notification_publish_failed` and preserve the original operation, job, or
 Dream outcome rather than rolling it back or duplicating work. Stored titles and bodies remain
@@ -1383,8 +1390,10 @@ accept finite non-negative numbers (`invalid_delegated_session_retention`,
 `memory_history_retention_days`, and `artifact_retention_days` are retired and ignored when present
 in existing config files. Retention only deletes delegated session JSONL files under
 `sessions/delegated/<role>/` and `agent-runs/<runId>/` directories older than their configured
-windows; there is no archive/gzip copy, retention lock, retention notification, or CLI prune
-command.
+windows; there is no archive/gzip copy, retention lock, per-run success notification, or CLI prune
+command. Janitor failures (`retention_failed` and `notifications_purge_failed`) log with a bounded
+stack and publish one daily `warning` with source `retention` and dedupe key
+`background:<failureClass>:<YYYY-MM-DD>` (UTC), not one notification per retry or tick.
 
 The janitor runs once at engine startup and every 24 hours while the engine is running. Each purge
 category is skipped when its configured days are 0; the same cycle always purges notifications

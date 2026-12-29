@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AppError, errorMessage, errorStack } from "../domain/errors.js";
 import { defaultLogger, logError } from "./logger.js";
+import { reportBackgroundFailure } from "./background-failure.js";
 import {
   JOB_LATE_GRACE_MS,
   JOB_NO_TEXT_SUMMARY,
@@ -138,7 +139,15 @@ export class JobScheduler {
       try {
         const due = new Date(candidate.nextRunAt);
         if (Number.isNaN(due.getTime())) {
-          this.#log({ level: "error", event: "job_claim_failed", job_id: candidate.id, message: "invalid next_run_at" });
+          reportBackgroundFailure({
+            source: "job",
+            failureClass: "job_claim_failed",
+            error: new Error("invalid next_run_at"),
+            logger: this.#logger,
+            notifications: this.notifications,
+            now: this.#now,
+            context: { job_id: candidate.id },
+          });
           continue;
         }
         const missed = countMissedOccurrences(candidate.schedule, due, now, MISSED_OCCURRENCE_CAP);
@@ -149,7 +158,15 @@ export class JobScheduler {
         if (candidate.schedule.kind !== "once") {
           const next = nextOccurrence(candidate.schedule, now);
           if (next === null) {
-            this.#log({ level: "error", event: "job_claim_failed", job_id: candidate.id, message: "schedule has no next occurrence" });
+            reportBackgroundFailure({
+              source: "job",
+              failureClass: "job_claim_failed",
+              error: new Error("schedule has no next occurrence"),
+              logger: this.#logger,
+              notifications: this.notifications,
+              now: this.#now,
+              context: { job_id: candidate.id },
+            });
             continue;
           }
           nextRunAt = next.toISOString();
@@ -179,7 +196,15 @@ export class JobScheduler {
         }
         this.#launch(claimed, policyLine, missed.capped);
       } catch (error) {
-        logError(this.#logger, error, { event: "job_claim_failed", job_id: candidate.id });
+        reportBackgroundFailure({
+          source: "job",
+          failureClass: "job_claim_failed",
+          error,
+          logger: this.#logger,
+          notifications: this.notifications,
+          now: this.#now,
+          context: { job_id: candidate.id },
+        });
       }
     }
   }

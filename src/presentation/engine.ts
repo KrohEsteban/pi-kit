@@ -75,6 +75,7 @@ import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { translate } from "../i18n/catalogs.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { defaultLogger, installProcessErrorHandlers, logError } from "../application/logger.js";
+import { logFailureWithStack, reportBackgroundFailure } from "../application/background-failure.js";
 import { RpcPiChildRunner } from "../infrastructure/pi-child-runner.js";
 import { PiDelegationRuntime } from "../infrastructure/pi-delegation-runtime.js";
 import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
@@ -307,12 +308,22 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         retention_days: NOTIFICATION_RETENTION_DAYS,
       }));
     } catch (error) {
-      logError(defaultLogger, error, { event: "notifications_purge_failed" });
+      reportBackgroundFailure({
+        source: "retention",
+        failureClass: "notifications_purge_failed",
+        error,
+        notifications,
+      });
     }
     try {
       retentionService.run();
     } catch (error) {
-      logError(defaultLogger, error, { event: "retention_failed" });
+      reportBackgroundFailure({
+        source: "retention",
+        failureClass: "retention_failed",
+        error,
+        notifications,
+      });
     }
     memoryHealth.check();
   };
@@ -380,7 +391,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       try {
         memory.appendHistory(event.chatId, event.message.role, event.message.text);
       } catch (error) {
-        logError(defaultLogger, error, { code: "history_append_failed" });
+        logFailureWithStack(defaultLogger, error, { code: "history_append_failed" });
       }
     }
     if (event.type === "ui_request" || event.type === "ui_resolved") {
@@ -923,7 +934,12 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   let updateTick: Promise<void> | null = null;
   const jobPoll = setInterval(() => {
     void jobScheduler.tick().catch((error: unknown) => {
-      logError(defaultLogger, error, { event: "job_tick_failed" });
+      reportBackgroundFailure({
+        source: "job",
+        failureClass: "job_tick_failed",
+        error,
+        notifications,
+      });
     });
   }, JOB_POLL_INTERVAL_MS);
   jobPoll.unref?.();
@@ -936,7 +952,12 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       await hostUpdate.deliverOutcomes();
     })().catch((error: unknown) => {
       if (shuttingDown) return;
-      logError(defaultLogger, error, { event: "update_tick_failed" });
+      reportBackgroundFailure({
+        source: "update",
+        failureClass: "update_tick_failed",
+        error,
+        notifications,
+      });
     }).finally(() => {
       updateTick = null;
     });

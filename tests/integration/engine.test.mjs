@@ -198,6 +198,133 @@ test("engine startup purges notifications older than 30 days even with retention
   assert.deepEqual(remaining, [{ id: "recent", read_at: null }]);
 });
 
+test("engine janitor failure publishes one retention warning with a stack log", { timeout: 45_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-retention-failure-"));
+  const context = {
+    directory,
+    home: join(directory, "home"),
+    history: join(directory, "history.json"),
+    args: join(directory, "args.json"),
+    port: 18_000 + Math.floor(Math.random() * 1_000),
+    token: "r".repeat(64),
+    children: [],
+  };
+  context.baseUrl = `http://127.0.0.1:${context.port}`;
+  t.after(async () => {
+    for (const child of context.children) await stopEngine(child);
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  mkdirSync(context.home, { recursive: true, mode: 0o700 });
+  writeFileSync(paths.configFile, JSON.stringify({
+    delegated_session_retention_days: -1,
+    agent_run_retention_days: 0,
+  }));
+
+  await startEngine(context);
+  const logEntry = await waitFor(() => {
+    const line = context.stderr
+      .split("\n")
+      .find((entry) => entry.includes('"event":"retention_failed"'));
+    if (line === undefined) return null;
+    try {
+      return JSON.parse(line);
+    } catch {
+      return null;
+    }
+  }, "retention failure log");
+  assert.equal(logEntry.level, "error");
+  assert.equal(logEntry.event, "retention_failed");
+  assert.match(logEntry.stack, /delegated_session_retention_days/);
+
+  const headers = { authorization: `Bearer ${context.token}` };
+  const page = await waitFor(async () => {
+    const response = await fetch(`${context.baseUrl}/v1/notifications`, { headers });
+    if (!response.ok) return null;
+    const body = await response.json();
+    return body.notifications?.length === 1 ? body : null;
+  }, "retention warning notification");
+  const [warning] = page.notifications;
+  assert.equal(warning.level, "warning");
+  assert.equal(warning.source, "retention");
+  assert.equal(warning.title, "Retention janitor failed");
+  assert.equal(warning.ref, "/operations");
+  assert.match(warning.body, /delegated_session_retention_days must be a finite non-negative number/);
+  assert.equal(page.unreadCount, 1);
+
+  const database = openSqliteDatabase(paths.databaseFile);
+  try {
+    const rows = database.prepare("SELECT dedupe_key FROM notifications").all();
+    assert.equal(rows.length, 1);
+    assert.match(rows[0].dedupe_key, /^background:retention_failed:\d{4}-\d{2}-\d{2}$/);
+  } finally {
+    database.close();
+  }
+});
+
+test("history append failures log with stack and stay best-effort without notifications", { timeout: 45_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-history-append-failure-"));
+  const context = {
+    directory,
+    home: join(directory, "home"),
+    history: join(directory, "history.json"),
+    args: join(directory, "args.json"),
+    port: 18_000 + Math.floor(Math.random() * 1_000),
+    token: "h".repeat(64),
+    children: [],
+  };
+  context.baseUrl = `http://127.0.0.1:${context.port}`;
+  const fakePi = join(directory, "pi");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  chmodSync(fakePi, 0o755);
+  t.after(async () => {
+    for (const child of context.children) await stopEngine(child);
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  mkdirSync(paths.memoryDirectory, { recursive: true, mode: 0o700 });
+  mkdirSync(join(paths.memoryDirectory, "history.jsonl"));
+
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}`, "content-type": "application/json" };
+  const created = await (await fetch(`${context.baseUrl}/v1/sessions`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  })).json();
+  const prompt = await fetch(`${context.baseUrl}/v1/sessions/${created.session.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "Trigger history append failure" }),
+  });
+  assert.equal(prompt.status, 202);
+  await waitFor(async () => {
+    const response = await fetch(`${context.baseUrl}/v1/sessions/${created.session.id}`, { headers });
+    const snapshot = await response.json();
+    return snapshot.messages.some((message) => message.role === "assistant");
+  }, "assistant reply");
+
+  const logEntry = await waitFor(() => {
+    const line = context.stderr
+      .split("\n")
+      .find((entry) => entry.includes('"code":"history_append_failed"'));
+    if (line === undefined) return null;
+    try {
+      return JSON.parse(line);
+    } catch {
+      return null;
+    }
+  }, "history append failure log");
+  assert.equal(logEntry.level, "error");
+  assert.equal(logEntry.code, "history_append_failed");
+  assert.match(logEntry.stack, /EISDIR/);
+
+  const page = await (await fetch(`${context.baseUrl}/v1/notifications`, { headers })).json();
+  assert.equal(page.notifications.length, 0);
+  assert.equal(page.unreadCount, 0);
+});
+
 test("returns the backend prompt disposition in the accepted response", { timeout: 45_000 }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "pi-kit-integration-queued-"));
   const context = {
