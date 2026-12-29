@@ -1716,17 +1716,27 @@ dedupeKey)` (`ON CONFLICT(dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`, 
 existing row by dedupe key when a duplicate publish is suppressed), `find`, `findByDedupeKey`,
 `listPage` (optional `unread=true`, `level`, keyset cursor over `(created_at DESC, id DESC)`,
 default limit 50/max 200, returning `hasMore`), `countUnread`, idempotent `markRead` (preserving the
-first read timestamp), `markAllRead` (always unread-only, optionally restricted by `level`), and
-`close`. `NotificationService` implements the `NotificationPublisher` contract: it validates level,
+first read timestamp), `markAllRead` (always unread-only, optionally restricted by `level`),
+`deleteOlderThan(cutoffIso)` (strictly `created_at < cutoffIso`, returning the deleted row count),
+and `close`. `NotificationService` implements the `NotificationPublisher` contract: it validates level,
 lowercase source, trimmed title (<=200), non-empty body (<=4000), optional `ref` (same-origin `/`
 path not starting with `//`, or `http:`/`https:` URL, <=2048, rejecting other schemes/control
 characters), and optional `dedupeKey` (1-200 characters of letters, digits, `.`, `_`, `:`, or `-`),
 generates UTC ISO timestamps and UUID ids, and exposes `publish`, `list`, `markRead` (404
-`notification_not_found` for missing ids), and `markAllRead`, returning `{notifications,
+`notification_not_found` for missing ids), `markAllRead`, and `purgeOlderThan(days =
+NOTIFICATION_RETENTION_DAYS)` (default 30 days; 0 disables), returning `{notifications,
 unreadCount, nextCursor}` from `list` with the cursor derived from the last row and `null` at
 exhaustion. `list` validates unread booleans, levels, limits 1..200, and opaque cursor payloads;
 `markAllRead` validates optional unread/level query values. Technical titles and bodies are stored
 in English; only UI labels and controls are localized through ES/EN catalogs.
+
+Notification retention is fixed at 30 days (`NOTIFICATION_RETENTION_DAYS = 30` in
+`src/domain/notification.ts`) and applies to read and unread rows alike. The engine startup and
+24-hour janitor cycle calls `purgeOlderThan()` even when all opt-in retention days are 0, logs one
+bounded structured `notifications_purged` line with the deleted count and `retention_days`, and
+logs `notifications_purge_failed` on failure. It deletes only rows from `notifications` (never
+`chat_notices`, `jobs`, or `chats`); recent rows, unread counts, `notifications_list`,
+`/v1/notifications`, and the web inbox keep their existing contracts.
 
 Authenticated engine routes are `GET /v1/notifications` (`?unread=true|1|false|0`, `?level=...`,
 `?limit=N`, `?cursor=<opaque>`), `POST /v1/notifications/:id/read` (returns `{notification,
@@ -1833,10 +1843,11 @@ event delivery idempotent without creating extra notification rows:
   refresh.
 
 Explicit non-goals for this notification contract: no supervisor progress or warning notifications,
-no external delivery channels, no notification groups/threads/edit/delete, no per-user accounts, no
-notification SSE push (the inbox uses bounded polling), and no browser-side localization of stored
-notification bodies. Job-run notifications (#54) use this same contract without changing
-notification routes, UI, or storage semantics.
+no external delivery channels, no notification groups/threads or user-facing edit/delete (automatic
+30-day retention purge aside), no per-user accounts, no notification SSE push (the inbox uses
+bounded polling), and no browser-side localization of stored notification bodies. Job-run
+notifications (#54) use this same contract without changing notification routes, UI, or storage
+semantics.
 
 ## Chat artifacts
 
@@ -2027,16 +2038,21 @@ anything is pruned a single bounded info notification is published with `source:
 counts, and any skipped Dream lease
 reason; nothing is sent when nothing is pruned, and publish failures are logged without
 discarding the prune result. The janitor runs synchronously at engine startup and on a
-24-hour `RETENTION_INTERVAL_MS` engine interval (unref'd and cleared on shutdown), and calls are
-skipped entirely when all configured days are 0. It is the single writer for live state and calls
-`backend.removeChat(chatId)` after deleting a chat row to drop the resident Pi process and
-caches. `pi-kit prune` (`src/presentation/prune-args.ts`) parses `--sessions`, `--agent-runs`,
+24-hour `RETENTION_INTERVAL_MS` engine interval (unref'd and cleared on shutdown), and archive
+retention calls are skipped entirely when all configured days are 0. The same startup/24-hour
+cycle always purges notifications older than the fixed 30-day `NOTIFICATION_RETENTION_DAYS`
+constant independently of retention config or active categories, logging one bounded
+`notifications_purged` count line (and `notifications_purge_failed` on failure) while leaving
+`chat_notices`, `jobs`, and other tables untouched. The janitor is the single writer for live
+state and calls `backend.removeChat(chatId)` after deleting a chat row to drop the resident Pi
+process and caches. `pi-kit prune` (`src/presentation/prune-args.ts`) parses `--sessions`, `--agent-runs`,
 `--artifacts`, `--older-than Nd`, `--dry-run` and rejects unknown, duplicate, positional, or malformed input
 with typed `invalid_prune_usage` (CLI exit 2); mutating CLI runs refuse with typed
 `prune_requires_engine_stopped` while the engine unit or live/unverifiable engine record is
 running, dry-run returns candidate paths/counts/bytes without touching files, rows, archive,
 cursor, or notifications, and every mutating run (janitor or standalone CLI) holds exclusive
-`run/retention.lock` with stale-lock recovery so pruning is single-writer. `DoctorService` adds
+`run/retention.lock` with stale-lock recovery so pruning is single-writer. Notification purge is
+not a prune class: selectors and `--older-than` never change its fixed 30-day window. `DoctorService` adds
 an optional read-only `retention` check reporting sessions/agent-runs/uploads/artifacts/memory-history
 sizes/counts plus a dry-run plan (including the Dream lease skip reason) without mutating
 anything; optional failure does not change required-only `ok`. Retention requires

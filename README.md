@@ -1054,6 +1054,14 @@ notifications:
   log `notification_publish_failed` / `memory_health_check_failed` / `memory_compaction_failed` /
   `memory_health_state_read_failed` / `memory_health_state_write_failed`.
 
+Notification retention is fixed at 30 days (`NOTIFICATION_RETENTION_DAYS = 30`, applying to read
+and unread rows): the engine startup/24-hour janitor calls `NotificationService.purgeOlderThan()`
+over `NotificationRepository.deleteOlderThan()`, logs one bounded `notifications_purged` event
+with the deleted count and `retention_days` (`notifications_purge_failed` on failure), and deletes
+only `notifications` rows. It runs even when all opt-in retention days are 0 or only some
+retention categories are configured; recent rows, unread counts, `notifications_list`,
+`/v1/notifications`, and `/notifications` keep their contract.
+
 Inline durable chat notices (issue #133) remain chat-scoped timeline entries: host update
 outcomes are delivered as `chat_notices`/SSE `notice` events in the target chat and mirrored to
 the global notification centre as `update` notifications, while notification-centre records are
@@ -1185,8 +1193,12 @@ records. When the shared Dream lease is active, unverifiable (missing or failed 
 or corrupt, retention skips all agent-run and memory-history pruning for that run (not only
 per-run active directories or cursor rebase), leaving both artifact sets and the memory cursor
 untouched and recording the lease reason. The janitor runs once at engine startup and daily
-(24 h) while the engine is running; it is skipped when all retention days are 0. Live-state
-pruning is single-writer: the engine janitor is the only path that prunes while the engine runs
+(24 h) while the engine is running; archive retention is skipped when all retention days are 0,
+but the same cycle always purges notifications older than the fixed 30-day
+`NOTIFICATION_RETENTION_DAYS` constant (read and unread), independently of configured categories
+and `prune` flags, logging a bounded `notifications_purged` count and deleting only
+`notifications` rows. Live-state pruning is single-writer: the engine janitor is the only path
+that prunes while the engine runs
 and executes synchronously in the engine event loop (no awaits between reading, archiving, and
 renaming history, session, upload, or run state); it skips active agent-run directories tracked
 by the delegation runtime and Dream, and calls `backend.removeChat(chatId)` after deleting a chat

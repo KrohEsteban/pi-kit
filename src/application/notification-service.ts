@@ -7,6 +7,7 @@ import {
   MAX_NOTIFICATION_REF_CHARS,
   MAX_NOTIFICATION_TITLE_CHARS,
   NOTIFICATION_LEVELS,
+  NOTIFICATION_RETENTION_DAYS,
   decodeNotificationCursor,
   encodeNotificationCursor,
   validateNotificationDedupeKey,
@@ -22,6 +23,7 @@ import { classifyNotificationRef } from "../domain/notification-ref.js";
 import type { NotificationRepository } from "../infrastructure/notification-repository.js";
 
 const SOURCE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const DAY_MS = 86_400_000;
 
 function isLevel(value: unknown): value is NotificationLevel {
   return typeof value === "string" && (NOTIFICATION_LEVELS as readonly string[]).includes(value);
@@ -153,6 +155,19 @@ export class NotificationService implements NotificationPublisher {
     const record = this.#repository.markRead(id, this.#now().toISOString());
     if (record === null) throw new AppError("notification_not_found", "Notification not found", 404);
     return record;
+  }
+
+  public purgeOlderThan(days: number = NOTIFICATION_RETENTION_DAYS): number {
+    if (!Number.isFinite(days) || days < 0) {
+      throw new AppError(
+        "invalid_notification_retention",
+        "retention days must be a finite non-negative number",
+        400,
+      );
+    }
+    if (days === 0) return 0;
+    const cutoff = new Date(this.#now().getTime() - days * DAY_MS).toISOString();
+    return this.#repository.deleteOlderThan(cutoff);
   }
 
   public markAllRead(query: NotificationReadAllQuery = {}): number {

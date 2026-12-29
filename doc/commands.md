@@ -281,7 +281,10 @@ needs.
   CLI-only. A live pruning run refuses while the engine is running
   (`prune_requires_engine_stopped`); `--dry-run` is read-only. The engine
   janitor performs automatic retention, and `pi-kit doctor` reports an optional
-  dry-run `retention` check.
+  dry-run `retention` check. The same engine startup/daily cycle always purges
+  notifications older than the fixed 30-day `NOTIFICATION_RETENTION_DAYS`
+  retention window (read and unread) independently of retention config or
+  `prune` flags, logging the bounded `notifications_purged` count.
 - `pi-kit serve` runs the engine in the foreground for hosts without systemd.
 - Hidden `pi-kit internal update-run <id>` and `pi-kit internal update-activate
   <id>` execute detached update transactions.
@@ -321,6 +324,11 @@ needs.
   scheduled turn runs through the normal chat prompt path.
 - Notifications have sources `dream`, `backup`, `update`, `job`, `retention`,
   `memory`, and `orchestrator` and appear in the global `/notifications` inbox.
+  Notifications older than the fixed 30-day `NOTIFICATION_RETENTION_DAYS`
+  constant are purged automatically by the engine startup/daily cycle (read and
+  unread), while
+  recent rows, unread counts, `notifications_list`, `/v1/notifications`, and
+  `/notifications` keep their contract.
   The `notify` extension tool records only a durable global notification with
   source `orchestrator`; it is not injected into chat transcripts. Host-update
   outcomes are durable chat-scoped `chat_notices` (also reflected as a global

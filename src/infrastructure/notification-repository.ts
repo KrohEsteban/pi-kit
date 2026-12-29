@@ -141,6 +141,13 @@ export class NotificationRepository {
     return this.find(id);
   }
 
+  public deleteOlderThan(cutoff: string): number {
+    const result = this.#database.prepare(
+      "DELETE FROM notifications WHERE created_at < ?",
+    ).run(cutoff);
+    return Number(result.changes);
+  }
+
   public markAllRead(at: string, query: NotificationReadAllQuery = {}): number {
     if (query.unread !== undefined && typeof query.unread !== "boolean") {
       throw new AppError("invalid_notification_query", "unread must be a boolean", 400);
