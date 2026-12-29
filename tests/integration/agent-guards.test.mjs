@@ -817,6 +817,16 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     `cp /tmp/index.md ${join(home, "memory", "wiki")}/`,
     `mv -t ${join(home, "memory")} /tmp/MEMORY.md`,
     `mv --target-directory=${join(home, "memory", "wiki")} /tmp/index.md`,
+    "cp --target-dir=memory /tmp/MEMORY.md",
+    `cp --target-dir ${join(home, "memory")} /tmp/MEMORY.md`,
+    `cp --tar=${join(home, "memory")} /tmp/MEMORY.md`,
+    `cp --target-dir=$PI_KIT_HOME/memory /tmp/MEMORY.md`,
+    `mv --target-di=${join(home, "memory", "wiki")} /tmp/index.md`,
+    `cp -ft ${join(home, "memory")} /tmp/MEMORY.md`,
+    "sed --in-pl 's/a/b/' memory/MEMORY.md",
+    `sed --in-p 's/a/b/' ${join(home, "AGENTS.md")}`,
+    `sed --in 's/a/b/' ${join(home, "USER.md")}`,
+    `sed --in-pl=.bak 's/a/b/' ${join(home, "memory", "MEMORY.md")}`,
     "cp /tmp/index.md $PI_KIT_HOME/memory/wiki/",
     "echo hi > $PI_KIT_HOME/memory/MEMORY.md",
     "cp /tmp/MEMORY.md $PI_KIT_HOME/memory/",
@@ -841,11 +851,27 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     "tee $TARGET",
     "tee \"$TARGET\"",
     "cp x \"$DIR/MEMORY.md\"",
+    "cp --target-dir=$TARGET /tmp/MEMORY.md",
+    "mv --target-dir=$DIR /tmp/MEMORY.md",
+    "sed --in-pl 's/a/b/' $TARGET",
+    "sed --in 's/a/b/' \"$DIR/MEMORY.md\"",
     "echo hi > ${X:-$(echo hi > $TARGET)}",
   ]) {
     const dynamicTarget = orchestratorToolCall({ toolName: "bash", input: { command } });
     assert.equal(dynamicTarget?.block, true, `orchestrator bash must block dynamic write target: ${command}`);
     assert.match(dynamicTarget.reason, /unsupported dynamic expansion/);
+  }
+  for (const command of [
+    "cp --dest=memory /tmp/MEMORY.md",
+    "mv --unknown-option /tmp/notes.md /tmp/notes.txt",
+    "cp --no /tmp/notes.md /tmp/notes.txt",
+    "sed --in-future 's/a/b/' notes.txt",
+    "sed --s 's/a/b/' notes.txt",
+  ]) {
+    const unknownOption = orchestratorToolCall({ toolName: "bash", input: { command } });
+    assert.equal(unknownOption?.block, true, `orchestrator bash must fail closed on unrecognized long option: ${command}`);
+    assert.match(unknownOption.reason, /(?:unsupported|ambiguous) long option/);
+    assert.match(unknownOption.reason, /memory guard/);
   }
   for (const command of [
     `echo hi > ${join(home, "notes.txt")}`,
@@ -864,6 +890,12 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     `cp /tmp/notes.md ${join(home, "memory")}/`,
     `cp /tmp/notes.md ${join(home, "memory", "wiki")}/`,
     `mv -t ${join(home, "memory")} /tmp/notes.md`,
+    `cp --verb /tmp/notes.md ${join(home, "notes.txt")}`,
+    `cp --target-dir=${join(home, "notes")} /tmp/notes.md`,
+    `mv --verb /tmp/notes.md /tmp/notes.txt`,
+    "sed --qui 's/a/b/' notes.txt",
+    "sed --in-pl 's/a/b/' notes.txt",
+    "sed --expression='s/a/b/' notes.txt",
     "echo hello",
     "npm test",
   ]) {
