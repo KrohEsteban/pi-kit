@@ -368,6 +368,10 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
   expect(toolCloseBox?.width ?? 0).toBeGreaterThanOrEqual(43.5);
 
   const metrics = await page.evaluate(() => {
+    const chatPanel = document.querySelector<HTMLElement>("#chat-panel");
+    const header = document.querySelector<HTMLElement>(".chat-header");
+    const connectionError = document.querySelector<HTMLElement>("#connection-error");
+    const historyError = document.querySelector<HTMLElement>("#history-error");
     const messages = document.querySelector<HTMLElement>("#messages");
     const history = document.querySelector<HTMLElement>(".history-region");
     const composerWrap = document.querySelector<HTMLElement>(".composer-wrap");
@@ -377,10 +381,36 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
     const send = document.querySelector<HTMLElement>("#send-prompt");
     const cancel = document.querySelector<HTMLElement>("#cancel-run");
     const textarea = document.querySelector<HTMLElement>("#prompt-input");
-    if (!messages || !history || !composerWrap || !composer || !attach || !palette || !send || !cancel || !textarea) {
+    if (!chatPanel || !header || !connectionError || !historyError
+      || !messages || !history || !composerWrap || !composer
+      || !attach || !palette || !send || !cancel || !textarea) {
       throw new Error("missing chat layout elements");
     }
     const rect = (element: HTMLElement) => element.getBoundingClientRect();
+    const gutterProbe = document.createElement("div");
+    gutterProbe.style.width = "var(--chat-gutter)";
+    document.body.append(gutterProbe);
+    const gutter = rect(gutterProbe).width;
+    gutterProbe.remove();
+    const headerStyle = getComputedStyle(header);
+    const messagesStyle = getComputedStyle(messages);
+    const connectionStyle = getComputedStyle(connectionError);
+    const historyErrorStyle = getComputedStyle(historyError);
+    const chatPanelRect = rect(chatPanel);
+    const composerWrapRect = rect(composerWrap);
+    const gutters = {
+      gutter,
+      headerLeft: parseFloat(headerStyle.paddingLeft),
+      headerRight: parseFloat(headerStyle.paddingRight),
+      messagesLeft: parseFloat(messagesStyle.paddingLeft),
+      messagesRight: parseFloat(messagesStyle.paddingRight),
+      composerLeft: composerWrapRect.left - chatPanelRect.left,
+      composerRight: chatPanelRect.right - composerWrapRect.right,
+      connectionLeft: parseFloat(connectionStyle.marginLeft),
+      connectionRight: parseFloat(connectionStyle.marginRight),
+      historyErrorLeft: parseFloat(historyErrorStyle.marginLeft),
+      historyErrorRight: parseFloat(historyErrorStyle.marginRight),
+    };
     const cancelWasHidden = cancel.hidden;
     cancel.hidden = false;
     const composerRect = rect(composer);
@@ -406,6 +436,7 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
     cancel.hidden = cancelWasHidden;
     const cards = [...document.querySelectorAll<HTMLElement>(".thinking-text, .compaction-summary, .tool-args, .tool-output pre")];
     return {
+      gutters,
       overflowX: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - document.documentElement.clientWidth,
       documentScroll: document.scrollingElement?.scrollHeight ?? 0,
       innerHeight: window.innerHeight,
@@ -443,6 +474,21 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
   });
 
   expect(metrics.overflowX).toBeLessThanOrEqual(1);
+  expect(metrics.gutters.gutter).toBeGreaterThan(0);
+  for (const value of [
+    metrics.gutters.headerLeft,
+    metrics.gutters.headerRight,
+    metrics.gutters.messagesLeft,
+    metrics.gutters.messagesRight,
+    metrics.gutters.composerLeft,
+    metrics.gutters.composerRight,
+    metrics.gutters.connectionLeft,
+    metrics.gutters.connectionRight,
+    metrics.gutters.historyErrorLeft,
+    metrics.gutters.historyErrorRight,
+  ]) {
+    expect(Math.abs(value - metrics.gutters.gutter)).toBeLessThanOrEqual(1);
+  }
   expect(metrics.documentScroll).toBeLessThanOrEqual(metrics.innerHeight + 1);
   expect(metrics.bodyOverflow).toBe("hidden");
   expect(metrics.messagesScrollable).toBe(true);
@@ -480,7 +526,7 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
   }
 });
 
-test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem composer inset, and square controls in a two-row composer", async ({ page, app }) => {
+test("desktop 1280x720 keeps sidebar in flow, single messages scroll, shared gutter composer inset, and square controls in a two-row composer", async ({ page, app }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   const chat = await seedResponsiveHistory(app);
   await signIn(page, app);
@@ -496,6 +542,7 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
   const metrics = await page.evaluate(() => {
     const sidebar = document.querySelector<HTMLElement>("#sidebar");
     const chatPanel = document.querySelector<HTMLElement>("#chat-panel");
+    const header = document.querySelector<HTMLElement>(".chat-header");
     const messages = document.querySelector<HTMLElement>("#messages");
     const history = document.querySelector<HTMLElement>(".history-region");
     const composerWrap = document.querySelector<HTMLElement>(".composer-wrap");
@@ -510,7 +557,7 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
     const notificationNav = document.querySelector<HTMLElement>(".notification-nav");
     const operationsNav = document.querySelector<HTMLElement>(".operations-nav");
     const badge = document.querySelector<HTMLElement>("#notification-badge");
-    if (!sidebar || !chatPanel || !messages || !history || !composerWrap || !composer
+    if (!sidebar || !chatPanel || !header || !messages || !history || !composerWrap || !composer
       || !attach || !palette || !send || !cancel || !textarea || !toggle || !backdrop
       || !notificationNav || !operationsNav || !badge) {
       throw new Error("missing desktop chat elements");
@@ -543,6 +590,19 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
     cancel.hidden = cancelWasHidden;
     const cards = [...document.querySelectorAll<HTMLElement>(".thinking-text, .compaction-summary, .tool-args, .tool-output pre")];
     const messagesStyle = getComputedStyle(messages);
+    const headerStyle = getComputedStyle(header);
+    const gutterProbe = document.createElement("div");
+    gutterProbe.style.width = "var(--chat-gutter)";
+    document.body.append(gutterProbe);
+    const gutter = rect(gutterProbe).width;
+    gutterProbe.remove();
+    const gutters = {
+      gutter,
+      headerLeft: parseFloat(headerStyle.paddingLeft),
+      headerRight: parseFloat(headerStyle.paddingRight),
+      messagesLeft: parseFloat(messagesStyle.paddingLeft),
+      messagesRight: parseFloat(messagesStyle.paddingRight),
+    };
     const messagesRect = rect(messages);
     const contentLeft = messagesRect.left + parseFloat(messagesStyle.paddingLeft);
     const contentRight = messagesRect.right - parseFloat(messagesStyle.paddingRight);
@@ -558,6 +618,7 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
       };
     });
     return {
+      gutters,
       overflowX: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - document.documentElement.clientWidth,
       documentScroll: document.scrollingElement?.scrollHeight ?? 0,
       innerHeight: window.innerHeight,
@@ -610,6 +671,15 @@ test("desktop 1280x720 keeps sidebar in flow, single messages scroll, 1rem compo
   });
 
   expect(metrics.overflowX).toBeLessThanOrEqual(1);
+  expect(metrics.gutters.gutter).toBeGreaterThan(0);
+  for (const value of [
+    metrics.gutters.headerLeft,
+    metrics.gutters.headerRight,
+    metrics.gutters.messagesLeft,
+    metrics.gutters.messagesRight,
+  ]) {
+    expect(Math.abs(value - metrics.gutters.gutter)).toBeLessThanOrEqual(1);
+  }
   expect(metrics.documentScroll).toBeLessThanOrEqual(metrics.innerHeight + 1);
   for (const card of metrics.activityCards) {
     expect(Math.abs(card.leftGap - card.rightGap), `${card.selector} must center within 1px`).toBeLessThanOrEqual(1);

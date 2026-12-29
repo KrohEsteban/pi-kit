@@ -424,5 +424,5 @@ test("install prompt markup, script, and styles satisfy the PWA and CSP contract
   assert.match(installBlock, /width: 100%/);
   assert.match(installBlock, /min-width: 0/);
   assert.match(css, /\.install-prompt-action, \.install-prompt-dismiss \{[^}]*min-height: 2\.75rem;/s);
-  assert.match(css, /\.chat-panel > \.install-prompt \{[^}]*width: min\(820px, calc\(100% - 1\.5rem\)\)/s);
+  assert.match(css, /\.chat-panel > \.install-prompt \{[^}]*width: min\(820px, calc\(100% - var\(--chat-gutter\) - var\(--chat-gutter\)\)\)/s);
 });

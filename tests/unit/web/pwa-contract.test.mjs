@@ -329,7 +329,7 @@ test("standalone CSS uses safe-area insets without regressing the mobile shell",
     assert.match(header, new RegExp(`var\\(--safe-${side}\\)`), `header ${side}`);
   }
   assert.doesNotMatch(header, /safe-area-inset-bottom|--safe-bottom/);
-  assert.match(header, /\.65rem max\(\.85rem, var\(--safe-left\)\)/);
+  assert.match(header, /\.65rem max\(var\(--chat-gutter\), var\(--safe-left\)\)/);
   for (const selector of [".login-shell", ".notifications-shell", ".operations-shell"]) {
     const block = blocks.get(selector);
     for (const side of ["top", "right", "bottom", "left"]) {

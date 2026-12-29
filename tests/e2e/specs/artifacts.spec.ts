@@ -59,6 +59,17 @@ test("artifacts panel previews edits uploads replaces downloads deletes and rend
   await expect(page.locator("#artifacts-list .artifact-item")).toHaveCount(3);
 
   const item = (name: string) => page.locator(`#artifacts-list .artifact-item[data-name="${name}"]`);
+  const desktopActionBoxes = await item("report.md").locator(".artifact-action").evaluateAll((elements) => (
+    elements.map((element) => {
+      const rect = element.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    })
+  ));
+  expect(desktopActionBoxes.length).toBe(3);
+  for (const box of desktopActionBoxes) {
+    expect(box.height).toBeGreaterThanOrEqual(35.5);
+    expect(box.height).toBeLessThanOrEqual(36.5);
+  }
   await item("report.md").locator(".artifact-select").click();
   const markdown = page.locator("#artifact-preview .artifact-preview-markdown");
   await expect(markdown.locator("h1")).toHaveText("Report");
@@ -424,6 +435,17 @@ test("artifacts panel switches to a full-screen mobile sheet with tabs and a bac
   expect(geometry.height).toBeCloseTo(844, 0);
   expect(geometry.overflow).toBeLessThanOrEqual(1);
   const mobileItem = page.locator('#artifacts-list .artifact-item[data-name="report.md"]');
+  const mobileActionBoxes = await mobileItem.locator(".artifact-action").evaluateAll((elements) => (
+    elements.map((element) => {
+      const rect = element.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    })
+  ));
+  expect(mobileActionBoxes.length).toBe(3);
+  for (const box of mobileActionBoxes) {
+    expect(box.width).toBeGreaterThanOrEqual(43.5);
+    expect(box.height).toBeGreaterThanOrEqual(43.5);
+  }
   await page.locator("#artifact-upload-input").setInputFiles({
     name: "report.md",
     mimeType: "text/markdown",

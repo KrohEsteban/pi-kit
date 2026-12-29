@@ -673,6 +673,48 @@ test("live transcript filtering, mobile tables, composer focus, and jump-latest 
   assert.doesNotMatch(script, /innerHTML/);
 });
 
+test("chat visual detail contracts keep one role cue, localized decimals, 44px artifact actions, and shared gutters", () => {
+  const script = readFileSync(resolve("web/scripts/chat.ts"), "utf8");
+  const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+
+  assert.match(script, /role\.className = "message-role sr-only";/);
+  assert.match(script, /t\(`chat\.role_\$\{message\.role\}` as TranslationKey\)/);
+  assert.match(script, /new Intl\.NumberFormat\(locale,/);
+  assert.doesNotMatch(script, /toFixed\(1\)/);
+  assert.match(script, /fixedDecimalFormat\.format\(durationMs \/ 1000\)/);
+
+  assert.match(css, /--chat-gutter:\s*\.85rem;/);
+  assert.match(css, /@media \(min-width: 768px\) \{\s*:root \{ --chat-gutter: 1\.25rem; \}/);
+  const messages = /\.messages \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(messages, /padding: 1rem var\(--chat-gutter\) 1\.25rem;/);
+  assert.match(messages, /overflow-anchor: none;/);
+  const composer = /\.composer-wrap \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(composer, /width: min\(820px, calc\(100% - var\(--chat-gutter\) - var\(--chat-gutter\)\)\)/);
+  for (const selector of [
+    ".chat-header",
+    ".connection-error",
+    ".history-error",
+    ".chat-panel-tabs",
+    ".artifacts-panel-header",
+    ".artifacts-status, .artifacts-error",
+    ".artifacts-list",
+    ".artifact-preview",
+    ".tasks-list-panel",
+    ".task-detail-panel",
+  ]) {
+    const escaped = selector.replaceAll(".", "\\.");
+    const block = new RegExp(`(?:^|\\n)${escaped} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    assert.match(block, /--chat-gutter/, selector);
+  }
+
+  const artifactAction = /\.artifact-action \{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(artifactAction, /min-width: 2\.75rem;/);
+  assert.match(artifactAction, /min-height: 2\.75rem;/);
+  const desktopStart = css.indexOf("@media (min-width: 768px)", css.indexOf("@media (min-width: 768px)") + 1);
+  assert.ok(desktopStart > 0);
+  assert.match(css.slice(desktopStart), /\.artifact-action \{[^}]*min-height: 2\.25rem;/s);
+});
+
 test("Compose environment template stays aligned with compose.yaml", () => {
   const envTemplate = readFileSync(resolve(".docker/.env.dist"), "utf8");
   const compose = readFileSync(resolve(".docker/compose.yaml"), "utf8");
@@ -974,7 +1016,7 @@ test("standalone layout contract wires the viewport, favicon, aligned cards, and
   const header = /\.chat-header \{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert.doesNotMatch(header, /safe-area-inset-bottom|--safe-bottom/);
   const composer = /\.composer-wrap \{([^}]*)\}/.exec(css)?.[1] ?? "";
-  assert.match(composer, /width: min\(820px, calc\(100% - 1\.5rem\)\)/);
+  assert.match(composer, /width: min\(820px, calc\(100% - var\(--chat-gutter\) - var\(--chat-gutter\)\)\)/);
   assert.match(composer, /padding:[^;]*--safe-left/s);
   assert.match(composer, /padding:[^;]*--safe-right/s);
   assert.doesNotMatch(composer, /position:\s*(?:fixed|sticky)/);
@@ -1045,7 +1087,7 @@ test("mobile web install prompt component, controller, and in-flow styles are wi
   assert.match(installRule, /flex-wrap: wrap/);
   assert.match(installRule, /min-width: 0/);
   assert.doesNotMatch(installRule, /position:\s*(?:fixed|absolute)/);
-  assert.match(css, /\.chat-panel > \.install-prompt \{[^}]*width: min\(820px, calc\(100% - 1\.5rem\)\)/s);
+  assert.match(css, /\.chat-panel > \.install-prompt \{[^}]*width: min\(820px, calc\(100% - var\(--chat-gutter\) - var\(--chat-gutter\)\)\)/s);
   assert.match(css, /\.install-prompt-action, \.install-prompt-dismiss \{[^}]*min-height: 2\.75rem;/s);
   assert.match(css, /\.install-prompt-description, \.install-prompt-ios \{[^}]*overflow-wrap: anywhere;/s);
 });
