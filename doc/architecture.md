@@ -2167,7 +2167,8 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   running portable
   `tar -czf <temp> -C <staging> <basename(PI_KIT_HOME)>`. The final target stays untouched until
   commit: after exit 0 and a non-empty temp check it rechecks abort, enforces temp mode 600, reads
-  size, and atomically renames the temp over the destination (marking committed); staged cleanup is
+  size, runs fsync on the temp archive, atomically renames the temp over the destination (marking
+  committed), and performs a best-effort fsync of the parent directory like `writeFileAtomic`; staged cleanup is
   logged as `backup_staging_cleanup_failed`, and a separate finally removes any uncommitted temp
   and logs cleanup failures as `backup_temp_cleanup_failed` without masking the primary error or
   success. Non-zero tar, empty or missing archive, abort, timeout, and finalization failures leave

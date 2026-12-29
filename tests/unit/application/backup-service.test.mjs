@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -668,6 +668,93 @@ test("maps finalization failures to backup_failed, removes temp, and publishes o
   assert.equal(notifications.published[0].title, "Backup failed");
   assert.equal(notifications.published[0].dedupeKey, "backup:run-finalize-failed:outcome");
   assert.match(notifications.published[0].body, /Failed to finalize backup/);
+});
+
+test("applies file fsync before rename and directory fsync after commit", async (t) => {
+  const { root, service } = fixture(t);
+  const target = join(root, "backups", "durable.tar.gz");
+  const events = [];
+  const originalFsync = fs.fsyncSync;
+  const originalRename = fs.renameSync;
+  fs.fsyncSync = (descriptor) => {
+    events.push(fs.fstatSync(descriptor).isDirectory() ? "fsync:directory" : "fsync:file");
+    return originalFsync(descriptor);
+  };
+  fs.renameSync = (from, to) => {
+    events.push("rename");
+    return originalRename(from, to);
+  };
+  try {
+    const result = await service.create(target);
+    assert.equal(result.path, target);
+    assert.deepEqual(events, ["fsync:file", "rename", "fsync:directory"]);
+  } finally {
+    fs.fsyncSync = originalFsync;
+    fs.renameSync = originalRename;
+  }
+  assert.equal(readFileSync(target, "utf8"), "tarball\n");
+  assert.deepEqual(archiveTemps(dirname(target)), []);
+});
+
+test("treats directory fsync failure as best effort after commit", async (t) => {
+  const { root, service } = fixture(t);
+  const target = join(root, "backups", "dir-fsync-failure.tar.gz");
+  const originalFsync = fs.fsyncSync;
+  let directorySyncAttempts = 0;
+  fs.fsyncSync = (descriptor) => {
+    if (fs.fstatSync(descriptor).isDirectory()) {
+      directorySyncAttempts += 1;
+      throw Object.assign(new Error("unsupported directory fsync"), { code: "EINVAL" });
+    }
+    return originalFsync(descriptor);
+  };
+  try {
+    const result = await service.create(target);
+    assert.equal(result.path, target);
+  } finally {
+    fs.fsyncSync = originalFsync;
+  }
+  assert.equal(directorySyncAttempts, 1);
+  assert.equal(readFileSync(target, "utf8"), "tarball\n");
+  assert.deepEqual(archiveTemps(dirname(target)), []);
+});
+
+test("maps file fsync failure to backup_failed and preserves the existing target", async (t) => {
+  const notifications = fakePublisher();
+  const { root, service } = fixture(t, { notifications });
+  const targetDirectory = join(root, "backups");
+  mkdirSync(targetDirectory, { recursive: true, mode: 0o700 });
+  const target = join(targetDirectory, "fsync-failure.tar.gz");
+  const sentinel = "previous-backup\n";
+  writeFileSync(target, sentinel, { mode: 0o640 });
+  chmodSync(target, 0o640);
+  const originalFsync = fs.fsyncSync;
+  fs.fsyncSync = (descriptor) => {
+    if (!fs.fstatSync(descriptor).isDirectory()) {
+      throw Object.assign(new Error("disk flush failed"), { code: "EIO" });
+    }
+    return originalFsync(descriptor);
+  };
+  try {
+    await assert.rejects(
+      () => service.create(target, { runId: "run-fsync-failed" }),
+      (error) => (
+        error.code === "backup_failed"
+        && error.httpStatus === 500
+        && /Failed to finalize backup/.test(error.message)
+        && /disk flush failed/.test(error.message)
+      ),
+    );
+  } finally {
+    fs.fsyncSync = originalFsync;
+  }
+  assert.equal(readFileSync(target, "utf8"), sentinel);
+  assert.equal(statSync(target).mode & 0o777, 0o640);
+  assert.deepEqual(archiveTemps(targetDirectory), []);
+  assert.equal(notifications.published.length, 1);
+  assert.equal(notifications.published[0].level, "error");
+  assert.equal(notifications.published[0].title, "Backup failed");
+  assert.equal(notifications.published[0].dedupeKey, "backup:run-fsync-failed:outcome");
 });
 
 test("logs temp cleanup failures without masking the backup failure", async (t) => {
