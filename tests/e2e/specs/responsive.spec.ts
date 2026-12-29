@@ -396,16 +396,19 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
     const messagesStyle = getComputedStyle(messages);
     const connectionStyle = getComputedStyle(connectionError);
     const historyErrorStyle = getComputedStyle(historyError);
+    const composerWrapStyle = getComputedStyle(composerWrap);
     const chatPanelRect = rect(chatPanel);
     const composerWrapRect = rect(composerWrap);
+    const composerContentLeft = composerWrapRect.left + parseFloat(composerWrapStyle.paddingLeft);
+    const composerContentRight = composerWrapRect.right - parseFloat(composerWrapStyle.paddingRight);
     const gutters = {
       gutter,
       headerLeft: parseFloat(headerStyle.paddingLeft),
       headerRight: parseFloat(headerStyle.paddingRight),
       messagesLeft: parseFloat(messagesStyle.paddingLeft),
       messagesRight: parseFloat(messagesStyle.paddingRight),
-      composerLeft: composerWrapRect.left - chatPanelRect.left,
-      composerRight: chatPanelRect.right - composerWrapRect.right,
+      composerLeft: composerContentLeft - chatPanelRect.left,
+      composerRight: chatPanelRect.right - composerContentRight,
       connectionLeft: parseFloat(connectionStyle.marginLeft),
       connectionRight: parseFloat(connectionStyle.marginRight),
       historyErrorLeft: parseFloat(historyErrorStyle.marginLeft),
@@ -523,6 +526,93 @@ test("mobile 390x844 uses one internal messages scroll, safe-area composer inset
     expect(card.overflowY).not.toBe("scroll");
     expect(card.scrollHeight).toBeLessThanOrEqual(card.clientHeight + 1);
     expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth + 1);
+  }
+});
+
+test("landscape horizontal safe-area insets widen shared gutters and keep chat columns aligned", async ({ page, app }) => {
+  await signIn(page, app);
+  for (const viewport of [{ width: 844, height: 390 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const metrics = await page.evaluate(() => {
+      document.documentElement.style.setProperty("--safe-left", "44px");
+      document.documentElement.style.setProperty("--safe-right", "6px");
+      const rect = (element: HTMLElement) => element.getBoundingClientRect();
+      const probe = document.createElement("div");
+      const measure = (value: string) => {
+        probe.style.width = value;
+        document.body.append(probe);
+        const width = rect(probe).width;
+        probe.remove();
+        return width;
+      };
+      const chatPanel = document.querySelector<HTMLElement>("#chat-panel");
+      const messages = document.querySelector<HTMLElement>("#messages");
+      const composer = document.querySelector<HTMLElement>(".composer");
+      if (!chatPanel || !messages || !composer) throw new Error("missing settled chat columns");
+      const paddingSelectors = [
+        ".chat-header",
+        ".chat-panel-tabs",
+        ".messages",
+        ".artifacts-panel-header",
+        ".artifacts-list",
+        ".artifact-preview",
+        ".tasks-list-panel",
+        ".task-detail-panel",
+      ];
+      const marginSelectors = [".history-error", ".connection-error", ".artifacts-status", ".artifacts-error"];
+      const paddings = paddingSelectors.map((selector) => {
+        const element = document.querySelector<HTMLElement>(selector);
+        if (!element) throw new Error(`missing ${selector}`);
+        const style = getComputedStyle(element);
+        return {
+          selector,
+          left: parseFloat(style.paddingLeft),
+          right: parseFloat(style.paddingRight),
+        };
+      });
+      const margins = marginSelectors.map((selector) => {
+        const element = document.querySelector<HTMLElement>(selector);
+        if (!element) throw new Error(`missing ${selector}`);
+        const style = getComputedStyle(element);
+        return {
+          selector,
+          left: parseFloat(style.marginLeft),
+          right: parseFloat(style.marginRight),
+        };
+      });
+      const messagesRect = rect(messages);
+      const messagesStyle = getComputedStyle(messages);
+      const composerRect = rect(composer);
+      return {
+        gutter: measure("var(--chat-gutter)"),
+        gutterLeft: measure("var(--chat-gutter-left)"),
+        gutterRight: measure("var(--chat-gutter-right)"),
+        paddings,
+        margins,
+        content: {
+          messagesLeft: messagesRect.left + parseFloat(messagesStyle.paddingLeft),
+          messagesRight: messagesRect.right - parseFloat(messagesStyle.paddingRight),
+          composerLeft: composerRect.left,
+          composerRight: composerRect.right,
+        },
+        overflowX: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - document.documentElement.clientWidth,
+      };
+    });
+    expect(metrics.gutter).toBeGreaterThan(0);
+    expect(metrics.gutterLeft).toBeGreaterThanOrEqual(43.5);
+    expect(metrics.gutterLeft).toBeLessThanOrEqual(44.5);
+    expect(Math.abs(metrics.gutterRight - metrics.gutter)).toBeLessThanOrEqual(1);
+    for (const entry of metrics.paddings) {
+      expect(Math.abs(entry.left - metrics.gutterLeft), `${entry.selector} left`).toBeLessThanOrEqual(1);
+      expect(Math.abs(entry.right - metrics.gutterRight), `${entry.selector} right`).toBeLessThanOrEqual(1);
+    }
+    for (const entry of metrics.margins) {
+      expect(Math.abs(entry.left - metrics.gutterLeft), `${entry.selector} left`).toBeLessThanOrEqual(1);
+      expect(Math.abs(entry.right - metrics.gutterRight), `${entry.selector} right`).toBeLessThanOrEqual(1);
+    }
+    expect(Math.abs(metrics.content.composerLeft - metrics.content.messagesLeft)).toBeLessThanOrEqual(1);
+    expect(Math.abs(metrics.content.composerRight - metrics.content.messagesRight)).toBeLessThanOrEqual(1);
+    expect(metrics.overflowX).toBeLessThanOrEqual(1);
   }
 });
 
