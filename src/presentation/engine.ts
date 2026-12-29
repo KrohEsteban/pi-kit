@@ -141,18 +141,128 @@ function decodeNotificationId(raw: string): string {
   }
 }
 
+export const MAX_SSE_BUFFER_BYTES = 1_048_576;
+
+interface StreamBackpressureState {
+  backpressured: boolean;
+  pending: string[];
+  pendingBytes: number;
+  listening: boolean;
+  ending: boolean;
+}
+
+const streamBackpressure = new WeakMap<ServerResponse, StreamBackpressureState>();
+
 function streamWritable(response: ServerResponse): boolean {
   return !response.writableEnded && !response.destroyed;
 }
 
+function streamState(response: ServerResponse): StreamBackpressureState {
+  let state = streamBackpressure.get(response);
+  if (state === undefined) {
+    state = { backpressured: false, pending: [], pendingBytes: 0, listening: false, ending: false };
+    streamBackpressure.set(response, state);
+  }
+  return state;
+}
+
+function clearPending(state: StreamBackpressureState): void {
+  state.pending.length = 0;
+  state.pendingBytes = 0;
+  state.backpressured = false;
+  state.ending = false;
+}
+
+function destroyBackpressuredStream(
+  response: ServerResponse,
+  state: StreamBackpressureState,
+): void {
+  clearPending(state);
+  try {
+    response.destroy();
+  } catch {
+    // The response is already unusable; dropping it is enough for backpressure cleanup.
+  }
+}
+
+function flushPending(response: ServerResponse, state: StreamBackpressureState): void {
+  while (state.pending.length > 0) {
+    if (!streamWritable(response)) {
+      clearPending(state);
+      return;
+    }
+    const payload = state.pending.shift() as string;
+    state.pendingBytes -= Buffer.byteLength(payload, "utf8");
+    let writable: boolean;
+    try {
+      writable = response.write(payload);
+    } catch {
+      destroyBackpressuredStream(response, state);
+      return;
+    }
+    if (!writable) {
+      state.backpressured = true;
+      if (state.pending.length === 0 && state.ending) {
+        state.ending = false;
+        if (streamWritable(response)) response.end();
+      }
+      return;
+    }
+  }
+  state.backpressured = false;
+  if (state.ending) {
+    state.ending = false;
+    if (streamWritable(response)) response.end();
+  }
+}
+
+function listenForDrain(response: ServerResponse, state: StreamBackpressureState): void {
+  if (state.listening) return;
+  state.listening = true;
+  const onDrain = (): void => {
+    state.backpressured = false;
+    flushPending(response, state);
+  };
+  const onClose = (): void => {
+    clearPending(state);
+    response.off("drain", onDrain);
+  };
+  response.on("drain", onDrain);
+  response.once("close", onClose);
+}
+
 function writeStream(response: ServerResponse, payload: string): boolean {
   if (!streamWritable(response)) return false;
+  const state = streamState(response);
+  const bytes = Buffer.byteLength(payload, "utf8");
+  if (response.writableLength + state.pendingBytes + bytes > MAX_SSE_BUFFER_BYTES) {
+    destroyBackpressuredStream(response, state);
+    return false;
+  }
+  if (state.backpressured) {
+    state.pending.push(payload);
+    state.pendingBytes += bytes;
+    return true;
+  }
   try {
-    response.write(payload);
+    if (!response.write(payload)) {
+      state.backpressured = true;
+      listenForDrain(response, state);
+    }
     return true;
   } catch {
     return false;
   }
+}
+
+export function endStream(response: ServerResponse): void {
+  if (!streamWritable(response)) return;
+  const state = streamBackpressure.get(response);
+  if (state !== undefined && state.pending.length > 0) {
+    state.ending = true;
+    return;
+  }
+  response.end();
 }
 
 export function writeSseStream(response: ServerResponse, payload: string): boolean {
@@ -494,7 +604,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         } finally {
           finished = true;
           response.off("close", onDisconnect);
-          if (streamWritable(response)) response.end();
+          if (streamWritable(response)) endStream(response);
         }
         return;
       }

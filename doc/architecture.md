@@ -644,7 +644,14 @@ Both SSE endpoints (`GET /v1/events` and `GET /v1/sessions/:id/ui-events`) attac
 listener to the response, skip writes when the response is `writableEnded`/`destroyed` for
 broadcasts and the 15-second heartbeat, and remove the stream from its set and clear the heartbeat
 interval when the request/response closes or errors, so a disconnected client cannot crash the
-engine or leave an active interval behind.
+engine or leave an active interval behind. SSE and NDJSON writes honor `response.write()`
+backpressure per stream: when a write returns `false`, subsequent payloads queue in order until
+`drain` flushes them, and the combined response buffer plus queued bytes including an initial
+direct write is capped at 1 MiB. A single over-cap payload or a slow client that exceeds the cap
+is destroyed and removed from its subscriber set without blocking or affecting other clients;
+reconnecting clients resync from the canonical snapshot because SSE has no replay. NDJSON
+responses with queued records flush them in order before ending so terminal `result`/`error`
+records are not lost while a client is briefly backpressured.
 
 Context usage is a live, non-persisted chat attribute. `PiRpcProcess.sessionStats()` issues
 `get_session_stats` and normalizes `contextUsage` to `{ tokens, contextWindow, percent }`
