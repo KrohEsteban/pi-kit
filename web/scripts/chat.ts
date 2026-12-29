@@ -2439,10 +2439,10 @@ async function refreshTasks(options: { quiet?: boolean } = {}): Promise<void> {
     renderTasksList();
     setTasksStatus(null);
     if (tasksOpen) setTasksError(null);
-  } catch {
+  } catch (error) {
     if (sequence === tasksListingSequence && tasksChatId === chatId && tasksOpen) {
       setTasksStatus(null);
-      setTasksError(t("chat.tasks_load_error"));
+      setTasksError(localizedErrorMessage(locale, error, "chat.tasks_load_error"));
     }
   }
 }
