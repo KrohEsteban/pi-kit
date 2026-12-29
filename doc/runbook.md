@@ -784,150 +784,44 @@ docker compose -f .docker/compose.yaml run --rm e2e \
 
 ## Orchestrator delegation
 
-The operator talks only to the orchestrator in the web chat or a terminal `pi` session. The
-orchestrator builds directly on the fast path or delegates a quality build synchronously in the
-same chat turn. The [workflow contract](workflow-contract.md) records the agreed two-flow target
-contract (issue #179, updated by issues #231, #233, #237, #250, and #254): a **fast build
-(orchestrator)** with
-priority speed for MVPs, spikes, proofs of a simple thing, one-off scripts, small low-risk changes, or an
-explicit operator request, and a **quality build (developer + reviewer)** with priority quality and
-not breaking the rest for real project code, changes to an existing app, production features or
-bugs, multi-file work, regression risk, or when the operator wants review. The decision rule:
-ephemeral/MVP/probe -> fast; durable code or an existing app -> quality; the operator can force
-either; when in doubt in an existing app, choose quality. The runtime uses single-pass read-only
-reviewer invocations and the orchestrator owns the review loop, review completion, and delivery;
-the reviewer is the independent read-only review gate and never merges. Engine enforcement/config
-of reviewer policy and cap, per-project workflow policy configuration, optional task notes, and
-local service management are follow-ups that are not yet implemented.
+The operator talks only to the orchestrator in the web chat or a terminal `pi` session; only the
+operator defines the task and confirms delivery. Select the fast-build or quality-build flow and
+follow the review/delivery contract in
+[Orchestrator delegation](architecture.md#orchestrator-delegation) and the
+[workflow contract](workflow-contract.md); role prompts are `roles/AGENTS.md`,
+`roles/developer.md`, and `roles/reviewer.md`.
 
-The **fast build** is the orchestrator editing directly, verifying cheaply (running the work or
-reading output), and showing the result: no reviewer, no plan approval, no review loop. Delivery
-defaults to the working tree / local demo; a PR only when the operator asks and without a review
-loop. The shared evidence rule and the root-cause rule for bugs still apply.
+**Quality-build procedure.** Create the chat-scoped durable loop task in `draft` with `directory`,
+fill the canonical task-brief template in `roles/AGENTS.md`, and transition it to `ready` so
+`brief.md`/`briefSha256` freeze before the first delegation; pass the frozen brief text verbatim as
+`task` and put deltas in `feedback`. Call `developer` once with the task in the working tree; the
+developer inspects repository instructions, patterns, tests, constraints, and scope before editing,
+implements and verifies a short bounded task or declines oversized/ambiguous work without editing,
+and returns the mandatory reply template (`## Changes`, `## Verification`, `## Out of scope`,
+`## Risks`). After the build finishes show the result and wait for explicit operator confirmation,
+then apply the delivery option chosen under the architecture contract.
 
-**Quality build** coding work is delegated synchronously in the chat turn: the orchestrator creates
-the chat-scoped stored loop task in `draft` with `directory`, fills the canonical task-brief
-template in `roles/AGENTS.md`, and transitions it to `ready` before the first delegation so
-`brief.md`/`briefSha256` freeze. The frozen brief text is passed verbatim as `task` across review
-rounds and rework, with deltas and Findings in `feedback`, preserving the per-task delegation
-session and base fingerprint. Tasks are individual: splits create independent tasks and
-Follow-ups are issues or pull request comments. The orchestrator then calls `developer` once with the task in the
-working tree; there is no separate plan mode or plan approval. The developer inspects repository
-instructions, patterns, tests, constraints, and task scope before editing and either implements
-and verifies a short bounded task or declines oversized/ambiguous work without editing, explaining
-why and proposing a split or clarification that the orchestrator takes back to the operator. It
-finishes with the mandatory developer reply template from `roles/developer.md` (`## Changes`,
-`## Verification`, `## Out of scope`, `## Risks`), listing exact verification commands and
-observed results or artifacts, or `inconclusive` with the reason; the orchestrator checks those
-sections are present and posts the reply as a pull request comment.
-After the build finishes the orchestrator shows the result and waits for explicit operator
-confirmation; the quality build's delivery options are working tree/local, local branch + single
-commit, draft PR -> ready -> merge (the published delivery option), and service
-deploy/restart/update. For the published PR option, only then does it act as the git and `gh`
-hands following `roles/AGENTS.md` and `create-pr` to create a descriptive branch from the base,
-commit the built working-tree changes, push, and open a draft PR with `gh pr create --draft`
-before requesting review. A PR requested from a fast build has no review loop. `developer` and
-`reviewer` never commit, push, post comments, or call `gh`.
-After the draft PR is open, the orchestrator calls `reviewer` read-only on the full change since
-the task's base commit with the task brief or request and its acceptance criteria, without implementer
-narrative. The reviewer prompt always shows `Base commit: <sha>` and reviews committed changes with
-`git diff <base>..HEAD` plus uncommitted changes with `git diff <base>` and `git status`; it never
-infers the base from HEAD. Every Finding must demonstrate a concrete failure mechanism or
-scenario with a file/line reference, expected versus actual behavior, the violated acceptance
-criterion or task requirement, and a reproduction or evidence when runtime proof is needed; because
-the reviewer is read-only, evidence may be a demonstrable code path from the diff or a reproduction
-command for the orchestrator/developer. Any concrete failure mechanism must be a Finding (in-scope)
-or a Follow-up (out-of-scope), never a Note; speculation without evidence is a Note only when it is
-style/taste/speculation without a concrete failure mechanism.
-The reviewer call performs one read-only review pass (resuming its own per-task reviewer session
-within the same task) and returns a structured review
-result; it does not call `developer` and never auto-reworks. The orchestrator owns the review loop
-and round count. `review.action` is `approved` (APPROVE with no Findings),
-`request_changes` (REQUEST CHANGES with Findings), or `escalate` only for ambiguous or
-contradictory requirements with an explicit `review.question` (`QUESTION:` line), a missing or
-invalid verdict after the orchestrator's one format re-prompt to the reviewer in the same task,
-the repeated-class loop brake applied by the orchestrator, or
-the soft round cap; escalation returns an explicit `review.question` only for a real operator
-decision (never for format slips, Follow-ups, Notes, or scope splits), and the orchestrator asks that question
-in chat and never widens scope, retries, or delivers on its own. There is no routine
-`VERDICT: COMMENT`; the reviewer must conclude. A verdict that contradicts Findings (`APPROVE` with
-Findings, or `REQUEST CHANGES` with no Findings) violates the output contract and is treated as an
-invalid verdict on the format-slip path, never `approved`. `SCOPE: SPLIT` is an orchestrator scope
-signal and does not by itself prevent approval when the verdict is `APPROVE` with no Findings;
-`APPROVE` with no Findings is `approved` even when Follow-ups or Notes are present.
-Reviewer policy: Findings are every real in-scope
-defect that must be fixed before merge — bugs, security risks, unmet acceptance criteria, failing
-checks, or the change's own stated purpose left incomplete on the surfaces it touches (for example,
-a guard or contract the change adds does not reject a variant of the case it exists to reject,
-stale wording of the model the change replaces remains in a file the change already modifies, or
-the change's own docs or changelog misdescribe what changed, including omitting coverage it adds),
-plus root-cause classes: duplicated logic that can drift, dead code, swallowed errors, unbounded
-growth, guard/test coverage holes, and docs drift in touched surfaces. Every Finding must include a
-`file:line` reference, a concrete failure mechanism or scenario, expected versus actual behavior,
-the violated criterion, and reproduction or evidence when runtime proof is needed. Findings are
-looped to zero before merge. Guard/parser threat-model boundary: a guard or parser task's frozen
-brief Threat model declares the exact guaranteed property, the supported subset/constructs, and
-the fail-closed policy for everything else. A concrete counterexample outside the declared
-supported subset where the guard fails closed (rejects or blocks instead of allowing) is a
-Follow-up or a Note about subset boundary/documentation, not a Finding; a counterexample inside
-the declared supported subset, or any case where the guard fails open (allows what the declared
-guarantee says it blocks), is a Finding. No declared threat model in the brief means the default
-in-scope Findings bar applies. Follow-ups are real defects or risks outside this PR's scope:
-pre-existing defects on unmodified lines with the blamed commit (`git blame` traceability),
-adjacent variants beyond the declared threat model, and hardening with a concrete failure
-mechanism. Each Follow-up bullet starts with a severity tag
-(`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
-Follow-ups do not block this PR and are never looped, but the orchestrator relays them in the pull
-request comment and must register every Follow-up before marking the PR ready (open a follow-up
-issue when the project uses issues and link the issue in the PR comment, record it in the pull
-request comment, or fold a small same-surface Follow-up into the same PR when it stays small);
-unrecorded Follow-ups block ready. Notes are style/taste/speculation only without a
-concrete failure mechanism: style, taste, naming polish, or speculative future risk. Notes never
-trigger rework, never block ready or merge, and never escalate; the orchestrator relays them in the
-pull request comment and final message, never loops them, and never sends them to the developer.
-Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a
-Note; Findings are looped to zero before merge, Follow-ups are never looped, and Notes are
-explicitly not looped. Repeated-class loop brake: if two consecutive review rounds return
-Findings of the same class (same subsystem or same failure family, for example shell-syntax
-variants of one parser) or the change grows beyond roughly twice the scope/brief intent, the
-orchestrator stops patching round by round before the soft review-round cap, shows the repeated
-class and current Findings, and escalates a design decision to the operator with explicit
-options: declare or limit the threat model, re-scope or split, redesign or set a fail-closed
-policy, or stop. The reviewer must not emit another same-class variant silently: when a Finding
-is a variant of an unbounded or incomplete guarantee, the reviewer says so in the Finding or
-emits `SCOPE: SPLIT <reason>`/`QUESTION:` so the orchestrator can apply the brake; concrete
-in-scope mechanisms remain Findings.
-`SCOPE: SPLIT <reason>` means the change is too large or mixes unrelated responsibilities; the
-orchestrator decides the split (creates independent tasks in the loop-task store queued in the batch,
-creates issues or pull requests when needed, keeps `Part of`/`Closes` references) and continues,
-never stopping for the operator. Routine review
-bookkeeping and trivial scope decisions are orchestrator decisions recorded in the pull request
-comment; operator escalation is reserved for ambiguous or contradictory requirements,
-irreversible or operator-only decisions, the repeated-class loop brake before the cap, and the
-soft review-round cap. In the quality build's
-published PR delivery option, the soft review-round cap of 10 completed rounds applies (historical
-max 7 across 36 merged PRs, median/mode 2, mean 2.33, +3 margin rounded to 10), with the
-repeated-class loop brake escalating non-converging classes as a design decision before it does;
-at the cap
-escalate to the operator with status and options (continue, revise scope or task, stop), never cut
-the flow mid-way. On `request_changes`, the orchestrator relays reviewer Findings, Follow-ups, and
-Notes as a PR comment, sends Findings and their evidence and reproduction back to `developer` with
-feedback (same `task` text, deltas in `feedback`) to fix in the working tree, updates the PR branch
-with `git commit --amend` and a lease push, and calls `reviewer` again until APPROVE with no
-remaining Findings; Follow-ups are relayed in the pull request comment and registered before
-ready; Notes are relayed in the pull request comment and final message but never sent as required
-feedback, never looped, and never block ready or merge. Checks and review target the same commit
-SHA that is later marked ready. Only
-after review.action is approved with no remaining Findings, every Follow-up is recorded, and
-required checks are green on that same commit SHA does it mark the PR ready with `gh pr ready`. Default (operator-only) path: stop and ask the operator to review and
-merge. With a repository or task merge-after-review opt-in, follow the
-[review and merge authority](workflow-contract.md#review-and-merge-authority) to squash-merge
-without another operator confirmation round; never automatically mark a pull request ready or
-merge outside those conditions. Merge only when approved under that policy and `Open points` (or
-pending template items) is empty; only the operator defines the task and confirms delivery.
-Branch updates amend the single PR commit with
-`git commit --amend` and use `git push --force-with-lease=<branch>:<sha> --force-if-includes origin
-<branch>` on the PR's own branch only, never a shared or base branch and never a plain `--force`.
+For the published PR delivery option, confirm the target is a git repository with an `origin`
+remote and authenticated `gh`, then follow `roles/AGENTS.md` and `create-pr`: check status and
+current branch, create a descriptive branch from the base, stage and commit the built working-tree
+changes, push, and open a draft PR with `gh pr create --draft`. If the operator asks for `commit`
+or `push`, delivery stops at that step; restore the original branch if PR creation fails.
+`developer` and `reviewer` never commit, push, post comments, or call `gh`.
+
+**Review loop procedure.** Once the draft PR is open, call `reviewer` read-only on the full change
+since the task's base commit with the task brief or request and acceptance criteria, without
+implementer narrative, and let the reviewer run its single clean-context pass, resumed within the
+same task. Follow the review contract in
+[Orchestrator delegation](architecture.md#orchestrator-delegation) for review actions,
+Findings/Follow-ups/Notes handling, escalation, and the round cap. On rework, relay reviewer output
+as a PR comment, send Findings and their evidence to `developer` with the same `task` text and
+deltas in `feedback`, update the PR branch with `git commit --amend` and a lease push
+(`git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own
+branch only, never a shared or base branch and never a plain `--force`), and call `reviewer` again.
+Mark the PR ready with `gh pr ready` only after the architecture contract's ready gate passes;
+otherwise stop and ask the operator to review and merge, or follow the
+[review and merge authority](workflow-contract.md#review-and-merge-authority) when the repository or
+task opts into merge-after-review.
 
 Delegation works from the web chat and from a terminal `pi` session. Web chat RPC children receive
 a per-chat token in `PI_KIT_DELEGATION_URL`/`PI_KIT_DELEGATION_TOKEN`; terminal sessions read the
@@ -1002,8 +896,8 @@ per directory can be active. The engine cancels the active delegated child proce
 cancel/client disconnect/engine shutdown and enforces the role timeout from `roles/roles.json`
 (60 minutes for developer, 30 minutes for reviewer, 15 minutes for Dream) with SIGTERM then SIGKILL
 escalation;
-cancellation and timeout preserve partial output with `cancelled`/`timed_out` metadata. On
-`delegation_timeout` (developer/reviewer), inspect the run artifacts
+cancellation and timeout preserve partial output with `cancelled`/`timed_out` metadata. On `delegation_timeout`
+(developer/reviewer), inspect the run artifacts
 (`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`), error/exit details, and worktree state
 (`git status` and `git diff`); never treat the timeout as success or silently discard partial
 work. Split the task when much remains, or re-call the subagent in the same conversation/worktree
@@ -1013,6 +907,8 @@ little remains. On `dream_timeout` (Dream), inspect the Dream run artifacts
 notifications, and the Dream lock lease; Dream has no `feedback` parameter and no git worktree, so
 re-run Dream or let the next scheduled run continue instead of passing `feedback` or inspecting a
 git worktree, and never treat a Dream timeout as success or silently discard partial work. The
+timeout contract (artifact preservation and never treating a timeout as success) is in
+[Orchestrator delegation](architecture.md#orchestrator-delegation). The
 orchestrator can run several reviewer/developer invocations sequentially in its review loop.
 Delegated Pi children receive only their explicit guard profile and role environment; inherited
 harness markers (`PI_KIT_DEVELOPER_MODE`, `PI_KIT_DELEGATION_CWD`, `PI_KIT_REVIEWER_MODE`,
@@ -1125,49 +1021,6 @@ not abort long delegation streams. Do not rely on `httpIdleTimeoutMs` to bound p
 the engine timeout above is the effective limit. No host setting change is required for pi-kit: if
 you previously raised or disabled `httpIdleTimeoutMs` as a workaround, you can restore the default;
 that setting still affects other Pi-managed HTTP requests.
-
-After explicit operator confirmation, for the quality build's published PR delivery option (or when
-the operator asks for a pull request), the orchestrator delivers through its `bash` (`git`/`gh`)
-following the shared `roles/AGENTS.md` recipe and the `create-pr` skill: check status and current
-branch, create a descriptive feature branch from the base branch (for example `feat/<short-slug>`),
-stage and commit the built working-tree changes, push, and open a draft PR with
-`gh pr create --draft` (if the operator asks for `commit` or `push`, delivery stops at that step).
-The repository must be a git repository with an `origin` remote and `gh` authenticated. The
-orchestrator restores the original branch if PR creation fails. A fast-build PR requested by the
-operator uses only these delivery steps and has no review loop. For a quality-build PR, the
-reviewer is called read-only on the draft PR diff with the task brief or request and acceptance
-criteria, without implementer narrative; each call performs one read-only review pass and
-returns a structured result without calling developer or auto-reworking. The reviewer's own
-session resumes within the same task while a new task starts fresh, and reviewer and developer
-sessions never share. The review is gated in
-three phases (architecture and design alignment; contracts, interfaces, and correctness;
-implementation details), stops at the first phase with a Finding, loads each changed file type's
-governing packaged skill before judging it, and uses `git blame` to place pre-existing
-unmodified-line findings in Follow-ups with the blamed commit. The orchestrator owns the review loop
-and relays reviewer Findings, Follow-ups, and Notes as a PR comment; on `request_changes` it sends Findings
-and their evidence back to developer with feedback (same `task` text, deltas in `feedback`) to fix
-in the working tree, updates the PR branch with `git commit --amend` and a lease push, and calls
-reviewer again until APPROVE with no remaining Findings. Follow-ups are registered by the
-orchestrator before ready, never looped, and never block merge; unrecorded Follow-ups block ready.
-Notes are style/taste/speculation only, never trigger rework, never block ready or merge, and never
-escalate; Findings are looped to zero, Follow-ups are never looped, and Notes are explicitly not
-looped. `SCOPE: SPLIT <reason>` is an orchestrator decision that creates independent tasks queued
-in the batch (creating issues or pull requests when the project uses them and keeping
-`Part of`/`Closes` references) and continues without stopping for the operator. The guard/parser threat-model boundary routes out-of-subset
-fail-closed counterexamples to Follow-ups or Notes about subset boundary/documentation and
-inside-subset or fail-open counterexamples to Findings, with the default in-scope bar when the
-brief declares no threat model; the repeated-class loop brake escalates two consecutive
-same-class rounds or roughly twice the scope/brief intent as a design decision before the cap.
-In the quality build's published PR delivery option,
-the soft review-round cap of 10 completed rounds applies; at the cap escalate to the operator with
-status and options (continue, revise scope or task, stop), never cut the flow mid-way. Checks and
-review target the same commit SHA that is later marked ready. Only after review.action is
-approved with no remaining Findings, every Follow-up is recorded, and required checks are green on
-that same commit SHA does the orchestrator mark the PR ready with `gh pr ready`; merge follows the
-[review and merge authority](workflow-contract.md#review-and-merge-authority).
-Branch updates amend the single PR commit with `git commit --amend` and use
-`git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own
-branch only, never a shared or base branch and never a plain `--force`.
 
 Guards are mechanical guardrails for cooperative agents over Pi tool calls, not an OS sandbox:
 developer blocks writes outside the target directory or inside `PI_KIT_HOME`, git delivery
@@ -1391,35 +1244,30 @@ until it is `null` instead of assuming a single response contains every chat.
 
 ## Retention and purge maintenance
 
-Retention is opt-in and disabled by default: `delegated_session_retention_days` and
-`agent_run_retention_days` in `PI_KIT_HOME/config.json` default to `0` (0 = never delete). Both
-accept finite non-negative numbers (`invalid_delegated_session_retention`,
+Retention is opt-in and disabled by default: set `delegated_session_retention_days` and
+`agent_run_retention_days` in `PI_KIT_HOME/config.json` (default `0` = never delete; finite
+non-negative numbers, errors `invalid_delegated_session_retention` and
 `invalid_agent_run_retention`). The former keys `session_retention_days`,
 `memory_history_retention_days`, and `artifact_retention_days` are retired and ignored when present
 in existing config files. Retention only deletes delegated session JSONL files under
 `sessions/delegated/<role>/` and `agent-runs/<runId>/` directories older than their configured
 windows; there is no archive/gzip copy, retention lock, per-run success notification, or CLI prune
-command. Janitor failures (`retention_failed` and `notifications_purge_failed`) log with a bounded
-stack and publish one daily `warning` with source `retention` and dedupe key
-`background:<failureClass>:<YYYY-MM-DD>` (UTC), not one notification per retry or tick.
+command.
 
-The janitor runs once at engine startup and every 24 hours while the engine is running. Each purge
+The janitor runs once at engine startup and every 24 hours while the engine is running. Each
 category is skipped when its configured days are 0; the same cycle always purges notifications
-older than the fixed 30-day `NOTIFICATION_RETENTION_DAYS` constant (read and unread) and logs one
-bounded `notifications_purged` count. Delegated session files are selected by mtime and skipped
-when their `(role, sessionId)` is active in the delegation runtime or their session id is an active
-run. Agent-run directories are selected when their newest nested mtime is older than
-`agent_run_retention_days` and skipped when active in the delegation runtime, Dream, or an
-active/unreadable/corrupt shared Dream lease. Symlinks, invalid role/session names, and agent-run
-directories whose names are not canonical UUIDs are skipped.
+older than the fixed 30-day `NOTIFICATION_RETENTION_DAYS` constant and logs one bounded
+`notifications_purged` count. Janitor failures (`retention_failed` and `notifications_purge_failed`)
+log with a bounded stack and publish one daily `warning` with source `retention`, `ref:
+/operations`, and dedupe key `background:<failureClass>:<YYYY-MM-DD>` (UTC).
 
-Chat sessions (`sessions/*.jsonl`), tasks (`tasks/`), artifacts (`artifacts/`), uploads
-(`uploads/`), and memory history are never touched by retention; remove them manually with the
-existing explicit chat/task/artifact delete flows or operator commands. Because the purge deletes
-in place, recover only from backups (`pi-kit backup`) or external copies; no retention archive
-exists. `pi-kit doctor` includes an optional read-only `retention` check reporting
-delegated-session and agent-run counts/bytes without modifying files. Notification retention is
-separate and always fixed at 30 days.
+Because the purge deletes in place, recover only from backups (`pi-kit backup`) or external copies;
+no retention archive exists. `pi-kit doctor` includes an optional read-only `retention` check
+reporting delegated-session and agent-run counts/bytes without modifying files. Chat sessions,
+tasks, artifacts, uploads, and memory history are never touched by retention and are removed
+manually with the existing explicit chat/task/artifact delete flows or operator commands. Keys,
+defaults, skip guards, validation, the 30-day notification purge, manual-only categories, and
+failure/service contracts are in [Retention and pruning](architecture.md#retention-and-pruning).
 
 ## Doctor
 
@@ -1604,31 +1452,22 @@ process-exit behavior are preserved.
 
 ## Context usage and compaction
 
-Chat Pi RPC processes surface context usage from Pi's `get_session_stats` RPC
-(`contextUsage: { tokens, contextWindow, percent }`) in the web header (`Contexto 34% ·
-68k/200k`, ES/EN localized, warning at 80% or above). `percent` and `tokens` are `null`
-immediately after compaction until the next assistant response and render as an explicit unknown
-state. `GET /v1/sessions/:id` includes `context` in both legacy and structured history snapshots
-(recomputed from the resident chat process when present, cached in memory otherwise; never stored
-in SQLite and never spawning Pi on chat open). The global SSE stream emits `{ type: "context",
-chatId, tokens, contextWindow, percent }` after each settled turn, compaction, and on-open
-refresh. `compaction_start`/`compaction_end` become `{ type: "compaction", chatId, phase:
-"start" | "end", reason, aborted?, errorMessage? }`: the client shows a localized compacting
-status and a completion, abort, or failure notice while the persisted `compaction` history block
-continues to render on reload.
+Context usage appears in the web header (warning at 80%+); after compaction `tokens` and `percent`
+are `null` until the next assistant response and render as an explicit unknown state. Backend,
+SSE, history, and session-stat contracts are in
+[Conversation flow](architecture.md#conversation-flow).
 
 Terminal Pi uses its built-in `/compact [instructions]` for manual compaction. In web chat, the
 palette **Compact context** action calls `POST /api/sessions/:id/compact` → engine
 `POST /v1/sessions/:id/compact`, which sends Pi's `compact` RPC with optional
-`{ customInstructions, ... }` to the running chat child, returns `202 { accepted: true }` when
-accepted, propagates typed immediate errors (`chat_not_found` 404, `chat_not_running` 409,
-`chat_busy` 409, `invalid_compact_instructions` 400, `pi_not_running` 503, `pi_rpc_error` 502),
-and relies on the same compaction events, context refresh, and history entry. The removed
-`/pi-kit compact` subcommand is not accepted by the extension or CLI. Compaction behavior and
-thresholds are operator-owned Pi settings in `~/.pi/agent/settings.json` (or
-`$PI_CODING_AGENT_DIR/settings.json`), not in pi-kit's `config.json`; pi-kit never writes or
-merges that file. Do not expect a project `.pi/settings.json` to apply to the web chat because
-its cwd is the user's home. Settings:
+`{ customInstructions }` to the running chat child and returns `202 { accepted: true }` when
+accepted. The removed `/pi-kit compact` subcommand is not accepted by the extension or CLI.
+Immediate route errors, asynchronous compaction/context events, and history behavior are in
+[Conversation flow](architecture.md#conversation-flow).
+
+Compaction thresholds are configured in Pi's `~/.pi/agent/settings.json` (or
+`$PI_CODING_AGENT_DIR/settings.json`); see [Conversation flow](architecture.md#conversation-flow)
+for how pi-kit treats that file. Settings:
 
 - `compaction.enabled` (boolean, default `true`)
 - `compaction.reserveTokens` (non-negative safe integer, default `16384`): free-token reserve
@@ -1758,29 +1597,20 @@ or add replacements if they are no longer wanted.
 
 ## Chat artifacts panel
 
-Select a conversation to see the `Files (N)` chip in the chat header; it counts the files in
-`PI_KIT_HOME/artifacts/<chat-id>/` from a directory scan. Clicking it opens the artifact panel,
-which lists each file's name, size, and kind with Open, Download, and Delete actions plus an Upload
-control that accepts any file type. Uploads use the same base64 JSON wire format and limits as the
-engine; an existing name returns `409 artifact_exists` and the UI asks for explicit confirmation
-before resending with `?replace=1`. Deletes confirm before removing a single file. Previews render
-Markdown with the chat renderer, HTML inside an `<iframe sandbox="allow-downloads">` (with Open and
-Download actions; scripts do not execute), images with `<img>`, text/JSON/CSV as escaped text, and
-any other type as a name/size card with Download only. There is no editing in the browser.
+Select a conversation to see the `Files (N)` chip in the chat header; clicking it opens the
+artifact panel where you can upload any file, open/download/delete files, and preview Markdown,
+sandboxed HTML (scripts do not execute), images, text/JSON/CSV, and other types as download-only;
+there is no browser editing. Uploading an existing name asks for explicit confirmation before
+replacing it, and deletes confirm before removing one file.
 
-While the panel is open and the tab is visible, the listing refreshes every 2.5 seconds; returning
-to the tab refreshes immediately. When the selected file's mtime or size changes, the preview
-reloads with a `?v=<mtimeMs>-<size>` cache-busting query. On desktop widths (`>=1024px`) Files and
-Tasks share one resizable right column separated by `#chat-panel-resizer` (default 400px, min 300px,
-max `max(300, min(900, availableWidth - 320))`, persisted in `localStorage` at
-`pi_kit_chat_panel_width_v1`, ArrowLeft/ArrowRight 24px or 96px with Shift, Home/End bounds, and
-double-click reset to 400px); below `1024px` the divider is hidden and it stays a side/full-screen
-sheet with a visible Back button (`<768px` full-screen, `768px-1023px` right-side sheet), and Escape
-closes the open panel from the keyboard. Chat messages can link to artifacts with same-origin relative paths such as
-`[prototype](/artifacts/<chat-id>/prototype.html)`; those links are clickable while
-protocol-relative (`//host`), backslash-normalized, `javascript:`, data, and credentialed URLs are
-rejected. Because every URL is a relative same-origin path, links and panel requests work
-unchanged over localhost and the Cloudflare tunnel.
+The panel refreshes while open and visible. On desktop widths (`>=1024px`) Files and Tasks share
+one resizable right column via `#chat-panel-resizer`; below `1024px` it becomes a side/full-screen
+sheet with a visible Back button, and Escape closes the open panel. Chat messages can link to
+artifacts with same-origin relative paths such as
+`[prototype](/artifacts/<chat-id>/prototype.html)`; unsafe schemes and credentialed URLs are
+rejected. Storage, serving headers, routes, upload/replace semantics, previews, polling, resizer
+and sheet configuration, and link validation contracts are in
+[Chat artifacts](architecture.md#chat-artifacts).
 
 ## Session list, deep links, and sidebar paging
 

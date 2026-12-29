@@ -1312,6 +1312,64 @@ test("docs, roles, and skills match the workflow contract", () => {
     assertDraftPrFirstContract(content, { label: relativePath });
     assertNoNineReviewCap(content, { label: relativePath });
   }
+  const delegationRunbook = readFileSync(resolve("doc/runbook.md"), "utf8");
+  const delegationArchitecture = readFileSync(resolve("doc/architecture.md"), "utf8");
+  const flatDelegationRunbook = delegationRunbook.replace(/\s+/g, " ");
+  const flatDelegationArchitecture = delegationArchitecture.replace(/\s+/g, " ");
+  assert.match(
+    delegationRunbook,
+    /\[Orchestrator delegation\]\(architecture\.md#orchestrator-delegation\)/,
+    "doc/runbook.md must link the delegation procedure to the architecture contract",
+  );
+  assert.match(
+    delegationArchitecture,
+    /\[timeout recovery procedure\]\(runbook\.md#orchestrator-delegation\)/,
+    "doc/architecture.md must link the delegation timeout recovery procedure to the runbook",
+  );
+  const duplicatedReviewBlocks = [
+    /Findings are every real in-scope defect/i,
+    /Repeated-class loop brake:/i,
+    /soft review-round cap of 10/i,
+    /`review\.action` is `approved`/i,
+  ];
+  const assertNoDuplicatedReviewContract = (content, label) => {
+    const flat = content.replace(/\s+/g, " ");
+    for (const duplicatedBlock of duplicatedReviewBlocks) {
+      assert.doesNotMatch(
+        flat,
+        duplicatedBlock,
+        `${label} must link the delegation contract instead of duplicating architecture`,
+      );
+    }
+  };
+  assertNoDuplicatedReviewContract(delegationRunbook, "doc/runbook.md");
+  assert.throws(
+    () =>
+      assertNoDuplicatedReviewContract(
+        "Findings are every real in-scope\ndefect that must be fixed before merge.",
+        "wrapped fixture",
+      ),
+    /wrapped fixture must link the delegation contract/,
+    "the duplication guard must detect line-wrapped review contract prose in the runbook",
+  );
+  for (const duplicatedProcedure of [
+    /On `delegation_timeout`/,
+    /On `dream_timeout`/,
+    /inspects? the run artifacts/i,
+    /splits? the task when much remains/i,
+    /re-runs? Dream or lets? the next scheduled run continue/i,
+  ]) {
+    assert.match(
+      flatDelegationRunbook,
+      duplicatedProcedure,
+      "doc/runbook.md must keep the delegation timeout recovery procedure",
+    );
+    assert.doesNotMatch(
+      flatDelegationArchitecture,
+      duplicatedProcedure,
+      "doc/architecture.md must link the delegation timeout procedure instead of duplicating the runbook",
+    );
+  }
   const contract = readFileSync(resolve("doc/workflow-contract.md"), "utf8");
   assertWorkflowContractDoc(contract);
   for (const [relativePath, content] of [
