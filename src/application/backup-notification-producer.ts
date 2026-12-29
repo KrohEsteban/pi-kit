@@ -6,6 +6,7 @@ import {
   type NotificationRecord,
 } from "../domain/notification.js";
 import { boundDiagnostic } from "../domain/update.js";
+import { truncateText } from "../domain/text.js";
 
 export interface BackupNotificationEvent {
   runId: string;
@@ -17,19 +18,12 @@ export interface BackupNotificationEvent {
 
 const SECRETS_WARNING = "Backups contain credentials and runtime secrets; store them securely and remove old copies.";
 
-function truncate(value: string, maxChars: number): string {
-  if (maxChars <= 0) return "";
-  if (value.length <= maxChars) return value;
-  if (maxChars === 1) return "…";
-  return `${value.slice(0, maxChars - 1)}…`;
-}
-
 export class BackupNotificationProducer implements NotificationProducer<BackupNotificationEvent> {
   public readonly source = "backup";
 
   public publish(event: BackupNotificationEvent, publisher: NotificationPublisher): NotificationRecord | null {
     const completed = event.status === "completed";
-    const title = truncate(
+    const title = truncateText(
       boundDiagnostic(completed ? "Backup completed" : "Backup failed", MAX_NOTIFICATION_TITLE_CHARS),
       MAX_NOTIFICATION_TITLE_CHARS,
     );
@@ -50,7 +44,7 @@ export class BackupNotificationProducer implements NotificationProducer<BackupNo
       ];
     const suffix = `\n${SECRETS_WARNING}`;
     const available = Math.max(1, MAX_NOTIFICATION_BODY_CHARS - suffix.length);
-    const body = `${truncate(summary.join("\n"), available)}${suffix}`.slice(0, MAX_NOTIFICATION_BODY_CHARS);
+    const body = `${truncateText(summary.join("\n"), available)}${suffix}`.slice(0, MAX_NOTIFICATION_BODY_CHARS);
     return publisher.publish({
       level: completed ? "info" : "error",
       source: this.source,

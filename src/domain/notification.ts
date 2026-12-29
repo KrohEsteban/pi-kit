@@ -1,3 +1,4 @@
+import { createCursorCodec } from "./cursor-codec.js";
 import { AppError } from "./errors.js";
 
 export const NOTIFICATION_LEVELS = ["info", "warning", "error"] as const;
@@ -87,45 +88,30 @@ export function validateNotificationDedupeKey(raw: unknown): string | null {
   return raw;
 }
 
-function invalidCursor(message = "cursor is invalid"): AppError {
-  return new AppError("invalid_notification_cursor", message, 400);
-}
+const notificationCursorCodec = createCursorCodec<NotificationCursor>({
+  errorCode: "invalid_notification_cursor",
+  maxChars: MAX_NOTIFICATION_CURSOR_CHARS,
+  toPayload: (cursor) => ({ v: 1, createdAt: cursor.createdAt, id: cursor.id }),
+  fromRecord: (record) => {
+    if (
+      record.v !== 1
+      || typeof record.createdAt !== "string"
+      || record.createdAt.length === 0
+      || record.createdAt.length > 64
+      || typeof record.id !== "string"
+      || record.id.length === 0
+      || record.id.length > 128
+    ) {
+      return null;
+    }
+    return { v: 1, createdAt: record.createdAt, id: record.id };
+  },
+});
 
 export function encodeNotificationCursor(cursor: NotificationCursor): string {
-  return Buffer.from(
-    JSON.stringify({ v: 1, createdAt: cursor.createdAt, id: cursor.id }),
-    "utf8",
-  ).toString("base64url");
+  return notificationCursorCodec.encode(cursor);
 }
 
 export function decodeNotificationCursor(raw: unknown): NotificationCursor | null {
-  if (raw === undefined) return null;
-  if (
-    typeof raw !== "string"
-    || raw.length === 0
-    || raw.length > MAX_NOTIFICATION_CURSOR_CHARS
-    || !/^[A-Za-z0-9_-]+$/.test(raw)
-  ) {
-    throw invalidCursor();
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
-  } catch {
-    throw invalidCursor();
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw invalidCursor();
-  const record = parsed as Record<string, unknown>;
-  if (
-    record.v !== 1
-    || typeof record.createdAt !== "string"
-    || record.createdAt.length === 0
-    || record.createdAt.length > 64
-    || typeof record.id !== "string"
-    || record.id.length === 0
-    || record.id.length > 128
-  ) {
-    throw invalidCursor();
-  }
-  return { v: 1, createdAt: record.createdAt, id: record.id };
+  return notificationCursorCodec.decode(raw);
 }

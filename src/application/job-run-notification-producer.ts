@@ -8,9 +8,9 @@ import {
 import {
   MAX_JOB_NAME_CHARS,
   catchUpPolicyLine,
-  truncateText,
   type JobTrigger,
 } from "../domain/job.js";
+import { truncateText } from "../domain/text.js";
 
 export interface JobRunEvent {
   runId: string;

@@ -14,6 +14,8 @@ import type {
   MemoryIndexStatus,
 } from "../domain/memory.js";
 import { boundDiagnostic } from "../domain/update.js";
+import { truncateText } from "../domain/text.js";
+import { publishOrLog } from "./notification-publish.js";
 import type {
   MemoryCompactionResult,
   MemoryHealthSummary,
@@ -105,15 +107,8 @@ function writeMemoryHealthState(path: string, state: MemoryHealthState): void {
   });
 }
 
-function truncate(value: string, maxChars: number): string {
-  if (maxChars <= 0) return "";
-  if (value.length <= maxChars) return value;
-  if (maxChars === 1) return "…";
-  return `${value.slice(0, maxChars - 1)}…`;
-}
-
 function boundedTitle(title: string): string {
-  return truncate(boundDiagnostic(title, MAX_NOTIFICATION_TITLE_CHARS), MAX_NOTIFICATION_TITLE_CHARS);
+  return truncateText(boundDiagnostic(title, MAX_NOTIFICATION_TITLE_CHARS), MAX_NOTIFICATION_TITLE_CHARS);
 }
 
 export class MemoryHealthNotificationProducer implements NotificationProducer<MemoryHealthEvent> {
@@ -149,7 +144,7 @@ export class MemoryHealthNotificationProducer implements NotificationProducer<Me
     const lead = hasContextIssues
       ? "Memory context is unhealthy; prune memory sources or review /operations."
       : "Memory maintenance requires review; inspect /operations or run Dream.";
-    const body = truncate(this.#bodyLines(event, lead).join("\n"), MAX_NOTIFICATION_BODY_CHARS);
+    const body = truncateText(this.#bodyLines(event, lead).join("\n"), MAX_NOTIFICATION_BODY_CHARS);
     return publisher.publish({
       level: "warning",
       source: this.source,
@@ -180,7 +175,7 @@ export class MemoryHealthNotificationProducer implements NotificationProducer<Me
   ): NotificationRecord | null {
     const lead = "Escalation: memory remains over budget after a Dream maintenance run; "
       + "deterministic compaction did not bring it within cap and no content was truncated.";
-    const body = truncate(this.#bodyLines(event, lead).join("\n"), MAX_NOTIFICATION_BODY_CHARS);
+    const body = truncateText(this.#bodyLines(event, lead).join("\n"), MAX_NOTIFICATION_BODY_CHARS);
     return publisher.publish({
       level: "warning",
       source: this.source,
@@ -308,15 +303,13 @@ export class MemoryHealthMonitor {
       || compactionCauses.length > 0;
     if (!unhealthy) {
       if (this.#state === "unhealthy") {
-        let record: NotificationRecord | null;
-        try {
-          record = this.#producer.publishResolution({}, this.#publisher);
-        } catch (error) {
-          logError(this.#log, error, { code: "notification_publish_failed" });
-          return null;
-        }
+        const result = publishOrLog(
+          () => this.#producer.publishResolution({}, this.#publisher),
+          { logger: this.#log },
+        );
+        if (!result.ok) return null;
         this.#commitState("healthy");
-        return record;
+        return result.value;
       }
       if (this.#state !== "healthy") {
         this.#commitState("healthy");
@@ -329,22 +322,20 @@ export class MemoryHealthMonitor {
       this.#persistIfNeeded("unhealthy");
       return null;
     }
-    let record: NotificationRecord | null;
-    try {
-      record = this.#producer.publish({
+    const result = publishOrLog(
+      () => this.#producer.publish({
         contextChars: summary.context.chars,
         contextBudget: summary.context.budget,
         sections: summary.unhealthySections,
         overCapIndexes: summary.overCapIndexes,
         details,
         operatorOverBudget,
-      }, this.#publisher);
-    } catch (error) {
-      logError(this.#log, error, { code: "notification_publish_failed" });
-      return null;
-    }
+      }, this.#publisher),
+      { logger: this.#log },
+    );
+    if (!result.ok) return null;
     this.#commitState("unhealthy");
-    return record;
+    return result.value;
   }
 
   #commitState(state: MemoryHealthState): void {

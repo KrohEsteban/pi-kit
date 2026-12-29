@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { defaultLogger, logError } from "./logger.js";
+import { publishOrLog } from "./notification-publish.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import type { RoleDefinition } from "../domain/role.js";
 import { writeFileAtomic } from "../infrastructure/atomic-file.js";
@@ -172,11 +173,8 @@ export class DreamService {
   ): void {
     if (guard.published || this.#notifications === undefined) return;
     guard.published = true;
-    try {
-      publish(this.#notifications);
-    } catch (error) {
-      logError(defaultLogger, error, { code: "notification_publish_failed", ...context });
-    }
+    const notifications = this.#notifications;
+    publishOrLog(() => publish(notifications), { context });
   }
 
   #publishFailureOutcome(
@@ -254,8 +252,9 @@ export class DreamService {
         }
       }
     }
-    try {
-      this.#memoryHealthProducer.publishEscalation({
+    const notifications = this.#notifications;
+    publishOrLog(
+      () => this.#memoryHealthProducer.publishEscalation({
         contextChars: summary.context.chars,
         contextBudget: summary.context.budget,
         sections: summary.unhealthySections,
@@ -264,10 +263,9 @@ export class DreamService {
         details,
         operatorOverBudget: compaction?.operatorOverBudget ?? [],
         runId,
-      }, this.#notifications);
-    } catch (error) {
-      logError(defaultLogger, error, { code: "notification_publish_failed", runId });
-    }
+      }, notifications),
+      { context: { runId } },
+    );
   }
 
   public pendingCount(): number {

@@ -12,13 +12,14 @@ import {
   catchUpPolicyLine,
   countMissedOccurrences,
   nextOccurrence,
-  truncateText,
   type JobTrigger,
 } from "../domain/job.js";
+import { truncateText } from "../domain/text.js";
 import { DEFAULT_JOB_RUN_TIMEOUT_SECONDS } from "../domain/config.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import type { ClaimedJob, JobRepository } from "../infrastructure/job-repository.js";
 import { JobRunNotificationProducer, type JobRunEvent } from "./job-run-notification-producer.js";
+import { publishOrLog } from "./notification-publish.js";
 
 const MISSED_OCCURRENCE_CAP = 1000;
 const INTERRUPTED_ERROR = "Interrupted: engine stopped before run completed";
@@ -115,15 +116,17 @@ export class JobScheduler {
   }
 
   #publish(event: JobRunEvent): void {
-    try {
-      this.#producer.publish(event, this.notifications);
-    } catch (error) {
-      logError(this.#logger, error, {
-        event: "notification_publish_failed",
-        job_id: event.jobId,
-        run_id: event.runId,
-      });
-    }
+    publishOrLog(
+      () => this.#producer.publish(event, this.notifications),
+      {
+        logger: this.#logger,
+        failureField: "event",
+        context: {
+          job_id: event.jobId,
+          run_id: event.runId,
+        },
+      },
+    );
   }
 
   async #runTick(): Promise<void> {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ChatEvent, ChatNotice } from "../domain/chat.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { defaultLogger, logError } from "./logger.js";
+import { publishOrLog } from "./notification-publish.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import {
   MAX_UPDATE_ERROR_CHARS,
@@ -261,17 +262,19 @@ export class HostUpdateService {
     chatExists: boolean,
   ): boolean {
     if (this.#notifications === undefined) return true;
-    try {
-      this.#operationProducer.publish({ operation, steps, chatExists }, this.#notifications);
-      return true;
-    } catch (error) {
-      logError(this.#log, error, {
-        event: "notification_publish_failed",
-        operationId: operation.id,
-        message: boundDiagnostic(errorMessage(error), MAX_UPDATE_ERROR_CHARS),
-      });
-      return false;
-    }
+    const notifications = this.#notifications;
+    const result = publishOrLog(
+      () => this.#operationProducer.publish({ operation, steps, chatExists }, notifications),
+      {
+        logger: this.#log,
+        failureField: "event",
+        context: (error) => ({
+          operationId: operation.id,
+          message: boundDiagnostic(errorMessage(error), MAX_UPDATE_ERROR_CHARS),
+        }),
+      },
+    );
+    return result.ok;
   }
 
   public async deliverOutcomes(): Promise<void> {

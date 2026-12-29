@@ -24,6 +24,7 @@ import {
   type ChatHistorySnapshot,
 } from "../domain/chat-history.js";
 import type { ExtensionUiReply, ExtensionUiRequest } from "../domain/extension-ui.js";
+import { createCursorCodec } from "../domain/cursor-codec.js";
 import { AppError, errorMessage, errorStack } from "../domain/errors.js";
 import {
   DEFAULT_CHAT_TITLE,
@@ -34,8 +35,8 @@ import {
   JOB_HANDLED_SUMMARY,
   JOB_NO_TEXT_SUMMARY,
   MAX_JOB_SUMMARY_CHARS,
-  truncateText,
 } from "../domain/job.js";
+import { truncateText } from "../domain/text.js";
 import type {
   ChatArtifacts,
   ChatBackend,
@@ -127,41 +128,24 @@ function validateChatFilter(raw: unknown): string | undefined {
   return trimmed;
 }
 
-function decodeChatCursor(raw: unknown): ChatListCursor | null {
-  if (raw === undefined) return null;
-  const invalid = (): AppError => new AppError("invalid_chat_cursor", "cursor is invalid", 400);
-  if (
-    typeof raw !== "string"
-    || raw.length === 0
-    || raw.length > MAX_CHAT_CURSOR_CHARS
-    || !/^[A-Za-z0-9_-]+$/.test(raw)
-  ) {
-    throw invalid();
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
-  } catch {
-    throw invalid();
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw invalid();
-  const record = parsed as Record<string, unknown>;
-  if (
-    typeof record.updatedAt !== "string"
-    || record.updatedAt.length === 0
-    || record.updatedAt.length > 64
-    || typeof record.id !== "string"
-    || record.id.length === 0
-    || record.id.length > 128
-  ) {
-    throw invalid();
-  }
-  return { updatedAt: record.updatedAt, id: record.id };
-}
-
-function encodeChatCursor(cursor: ChatListCursor): string {
-  return Buffer.from(JSON.stringify({ updatedAt: cursor.updatedAt, id: cursor.id }), "utf8").toString("base64url");
-}
+const chatListCursorCodec = createCursorCodec<ChatListCursor>({
+  errorCode: "invalid_chat_cursor",
+  maxChars: MAX_CHAT_CURSOR_CHARS,
+  toPayload: (cursor) => ({ updatedAt: cursor.updatedAt, id: cursor.id }),
+  fromRecord: (record) => {
+    if (
+      typeof record.updatedAt !== "string"
+      || record.updatedAt.length === 0
+      || record.updatedAt.length > 64
+      || typeof record.id !== "string"
+      || record.id.length === 0
+      || record.id.length > 128
+    ) {
+      return null;
+    }
+    return { updatedAt: record.updatedAt, id: record.id };
+  },
+});
 
 export interface RunTurnOptions {
   signal?: AbortSignal;
@@ -250,7 +234,7 @@ export class ChatService {
   public listChats(query: ChatListQuery = {}): ChatListPage {
     const limit = validateChatListLimit(query.limit);
     const q = validateChatFilter(query.q);
-    const after = decodeChatCursor(query.cursor);
+    const after = chatListCursorCodec.decode(query.cursor);
     const page = this.repository.listPage({
       limit,
       ...(q !== undefined ? { q } : {}),
@@ -262,7 +246,7 @@ export class ChatService {
         ...summary,
         busy: this.backend.isBusy(summary.id),
       })),
-      nextCursor: page.hasMore && last !== undefined ? encodeChatCursor(last) : null,
+      nextCursor: page.hasMore && last !== undefined ? chatListCursorCodec.encode(last) : null,
     };
   }
 
