@@ -10,6 +10,7 @@ import {
   assertNoNineReviewCap,
   assertNoRetiredWorkflowWording,
   assertRepeatedClassBrakeContract,
+  assertReviewMergeAuthorityContract,
   assertReviewerBlockingBarContract,
   assertThreatModelBoundaryContract,
   assertWorkflowContractDoc,
@@ -627,58 +628,63 @@ test("scheduling guidance and docs cover cron default chat and job notification 
   assert.match(unreleased, /No schedule parser, job schema, UI, dependency, or lockfile changes/i);
 });
 
-test("runtime promptGuidelines pin review authority in developer and reviewer blocks separately", () => {
-  const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
-  for (const role of ["developer", "reviewer"]) {
-    const guidelines = extractRolePromptGuidelines(extension, role);
-    assert.match(guidelines, /merge-after-review opt-in/i, `${role} fixture must contain authority wording`);
-    const regressions = [
-      [
-        "authority wording removed",
-        extension.replace(guidelines, guidelines.replace(/merge-after-review opt-in/i, "legacy delivery choice")),
-      ],
-      [
-        "stale stop-for-operator wording added",
-        extension.replace(guidelines, `${guidelines.slice(0, -1)}, "stop for operator review and merge."]`),
-      ],
-    ];
-    for (const [label, mutated] of regressions) {
-      assert.throws(
-        () =>
-          assertCurrentRuntimeGuidance(mutated, {
-            label: `regressed ${role} promptGuidelines`,
-            parseRoleGuidance: true,
-          }),
-        new RegExp(`${role} promptGuidelines`),
-        `${label} in ${role} guidelines must fail`,
-      );
-    }
-  }
-});
-
-test("runtime promptGuidelines and descriptions pin the repeated-class brake and threat-model boundary", () => {
+test("runtime delegation guidelines stay compact and shared without duplicating the contract", () => {
   const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
   assertCurrentRuntimeGuidance(extension);
   for (const role of ["developer", "reviewer"]) {
     const description = extractRoleDescription(extension, role);
     const guidelines = extractRolePromptGuidelines(extension, role);
-    assert.match(description, /Repeated-class loop brake/i, `${role} description must include the repeated-class loop brake`);
-    assert.match(description, /Guard\/parser threat-model boundary/i, `${role} description must include the threat-model boundary`);
-    assert.match(guidelines, /Repeated-class loop brake/i, `${role} promptGuidelines must include the repeated-class loop brake`);
-    assert.match(guidelines, /Guard\/parser threat-model boundary/i, `${role} promptGuidelines must include the threat-model boundary`);
-    const withoutBrake = guidelines.replace(/Repeated-class loop brake[\s\S]*?concrete in-scope mechanisms remain Findings\./, "");
-    const withoutBoundary = guidelines.replace(/Guard\/parser threat-model boundary[\s\S]*?default in-scope Findings bar applies\./, "");
-    const withoutDescriptionBrake = description.replace(/ Repeated-class loop brake[\s\S]*/, "");
-    const withoutDescriptionBoundary = description.replace(/ Guard\/parser threat-model boundary[\s\S]*/, "");
-    assert.notEqual(withoutBrake, guidelines, `${role} fixture must contain the repeated-class brake`);
-    assert.notEqual(withoutBoundary, guidelines, `${role} fixture must contain the threat-model boundary`);
-    assert.notEqual(withoutDescriptionBrake, description, `${role} description fixture must contain the repeated-class brake`);
-    assert.notEqual(withoutDescriptionBoundary, description, `${role} description fixture must contain the threat-model boundary`);
+    assert.match(description, /roles\/AGENTS\.md/, `${role} description must point to roles/AGENTS.md`);
+    assert.match(description, /per-task/i, `${role} description must describe the per-task session`);
+    assert.match(description, /`feedback`/, `${role} description must mention feedback`);
+    assert.match(description, /baseSha/, `${role} description must mention baseSha`);
+    assert.match(guidelines, /`task`/, `${role} guidelines must mention task`);
+    assert.match(guidelines, /`feedback`/, `${role} guidelines must mention feedback`);
+    assert.match(guidelines, /baseSha/, `${role} guidelines must mention baseSha`);
+  }
+  for (const snippet of [
+    /repeated-class loop brake/gi,
+    /guard\/parser threat-model boundary/gi,
+    /Findings\/Follow-ups\/Notes relay/gi,
+    /merge authority/gi,
+    /git commit --amend plus force-with-lease push/gi,
+  ]) {
+    const matches = extension.match(snippet) ?? [];
+    assert.equal(matches.length, 1, `extension must define ${snippet} once in the shared contract pointer`);
+  }
+  assert.match(
+    extension,
+    /function delegationPromptGuidelines\(roleGuidelines: string\[\]\): string\[\] \{\s*return \[\.\.\.roleGuidelines, DELEGATION_CONTRACT_GUIDELINE\];/,
+    "both delegation tools must append the shared contract guideline through the helper",
+  );
+});
+
+test("runtime guidance fails closed when the contract pointer or fallback is regressed", () => {
+  const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
+  assertCurrentRuntimeGuidance(extension);
+  for (const role of ["developer", "reviewer"]) {
+    const guidelines = extractRolePromptGuidelines(extension, role);
+    const withoutBaseSha = guidelines.replace(/baseSha/g, "baseCommit");
+    assert.notEqual(withoutBaseSha, guidelines, `${role} fixture must contain baseSha`);
+    const descriptionMarker = role === "developer"
+      ? "roles/AGENTS.md and skills/create-pr"
+      : "roles/AGENTS.md and skills/code-review";
     for (const [label, mutated] of [
-      ["repeated-class brake removed from promptGuidelines", extension.replace(guidelines, withoutBrake)],
-      ["threat-model boundary removed from promptGuidelines", extension.replace(guidelines, withoutBoundary)],
-      ["repeated-class brake removed from description", extension.replace(description, withoutDescriptionBrake)],
-      ["threat-model boundary removed from description", extension.replace(description, withoutDescriptionBoundary)],
+      [
+        "role guidelines lose baseSha",
+        extension.replace(guidelines, withoutBaseSha),
+      ],
+      [
+        "role description loses the contract pointer",
+        extension.replace(descriptionMarker, descriptionMarker.replace("roles/AGENTS.md and ", "")),
+      ],
+      [
+        "role guidelines stop sharing the helper",
+        extension.replace(
+          new RegExp(`(${role}:[\\s\\S]*?promptGuidelines:\\s*)delegationPromptGuidelines\\(\\[`),
+          "$1[",
+        ),
+      ],
     ]) {
       assert.throws(
         () =>
@@ -691,4 +697,52 @@ test("runtime promptGuidelines and descriptions pin the repeated-class brake and
       );
     }
   }
+  const sharedRegressions = [
+    [
+      "shared contract pointer loses the brake",
+      extension.replace("repeated-class loop brake", "review brake"),
+    ],
+    [
+      "shared contract pointer loses the threat-model boundary",
+      extension.replace("guard/parser threat-model boundary", "guard boundary"),
+    ],
+    [
+      "shared contract pointer loses the Findings relay",
+      extension.replace("Findings/Follow-ups/Notes relay", "review relay"),
+    ],
+    [
+      "shared contract pointer loses merge authority",
+      extension.replace("merge authority", "delivery policy"),
+    ],
+    [
+      "shared contract pointer loses the lease push",
+      extension.replace("force-with-lease push", "branch update"),
+    ],
+  ];
+  for (const [label, mutated] of sharedRegressions) {
+    assert.notEqual(mutated, extension, `${label} fixture must change the source`);
+    assert.throws(
+      () => assertCurrentRuntimeGuidance(mutated),
+      /shared contract pointer|lease push|merge authority/,
+      `${label} must fail`,
+    );
+  }
+  const withoutFallback = extension.replace('pi.on("before_agent_start"', 'pi.on("session_start"');
+  assert.notEqual(withoutFallback, extension, "fallback fixture must change the source");
+  assert.throws(
+    () => assertCurrentRuntimeGuidance(withoutFallback),
+    /before_agent_start/,
+    "removing the missing-contract fallback must fail",
+  );
+});
+
+test("roles/AGENTS.md keeps the full contract and base precedence moved from runtime guidelines", () => {
+  const agents = readFileSync(resolve("roles/AGENTS.md"), "utf8");
+  assertReviewerBlockingBarContract(agents, { label: "roles/AGENTS.md" });
+  assertRepeatedClassBrakeContract(agents, { label: "roles/AGENTS.md" });
+  assertThreatModelBoundaryContract(agents, { label: "roles/AGENTS.md" });
+  assertReviewMergeAuthorityContract(agents, { label: "roles/AGENTS.md" });
+  assert.match(agents, /explicit\s+`baseSha` wins and is recorded for that chat, directory, and task/i);
+  assert.match(agents, /new developer task\s+captures a fresh base commit from repository `HEAD`/i);
+  assert.match(agents, /reviewer requires an explicit or persisted\s+base and returns `delegation_base_required` instead of assuming HEAD/i);
 });

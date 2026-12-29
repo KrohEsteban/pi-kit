@@ -94,6 +94,12 @@ before ready, and Notes are style/taste/speculation only.
   failure mechanism is a Finding (in-scope) or a Follow-up (out-of-scope), never a
   Note, and speculation without a concrete failure mechanism goes to Notes.
 
+The orchestrator extension's `developer` and `reviewer` tool descriptions and `promptGuidelines` are
+compact pointers to this contract in `roles/AGENTS.md` and the `create-pr`/`code-review` skills,
+covering the per-task session (`task` text plus `feedback`) and `baseSha`. If the managed agent
+`AGENTS.md` is missing or conflicts with an operator-authored context file, the extension injects
+`roles/AGENTS.md` into the orchestrator prompt so the contract is never lost.
+
 ## Stored loop tasks
 
 The durable chat-scoped loop-task store under `PI_KIT_HOME/tasks/<chatId>/<taskId>/` is the

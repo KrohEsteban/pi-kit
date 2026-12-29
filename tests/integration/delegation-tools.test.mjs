@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { assertSharedAgentsInstructions } from "../helpers/agents-doc.mjs";
 
 function setEnv(t, key, value) {
   const previous = process.env[key];
@@ -100,27 +101,40 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
 
   assert.equal(tools.has("deliver"), false, "the deliver tool is removed");
   const reviewerTool = tools.get("reviewer");
-  assert.match(reviewerTool.description, /Follow-ups/i);
-  for (const [role, guidelines] of [
-    ["developer", tools.get("developer").promptGuidelines.join(" ")],
-    ["reviewer", reviewerTool.promptGuidelines.join(" ")],
+  const agentsContract = readFileSync(resolve("roles/AGENTS.md"), "utf8");
+  const agentsFlat = agentsContract.replace(/\s+/g, " ");
+  assertSharedAgentsInstructions(agentsContract);
+  assert.match(agentsFlat, /registers? every Follow-up before marking the PR ready/i);
+  assert.match(
+    agentsFlat,
+    /Any concrete failure mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a Note/i,
+  );
+  assert.match(agentsFlat, /Repeated-class loop brake/i);
+  assert.match(agentsFlat, /Guard\/parser threat-model boundary/i);
+  for (const [role, tool] of [
+    ["developer", tools.get("developer")],
+    ["reviewer", reviewerTool],
   ]) {
-    assert.match(guidelines, /Follow-ups/i, `${role} guidelines must mention Follow-ups`);
-    assert.match(guidelines, /record every Follow-up before marking the PR ready/i, `${role} guidelines must record Follow-ups before ready`);
-    assert.match(
-      guidelines,
-      /Any concrete failure mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a Note/i,
-      `${role} guidelines must keep concrete failure mechanisms out of Notes`,
+    assert.ok(
+      tool.promptGuidelines.length >= 2 && tool.promptGuidelines.length <= 3,
+      `${role} must keep 2-3 promptGuidelines`,
     );
-    assert.match(guidelines, /Repeated-class loop brake/i, `${role} guidelines must include the repeated-class loop brake`);
-    assert.match(guidelines, /Guard\/parser threat-model boundary/i, `${role} guidelines must include the threat-model boundary`);
-  }
-  for (const [role, description] of [
-    ["developer", tools.get("developer").description],
-    ["reviewer", reviewerTool.description],
-  ]) {
-    assert.match(description, /Repeated-class loop brake/i, `${role} description must include the repeated-class loop brake`);
-    assert.match(description, /Guard\/parser threat-model boundary/i, `${role} description must include the threat-model boundary`);
+    const guidelines = tool.promptGuidelines.join(" ");
+    assert.match(tool.description, /roles\/AGENTS\.md/, `${role} description must point to roles/AGENTS.md`);
+    assert.match(tool.description, /per-task/i, `${role} description must describe the per-task session`);
+    assert.doesNotMatch(
+      tool.description,
+      /Repeated-class loop brake|Guard\/parser threat-model boundary/i,
+      `${role} description must not duplicate the full contract`,
+    );
+    assert.match(guidelines, /roles\/AGENTS\.md/, `${role} guidelines must point to roles/AGENTS.md`);
+    assert.match(guidelines, /skills\/create-pr/, `${role} guidelines must point to create-pr`);
+    assert.match(guidelines, /skills\/code-review/, `${role} guidelines must point to code-review`);
+    assert.match(guidelines, /`feedback`/, `${role} guidelines must keep the feedback rule`);
+    assert.match(guidelines, /baseSha/, `${role} guidelines must keep baseSha guidance`);
+    assert.match(guidelines, /Findings\/Follow-ups\/Notes relay/i, `${role} guidelines must point to the review contract`);
+    assert.match(guidelines, /Repeated-class loop brake/i, `${role} guidelines must point to the repeated-class loop brake`);
+    assert.match(guidelines, /Guard\/parser threat-model boundary/i, `${role} guidelines must point to the threat-model boundary`);
   }
   const updates = [];
   const started = Date.now();
@@ -231,5 +245,83 @@ test("delegation tools stream progress and call the engine channel", { timeout: 
   await assert.rejects(
     () => freshTools.get("developer").execute("call-6", { directory: "/projects/demo", task: "x" }),
     /not configured/,
+  );
+});
+
+test("extension injects roles/AGENTS.md when the shared agent AGENTS.md is missing or conflicted", { timeout: 20_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-agents-fallback-"));
+  const home = join(root, "home");
+  const state = join(root, "state");
+  const agentDir = join(root, "agent");
+  mkdirSync(agentDir, { recursive: true });
+  const operatorAgents = join(agentDir, "AGENTS.md");
+  writeFileSync(operatorAgents, "operator-authored instructions\n");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  setEnv(t, "HOME", home);
+  setEnv(t, "PI_KIT_HOME", state);
+  setEnv(t, "PI_CODING_AGENT_DIR", agentDir);
+  setEnv(t, "PI_KIT_DEVELOPER_MODE", undefined);
+  setEnv(t, "PI_KIT_REVIEWER_MODE", undefined);
+  setEnv(t, "PI_KIT_DREAM_MODE", undefined);
+
+  const { installSharedAgentsInstructions, sharedAgentsStatus } = await import(
+    "../../dist/infrastructure/agent-instructions.js"
+  );
+  const { resolveRuntimePaths } = await import("../../dist/infrastructure/runtime-config.js");
+  const paths = resolveRuntimePaths(process.env);
+  assert.equal(paths.agentDirectory, agentDir);
+  const installed = installSharedAgentsInstructions(process.cwd(), paths);
+  assert.deepEqual(installed, { path: operatorAgents, installed: false, conflict: true });
+  assert.equal(readFileSync(operatorAgents, "utf8"), "operator-authored instructions\n");
+  assert.equal(sharedAgentsStatus(process.cwd(), paths).ok, false);
+
+  const jiti = createJiti(import.meta.url, { moduleCache: false });
+  const extension = await jiti.import(resolve("extensions/index.ts"));
+  const handlers = new Map();
+  extension.default({
+    registerCommand: () => {},
+    registerTool: () => {},
+    on: (name, handler) => { handlers.set(name, handler); return () => {}; },
+  });
+  const beforeAgentStart = handlers.get("before_agent_start");
+  assert.ok(beforeAgentStart, "orchestrator extension must register the before_agent_start fallback");
+  const expectedContract = readFileSync(resolve("roles/AGENTS.md"), "utf8");
+  const makeEvent = (contextFiles) => ({
+    type: "before_agent_start",
+    messageType: "user",
+    prompt: "hello",
+    systemPrompt: "system",
+    systemPromptOptions: {
+      sections: {},
+      promptGuidelines: [],
+      selectedTools: [],
+      hiddenTools: [],
+      toolSnippets: {},
+      toolGuidelines: {},
+      appendSystemPrompt: "",
+      contextFiles,
+      skills: [],
+    },
+  });
+
+  const conflictEvent = makeEvent([{ path: operatorAgents, content: "operator-authored instructions\n" }]);
+  await beforeAgentStart(conflictEvent, {});
+  assert.equal(
+    conflictEvent.systemPromptOptions.sections["pi-kit-orchestrator-contract"],
+    expectedContract,
+    "conflicting operator AGENTS.md must not leave the orchestrator without the package contract",
+  );
+  assertSharedAgentsInstructions(conflictEvent.systemPromptOptions.sections["pi-kit-orchestrator-contract"]);
+
+  const missingEvent = makeEvent([]);
+  await beforeAgentStart(missingEvent, {});
+  assert.equal(missingEvent.systemPromptOptions.sections["pi-kit-orchestrator-contract"], expectedContract);
+
+  const managedEvent = makeEvent([{ path: join(agentDir, "AGENTS.md"), content: expectedContract }]);
+  await beforeAgentStart(managedEvent, {});
+  assert.equal(
+    Object.hasOwn(managedEvent.systemPromptOptions.sections, "pi-kit-orchestrator-contract"),
+    false,
+    "managed AGENTS.md already carries the contract and must not be injected twice",
   );
 });

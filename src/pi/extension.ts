@@ -1,6 +1,7 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -57,6 +58,10 @@ import {
   type DelegatedRoleId,
   type GuardProfile,
 } from "../domain/role.js";
+import {
+  MANAGED_AGENTS_MARKER,
+  readSharedAgentsInstructions,
+} from "../infrastructure/agent-instructions.js";
 import {
   readDelegationCredential,
   readMemoryContextSectionBudgets,
@@ -328,6 +333,17 @@ interface DelegationToolSpec {
   description: string;
   promptSnippet: string;
   promptGuidelines: string[];
+}
+
+const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const ORCHESTRATOR_CONTRACT_SECTION = "pi-kit-orchestrator-contract";
+const DELEGATION_SESSION_GUIDANCE =
+  "Keeps one per-task Pi session (clean context per task, resumed within the same task): keep `task` unchanged for continuations and put deltas in `feedback`; pass `baseSha` when available.";
+const DELEGATION_CONTRACT_GUIDELINE =
+  "Full contract: roles/AGENTS.md, skills/create-pr, and skills/code-review define the repeated-class loop brake, guard/parser threat-model boundary, Findings/Follow-ups/Notes relay, merge authority, and git commit --amend plus force-with-lease push.";
+
+function delegationPromptGuidelines(roleGuidelines: string[]): string[] {
+  return [...roleGuidelines, DELEGATION_CONTRACT_GUIDELINE];
 }
 
 function delegationEngineError(message: string, code?: string): Error {
@@ -677,6 +693,17 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   // developer > reviewer > dream, with "none" being the orchestrator memory-cap guard); only
   // that profile registers a tool_call handler.
   registerGuard(pi, harness.guardProfile, harness.delegationCwd);
+
+  if (harness.guardProfile === "none") {
+    pi.on("before_agent_start", (event) => {
+      const options = event.systemPromptOptions;
+      const hasManagedContract = options.contextFiles.some((file) =>
+        file.content.startsWith(MANAGED_AGENTS_MARKER)
+      );
+      if (hasManagedContract) return;
+      options.sections[ORCHESTRATOR_CONTRACT_SECTION] = readSharedAgentsInstructions(PACKAGE_ROOT);
+    });
+  }
 
   pi.registerTool({
     name: "memory_search",
@@ -1318,35 +1345,22 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     developer: {
       role: "developer",
       label: "Developer Agent",
-      description: "Delegate a task to the developer agent in a project directory. The developer inspects first, implements and verifies a short bounded task, or declines a task that is too large and reports how to split it. Captures or uses the task base commit. Repeated-class loop brake: two consecutive same-class Finding rounds or scope growth beyond roughly twice the brief intent escalate a design decision to the operator before the soft review-round cap. Guard/parser threat-model boundary: the frozen brief Threat model declares the exact guaranteed property, supported subset/constructs, and fail-closed policy for everything else; out-of-subset fail-closed counterexamples are Follow-ups or Notes, inside-subset or fail-open counterexamples are Findings, and no declared threat model means the default in-scope Findings bar. The developer keeps one per-task Pi session with a clean context per task, resumed within the same task; continuations keep the same `task` text and put deltas in `feedback`.",
+      description: `Delegate a bounded quality-build task to the developer agent in a project directory; it inspects first, implements and verifies, or declines oversized work with a split proposal. ${DELEGATION_SESSION_GUIDANCE} Full contract: roles/AGENTS.md and skills/create-pr.`,
       promptSnippet: "Delegate coding work to the developer agent",
-      promptGuidelines: [
-        "Call developer with the directory, task, and optional feedback after the operator defines the work; there is no separate plan mode or plan approval.",
-        "Developer keeps its own per-task Pi session (clean context per task, resumed within the same task); for same-task continuations keep the same `task` text and put deltas or previous-run context in `feedback`, while a new task or split sub-task starts a fresh session and the reviewer session stays separate.",
-        "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task, while a new task captures a fresh base commit from repository HEAD.",
-        "If the developer declines because the task is too large, stop and ask the operator to split or clarify it; do not retry a partial task on your own.",
-        "Repeated-class loop brake: if two consecutive review rounds return Findings of the same class (same subsystem or same failure family, for example shell-syntax variants of one parser) or the change grows beyond roughly twice the scope/brief intent, the orchestrator stops patching round by round before the soft review-round cap, shows the repeated class and current Findings, and escalates a design decision to the operator with explicit options: declare or limit the threat model, re-scope or split, redesign or set a fail-closed policy, or stop. The reviewer must not emit another same-class variant silently: when a Finding is a variant of an unbounded or incomplete guarantee, the reviewer says so in the Finding or emits `SCOPE: SPLIT <reason>`/`QUESTION:` so the orchestrator can apply the brake; concrete in-scope mechanisms remain Findings.",
-        "Guard/parser threat-model boundary: a guard or parser task's frozen brief Threat model declares the exact guaranteed property, the supported subset/constructs, and the fail-closed policy for everything else. A concrete counterexample outside the declared supported subset where the guard fails closed (rejects or blocks instead of allowing) is a Follow-up or a Note about subset boundary/documentation, not a Finding; a counterexample inside the declared supported subset, or any case where the guard fails open (allows what the declared guarantee says it blocks), is a Finding. No declared threat model in the brief means the default in-scope Findings bar applies.",
-        "After the build finishes, show the result and wait for explicit operator confirmation; only then follow the create-pr skill to create a branch, commit the built working-tree changes, push, and open a draft pull request with gh pr create --draft.",
-        "Relay reviewer Findings, Follow-ups, and Notes as a pull request comment: post every Finding with its evidence, send Findings back to developer with feedback (same `task` text, deltas in `feedback`) to fix in the working tree, amend the single PR commit and lease push, and re-run reviewer until the structured review action is approved with no remaining Findings. Follow-ups are real out-of-scope defects or risks with a concrete failure mechanism (pre-existing on unmodified lines with the blamed commit, adjacent variants beyond the declared threat model, or hardening with a concrete failure mechanism); relay them in the pull request comment, record every Follow-up before marking the PR ready (open a follow-up issue when the project uses issues, or fold a small same-surface Follow-up into the same PR when it stays small), and never loop them; unrecorded Follow-ups block ready. Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a Note; Notes are style/taste/speculation only. Notes are relayed in the pull request comment and final message but are never sent as required feedback, never trigger rework, never block ready or merge, and never escalate. The reviewer is the read-only review gate and never merges; you own the quality flow's review completion and delivery. Routine review bookkeeping and trivial scope decisions, including a reviewer `SCOPE: SPLIT` decision, are orchestrator decisions recorded in the pull request comment; on `SCOPE: SPLIT` you decide the split, create or queue issues or pull requests, keep `Part of`/`Closes` references, and continue without stopping for the operator. Only after review.action is approved with no remaining Findings, every Follow-up is recorded, and required checks are green on the same commit SHA, mark the pull request ready with gh pr ready; under a repository or task merge-after-review opt-in, squash-merge the pull request once the reviewer returns APPROVE with no remaining Findings and all required checks are green on the same commit SHA without another operator confirmation round, otherwise stop and ask the operator to review and merge.",
-        "developer and reviewer never commit, push, post comments, or call gh; the orchestrator updates the branch with git commit --amend and git push --force-with-lease on the pull request's own branch only, never a shared/base branch or plain force.",
-      ],
+      promptGuidelines: delegationPromptGuidelines([
+        "Call developer with directory, task, and optional feedback after the operator defines the work; there is no separate plan mode or plan approval, and if the developer declines oversized work ask the operator to split or clarify instead of retrying a partial task.",
+        "Keep `task` text unchanged for continuations and put deltas in `feedback`; a new or split task starts a fresh session. Pass the captured `baseSha` when available: an explicit baseSha wins and is recorded for the chat, directory, and task, while a new developer task captures a fresh base from repository HEAD.",
+      ]),
     },
     reviewer: {
       role: "reviewer",
       label: "Reviewer Agent",
-      description: "Delegate a read-only review of the full change since the base commit (committed and uncommitted) against the task and its acceptance criteria. Returns structured Findings (in-scope defects, looped to zero), Follow-ups (out-of-scope concrete failure mechanisms, recorded before ready), and Notes (style/taste/speculation only). Repeated-class loop brake: two consecutive same-class Finding rounds or scope growth beyond roughly twice the brief intent escalate a design decision to the operator before the soft review-round cap. Guard/parser threat-model boundary: the frozen brief Threat model declares the exact guaranteed property, supported subset/constructs, and fail-closed policy for everything else; out-of-subset fail-closed counterexamples are Follow-ups or Notes, inside-subset or fail-open counterexamples are Findings, and no declared threat model means the default in-scope Findings bar. The reviewer keeps one per-task Pi session with a clean context per task, resumed within the same task; continuations keep the same `task` text and put deltas or findings in `feedback`.",
+      description: `Delegate a read-only review of the full change since the base commit against the task and its acceptance criteria; returns structured Findings, Follow-ups, and Notes, and requires a captured \`baseSha\` (returns \`delegation_base_required\` instead of assuming HEAD). ${DELEGATION_SESSION_GUIDANCE} Full contract: roles/AGENTS.md and skills/code-review.`,
       promptSnippet: "Delegate a read-only review to the reviewer agent",
-      promptGuidelines: [
-        "After explicit operator confirmation opens the draft pull request, call reviewer read-only on its diff with the task and acceptance criteria.",
-        "Pass the task's captured base commit as baseSha when available; an explicit baseSha wins and is recorded for that chat, directory, and task. Reviewer requires an explicit or persisted base for the task and returns delegation_base_required instead of assuming HEAD; reviewer remains a separate read-only process with its own per-task session (fresh per task, resumed within the same task, never shared with the developer session).",
-        "The reviewer call performs exactly one clean-context read-only review when a task starts and resumes its own per-task reviewer session within the same task for continuations (keep the same `task` text and put deltas or findings in `feedback`), returning a structured review result; it never calls developer and never auto-reworks. You own the review loop and round count.",
-        "Repeated-class loop brake: if two consecutive review rounds return Findings of the same class (same subsystem or same failure family, for example shell-syntax variants of one parser) or the change grows beyond roughly twice the scope/brief intent, the orchestrator stops patching round by round before the soft review-round cap, shows the repeated class and current Findings, and escalates a design decision to the operator with explicit options: declare or limit the threat model, re-scope or split, redesign or set a fail-closed policy, or stop. The reviewer must not emit another same-class variant silently: when a Finding is a variant of an unbounded or incomplete guarantee, the reviewer says so in the Finding or emits `SCOPE: SPLIT <reason>`/`QUESTION:` so the orchestrator can apply the brake; concrete in-scope mechanisms remain Findings.",
-        "Guard/parser threat-model boundary: a guard or parser task's frozen brief Threat model declares the exact guaranteed property, the supported subset/constructs, and the fail-closed policy for everything else. A concrete counterexample outside the declared supported subset where the guard fails closed (rejects or blocks instead of allowing) is a Follow-up or a Note about subset boundary/documentation, not a Finding; a counterexample inside the declared supported subset, or any case where the guard fails open (allows what the declared guarantee says it blocks), is a Finding. No declared threat model in the brief means the default in-scope Findings bar applies.",
-        "If review.action is request_changes, post Findings as a pull request comment, send every Finding with its evidence and reproduction back to developer with feedback (same `task` text, deltas in `feedback`) to fix in the working tree, amend the single PR commit and lease push, and call reviewer again until APPROVE with no remaining Findings. Follow-ups are real out-of-scope defects or risks with a concrete failure mechanism (pre-existing on unmodified lines with the blamed commit, adjacent variants beyond the declared threat model, or hardening with a concrete failure mechanism); relay them in the pull request comment, record every Follow-up before marking the PR ready (open a follow-up issue when the project uses issues, or fold a small same-surface Follow-up into the same PR when it stays small), and never loop them; unrecorded Follow-ups block ready. Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a Note; Notes are style/taste/speculation only. Notes are relayed in the pull request comment or final message, are never sent as required feedback, never trigger rework, never block ready or merge, never escalate, and are never looped. Findings are looped to zero.",
-        "If the structured review action is escalate, stop and ask the operator the explicit review.question included in the result; escalate only for ambiguous or contradictory requirements with an explicit `QUESTION:`/`review.question`, a missing or invalid verdict after one format re-prompt to the reviewer in the same task, the repeated-class loop brake applied by the orchestrator, or the soft review-round cap handled by the orchestrator; never widen scope, retry, or deliver on your own. No question is created for format slips beyond the re-prompt, Follow-ups, Notes, or scope splits. When the reviewer returns `SCOPE: SPLIT`, the orchestrator decides the split (creates issues or pull requests, queues them, keeps `Part of`/`Closes` references) and continues; it never stops for the operator. Routine review bookkeeping and trivial scope decisions are orchestrator decisions recorded in the pull request comment; operator escalation is reserved for ambiguous or contradictory requirements, irreversible or operator-only decisions, the repeated-class loop brake before the cap, and the soft review-round cap.",
-        "Use git commit --amend and git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch> on the pull request's own branch only (never a shared/base branch or plain --force). The reviewer is the read-only review gate and never merges; you own the quality flow's review completion and delivery: mark the pull request ready with gh pr ready only after review.action is approved with no remaining Findings, every Follow-up is recorded, and required checks are green on the same commit SHA; under a repository or task merge-after-review opt-in, squash-merge the pull request once the reviewer returns APPROVE with no remaining Findings and all required checks are green on the same commit SHA without another operator confirmation round, otherwise stop and ask the operator to review and merge. developer and reviewer never commit, push, post comments, or call gh.",
-      ],
+      promptGuidelines: delegationPromptGuidelines([
+        "Call reviewer read-only after explicit operator confirmation opens the draft pull request, with the task, acceptance criteria, and full diff since base; each invocation performs one clean-context review, never calls developer, and never auto-reworks, and you own the review loop and round count.",
+        "Reviewer remains a separate read-only process with its own per-task session: keep `task` text unchanged and put deltas or findings in `feedback`; pass the captured `baseSha` (required; `delegation_base_required` is resolved by the task base, never by assuming HEAD).",
+      ]),
     },
   };
   for (const role of DELEGATED_ROLE_IDS) registerDelegationTool(pi, delegationTools[role], harness);

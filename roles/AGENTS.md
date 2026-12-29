@@ -72,6 +72,11 @@ prior rounds and never developer history or implementer narrative; sessions neve
 directories. The delegated guard profile, tool allowlist, role prompt, and `--no-context-files`
 behavior stay unchanged on first run and resume. Dream remains `--no-session` and always starts clean.
 
+Pass the task's captured `baseSha` on every developer and reviewer call when available: an explicit
+`baseSha` wins and is recorded for that chat, directory, and task, while a new developer task
+captures a fresh base commit from repository `HEAD`; the reviewer requires an explicit or persisted
+base and returns `delegation_base_required` instead of assuming HEAD.
+
 Timeout recovery applies to any subagent call (`developer`, `reviewer`, `dream`). Developer and
 reviewer calls end with `delegation_timeout`; Dream calls end with `dream_timeout`.
 

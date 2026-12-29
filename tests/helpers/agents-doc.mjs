@@ -199,7 +199,7 @@ function extractRoleBlock(content, role) {
 
 export function extractRolePromptGuidelines(content, role) {
   const roleBlock = extractRoleBlock(content, role);
-  const guidelinesMatch = /\bpromptGuidelines:\s*\[/.exec(roleBlock);
+  const guidelinesMatch = /\bpromptGuidelines:\s*(?:delegationPromptGuidelines\()?\[/.exec(roleBlock);
   assert.ok(guidelinesMatch, `${role} must define promptGuidelines`);
   const guidelinesOpen = roleBlock.indexOf("[", guidelinesMatch.index);
   const guidelinesClose = findMatchingDelimiter(roleBlock, guidelinesOpen, "[", "]");
@@ -207,93 +207,81 @@ export function extractRolePromptGuidelines(content, role) {
   return roleBlock.slice(guidelinesOpen, guidelinesClose + 1);
 }
 
-export function extractRoleDescription(content, role) {
-  const roleBlock = extractRoleBlock(content, role);
-  const match = /\bdescription:\s*("(?:[^"\\]|\\.)*")/.exec(roleBlock);
-  assert.ok(match, `${role} must define description`);
+function extractStringConstant(content, name) {
+  const match = new RegExp(`const ${name} =\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(content);
+  assert.ok(match, `src/pi/extension.ts must define string constant ${name}`);
   return JSON.parse(match[1]);
 }
 
-export function assertRuntimeBrakeAndThreatModelGuidance(content, { label = "src/pi/extension.ts" } = {}) {
-  const flat = content.replace(/\s+/g, " ");
-  assert.match(flat, /repeated-class loop brake/i, `${label} must name the repeated-class loop brake`);
-  assert.match(flat, /two consecutive same-class Finding rounds|two consecutive review rounds/i, `${label} must describe the two-consecutive same-class Finding rounds trigger`);
-  assert.match(flat, /roughly twice the (?:scope\/)?brief intent/i, `${label} must describe the scope-growth trigger`);
-  assert.match(flat, /escalate a design decision to the operator|escalates a design decision to the operator/i, `${label} must escalate a design decision to the operator`);
-  assert.match(flat, /before the (?:project\/operator-configured )?soft (?:review-)?round cap/i, `${label} must apply the brake before the soft review-round cap`);
-  assert.match(flat, /guard\/parser threat-model boundary/i, `${label} must name the guard/parser threat-model boundary`);
-  assert.match(flat, /exact guaranteed property/i, `${label} must state the exact guaranteed property`);
-  assert.match(flat, /supported subset\/constructs/i, `${label} must state the supported subset/constructs`);
-  assert.match(flat, /fail-closed policy/i, `${label} must state the fail-closed policy`);
-  assert.match(flat, /(?:out-of-subset|outside the declared supported subset)[^.]*Follow-ups? or (?:a )?Notes?/i, `${label} must route out-of-subset fail-closed counterexamples to Follow-ups or Notes`);
-  assert.match(flat, /inside(?:-subset| the declared supported subset)[^.]*Finding/i, `${label} must keep inside-subset or fail-open counterexamples as Findings`);
-  assert.match(flat, /no declared threat model[^.]*default in-scope Findings bar/i, `${label} must fall back to the default in-scope Findings bar with no declared threat model`);
-}
-
-const RUNTIME_AUTHORITY_GUIDANCE_ASSERTIONS = [
-  [/reviewer is the read-only review gate and never merges/i, "must state the reviewer is the read-only gate"],
-  [/you own the quality flow's review completion and delivery/i, "must assign review completion and delivery to the orchestrator"],
-  [/merge-after-review opt-in/i, "must document the merge-after-review opt-in"],
-  [/squash-merge the pull request/i, "must document squash-merging after review"],
-  [/APPROVE with no remaining Findings/i, "must require APPROVE with no remaining Findings"],
-  [/required checks are green on the same commit SHA/i, "must require green checks on the same commit SHA"],
-  [/without another operator confirmation round/i, "must merge without another operator confirmation round"],
-  [/otherwise stop and ask the operator to review and merge/i, "must keep operator-only merge as the default path"],
-];
-
-function assertRuntimeAuthorityGuidance(content, label) {
-  for (const [pattern, message] of RUNTIME_AUTHORITY_GUIDANCE_ASSERTIONS) {
-    assert.match(content, pattern, `${label} ${message}`);
+export function extractRoleDescription(content, role) {
+  const roleBlock = extractRoleBlock(content, role);
+  const match = /\bdescription:\s*/.exec(roleBlock);
+  assert.ok(match, `${role} must define description`);
+  const start = match.index + match[0].length;
+  if (roleBlock[start] === '"') {
+    const jsonMatch = /^"(?:[^"\\]|\\.)*"/.exec(roleBlock.slice(start));
+    assert.ok(jsonMatch, `${role} description must be a valid string`);
+    return JSON.parse(jsonMatch[0]);
   }
-  assert.doesNotMatch(content, /stop for operator review and merge/i, `${label} must not keep stale stop-for-operator-review wording`);
+  if (roleBlock[start] === "`") {
+    let escaped = false;
+    let end = -1;
+    for (let index = start + 1; index < roleBlock.length; index += 1) {
+      const char = roleBlock[index];
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === "`") {
+        end = index;
+        break;
+      }
+    }
+    assert.notEqual(end, -1, `${role} description template literal must be balanced`);
+    const template = roleBlock.slice(start + 1, end).replace(/\\`/g, "`").replace(/\\\\/g, "\\");
+    return template.replace(/\$\{([A-Za-z0-9_]+)\}/g, (_match, name) => extractStringConstant(content, name));
+  }
+  assert.fail(`${role} description must be a string or template literal`);
 }
 
 export function assertCurrentRuntimeGuidance(
   content,
   { label = "src/pi/extension.ts", parseRoleGuidance = label === "src/pi/extension.ts" } = {},
 ) {
-  assert.match(content, /performs exactly one clean-context read-only review/i, `${label} must describe one read-only reviewer pass`);
-  assert.match(content, /never calls developer and never auto-reworks/i, `${label} must state the reviewer does not call developer`);
-  assert.match(content, /You own the review loop and round count/i, `${label} must assign loop ownership to the orchestrator`);
-  assert.match(content, /If review\.action is request_changes/i, `${label} must document the request_changes flow`);
-  assert.match(content, /relay reviewer findings, follow-ups, and notes as a pull request comment/i, `${label} must keep the current runtime relay guidance`);
-  assert.match(content, /findings are looped to zero/i, `${label} must loop Findings to zero`);
-  assert.match(content, /follow-ups are real out-of-scope defects or risks/i, `${label} must define Follow-ups`);
-  assert.match(content, /record every follow-up before marking the pr ready/i, `${label} must record Follow-ups before ready`);
-  assert.match(content, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
-  assert.match(content, /any concrete failure mechanism must be a finding \(in-scope\) or a follow-up \(out-of-scope\), never a note/i, `${label} must keep concrete failure mechanisms out of Notes`);
-  assert.match(content, /notes are relayed in the pull request comment (?:and|or) final message/i, `${label} must relay Notes without looping them`);
-  assert.match(content, /SCOPE: SPLIT/i, `${label} must document SCOPE: SPLIT`);
-  assert.match(content, /orchestrator decides the split/i, `${label} must leave scope splits to the orchestrator`);
-  assert.match(content, /format re-prompt/i, `${label} must document the one format re-prompt`);
-  assert.match(content, /No question is created for format slips/i, `${label} must reserve review.question for real operator decisions`);
-  assert.match(content, /review\.question/, `${label} must keep review.question escalation`);
-  assert.match(content, /gh pr create --draft/, `${label} must keep the draft PR creation guidance`);
-  assert.match(content, /gh pr ready/, `${label} must keep the ready guidance`);
-  assert.match(content, /git commit --amend/, `${label} must keep safe amend guidance`);
-  assert.match(content, /force-with-lease/, `${label} must keep lease-protected branch updates`);
-  assertRuntimeAuthorityGuidance(content, label);
-  assertRuntimeBrakeAndThreatModelGuidance(content, { label });
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /roles\/AGENTS\.md/, `${label} must point to roles/AGENTS.md as the full contract source`);
+  assert.match(flat, /skills\/create-pr/, `${label} must point to the create-pr skill`);
+  assert.match(flat, /skills\/code-review/, `${label} must point to the code-review skill`);
+  assert.match(flat, /repeated-class loop brake/i, `${label} shared contract pointer must name the repeated-class loop brake`);
+  assert.match(flat, /guard\/parser threat-model boundary/i, `${label} shared contract pointer must name the threat-model boundary`);
+  assert.match(flat, /Findings\/Follow-ups\/Notes relay/i, `${label} shared contract pointer must name the Findings/Follow-ups/Notes relay`);
+  assert.match(flat, /merge authority/i, `${label} shared contract pointer must name merge authority`);
+  assert.match(flat, /force-with-lease/i, `${label} shared contract pointer must name the lease push`);
+  assert.match(flat, /before_agent_start/, `${label} must register the before_agent_start missing-contract fallback handler`);
+  assert.match(flat, /MANAGED_AGENTS_MARKER/, `${label} fallback must detect the managed AGENTS.md marker`);
+  assert.match(flat, /readSharedAgentsInstructions/, `${label} fallback must read roles/AGENTS.md from the package`);
+  assert.match(flat, /sections\[/, `${label} fallback must inject the contract into the prompt options`);
+  assert.match(flat, /delegationPromptGuidelines/, `${label} must share the delegation contract guideline helper`);
   if (parseRoleGuidance) {
-    const reviewerGuidelines = extractRolePromptGuidelines(content, "reviewer").replace(/\s+/g, " ");
-    assert.match(
-      reviewerGuidelines,
-      /escalate only for ambiguous or contradictory requirements[\s\S]{0,700}?repeated-class loop brake applied by the orchestrator[\s\S]{0,400}?soft (?:review-)?round cap/i,
-      `${label} reviewer promptGuidelines must include the repeated-class loop brake in the review.action escalation list`,
-    );
-    assert.doesNotMatch(
-      reviewerGuidelines,
-      /operator escalation is reserved for ambiguous or contradictory requirements, irreversible or operator-only decisions, and the soft review-round cap/i,
-      `${label} reviewer promptGuidelines must not keep stale escalation wording that omits the brake`,
-    );
     for (const role of ["developer", "reviewer"]) {
+      const roleBlock = extractRoleBlock(content, role);
       const description = extractRoleDescription(content, role);
       const guidelines = extractRolePromptGuidelines(content, role);
-      assertRuntimeBrakeAndThreatModelGuidance(description, { label: `${label} ${role} description` });
-      assertRuntimeBrakeAndThreatModelGuidance(guidelines, { label: `${label} ${role} promptGuidelines` });
-      assertRuntimeAuthorityGuidance(guidelines, `${label} ${role} promptGuidelines`);
-      assertRepeatedClassBrakeContract(guidelines, { label: `${label} ${role} promptGuidelines` });
-      assertThreatModelBoundaryContract(guidelines, { label: `${label} ${role} promptGuidelines` });
+      const skill = role === "developer" ? "create-pr" : "code-review";
+      assert.match(
+        roleBlock,
+        /promptGuidelines:\s*delegationPromptGuidelines\(\[/,
+        `${label} ${role} promptGuidelines must use the shared delegationPromptGuidelines helper`,
+      );
+      assert.match(description, /roles\/AGENTS\.md/, `${label} ${role} description must point to roles/AGENTS.md`);
+      assert.match(description, new RegExp(`skills/${skill}`), `${label} ${role} description must point to skills/${skill}`);
+      assert.match(description, /per-task/i, `${label} ${role} description must describe the per-task session`);
+      assert.match(description, /`feedback`/, `${label} ${role} description must keep the feedback rule`);
+      assert.match(description, /baseSha/, `${label} ${role} description must mention baseSha`);
+      assert.match(guidelines, /`task`/, `${label} ${role} promptGuidelines must keep the task rule`);
+      assert.match(guidelines, /`feedback`/, `${label} ${role} promptGuidelines must keep the feedback rule`);
+      assert.match(guidelines, /baseSha/, `${label} ${role} promptGuidelines must keep baseSha guidance`);
+      assert.match(guidelines, new RegExp(role), `${label} ${role} promptGuidelines must describe the ${role} call`);
     }
   }
   assert.doesNotMatch(content, /possibly auto-rework|engine loop may internally auto-rework|up to the configured limit/i, `${label} must not claim internal reviewer rework`);
@@ -1165,7 +1153,11 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /optional task notes/i, `${label} must list optional task notes as follow-up`);
   assert.match(flat, /local service management/i, `${label} must list local service management as follow-up`);
   assert.doesNotMatch(flat, /src\/pi\/extension\.ts/i, `${label} must not list updated promptGuidelines as pending`);
-  assert.doesNotMatch(flat, /promptGuidelines/i, `${label} must not reference pending promptGuidelines`);
+  assert.doesNotMatch(
+    flat,
+    /promptGuidelines[^.]{0,120}pending|pending[^.]{0,120}promptGuidelines/i,
+    `${label} must not reference pending promptGuidelines`,
+  );
   assertReviewProtocolContract(content, { label });
   assertReviewerBlockingBarContract(content, { label });
   assertReviewMergeAuthorityContract(content, { label });
