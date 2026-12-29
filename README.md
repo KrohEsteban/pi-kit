@@ -184,7 +184,21 @@ only the operator defines the task and confirms delivery.
 The reviewer receives the task brief or request, its acceptance criteria, and the full change since
 the task base commit, and returns a structured review. `review.action` is `escalate` only for
 ambiguous or contradictory requirements, a missing or invalid verdict after one format re-prompt,
-the repeated-class loop brake applied by the orchestrator, or the soft round cap. On delegation or
+the repeated-class loop brake applied by the orchestrator, or the soft round cap. Developer and
+reviewer run the class/root-cause check on touched surfaces: developer and reviewer search for
+nearby variants and pre-existing defects in the same subsystem or files the change touches, not
+only the brief's witness or test case; concrete variants are treated as Findings or foldable
+same-surface Follow-ups in the same PR, and the fix covers the class/pattern rather than a single
+instance. Small same-surface Follow-ups (same subsystem or file the PR already touches and
+bounded: a few lines, no new dependencies, no schema or API changes) are folded into the same PR by
+default: the reviewer marks them `same-surface/foldable`, the orchestrator passes them to
+`developer` as feedback, the root cause is fixed, the single PR commit is amended, and the PR is
+re-reviewed before ready or merge. Only Follow-ups outside the PR's surface or too large to stay
+bounded are deferred; deferred Follow-ups are registered as `draft` tasks in the current chat's
+task store with `task_create` (the repository `directory`, `objective`, `acceptanceCriteria`,
+`scope`, and `verification` taken from the Follow-up), not as GitHub issues (`gh issue create` is
+not used for Follow-ups; issues only when the operator explicitly asks or an external origin
+already exists, and `links.issueUrl` remains an optional reference). On delegation or
 Dream timeouts, inspect the run artifacts and follow the recovery procedure in the
 [Orchestrator delegation runbook](doc/runbook.md#orchestrator-delegation). Role definitions,
 supervision, stored bases, sessions, and recovery are documented in
@@ -286,9 +300,13 @@ status stay mutable.
 
 The orchestrator tools `task_create`, `task_list`, `task_get`, `task_update`, and `task_delete`
 operate on the current chat from `PI_KIT_CHAT_ID`; `/task-loop` reads only the current chat's
-active `draft`/`ready` tasks (excluding `resolved`), optionally filtered by `dir=`, never ingests
-issues, files, URLs, or inline text as task sources, and fails closed when no active tasks exist.
-Chat-scoped engine routes are `GET`/`POST /v1/tasks/<chatId>` and
+active `ready` tasks (excluding `draft` and `resolved`), optionally filtered by `dir=`, never ingests
+issues, files, URLs, or inline text as task sources, and fails closed when no ready tasks exist.
+`draft` tasks do not enter the loop: before starting a loop adjustment block, define the block's
+tasks and transition them to `ready`, and draft tasks created as Follow-ups during a block do not
+join that block and are reviewed/readied afterwards. Task PRs use `Closes #N` only when the task's
+`links.issueUrl` is an explicit operator-supplied reference; never derive issue closing references
+otherwise. Chat-scoped engine routes are `GET`/`POST /v1/tasks/<chatId>` and
 `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>`; the authenticated BFF exposes
 `GET /api/tasks/<chatId>` and `GET`/`PATCH`/`DELETE /api/tasks/<chatId>/<taskId>`. The chat Tasks
 panel beside Files (`Files (N)` and `Tasks (M)`, one mobile sheet with `Files | Tasks` tabs) shows

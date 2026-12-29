@@ -15,8 +15,11 @@ Issue #285 collapses the former blocking/non-blocking split into Findings and
 Notes with orchestrator-owned scope decisions. The review contract now has three
 categories in the order `## Findings`, `## Follow-ups`, `## Notes`: Findings are
 real in-scope defects looped to zero and blocking merge, Follow-ups are real
-out-of-scope defects or risks that do not block this PR but must be recorded
-before ready, and Notes are style/taste/speculation only.
+out-of-scope defects or risks that are folded into the same PR when small and
+same-surface or, when deferred, registered as `draft` tasks in the current
+chat's task store before ready, and Notes are style/taste/speculation only. Both
+developer and reviewer run a class/root-cause check on touched surfaces, not only
+the brief's witness.
 
 ## Principles
 
@@ -38,7 +41,12 @@ before ready, and Notes are style/taste/speculation only.
 - **Evidence-first**: verify behavior on the real surface, report the commands
   and observed results or artifacts, and require a concrete failure mechanism
   for review Findings rather than speculation. Both flows keep the
-  shared evidence rule and the root-cause rule for bugs.
+  shared evidence rule and the root-cause rule for bugs. Developer and reviewer
+  run the class/root-cause check on touched surfaces: they search for nearby
+  variants and pre-existing defects in the same subsystem or files the change
+  touches, not only the brief's witness or test case, and treat concrete variants
+  as Findings or foldable same-surface Follow-ups in the same PR so a fix covers
+  the class/pattern rather than a single instance.
 - **Shared working contract**: every role follows the compact contract in
   `skills/conventions/SKILL.md` — no extra approval gates above the stated
   policy, decide reversible choices without asking, report pre-existing
@@ -77,12 +85,15 @@ before ready, and Notes are style/taste/speculation only.
 - **Implementer**: a single `developer` invocation that inspects the repository
   and task first, then either implements and verifies a short bounded task, or
   declines a task that is too large and reports why and how to split or clarify
-  it. Before declaring completion it runs the repository's local verification on
-  the changed surface (tests, typecheck, build, linters/spellcheck/markdown
-  style checks, and the project-local verification recipe when present), fixes
-  failures, and reports exact commands and observed results or `inconclusive`
-  with the reason. There is no separate plan mode or plan approval; the operator
-  defines the task and confirms delivery.
+  it. It runs the class/root-cause check on touched surfaces, searching for
+  nearby variants and pre-existing defects in the same subsystem or files the
+  change touches, not only the brief's witness or test case, and fixes the
+  class/pattern rather than a single instance. Before declaring completion it runs
+  the repository's local verification on the changed surface (tests, typecheck,
+  build, linters/spellcheck/markdown style checks, and the project-local
+  verification recipe when present), fixes failures, and reports exact commands
+  and observed results or `inconclusive` with the reason. There is no separate
+  plan mode or plan approval; the operator defines the task and confirms delivery.
 - **Reviewer**: fresh, independent, read-only context per task. It receives the
   task brief or request, its acceptance criteria, and the diff without implementer
   narrative, and returns findings to the orchestrator. The reviewer's own
@@ -92,7 +103,9 @@ before ready, and Notes are style/taste/speculation only.
   Finding must demonstrate a concrete failure mechanism or scenario with expected
   versus actual behavior and the violated acceptance criterion; any concrete
   failure mechanism is a Finding (in-scope) or a Follow-up (out-of-scope), never a
-  Note, and speculation without a concrete failure mechanism goes to Notes.
+  Note, and speculation without a concrete failure mechanism goes to Notes. The
+  reviewer runs the same class/root-cause check on touched surfaces and marks
+  small same-surface Follow-ups as `same-surface/foldable`.
 
 The orchestrator extension's `developer` and `reviewer` tool descriptions and `promptGuidelines` are
 compact pointers to this contract in `roles/AGENTS.md` and the `create-pr`/`code-review` skills,
@@ -110,12 +123,15 @@ created in a third-party repository unless the operator asks. The stored task is
 record with its frozen brief, and the pull request is the delivery artifact linked through
 `links` (`issueUrl`, `pr`, `branch`). Deleting a chat removes `tasks/<chatId>/`.
 
-`/task-loop` takes its work exclusively from the current chat's task store: active `draft` and
-`ready` tasks, excluding `resolved`, optionally filtered by `dir=`. It never ingests issues, files,
-URLs, or inline text as task sources; any issue or external origin is recorded explicitly inside
-the task's description/objective, `links.issueUrl`, or brief. If the chat has no active tasks it
-fails closed, tells the operator to create or describe the tasks first, and stops without creating
-or delegating anything.
+`/task-loop` takes its work exclusively from the current chat's task store: active `ready` tasks,
+excluding `draft` and `resolved`, optionally filtered by `dir=`. `draft` tasks do not enter the
+loop. Before starting a loop adjustment block, define the block's tasks and transition them to
+`ready`; draft tasks created as Follow-ups during a block do not join that block and are
+reviewed/readied afterwards. It never ingests issues, files, URLs, or inline text as task sources;
+any issue or external origin is recorded explicitly inside the task's
+description/objective, `links.issueUrl`, or brief. If the chat has no ready tasks it fails closed,
+tells the operator to define and ready the block's tasks first, and stops without creating or
+delegating anything.
 
 The canonical task-brief template is documented once in `roles/AGENTS.md` (matching the task
 store's brief-bearing fields, including numbered acceptance criteria, scope in/out, threat-model
@@ -138,12 +154,24 @@ finished work ends `resolved` after merge. A skipped task stays `ready` (there i
 status) while its pending operator decision or question reason is kept in the skipped list, final
 report, and PR comment.
 
-Tasks are individual with no parent/child task links. Follow-ups are recorded as issues or pull
-request comments, and `SCOPE: SPLIT` creates independent tasks queued in the batch. Follow-ups
-are never looped. The developer's mandatory reply shape for quality-build
-loop runs is defined in `roles/developer.md` (`## Changes`, `## Verification`, `## Out of scope`,
-`## Risks`); the orchestrator checks those sections are present before delivery and posts the
-reply as a PR comment.
+Tasks are individual with no parent/child task links. Small same-surface Follow-ups (same
+subsystem or file the PR already touches and bounded: a few lines, no new dependencies, no schema
+or API changes) are folded into the same PR by default: the reviewer marks them
+`same-surface/foldable`, the orchestrator passes them to `developer` as feedback, the root cause
+is fixed, the single PR commit is amended, and the PR is re-reviewed before ready or merge. Only
+Follow-ups outside the PR's surface or too large to stay bounded are deferred. Deferred Follow-ups
+are registered as `draft` tasks in the current chat's task store with `task_create` (the repository
+`directory`, `objective`, `acceptanceCriteria`, `scope`, and `verification` taken from the
+Follow-up), not as GitHub issues (`gh issue create` is not used for Follow-ups; issues only when
+the operator explicitly asks or an external origin already exists, and `links.issueUrl` remains an
+optional reference). Deferred Follow-ups do not block this PR and are never looped; unrecorded
+Follow-ups block ready. `SCOPE: SPLIT` creates independent tasks queued in the batch and `Part of`/
+`Closes` references are used only when the task has an explicit operator-supplied `links.issueUrl`.
+Task PRs use `Closes #N` only when the task's `links.issueUrl` is an explicit operator-supplied
+reference; never derive issue closing references otherwise. The developer's mandatory reply shape for
+quality-build loop runs is defined in `roles/developer.md` (`## Changes`, `## Verification`,
+`## Out of scope`, `## Risks`); the orchestrator checks those sections are present before delivery
+and posts the reply as a PR comment.
 
 ## Memory and context handoff
 
@@ -249,8 +277,9 @@ conditions.
   surface with evidence; `reviewer` is a single-pass read-only check of the full
   change since the base with the task and acceptance criteria (no implementer
   narrative); Findings loop back to `developer` with the orchestrator owning the
-  loop and round count until zero Findings remain, Follow-ups are relayed and
-  registered by the orchestrator before ready and never looped, Notes are relayed
+  loop and round count until zero Findings remain, small same-surface Follow-ups
+  are folded into the same PR and deferred Follow-ups are registered as draft
+  tasks by the orchestrator before ready and never looped, Notes are relayed
   but never looped or escalated, the repeated-class loop brake escalates
   non-converging classes as a design decision before the cap, and the soft cap of
   10 escalates to the operator.
@@ -276,6 +305,11 @@ conditions.
   reference, a concrete failure mechanism or scenario, expected versus actual
   behavior, the violated criterion, and reproduction or evidence when runtime
   proof is needed. Findings are looped to zero before merge.
+- Class/root-cause check on touched surfaces: developer and reviewer search for
+  nearby variants and pre-existing defects in the same subsystem or files the
+  change touches, not only the brief's witness or test case; concrete variants
+  are treated as Findings or foldable same-surface Follow-ups in the same PR, and
+  the fix covers the class/pattern rather than a single instance.
 - Guard/parser threat-model boundary: a guard or parser task's frozen brief
   Threat model declares the exact guaranteed property, the supported
   subset/constructs, and the fail-closed policy for everything else. A concrete
@@ -290,12 +324,22 @@ conditions.
   adjacent variants beyond the declared threat model, and hardening with a
   concrete failure mechanism. Each Follow-up bullet starts with a severity tag
   (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
-  Follow-ups do not block this PR and are never looped, but the orchestrator
-  relays them in the pull request comment and must register every Follow-up
-  before marking the PR ready (open a follow-up issue when the project uses
-  issues and link the issue in the PR comment, record it in the pull request
-  comment, or fold a small same-surface Follow-up into the same PR when it stays
-  small); unrecorded Follow-ups block ready.
+  Small same-surface Follow-ups — same subsystem or file the PR already touches
+  and bounded (a few lines, no new dependencies, no schema or API changes) — are
+  folded into the same PR by default: the reviewer marks them
+  `same-surface/foldable`, the orchestrator passes them to `developer` as
+  feedback, the root cause is fixed, the single PR commit is amended, and the PR
+  is re-reviewed before ready or merge. Only Follow-ups outside the PR's surface
+  or too large to stay bounded are deferred. Deferred Follow-ups do not block this
+  PR and are never looped, but the orchestrator relays them in the pull request
+  comment and must register every Follow-up before marking the PR ready: foldable
+  same-surface Follow-ups are folded as above, and deferred Follow-ups are
+  registered as `draft` tasks in the current chat's task store with `task_create`
+  (the repository `directory`, `objective`, `acceptanceCriteria`, `scope`, and
+  `verification` taken from the Follow-up), not as GitHub issues (`gh issue create`
+  is not used for Follow-ups; issues only when the operator explicitly asks or an
+  external origin already exists, and `links.issueUrl` remains an optional
+  reference). Unrecorded Follow-ups block ready.
 - **Notes** are style/taste/speculation only without a concrete failure
   mechanism: style, taste, naming polish, or speculative future risk. Notes never
   trigger rework, never block ready or merge, and never escalate; the orchestrator
@@ -303,7 +347,7 @@ conditions.
   and never sends them to the developer.
 - Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up
   (out-of-scope), never a Note; Notes are style/taste/speculation only. Findings
-  are looped to zero before merge; Follow-ups are never looped; Notes are never
+  are looped to zero before merge; Deferred Follow-ups are never looped; Notes are never
   looped.
 - Repeated-class loop brake: if two consecutive review rounds return Findings of
   the same class (same subsystem or same failure family, for example
@@ -324,9 +368,10 @@ conditions.
   Findings is `approved` even when Follow-ups or Notes are present. `SCOPE: SPLIT`
   means the change is too large or mixes unrelated responsibilities to review
   safely; the orchestrator decides the split (creates independent tasks in the
-  loop-task store queued in the batch, creates issues or pull requests when
-  needed, keeps `Part of`/`Closes` references) and continues, never stopping
-  for the operator.
+  loop-task store queued in the batch, creates pull requests when needed, uses
+  `Part of`/`Closes` references only when the task has an explicit
+  operator-supplied `links.issueUrl`, and never creates issues on its own) and
+  continues, never stopping for the operator.
 - There is no routine `VERDICT: COMMENT`: the reviewer must conclude. If
   requirements are genuinely ambiguous or contradictory, it reports an explicit
   `QUESTION:` line as `review.question`. `review.action` is `approved` (APPROVE

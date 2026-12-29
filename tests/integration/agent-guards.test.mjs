@@ -1353,7 +1353,8 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(reviewer, /Notes\*{0,2} are style\/taste\/speculation/i);
   assert.match(reviewer, /Notes never trigger rework, never block ready or merge, and never escalate/i);
   assert.match(reviewer, /Findings are looped to zero/i);
-  assert.match(reviewer, /Follow-ups are never looped/i);
+  assert.match(reviewer, /Deferred Follow-ups are never looped/i);
+  assert.doesNotMatch(reviewer, /(?<!Deferred )Follow-ups are never looped/i, "roles/reviewer.md must qualify Follow-up loop exclusion as deferred");
   assert.match(reviewer, /Notes are explicitly not looped/i);
   assert.match(reviewer, /SCOPE: OK/);
   assert.match(reviewer, /SCOPE: SPLIT <one-line reason>/);

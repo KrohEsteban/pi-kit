@@ -71,6 +71,11 @@ references to the orchestrator.
   style/taste/speculation without a concrete failure mechanism. Findings go back
   to the developer in the working tree through the orchestrator and are looped
   to zero before merge.
+- Class/root-cause check on touched surfaces: developer and reviewer search for
+  nearby variants and pre-existing defects in the same subsystem or files the
+  change touches, not only the brief's witness or test case; concrete variants
+  are treated as Findings or foldable same-surface Follow-ups in the same PR,
+  and the fix covers the class/pattern rather than a single instance.
 - Guard/parser threat-model boundary: a guard or parser task's frozen brief
   Threat model declares the exact guaranteed property, the supported
   subset/constructs, and the fail-closed policy for everything else. A concrete
@@ -85,12 +90,22 @@ references to the orchestrator.
   adjacent variants beyond the declared threat model, and hardening with a
   concrete failure mechanism. Each Follow-up is one bullet starting with a
   severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
-  Follow-ups do not block this PR and are never looped, but the orchestrator
-  must relay them in the pull request comment and register every Follow-up before
-  marking the PR ready (open a follow-up issue when the project uses issues and
-  link the issue in the PR comment, record it in the pull request comment, or
-  fold a small same-surface Follow-up into the same PR when it stays small);
-  unrecorded Follow-ups block ready.
+  Small same-surface Follow-ups — same subsystem or file the PR already touches
+  and bounded (a few lines, no new dependencies, no schema or API changes) — are
+  folded into the same PR by default: the reviewer marks them
+  `same-surface/foldable`, the orchestrator passes them to `developer` as
+  feedback, the root cause is fixed, the single PR commit is amended, and the PR
+  is re-reviewed before ready or merge. Only Follow-ups outside the PR's surface
+  or too large to stay bounded are deferred. Deferred Follow-ups do not block
+  this PR and are never looped, but the orchestrator must relay them in the pull
+  request comment and register every Follow-up before marking the PR ready:
+  foldable same-surface Follow-ups are folded as above, and deferred Follow-ups
+  are registered as `draft` tasks in the current chat's task store with
+  `task_create` (the repository `directory`, `objective`, `acceptanceCriteria`,
+  `scope`, and `verification` taken from the Follow-up), not as GitHub issues
+  (`gh issue create` is not used for Follow-ups; issues only when the operator
+  explicitly asks or an external origin already exists, and `links.issueUrl`
+  remains an optional reference). Unrecorded Follow-ups block ready.
 - **Notes** are style/taste/speculation only — style, taste, naming polish, or
   speculative future risk without a concrete failure mechanism. Notes never
   trigger rework, never block ready or merge, and never escalate; the orchestrator
@@ -111,8 +126,9 @@ references to the orchestrator.
 - `SCOPE: SPLIT <one-line reason>` means the change is too large or mixes
   unrelated responsibilities to review safely. The orchestrator decides the
   split (creates independent tasks in the loop-task store queued in the batch,
-  creates issues or pull requests when needed, keeps `Part of`/`Closes`
-  references) and continues; it never stops for the operator. Routine review
+  creates pull requests when needed, uses `Part of`/`Closes` references only when
+  the task has an explicit operator-supplied `links.issueUrl`, and never creates
+  issues on its own) and continues; it never stops for the operator. Routine review
   bookkeeping and trivial scope decisions are orchestrator decisions recorded in
   the pull request comment; operator escalation is reserved for ambiguous or
   contradictory requirements, irreversible or operator-only decisions, the
@@ -190,9 +206,13 @@ Within them:
   error paths, concurrency.
 - **Architecture**: layering respected, dependency direction, boundaries, no
   logic in the wrong layer, no leaky abstractions (see `architecture`).
-- **Root cause**: fixes the primary cause, not a symptom patch, caller special
-  case or defensive fallback; fixes the pattern rather than one instance and
-  attacks an unverified shared premise when repeated fixes fail the same check;
+- **Root cause** (class check): fixes the primary cause, not a symptom patch,
+  caller special case or defensive fallback; searches the touched surfaces for
+  nearby variants and pre-existing defects in the same subsystem or files, not
+  only the brief's witness or test case, and treats concrete variants as Findings
+  or foldable same-surface Follow-ups in this PR; fixes the pattern rather than
+  one instance and attacks an unverified shared premise when repeated fixes fail
+  the same check;
   no linter, analyzer, type check or test is suppressed, skipped, disabled,
   deleted, weakened or loosened to pass a gate;
   per `conventions`, every workaround carries explicit operator approval, a
@@ -238,7 +258,7 @@ Within them:
 | Level | Meaning |
 | --- | --- |
 | Finding | every real in-scope defect that must be fixed before merge: bugs, security risks, unmet acceptance criteria, failing checks, or the change's own stated purpose left incomplete on the surfaces it touches — a guard or contract that misses a variant of the case it exists to reject, stale replaced-model wording in a modified file, docs/changelog that misdescribe the change or omit coverage it adds — plus root-cause classes: duplicated logic that can drift, dead code, swallowed errors, unbounded growth, guard/test coverage holes, and docs drift in touched surfaces |
-| Follow-up | real defect or risk outside this PR's scope: pre-existing defect on unmodified lines with the blamed commit (`git blame` traceability), adjacent variant beyond the declared threat model, or hardening with a concrete failure mechanism — starts with a severity tag (`high`, `medium`, or `low`), never blocks this PR, is never looped, and must be relayed and registered by the orchestrator before ready (unrecorded Follow-ups block ready) |
+| Follow-up | real defect or risk outside this PR's scope: pre-existing defect on unmodified lines with the blamed commit (`git blame` traceability), adjacent variant beyond the declared threat model, or hardening with a concrete failure mechanism — starts with a severity tag (`high`, `medium`, or `low`); small same-surface Follow-ups are marked `same-surface/foldable` and folded into the same PR before ready, while deferred Follow-ups never block this PR, are never looped, and must be relayed and registered by the orchestrator before ready (unrecorded Follow-ups block ready) |
 | Note | style/taste/speculation only without a concrete failure mechanism: style, taste, naming polish, or speculative future risk — never triggers rework, never blocks ready or merge, never escalates, and is never looped |
 
 A workaround or suppression is a Finding when it hides a failure, bypasses a
@@ -313,8 +333,8 @@ reviewer.
 - Follow the merge-after-review opt-in policy above: merge only when required
   checks are truly green (a skipped required check is not a pass), no
   remaining Findings exist on the same commit SHA that was reviewed, and every
-  Follow-up is recorded before the pull request is marked ready; otherwise
-  wait for the operator.
+  Follow-up is folded or registered before the pull request is marked ready;
+  otherwise wait for the operator.
 - Distinguish transient/infra CI failures from failures caused by the change.
 - Respect the project's merge strategy; do not force-push shared branches.
 
@@ -323,6 +343,7 @@ reviewer.
 - Never modify files during review; report and let the author fix.
 - Every Finding references `file:line` and is actionable.
 - Do not expand scope: review what the change does, not what you would have done.
-- Findings are looped to zero; Follow-ups are recorded by the orchestrator
-  before ready and never looped; Notes are never looped, never block, and never
-  escalate.
+- Findings are looped to zero; small same-surface Follow-ups are folded into the
+  same PR, deferred Follow-ups are registered as draft tasks by the orchestrator
+  before ready and are never looped; Notes are never looped, never block, and
+  never escalate.

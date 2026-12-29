@@ -340,7 +340,7 @@ const ORCHESTRATOR_CONTRACT_SECTION = "pi-kit-orchestrator-contract";
 const DELEGATION_SESSION_GUIDANCE =
   "Keeps one per-task Pi session (clean context per task, resumed within the same task): keep `task` unchanged for continuations and put deltas in `feedback`; pass `baseSha` when available.";
 const DELEGATION_CONTRACT_GUIDELINE =
-  "Full contract: roles/AGENTS.md, skills/create-pr, and skills/code-review define the repeated-class loop brake, guard/parser threat-model boundary, Findings/Follow-ups/Notes relay, merge authority, and git commit --amend plus force-with-lease push.";
+  "Full contract: roles/AGENTS.md, skills/create-pr, and skills/code-review define the repeated-class loop brake, guard/parser threat-model boundary, same-surface foldable Follow-ups folded into the same PR, deferred Follow-ups registered as draft tasks with task_create (no follow-up issues), class/root-cause checks on touched surfaces, Findings/Follow-ups/Notes relay, merge authority, and git commit --amend plus force-with-lease push.";
 
 function delegationPromptGuidelines(roleGuidelines: string[]): string[] {
   return [...roleGuidelines, DELEGATION_CONTRACT_GUIDELINE];
@@ -1055,7 +1055,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     description: "Create a durable task in draft status in the current chat's task store and return its id and draft record.",
     promptSnippet: "Create a durable quality-build task in draft status for the current chat",
     promptGuidelines: [
-      "Use task_create to persist a durable, chat-scoped task under ~/.pi-kit/tasks/<chatId>/<taskId>/ before delegating its build and review loop; tasks belong to the current chat from PI_KIT_CHAT_ID.",
+      "Use task_create to persist a durable, chat-scoped task under ~/.pi-kit/tasks/<chatId>/<taskId>/ before delegating its build and review loop; tasks belong to the current chat from PI_KIT_CHAT_ID. Also use task_create to register deferred Follow-ups as draft tasks (repository directory, objective, acceptanceCriteria, scope, and verification from the Follow-up) instead of opening GitHub issues.",
       "Use task_update to edit draft brief fields, then transition the task to ready to freeze the brief; after delivery transition ready to resolved and record links, or use task_delete to remove an unwanted task.",
     ],
     parameters: Type.Object({
@@ -1159,8 +1159,8 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     description: "Update a durable task's draft fields, status (draft -> ready -> resolved), or links; brief fields freeze after draft.",
     promptSnippet: "Update a durable task or transition its status",
     promptGuidelines: [
-      "Edit title, directory, objective, acceptance criteria, scope, decisions, threat model, verification, deliverable, and links while the task is draft; transitioning to ready validates required fields, renders brief.md, and records briefSha256.",
-      "After draft, brief fields stay frozen and only status transitions (ready -> resolved), links (issueUrl, pr, branch), and updatedAt remain mutable; resolved is terminal, so delete and recreate a task instead of returning it to draft.",
+      "Edit title, directory, objective, acceptance criteria, scope, decisions, threat model, verification, deliverable, and links while the task is draft; transitioning to ready validates required fields, renders brief.md, and records briefSha256. Before starting a loop adjustment block, transition the block's tasks to ready: draft tasks never enter the loop, and draft Follow-ups created during a block are reviewed/readied afterwards.",
+      "After draft, brief fields stay frozen and only status transitions (ready -> resolved), links (issueUrl, pr, branch), and updatedAt remain mutable; resolved is terminal, so delete and recreate a task instead of returning it to draft. Use links.issueUrl only for an explicit operator-supplied issue reference and use Closes #N only then.",
     ],
     parameters: Type.Object({
       ...taskIdFields,
@@ -1345,7 +1345,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     developer: {
       role: "developer",
       label: "Developer Agent",
-      description: `Delegate a bounded quality-build task to the developer agent in a project directory; it inspects first, implements and verifies, or declines oversized work with a split proposal. ${DELEGATION_SESSION_GUIDANCE} Full contract: roles/AGENTS.md and skills/create-pr.`,
+      description: `Delegate a bounded quality-build task to the developer agent in a project directory; it inspects first, implements and verifies, checks nearby variants on touched surfaces, or declines oversized work with a split proposal. ${DELEGATION_SESSION_GUIDANCE} Full contract: roles/AGENTS.md and skills/create-pr.`,
       promptSnippet: "Delegate coding work to the developer agent",
       promptGuidelines: delegationPromptGuidelines([
         "Call developer with directory, task, and optional feedback after the operator defines the work; there is no separate plan mode or plan approval, and if the developer declines oversized work ask the operator to split or clarify instead of retrying a partial task.",
@@ -1355,7 +1355,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     reviewer: {
       role: "reviewer",
       label: "Reviewer Agent",
-      description: `Delegate a read-only review of the full change since the base commit against the task and its acceptance criteria; returns structured Findings, Follow-ups, and Notes, and requires a captured \`baseSha\` (returns \`delegation_base_required\` instead of assuming HEAD). ${DELEGATION_SESSION_GUIDANCE} Full contract: roles/AGENTS.md and skills/code-review.`,
+      description: `Delegate a read-only review of the full change since the base commit against the task and its acceptance criteria; returns structured Findings, Follow-ups (marking same-surface/foldable ones), and Notes, and requires a captured \`baseSha\` (returns \`delegation_base_required\` instead of assuming HEAD). ${DELEGATION_SESSION_GUIDANCE} Full contract: roles/AGENTS.md and skills/code-review.`,
       promptSnippet: "Delegate a read-only review to the reviewer agent",
       promptGuidelines: delegationPromptGuidelines([
         "Call reviewer read-only after explicit operator confirmation opens the draft pull request, with the task, acceptance criteria, and full diff since base; each invocation performs one clean-context review, never calls developer, and never auto-reworks, and you own the review loop and round count.",

@@ -1,6 +1,6 @@
 ---
 name: create-pr
-description: Delivers a quality-build change as a draft pull request with exactly one commit of its own — branch from the task's base, squash, rebase, verify, open the draft PR, loop review Findings back to the developer to zero, record every Follow-up before ready under the configured soft review-round cap, and only then mark it ready under the merge policy. Use when delivering quality-build work or opening or updating a pull request after explicit operator confirmation; a requested fast-build PR has no review loop.
+description: Delivers a quality-build change as a draft pull request with exactly one commit of its own — branch from the task's base, squash, rebase, verify, open the draft PR, loop review Findings back to the developer to zero, fold small same-surface Follow-ups into the same PR, register deferred Follow-ups as draft tasks before ready under the configured soft review-round cap, and only then mark it ready under the merge policy. Use when delivering quality-build work or opening or updating a pull request after explicit operator confirmation; a requested fast-build PR has no review loop.
 ---
 
 # Create a Pull Request
@@ -8,10 +8,10 @@ description: Delivers a quality-build change as a draft pull request with exactl
 ## What I do
 
 Deliver one logical quality-build change as exactly one commit of its own in one
-pull request, run the Findings review loop to zero, record every Follow-up before
-ready, and only then mark the pull request ready under the merge policy. The pull request is the
-published delivery option of the quality build; a fast-build pull request is
-requested explicitly and has no review loop.
+pull request, run the Findings review loop to zero, fold small same-surface Follow-ups into the
+same PR and register deferred Follow-ups as draft tasks before ready, and only then mark the pull
+request ready under the merge policy. The pull request is the published delivery option of the
+quality build; a fast-build pull request is requested explicitly and has no review loop.
 
 ## When to use me
 
@@ -70,6 +70,11 @@ requested explicitly and has no review loop.
   scenario with a `file:line` reference, expected versus actual behavior, the
   violated criterion, and reproduction or evidence when runtime proof is needed.
   Findings are looped to zero before merge.
+- Class/root-cause check on touched surfaces: developer and reviewer search for
+  nearby variants and pre-existing defects in the same subsystem or files the
+  change touches, not only the brief's witness or test case; concrete variants
+  are treated as Findings or foldable same-surface Follow-ups in the same PR,
+  and the fix covers the class/pattern rather than a single instance.
 - Guard/parser threat-model boundary: a guard or parser task's frozen brief
   Threat model declares the exact guaranteed property, the supported
   subset/constructs, and the fail-closed policy for everything else. A concrete
@@ -84,12 +89,22 @@ requested explicitly and has no review loop.
   adjacent variants beyond the declared threat model, and hardening with a
   concrete failure mechanism. Each Follow-up bullet starts with a severity tag
   (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
-  Follow-ups do not block this PR and are never looped, but the orchestrator must
-  relay them in the pull request comment and register every Follow-up before
-  marking the PR ready (open a follow-up issue when the project uses issues and
-  link the issue in the PR comment, record it in the pull request comment, or
-  fold a small same-surface Follow-up into the same PR when it stays small);
-  unrecorded Follow-ups block ready.
+  Small same-surface Follow-ups — same subsystem or file the PR already touches
+  and bounded (a few lines, no new dependencies, no schema or API changes) — are
+  folded into the same PR by default: the reviewer marks them
+  same-surface/foldable, the orchestrator passes them to `developer` as feedback,
+  the root cause is fixed, the single PR commit is amended, and the PR is
+  re-reviewed before ready or merge. Only Follow-ups outside the PR's surface or
+  too large to stay bounded are deferred. Deferred Follow-ups do not block this PR
+  and are never looped, but the orchestrator must relay them in the pull request
+  comment and register every Follow-up before marking the PR ready: foldable
+  same-surface Follow-ups are folded as above, and deferred Follow-ups are
+  registered as `draft` tasks in the current chat's task store with `task_create`
+  (the repository `directory`, `objective`, `acceptanceCriteria`, `scope`, and
+  `verification` taken from the Follow-up), not as GitHub issues (`gh issue
+  create` is not used for Follow-ups; issues only when the operator explicitly
+  asks or an external origin already exists, and `links.issueUrl` remains an
+  optional reference). Unrecorded Follow-ups block ready.
 - **Notes** are style/taste/speculation only without a concrete failure
   mechanism: style, taste, naming polish, or speculative future risk. Notes never
   trigger rework, never block ready or merge, and never escalate; the orchestrator
@@ -112,8 +127,9 @@ requested explicitly and has no review loop.
 - `SCOPE: SPLIT <one-line reason>` means the change is too large or mixes
   unrelated responsibilities to review safely. The orchestrator decides the
   split (creates independent tasks in the loop-task store queued in the batch,
-  creates issues or pull requests when needed, keeps `Part of`/`Closes`
-  references) and continues; it never stops for the operator, and the scope signal does not by
+  creates pull requests when needed, uses `Part of`/`Closes` references only when
+  the task has an explicit operator-supplied `links.issueUrl`, and never creates
+  issues on its own) and continues; it never stops for the operator, and the scope signal does not by
   itself prevent approval when the verdict is `APPROVE` with no Findings. Routine review
   bookkeeping and trivial scope decisions are orchestrator decisions recorded in
   the pull request comment; operator escalation is reserved for ambiguous or
@@ -129,17 +145,24 @@ requested explicitly and has no review loop.
   Create it in `draft` with `directory` and the canonical task brief template in
   `roles/AGENTS.md` (an issue is only an optional `links.issueUrl` reference,
   never required and never created in a third-party repository unless the
-  operator asks), and transition it to `ready` before the first delegation so
-  `brief.md` and `briefSha256` freeze.
+  operator asks; `gh issue create` is not used for Follow-ups), and transition it to
+  `ready` before the first delegation so `brief.md` and `briefSha256` freeze.
+  Before starting a loop adjustment block, define the block's tasks and
+  transition them to `ready`: `draft` tasks do not enter the loop, and draft
+  tasks created as Follow-ups during a block do not join that block and are
+  reviewed/readied afterwards. Task PRs use `Closes #N` only when the task's
+  `links.issueUrl` is an explicit operator-supplied reference; never derive issue
+  closing references otherwise.
   Pass the frozen brief text verbatim as `task` for every developer and reviewer
   call and never rewrite it across review rounds or rework: put deltas and
   Findings in `feedback` so the per-task delegation session and base fingerprint
   stay intact. Tasks are individual with no parent/child links: splits create
-  independent tasks and Follow-ups are issues or pull request comments. Update
-  `status` through `draft` -> `ready` -> `resolved` and update `links` (`issueUrl`,
-  `pr`, `branch`) as work progresses; `resolved` is terminal and adjustments mean
-  delete and recreate (`task_delete`). Mark the task `resolved` after merge and
-  delete unwanted tasks instead of keeping abandoned statuses.
+  independent tasks, small same-surface Follow-ups are folded into the same PR,
+  and deferred Follow-ups are registered as `draft` tasks with `task_create`.
+  Update `status` through `draft` -> `ready` -> `resolved` and update `links`
+  (`issueUrl`, `pr`, `branch`) as work progresses; `resolved` is terminal and
+  adjustments mean delete and recreate (`task_delete`). Mark the task `resolved` after merge
+  and delete unwanted tasks instead of keeping abandoned statuses.
 - One logical change per pull request. If the work covers two unrelated changes,
   split it into two pull requests.
 - The branch starts from an up-to-date `base` — the repository's default branch,
@@ -203,8 +226,10 @@ requested explicitly and has no review loop.
    the working tree. The developer never commits, pushes, or comments directly;
    the orchestrator posts the developer's response as a pull request comment and
    updates the pull request branch with `git commit --amend` and a lease push.
-   Follow-ups are relayed in the pull request comment and registered by the
-   orchestrator before the PR is marked ready; they are never looped. Notes are
+   Small same-surface Follow-ups are included as feedback and fixed in the same
+   PR before re-review; deferred Follow-ups are relayed in the pull request
+   comment and registered as draft tasks by the orchestrator before the PR is
+   marked ready, and deferred Follow-ups are never looped. Notes are
    relayed in the pull request comment and final message, are never sent as
    required feedback, never trigger rework, never block ready or merge, and never
    escalate.
@@ -227,7 +252,7 @@ requested explicitly and has no review loop.
    widen scope, retry, or deliver on your own. Required checks and review target
    the same commit SHA that is later marked ready.
 9. Only after review.action is approved with no remaining Findings, every
-   Follow-up is recorded, and required checks are green on that same commit SHA:
+   Follow-up is folded or registered, and required checks are green on that same commit SHA:
    mark the draft ready (`gh pr ready <number>`), then apply the merge policy in
    Authority and roles; merge only when approved under that policy and **Open
    points** (or pending template items) is empty.
@@ -284,5 +309,7 @@ requested explicitly and has no review loop.
   failing check and a note promising to fix it later.
 - Never mark a draft pull request ready while a Finding remains, a Follow-up is
   unrecorded, or a required check is not green on the same commit SHA.
-- Findings are looped to zero; Follow-ups are recorded by the orchestrator before
-  ready and never looped; Notes are never looped and never block ready or merge.
+- Findings are looped to zero; small same-surface Follow-ups are folded into the
+  same PR, deferred Follow-ups are registered as draft tasks by the orchestrator
+  before ready and are never looped; Notes are never looped and never block ready
+  or merge.

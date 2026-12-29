@@ -89,28 +89,55 @@ Required on the default branch:
   that the branch contains the current base tip. Dependabot pull requests are
   exempt.
 - Pull request body shape follows the `create-pr` skill, including its
-  Findings review loop and merge rules for pending items.
+  Findings review loop and merge rules for pending items. Task PRs use `Closes #N`
+  only when the task's `links.issueUrl` is an explicit operator-supplied
+  reference; never derive issue closing references otherwise. Issues are created
+  only when the operator explicitly asks or an external origin already exists;
+  `gh issue create` is not used for Follow-ups.
 - Target branch: the repository's default branch.
 - The branch must be up to date with its base before merge; rebase, do not merge
   back the base.
 - Merge only after required checks are green on the same commit SHA that was
   reviewed, the `create-pr` Findings review loop is complete, every Follow-up is
-  recorded, and the pull request is ready under the project/operator-configured
+  folded into the same PR when small and same-surface or registered as a `draft`
+  task in the current chat's task store with `task_create` (the repository
+  `directory`, `objective`, `acceptanceCriteria`, `scope`, and `verification`
+  taken from the Follow-up), and the pull request is ready under the project/operator-configured
   soft review-round cap (escalating to the operator at the cap without cutting
   the flow mid-way). The reviewer is the independent read-only gate and never
   merges. Default (operator-only) path: the orchestrator stops and asks the
   operator to review and merge, and only merges when the operator approves. With
   a repository/task merge-after-review opt-in, the orchestrator owns delivery and
   may squash-merge once the reviewer returns APPROVE with no remaining Findings,
-  every Follow-up is recorded, and all required checks are green on the same
-  commit SHA, without another operator confirmation round. Never automatically
-  mark the pull request ready or merge outside those conditions. After merge,
-  delete the branch (see the `create-pr` post-merge cleanup). Any concrete failure
-  mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a
-  Note; Findings are looped to zero, Follow-ups are registered before ready and
-  never looped, and Notes are style/taste/speculation only; Notes are never looped,
-  never block ready or merge, and never escalate. The pull request already arrives as
-  one commit, so the merge method does not change the shape of the history.
+  every Follow-up is folded or registered, and all required checks are green on
+  the same commit SHA, without another operator confirmation round. Never
+  automatically mark the pull request ready or merge outside those conditions.
+  After merge, delete the branch (see the `create-pr` post-merge cleanup).
+  Any concrete failure mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a Note; Findings are looped to zero. Small same-surface
+  Follow-ups — same subsystem or file the PR already touches and bounded (a few
+  lines, no new dependencies, no schema or API changes) — are folded into the
+  same PR by default: the reviewer marks them `same-surface/foldable`, the
+  orchestrator passes them to `developer` as feedback, the root cause is fixed,
+  the single PR commit is amended, and the PR is re-reviewed before ready or
+  merge. Only Follow-ups outside the PR's surface or too large to stay bounded
+  are deferred. Deferred Follow-ups do not block this PR and are never looped,
+  but the orchestrator relays them in the pull request comment and registers
+  every Follow-up before marking the PR ready: foldable same-surface Follow-ups
+  are folded as above, and deferred Follow-ups are registered as `draft` tasks in
+  the current chat's task store with `task_create` (the repository `directory`,
+  `objective`, `acceptanceCriteria`, `scope`, and `verification` taken from the
+  Follow-up), not as GitHub issues (`gh issue create` is not used for Follow-ups;
+  issues only when the operator explicitly asks or an external origin already
+  exists, and `links.issueUrl` remains an optional reference). Unrecorded
+  Follow-ups block ready. Class/root-cause check on touched surfaces: developer
+  and reviewer search for nearby variants and pre-existing defects in the same
+  subsystem or files the change touches, not only the brief's witness or test
+  case; concrete variants are treated as Findings or foldable same-surface
+  Follow-ups in the same PR, and the fix covers the class/pattern rather than a
+  single instance. Notes are style/taste/speculation only; Notes are never looped,
+  never block ready or merge, and never escalate. The pull request
+  already arrives as one commit, so the merge method does not change the shape of
+  the history.
 - Guard/parser threat-model boundary: a guard or parser task's frozen brief
   Threat model declares the exact guaranteed property, the supported
   subset/constructs, and the fail-closed policy for everything else. A concrete
