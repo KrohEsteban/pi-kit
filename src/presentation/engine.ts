@@ -499,9 +499,12 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
             403,
           );
         }
-        if (repository.find(chatId) === null) {
-          throw new AppError("chat_not_found", "Chat not found", 404);
-        }
+        const requireChat = (): void => {
+          if (repository.find(chatId) === null) {
+            throw new AppError("chat_not_found", "Chat not found", 404);
+          }
+        };
+        requireChat();
         const rawName = artifactMatch[2];
         if (rawName === undefined) {
           if (request.method === "GET") {
@@ -510,6 +513,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           if (request.method === "POST") {
             const replace = url.searchParams.get("replace") === "1";
             const input = await body(request, MAX_PROMPT_BODY_BYTES);
+            requireChat();
             const upload = parseArtifactUpload(input);
             const result = artifactStore.write(chatId, upload.name, upload.bytes, { replace });
             return artifactJson(response, result.created ? 201 : 200, {

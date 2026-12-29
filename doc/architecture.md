@@ -1940,7 +1940,10 @@ cannot access another chat):
 - `POST /v1/artifacts/<chatId>` accepts `{ name, mimeType, data }`, returns `201` for a new file or
   `200` when replacing an existing name with explicit `?replace=1`; an existing name without
   `replace=1` returns `409 artifact_exists`, and per-file/total/count violations fail with typed
-  `413` errors (`artifact_too_large`, `artifact_chat_too_large`, `too_many_artifacts`).
+  `413` errors (`artifact_too_large`, `artifact_chat_too_large`, `too_many_artifacts`). The route
+  rechecks chat existence synchronously after reading the request body and before writing, so a
+  chat deleted while the body streams returns `404 chat_not_found` and its `artifacts/<chatId>/`
+  directory is not recreated.
 - `DELETE /v1/artifacts/<chatId>/<name>` deletes one file or returns `404 artifact_not_found`.
 
 Invalid names (traversal, absolute paths, dotfiles, separators, empty/oversized) fail with
