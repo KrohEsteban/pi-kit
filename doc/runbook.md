@@ -1000,8 +1000,7 @@ delegated test runs do not depend on `env -u ...` workarounds. When the engine r
 available so their test subprocesses run outside the engine cgroup while live engine-record
 ancestry still refuses in-engine secret rotation.
 
-Progress is streamed as ephemeral chat tool updates at start/end milestones and every
-`delegation_progress_interval_seconds` in `config.json` (default 180; fractional seconds accepted),
+Progress is streamed as ephemeral chat tool updates at start/end milestones and every 180 s,
 never to `memory/history.jsonl`.
 
 ### Role definitions
@@ -1011,7 +1010,7 @@ the Markdown files under `roles/`:
 
 | Role ID | Prompt | Tools | Guard profile / env | Timeout | Artifacts and limits |
 | --- | --- | --- | --- | --- | --- |
-| `developer` | `roles/developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | 60 min | `output.md`; writes confined to project, delivery and `gh` blocked, git drift supervision capability (disabled by default, opt-in via config) |
+| `developer` | `roles/developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | 60 min | `output.md`; writes confined to project, delivery and `gh` blocked, git drift supervision capability (retained internally, disabled in runtime configuration) |
 | `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 30 min | `output.md`; write/edit blocked, bash limited to read-only git, no drift |
 | `dream` | `roles/dream.md` | `read,write,edit,grep,find,ls,memory_search` | `PI_KIT_DREAM_MODE=1` | 15 min | `output.md`, `report.md`; writes limited to `memory/MEMORY.md` and `memory/wiki/`, appends `memory/context.md`, no git workspace/drift |
 
@@ -1044,44 +1043,40 @@ new role is not supported by the validator alone.
 
 ### Supervision
 
-Every delegated child and Dream run has mechanical supervision configured in `config.json`:
-`delegation_stall_timeout_seconds` (default 600; `0` disables stall supervision; fractional seconds
-accepted), `delegation_stall_abort_multiplier` (default 2; finite `>= 1`, hard threshold is timeout
-× multiplier, so the default abort is 20 minutes), `delegation_max_changed_files` (default 0; `0`
-disables drift supervision, set a positive soft limit to opt in),
-`delegation_drift_grace_seconds` (default 120; fractional seconds accepted), and
-`delegation_drift_hard_max_changed_files` (default 0; `0` disables the hard max; when both soft and
-hard are enabled the hard max must be greater than the soft limit). Invalid values fail loudly with
-typed errors at config read and before any run artifact or child is created.
+Every delegated child and Dream run has mechanical supervision with fixed constants:
+180 s progress interval, 600 s stall warning timeout, abort multiplier 2 (hard threshold is timeout
+× multiplier, so the default abort is 20 minutes), drift disabled (soft changed-file limit 0 and
+hard max 0), and 120 s drift grace. These values are no longer read from `config.json`; existing
+config files that still contain the retired supervision keys keep loading and those keys are
+ignored. Internal harness and role-capability inputs are still validated with typed errors before
+any run artifact or child is created.
 
 Stall supervision applies to every role. Activity is refreshed only by valid Pi child RPC records
 (including `tool_execution_start`, `extension_error`, retries, compaction events, and
-`bash_execution_update`). After the stall timeout without RPC activity the runner emits one
-`stall_warning` per inactivity episode and an immediate progress alert; at timeout × multiplier it
-records `stall_abort`, terminates the child process group with SIGTERM then SIGKILL, preserves
-partial `output.md` (and Dream `report.md` when output exists), and fails with
+`bash_execution_update`). After the 600 s stall timeout without RPC activity the runner emits one
+`stall_warning` per inactivity episode and an immediate progress alert; at timeout × multiplier
+(1200 s by default) it records `stall_abort`, terminates the child process group with SIGTERM then
+SIGKILL, preserves partial `output.md` (and Dream `report.md` when output exists), and fails with
 `delegation_stalled` for delegations or `dream_stalled` for Dream. **Long in-flight `bash` tool
 calls and Pi compaction emit no RPC events between start and end**, so a legitimate long build or
-compaction can trigger the default 600 s warning and 1200 s (20 min) abort; raise
-`delegation_stall_timeout_seconds` (or the multiplier) for long commands, or set it to `0` to
-disable stall supervision.
+compaction can trigger the fixed 600 s warning and 1200 s (20 min) abort; these thresholds are not
+configurable.
 
-Drift supervision is disabled by default and opt-in per host: enable it only when needed by setting
-a positive `delegation_max_changed_files` soft limit (optionally with
-`delegation_drift_hard_max_changed_files`). Small scoped tasks remain the preferred workflow even
-with drift supervision off. When enabled, drift supervision applies only to writing invocations
-(the single `developer` role) inside a git repository with a captured `baseSha`. Reviewer, Dream,
-and non-git directories skip drift and only report changed files. Changed files count tracked,
-untracked, staged, and committed changes since `baseSha`, including pre-existing uncommitted
-working-tree changes. Because `baseSha` is the per-task base, prior committed tasks already in the
-new base are excluded while pre-existing uncommitted working-tree changes remain counted. Crossing
-the soft limit records `drift_warning` and sends exactly one bounded RPC `steer` asking the child to
-stop expanding scope, wrap up, and report; it never asks for a revert. If a later tick drops back
-to the soft limit or below, the warning/grace episode resets but no second steer is sent.
-Otherwise the child is aborted after the grace period with failure reason `drift`
-(`delegation_drift`); crossing the hard max aborts immediately without sending a steer from that
-tick, though an earlier tick below the hard max may already have sent the single steer. A rejected
-steer records `drift_steer_failed` once and is never retried.
+Drift supervision is disabled in runtime configuration and small scoped tasks remain the preferred
+workflow. The developer role keeps its internal drift capability for harness and tests; when
+enabled internally, drift supervision applies only to writing invocations (the single `developer`
+role) inside a git repository with a captured `baseSha`. Reviewer, Dream, and non-git directories
+skip drift and only report changed files. Changed files count tracked, untracked, staged, and
+committed changes since `baseSha`, including pre-existing uncommitted working-tree changes. Because
+`baseSha` is the per-task base, prior committed tasks already in the new base are excluded while
+pre-existing uncommitted working-tree changes remain counted. Crossing the soft limit records
+`drift_warning` and sends exactly one bounded RPC `steer` asking the child to stop expanding scope,
+wrap up, and report; it never asks for a revert. If a later tick drops back to the soft limit or
+below, the warning/grace episode resets but no second steer is sent. Otherwise the child is aborted
+after the grace period with failure reason `drift` (`delegation_drift`); crossing the hard max
+aborts immediately without sending a steer from that tick, though an earlier tick below the hard
+max may already have sent the single steer. A rejected steer records `drift_steer_failed` once and
+is never retried.
 
 Supervision events are timestamped in `meta.json` under `supervision` and mirrored to the terminal
 failure reason field `failureReason` (`stalled`, `drift`, `timeout`, etc.); `pi-kit` progress alerts

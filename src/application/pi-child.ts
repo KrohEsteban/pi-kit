@@ -183,7 +183,7 @@ export function resolveSupervisionConfig(input: PiChildSupervisionInput = {}): P
   ) {
     throw new AppError(
       "invalid_delegation_stall_timeout",
-      "delegation_stall_timeout_seconds must be a finite non-negative number",
+      "stallTimeoutMs must be a finite non-negative number",
       500,
     );
   }
@@ -191,7 +191,7 @@ export function resolveSupervisionConfig(input: PiChildSupervisionInput = {}): P
   if (!Number.isFinite(stallTimeoutMs)) {
     throw new AppError(
       "invalid_delegation_stall_timeout",
-      "delegation_stall_timeout_seconds must be a finite non-negative number",
+      "stallTimeoutMs must be a finite non-negative number",
       500,
     );
   }
@@ -199,7 +199,7 @@ export function resolveSupervisionConfig(input: PiChildSupervisionInput = {}): P
   if (typeof rawMultiplier !== "number" || !Number.isFinite(rawMultiplier) || rawMultiplier < 1) {
     throw new AppError(
       "invalid_delegation_stall_abort_multiplier",
-      "delegation_stall_abort_multiplier must be a finite number >= 1",
+      "stallAbortMultiplier must be a finite number >= 1",
       500,
     );
   }
@@ -207,7 +207,7 @@ export function resolveSupervisionConfig(input: PiChildSupervisionInput = {}): P
   if (!Number.isFinite(stallAbortMs)) {
     throw new AppError(
       "invalid_delegation_stall_abort_multiplier",
-      "delegation_stall_abort_multiplier produces a non-finite abort timeout",
+      "stallAbortMultiplier produces a non-finite abort timeout",
       500,
     );
   }
@@ -215,7 +215,7 @@ export function resolveSupervisionConfig(input: PiChildSupervisionInput = {}): P
   if (typeof rawMaxChanged !== "number" || !Number.isSafeInteger(rawMaxChanged) || rawMaxChanged < 0) {
     throw new AppError(
       "invalid_delegation_max_changed_files",
-      "delegation_max_changed_files must be a non-negative integer",
+      "maxChangedFiles must be a non-negative integer",
       500,
     );
   }
@@ -228,7 +228,7 @@ export function resolveSupervisionConfig(input: PiChildSupervisionInput = {}): P
   ) {
     throw new AppError(
       "invalid_delegation_drift_grace",
-      "delegation_drift_grace_seconds must be a finite non-negative number",
+      "driftGraceMs must be a finite non-negative number",
       500,
     );
   }
@@ -236,7 +236,7 @@ export function resolveSupervisionConfig(input: PiChildSupervisionInput = {}): P
   if (!Number.isFinite(driftGraceMs)) {
     throw new AppError(
       "invalid_delegation_drift_grace",
-      "delegation_drift_grace_seconds must be a finite non-negative number",
+      "driftGraceMs must be a finite non-negative number",
       500,
     );
   }
@@ -244,14 +244,14 @@ export function resolveSupervisionConfig(input: PiChildSupervisionInput = {}): P
   if (typeof rawHardMax !== "number" || !Number.isSafeInteger(rawHardMax) || rawHardMax < 0) {
     throw new AppError(
       "invalid_delegation_drift_hard_max_changed_files",
-      "delegation_drift_hard_max_changed_files must be a non-negative integer",
+      "driftHardMaxChangedFiles must be a non-negative integer",
       500,
     );
   }
   if (rawMaxChanged > 0 && rawHardMax > 0 && rawHardMax <= rawMaxChanged) {
     throw new AppError(
       "invalid_delegation_drift_limits",
-      "delegation_drift_hard_max_changed_files must be greater than delegation_max_changed_files when both are enabled",
+      "driftHardMaxChangedFiles must be greater than maxChangedFiles when both are enabled",
       500,
     );
   }

@@ -1072,12 +1072,16 @@ test("engine streams NDJSON progress and extension tool updates without touching
   assert.equal(delegationResponse.status, 200);
   const records = (await delegationResponse.text()).trim().split("\n").map((line) => JSON.parse(line));
   const progressRecords = records.filter((record) => record.type === "progress");
-  assert.ok(progressRecords.length >= 3, "expected start, periodic, and end progress records");
+  assert.ok(progressRecords.length >= 2, "expected start and end progress records");
   assert.ok(progressRecords.every((record) => typeof record.message === "string"));
   assert.equal(progressRecords[0].kind, "start");
   assert.equal(typeof progressRecords[0].elapsedMs, "number");
   assert.match(progressRecords[0].message, /developer started/);
-  assert.ok(progressRecords.some((record) => record.kind === "periodic"));
+  assert.equal(
+    progressRecords.some((record) => record.kind === "periodic"),
+    false,
+    "retired config progress interval must be ignored",
+  );
   assert.equal(progressRecords.at(-1).kind, "end");
   const resultRecord = records.find((record) => record.type === "result");
   assert.equal(resultRecord.result.role, "developer");
@@ -1122,9 +1126,9 @@ test("engine streams NDJSON progress and extension tool updates without touching
     (update) => updates.push(update),
     { sessionManager: { getSessionId: () => "progress-session-2" }, mode: "tui" },
   );
-  assert.ok(updates.length >= 3, `expected tool progress updates, got ${updates.length}`);
+  assert.ok(updates.length >= 2, `expected tool progress updates, got ${updates.length}`);
   assert.match(updates[0].details.progress, /developer started/);
-  assert.ok(updates.some((update) => update.details.progress.includes("running")));
+  assert.ok(updates.some((update) => /developer finished/.test(update.details.progress)));
   assert.match(toolResult.content[0].text, /developer completed/);
   assert.equal(toolResult.details.role, "developer");
 

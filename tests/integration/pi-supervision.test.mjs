@@ -763,7 +763,7 @@ function ndjson(text) {
   return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 
-test("engine streams supervision progress as NDJSON, emits typed delegation_drift, and keeps history pure", { timeout: 60_000 }, async (t) => {
+test("engine ignores retired supervision keys, streams progress NDJSON, and keeps history pure", { timeout: 60_000 }, async (t) => {
   const context = fakePiFixture(t);
   const home = context.home;
   const project = context.project;
@@ -793,9 +793,7 @@ test("engine streams supervision progress as NDJSON, emits typed delegation_drif
       PI_KIT_ENGINE_PORT: String(port),
       PI_KIT_ENGINE_TOKEN: token,
       FAKE_DRIFT_FILES: "3",
-      FAKE_DRIFT_IGNORE_STEER: "1",
-      FAKE_ROLE_PARTIAL_OUTPUT: "partial engine drift",
-      FAKE_ROLE_DELAY_MS: "5000",
+      FAKE_ROLE_DELAY_MS: "220",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -837,18 +835,23 @@ test("engine streams supervision progress as NDJSON, emits typed delegation_drif
   assert.equal(delegationResponse.status, 200);
   const records = ndjson(await delegationResponse.text());
   const progress = records.filter((record) => record.type === "progress");
-  assert.ok(progress.length >= 3);
+  assert.ok(progress.length >= 2);
   for (const record of progress) {
     assert.equal(typeof record.message, "string");
     if (record.kind !== undefined) assert.equal(typeof record.kind, "string");
     if (record.elapsedMs !== undefined) assert.equal(typeof record.elapsedMs, "number");
   }
-  assert.ok(progress.some((record) => record.kind === "drift_warning"));
-  assert.ok(progress.some((record) => record.kind === "drift_steer"));
-  assert.ok(progress.some((record) => record.kind === "drift_abort"));
-  const errorRecord = records.find((record) => record.type === "error");
-  assert.equal(errorRecord?.code, "delegation_drift");
-  assert.equal(records.some((record) => record.type === "result"), false);
+  assert.equal(progress[0].kind, "start");
+  assert.equal(progress.at(-1).kind, "end");
+  assert.equal(progress.some((record) => String(record.kind).startsWith("drift_")), false);
+  const resultRecord = records.find((record) => record.type === "result");
+  assert.equal(resultRecord?.result.role, "developer");
+  assert.equal(resultRecord.result.supervision, undefined);
+  assert.equal(records.some((record) => record.type === "error"), false);
+  assert.equal(
+    readdirSync(join(project, "drift-files")).filter((name) => name.startsWith("drift-file-")).length,
+    3,
+  );
 
   const historyFile = join(home, "memory", "history.jsonl");
   const history = existsSync(historyFile) ? readFileSync(historyFile, "utf8") : "";
