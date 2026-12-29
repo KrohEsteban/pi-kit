@@ -31,9 +31,15 @@ export interface RetentionServiceOptions {
 type RetentionRootCategory = "delegated_sessions" | "agent_runs";
 type DirectoryState = "directory" | "missing" | "unsafe";
 
+export interface RetentionRejectedRoot {
+  category: "delegated_sessions" | "agent_runs";
+  path: string;
+}
+
 export interface RetentionStats {
   delegatedSessions: { files: number; bytes: number };
   agentRuns: { directories: number; files: number; bytes: number };
+  rejectedRoots: RetentionRejectedRoot[];
 }
 
 export interface DelegatedSessionRetentionResult {
@@ -290,7 +296,12 @@ export class RetentionService {
   }
 
   public stats(): RetentionStats {
-    const delegated = this.#delegatedSessionFiles();
+    const rejectedRoots: RetentionRejectedRoot[] = [];
+    const rejectRoot = (category: RetentionRootCategory, root: string): void => {
+      rejectedRoots.push({ category, path: root });
+      this.#warnUnsafeRoot(category, root);
+    };
+    const delegated = delegatedSessionFiles(this.paths, rejectRoot);
     const delegatedBytes = delegated.reduce((total, file) => {
       try {
         return total + Number(lstatSync(file.path).size);
@@ -305,7 +316,7 @@ export class RetentionService {
     let agentRunBytes = 0;
     const agentRunsState = rootDirectoryState(this.paths.home, agentRunsRoot);
     if (agentRunsState === "unsafe") {
-      this.#warnUnsafeRoot("agent_runs", agentRunsRoot);
+      rejectRoot("agent_runs", agentRunsRoot);
     } else if (agentRunsState === "directory") {
       let entries: Dirent[];
       try {
@@ -330,6 +341,7 @@ export class RetentionService {
         files: agentRunFiles,
         bytes: agentRunBytes,
       },
+      rejectedRoots,
     };
   }
 

@@ -31,6 +31,23 @@ test("generated Playwright outputs are both git-ignored and gitleaks-allowlisted
   }
 });
 
+test("gitleaks allowlist anchors repo-root outputs and rejects nested copies", () => {
+  for (const path of [
+    "tests/e2e/test-results/leak.txt",
+    "tests/e2e/playwright-report/index.html",
+    ".docker/.env",
+  ]) {
+    assert.equal(isAllowlisted(path), true, `${path} must be allowlisted at the repo root`);
+  }
+  for (const path of [
+    "other/tests/e2e/test-results/leak.txt",
+    "other/tests/e2e/playwright-report/index.html",
+    "x/.docker/.env",
+  ]) {
+    assert.equal(isAllowlisted(path), false, `${path} must not be allowlisted outside the repo root`);
+  }
+});
+
 test("test-results paths keep .gitignore and gitleaks allowlist aligned", () => {
   for (const path of [
     "test-results/trace.zip",

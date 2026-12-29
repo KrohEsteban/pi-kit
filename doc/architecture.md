@@ -2091,8 +2091,10 @@ under `tasks/<chatId>/<taskId>/`, artifacts under `artifacts/`, uploads, and mem
 retention categories: the purge never scans, counts, or deletes them, and they are removed manually
 or through the existing explicit chat/task/artifact delete flows. `DoctorService` adds an optional
 read-only `retention` check reporting current delegated-session and agent-run counts/bytes without
-mutating anything; optional failure does not change required-only `ok`. Retention requires no
-schema change, new dependency, or change to the existing chat-delete path.
+mutating anything; a delegated-session or agent-run root rejected as unsafe (symlink or
+non-directory) makes the check `ok: false` with the rejected root path in its detail, while
+optional failure does not change required-only `ok`. Retention requires no schema change, new
+dependency, or change to the existing chat-delete path.
 
 ## Operations web surface
 
@@ -2162,7 +2164,8 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   `memory/MEMORY.md` exceeds its cap, so the operator can prune the source; a `memory/wiki/index.md`
   over cap is reported as a hygiene advisory without failing context health. The optional read-only
   `retention` check reports delegated-session and agent-run counts/bytes without mutating files or
-  the database. The optional read-only `task-store` check verifies the tasks directory is
+  the database and fails with the rejected root path when a root is not a regular directory. The
+  optional read-only `task-store` check verifies the tasks directory is
   readable/writable and reports corrupt `task.json` paths. Optional failure does not change
   required-only overall `ok` or CLI exit status.
 - `BackupService` (`pi-kit backup [path]`) resolves the default destination under the runtime

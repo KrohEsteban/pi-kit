@@ -1263,7 +1263,9 @@ log with a bounded stack and publish one daily `warning` with source `retention`
 
 Because the purge deletes in place, recover only from backups (`pi-kit backup`) or external copies;
 no retention archive exists. `pi-kit doctor` includes an optional read-only `retention` check
-reporting delegated-session and agent-run counts/bytes without modifying files. Chat sessions,
+reporting delegated-session and agent-run counts/bytes without modifying files; it reports
+`ok: false` with the rejected root path when a delegated-session or agent-run root is not a regular
+directory (symlink or non-directory). Chat sessions,
 tasks, artifacts, uploads, and memory history are never touched by retention and are removed
 manually with the existing explicit chat/task/artifact delete flows or operator commands. Keys,
 defaults, skip guards, validation, the 30-day notification purge, manual-only categories, and
@@ -1284,7 +1286,8 @@ truncated or omitted injected memory context sections with their raw/budget/incl
 `MEMORY.md`/wiki index sizes against their caps so the operator can prune an overflowing injected
 section or over-cap `memory/MEMORY.md`, while an over-cap `memory/wiki/index.md` is reported as a
 hygiene advisory without failing context health, the optional read-only `retention` check
-reporting delegated-session and agent-run counts/bytes without mutating files or the database, an
+reporting delegated-session and agent-run counts/bytes without mutating files or the database
+(and failing with the rejected root path when a root is not a regular directory), an
 optional `task-store` check that validates tasks-root
 permissions (owner read/write/searchable), scans chat and task directories, and reports corrupt
 `task.json` paths, and the latest host
