@@ -81,7 +81,7 @@ function setup(t, overrides = {}) {
       events.push("activate-cli");
       if (overrides.activateError !== undefined) throw overrides.activateError;
       if (overrides.activateReturns === true) return;
-      throw new AppError("update_activate_failed", "simulated execve replacement");
+      throw new AppError("update_activate_failed", "simulated execve replacement", 500);
     },
     describeActivatedCli: () => {
       events.push("describe-cli");
