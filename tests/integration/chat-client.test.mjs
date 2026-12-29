@@ -12128,3 +12128,39 @@ test("SSE error events localize mapped codes and fall back to generic text for u
   assert.equal(errors[1].textContent, "The Pi engine is unavailable. Try again.");
   assert.equal(chat.elements.messages.textContent.includes("<html>raw</html>"), false);
 });
+
+test("tasks load errors localize mapped codes and fall back to the tasks load message", { timeout: 20_000 }, async (t) => {
+  let tasksResponse = () => jsonResponse({ code: "unauthorized", message: "nope" }, false, 401);
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      if (path === "/api/tasks/chat-a") return tasksResponse();
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  chat.elements["tasks-toggle"].click();
+  await flush(20);
+  assert.equal(chat.elements["tasks-error"].hidden, false);
+  assert.equal(chat.elements["tasks-error"].textContent, "Your session is no longer valid. Sign in again.");
+
+  tasksResponse = () => jsonResponse({ code: "internal_error", message: "boom" }, false, 500);
+  chat.elements["tasks-toggle"].click();
+  await flush(20);
+  chat.elements["tasks-toggle"].click();
+  await flush(20);
+  assert.equal(chat.elements["tasks-error"].textContent, "Something went wrong on the server. Try again.");
+
+  tasksResponse = () => jsonResponse({ code: "unmapped_tasks_error", message: "boom" }, false, 418);
+  chat.elements["tasks-toggle"].click();
+  await flush(20);
+  chat.elements["tasks-toggle"].click();
+  await flush(20);
+  assert.equal(chat.elements["tasks-error"].textContent, "Could not load tasks. Try again.");
+});
