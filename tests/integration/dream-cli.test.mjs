@@ -229,7 +229,7 @@ test("CLI dream reports typed dream_running JSON and --recover-lock refuses acti
   assert.deepEqual(dreamNotifications(home), []);
 });
 
-test("CLI dream reports dream_running with the recovery hint for unverifiable locks and --recover-lock clears them", { timeout: 30_000 }, (t) => {
+test("CLI dream reports dream_running with the recovery hint for unreadable locks and --recover-lock clears them", { timeout: 30_000 }, (t) => {
   const { home, bin } = setup(t);
   writeHistory(home, [ENTRY("user", "only")]);
 
@@ -255,7 +255,7 @@ test("CLI dream reports dream_running with the recovery hint for unverifiable lo
   assert.equal(refused.status, 1, refused.stderr || refused.stdout);
   const error = JSON.parse(refused.stderr);
   assert.equal(error.code, "dream_running");
-  assert.match(error.message, /unverifiable/i);
+  assert.match(error.message, /cannot be verified/i);
   assert.match(error.message, /--recover-lock/);
   assert.equal(readLock(home).run_id, "foreign-run");
 

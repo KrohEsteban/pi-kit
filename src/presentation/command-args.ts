@@ -32,7 +32,7 @@ const SUBCOMMAND_DESCRIPTIONS: Record<CommandSubcommand, string> = {
 
 const FLAG_DESCRIPTIONS: Record<string, string> = {
   "--tunnel": "Include the Cloudflare Tunnel Compose profile",
-  "--recover-lock": "Clear a stale or unverifiable Dream lock without running Dream",
+  "--recover-lock": "Clear a stale or unreadable Dream lock without running Dream",
 };
 
 export interface ParseCommandArgsOptions {

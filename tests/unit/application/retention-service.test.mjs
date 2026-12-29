@@ -310,11 +310,11 @@ test("skips agent-run pruning while the shared Dream lease is active", (t) => {
   assert.ok(existsSync(join(oldRun, "prompt.md")));
 });
 
-test("skips agent-run pruning when the Dream lease liveness is unverifiable", (t) => {
+test("skips agent-run pruning when Dream lease liveness is unknown", (t) => {
   const { paths } = fixture(t);
   const oldRun = seedOldAgentRun(paths);
   insertDreamLock(paths, {
-    runId: "dream-unverifiable",
+    runId: "dream-unknown",
     ownerHost: hostname(),
     ownerPid: 12_345,
     ownerStarttime: "123",

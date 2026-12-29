@@ -520,7 +520,7 @@ without the pi-kit managed marker, or another Pi agent-directory context file (`
 | `/pi-kit doctor` | Check prerequisites, Docker daemon, and runtime state; CLI exits non-zero when a required check fails |
 | `/pi-kit memory status` | Report memory files, wiki pages, history lines, staging files, the Dream cursor, per-section memory context sizes/budgets/truncation flags, and raw `MEMORY.md`/wiki index sizes against their caps |
 | `/pi-kit backup [path]` | Create a gzipped tar backup of `PI_KIT_HOME` |
-| `/pi-kit dream [--recover-lock]` | Consolidate pending history into `MEMORY.md` and the wiki with a single-flight Dream Pi run; `--recover-lock` explicitly clears a stale or unverifiable cross-process lock without running Dream |
+| `/pi-kit dream [--recover-lock]` | Consolidate pending history into `MEMORY.md` and the wiki with a single-flight Dream Pi run; `--recover-lock` explicitly clears a stale or unreadable cross-process lock without running Dream |
 | `/pi-kit rotate-secrets` | Atomically rotate the engine, web, and SearXNG secrets in `~/.pi-kit/.env`, revoke all web sessions, and restart the engine and web/SearXNG containers; supported only from an external host terminal or terminal Pi session outside the `pi-kit-engine.service` cgroup and refused in web chat, chat bash, and in-engine processes before any mutation |
 | `/pi-kit service install` | Install and enable the systemd user unit |
 | `pi-kit job` (`add`, `list`, `enable`, `disable`, `remove`, `history`) | Manage durable scheduled jobs from the CLI (see Scheduled jobs); the orchestrator uses the `cron` tool |
@@ -1262,20 +1262,23 @@ the derived slice is removed after success, and a failed run keeps the slice and
 Dream is single-flight across every entry point — engine `POST /v1/memory/dream` (including the
 `/operations` trigger), `/pi-kit dream` in chat, `pi-kit dream` from the CLI or chat bash, and
 `pi-kit-dream.timer`/`pi-kit-dream.service` — through one lease row in `state/pi-kit.sqlite`
-(`dream_locks`, schema v6). The lease is acquired synchronously before any Dream state is read or
-written and released idempotently in `finally` on success, no-op, failure, timeout, stall,
-cancel, and post-run errors, so the cursor, staging archive, memory context refresh, and run
-artifacts stay consistent. A concurrent or unverifiable trigger fails fast (under about two
-seconds; no queue or wait) with typed `dream_running` (HTTP `409`; CLI JSON error on stderr with
-exit 1; extension error notification; timer service exits 1 and retries on the next fire); a busy
-or unavailable lock database fails with typed `dream_lock_unavailable` (HTTP `503` with
-`Retry-After: 1`; CLI JSON error on stderr with exit 1; extension error notification). Rejected
-triggers write no memory, staging, cursor, archive, run artifacts, operations, or notifications.
-Stale leases (dead, zombie, or reused-process owner, reboot, or expired orphan) are reclaimed
-automatically by the next Dream, while active or unverifiable leases are not auto-stolen. Use
+(`dream_locks`, schema v6). The lease records minimal owner identity (`owner_host`, `owner_pid`,
+`owner_boot_id`, `owner_starttime`), optional child identity while a Dream child runs, and
+`acquired_at`/`expires_at` for the orphan window. It is acquired synchronously before any Dream
+state is read or written and released idempotently in `finally` on every exit path, so the cursor,
+staging archive, memory context refresh, and run artifacts stay consistent. A concurrent or
+unreadable trigger fails fast (under about two seconds; no queue or wait) with typed
+`dream_running` (HTTP `409`; CLI JSON error on stderr with exit 1; extension error notification;
+timer service exits 1 and retries on the next fire); a busy or unavailable lock database fails
+with typed `dream_lock_unavailable` (HTTP `503` with `Retry-After: 1`; CLI JSON error on stderr
+with exit 1; extension error notification). Rejected triggers write no memory, staging, cursor,
+archive, run artifacts, operations, or notifications. Stale leases (a proven-dead or reused
+owner/child, different boot, or expired orphan) are reclaimed automatically by the next Dream;
+locks with a proven-live owner/child are active and never auto-stolen, while unreadable, foreign,
+or incomplete ownership blocks automatic runs but can be cleared manually. Use
 `pi-kit dream --recover-lock` (or `/pi-kit dream --recover-lock`) as the explicit last-resort
 recovery command: it returns `{recovered:false,owner:null}` and exits 0 without a lease, refuses
-an active same-host run with `dream_running`, deletes a stale or unverifiable lease and returns
+a proven-live lease with `dream_running`, deletes a stale or unreadable lease and returns
 `{recovered:true,owner}`, and never runs Dream. Locking supports one host sharing a local
 `PI_KIT_HOME`; SQLite WAL is unsupported on NFS/SMB network filesystems and cross-host access
 fails closed. Normal runs, artifacts, cursor, archive, notifications, and the two-hour timer

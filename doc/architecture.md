@@ -1576,16 +1576,14 @@ cross-process lease before creating an operation snapshot, so two HTTP triggers 
 operations while another process holds the lease. `Operations.dream()`, the CLI, the extension
 command (including `--recover-lock`), and the unchanged timer service all route through the same
 lease manager. When the Dream child spawns, its pid, starttime, and boot id are written to the
-lease; the lease is held for the whole run and released idempotently in `finally` on
-success, no-op, failure, timeout, stall, cancellation, and post-run errors; release checks
-`run_id` ownership so a stale owner cannot delete a reclaimed lease and retries transient failures
-with bounded exponential backoff (3 attempts by default, 25 ms then 50 ms) before logging
-`dream_lock_release_failed` with the run id and attempts, without masking the run outcome.
-`DreamLockManager.close()` releases any still-tracked lease—including one whose release attempts
-were exhausted—before closing its store, so a live owner's leftover lease cannot wedge later
-Dream runs. `DreamService.close()` idempotently closes its lazily created lock manager and owned
-repository connection while leaving an injected/shared manager caller-owned. `Operations.close()`
-(also `dispose()`) calls `DreamService.close()` and closes its lazy update/chat repositories. CLI
+lease; the lease is held for the whole run and released idempotently in `finally` on success,
+no-op, failure, timeout, stall, cancellation, and post-run errors. Release checks `run_id`
+ownership so a stale owner cannot delete a reclaimed lease; it makes one attempt, logs
+`dream_lock_release_failed` with the run id on failure without masking the run outcome, and keeps
+the lease tracked so `DreamLockManager.close()` can release it before closing the store.
+`DreamService.close()` idempotently closes its lazily created lock manager and owned repository
+connection while leaving an injected/shared manager caller-owned. `Operations.close()` (also
+`dispose()`) calls `DreamService.close()` and closes its lazy update/chat repositories. CLI
 `pi-kit dream`, `pi-kit dream --recover-lock`, extension `/pi-kit dream`, and
 `/pi-kit dream --recover-lock` construct per-invocation `Operations` and close them in `finally`
 after each command, releasing the lazily opened lock connection; the engine instead owns the
@@ -1594,41 +1592,46 @@ after aborting active operations and alongside the other engine resources. Rejec
 acquisitions write no memory, staging, cursor, archive, run artifacts, operation snapshot,
 progress event, or notification. Failure is fast (under about two seconds; no queue or waiting).
 
-Lease classification uses host, PID, starttime, boot id, and `/proc` liveness:
+Lease classification delegates process liveness to the `ProcessLiveness` probe and exposes only
+`active` or `stale` states plus a `live` flag:
 
-- A same-host live owner with matching boot id, live non-zombie PID, and matching starttime is
-  active; a recorded live orphan child is active before `expires_at` and stale at or after
-  expiry.
-- A same-host dead owner, zombie, or starttime mismatch with no live child, a differing boot id,
-  or an expired orphan is stale and is reclaimed automatically by the next Dream.
-- A differing host, missing ownership identity (including child identity when a child is
-  recorded), or unverifiable `/proc` state is unverifiable and fails closed; it is never
-  automatically stolen.
+- A same-host proven-live owner (matching boot id, live non-zombie PID, matching starttime) is
+  `active` and `live`; a recorded live orphan child is also `active`/`live` before `expires_at`
+  and `stale` at or after expiry.
+- A proven-dead owner, zombie, starttime mismatch, differing boot id, or dead/expired orphan is
+  `stale` and is reclaimed automatically by the next Dream.
+- Undefined liveness (unreadable `/proc`, missing probe, unavailable boot id), a differing host,
+  or incomplete/malformed identity is `active` with `live: false`: automatic runs fail closed and
+  never steal it, while explicit recovery may clear it.
 
-Active, conflicting, and unverifiable leases map to typed `dream_running`: engine HTTP `409`, CLI
-JSON error on stderr with exit 1, extension error notification, and timer service exit 1 on the
-next scheduled fire. A busy or unavailable lock database maps to typed `dream_lock_unavailable`:
-engine HTTP `503` with `Retry-After: 1`, CLI JSON error on stderr with exit 1, and extension error
-notification. The supported scope is one host sharing a local `PI_KIT_HOME`; SQLite WAL is not
-supported over NFS/SMB network filesystems and cross-host locking fails closed.
+Any active lease maps to typed `dream_running` (with the `--recover-lock` hint when `live` is
+false): engine HTTP `409`, CLI JSON error on stderr with exit 1, extension error notification,
+and timer service exit 1 on the next scheduled fire. A busy or unavailable lock database maps to
+typed `dream_lock_unavailable`: engine HTTP `503` with `Retry-After: 1`, CLI JSON error on stderr
+with exit 1, and extension error notification. The supported scope is one host sharing a local
+`PI_KIT_HOME`; SQLite WAL is not supported over NFS/SMB network filesystems and cross-host
+locking fails closed.
 
 `pi-kit dream --recover-lock` and `/pi-kit dream --recover-lock` are the explicit last-resort
-recovery path. Without a lease they return `{recovered:false,owner:null}` and exit 0. An active
-same-host lease is refused with `dream_running`. A stale or unverifiable lease is deleted and the
-command returns `{recovered:true,owner}`; it never runs Dream or advances memory state, and
-forcing an unverifiable lease requires confirming that no Dream is active on another host or
+recovery path. Without a lease they return `{recovered:false,owner:null}` and exit 0. A
+proven-live lease (active with `live: true`) is refused with `dream_running`. A stale lease or an
+unreadable/foreign/incomplete `active` lease (`live: false`), plus corrupt rows, is deleted and
+the command returns `{recovered:true,owner}`; it never runs Dream or advances memory state.
+Clearing an unreadable lease requires confirming that no Dream is active on another host or
 process. Normal runs, artifacts, cursor advance, archive and notification semantics, and the
 unchanged `pi-kit-dream.timer` cadence remain the same.
 
-Unit tests cover the lock domain/classifier, `DreamLockManager`/`DreamLease` including bounded
-release retry and manager close cleanup, SQLite repository and migration v6, Dream service
+Unit tests cover the lock domain/classifier, `DreamLockManager`/`DreamLease` including single-attempt
+release failure and manager close cleanup, SQLite repository and migration v6, Dream service
 lifecycle and close ownership, OperationService lease ordering and rejection before snapshot
 creation, and process liveness; they do not exercise `RpcPiChildRunner`/`buildRoleRunRequest`
-`onSpawn`. Integration tests (`dream-lock`, `dream-cli`) exercise real cross-process contention,
-real child `onSpawn` and orphan identity from the shared child runner, SIGKILL auto-recovery,
-orphan expiry, unverifiable recovery with `--recover-lock`, engine-versus-CLI contention, and the
-unchanged timer contract; `memory-tools` covers extension per-invocation `Operations` closure and
-CLI `dream`/`--recover-lock` close their per-invocation resources; `make check` and
+`onSpawn`. Integration tests (`dream-lock`, `dream-service`, `dream-cli`) cover real cross-process
+contention, two `DreamService` instances serializing through the shared lease and
+`DreamService.recoverLock` with real `SystemProcessLiveness`, real child `onSpawn` and orphan
+identity from the shared child runner, SIGKILL auto-recovery, orphan expiry, unreadable recovery
+with `--recover-lock`, engine-versus-CLI contention, and the unchanged timer contract;
+`memory-tools` covers extension per-invocation `Operations` closure and CLI
+`dream`/`--recover-lock` close their per-invocation resources; `make check` and
 `make test-integration` pass.
 
 ## Scheduled jobs
@@ -2028,7 +2031,7 @@ is active in the delegation runtime or whose session id is an active run. `agent
 directories whose newest nested mtime is older than `agent_run_retention_days` are removed
 recursively, skipping active run directories tracked by the delegation runtime and Dream, and
 failing closed by skipping the whole agent-run category while the shared Dream lease is active,
-unverifiable, or corrupt. Delegated role/session names and canonical UUID agent-run ids are
+unreadable, or corrupt. Delegated role/session names and canonical UUID agent-run ids are
 validated and symlinks are skipped. There is no
 archive copy, gzip step, pre-archive, retention lock, retention notification, dry-run plan, or CLI
 prune command.
