@@ -345,6 +345,9 @@ test("bash guard blocks delivery for developer and only allows read-only git for
     "echo \"`git commit -m x`\"",
     "echo \"$(gh pr create)\"",
     "echo \"$(echo $(git push origin main))\"",
+    "echo ${X:-$(git push origin main)}",
+    "echo \"${X:-$(git commit -m x)}\"",
+    "echo \"${X:-`git push origin main`}\"",
     "echo \"$(echo \")\")\"; git push",
     "echo \"$(echo \"$(echo )\")\"; gh pr create",
   ];
@@ -481,6 +484,8 @@ test("bash guard blocks delivery for developer and only allows read-only git for
     "source ./setup.sh",
     "echo ok",
     "git diff HEAD && rm file",
+    "git diff ${X:-$(rm -rf /tmp/x)}",
+    "git diff ${X:-`rm -rf /tmp/x`}",
     "git diff --output=/tmp/leak.patch",
     "git diff > ~/.pi-kit/memory/MEMORY.md",
     "git status --short > /home/esteban-rpi/x",
@@ -789,22 +794,45 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     `mv -t ${join(home, "memory")} /tmp/MEMORY.md`,
     `mv --target-directory=${join(home, "memory", "wiki")} /tmp/index.md`,
     "cp /tmp/index.md $PI_KIT_HOME/memory/wiki/",
+    "echo hi > $PI_KIT_HOME/memory/MEMORY.md",
+    "cp /tmp/MEMORY.md $PI_KIT_HOME/memory/",
+    "${X:-$(echo hi > memory/MEMORY.md)}",
+    "echo hi > ${X:-$(echo hi > memory/MEMORY.md)}",
+    "echo hi > ${X:-`echo hi > memory/MEMORY.md`}",
     `cp /tmp/notes.md /tmp/MEMORY.md ${join(home, "memory")}/`,
   ]) {
     const blocked = orchestratorToolCall({ toolName: "bash", input: { command } });
     assert.equal(blocked?.block, true, `orchestrator bash must block guarded write: ${command}`);
     assert.match(blocked.reason, /memory guard/);
   }
-  const dynamicRedirection = orchestratorToolCall({
-    toolName: "bash",
-    input: { command: "echo hi > $DYNAMIC_TARGET" },
-  });
-  assert.equal(dynamicRedirection?.block, true, "orchestrator bash must block dynamic write-redirection targets");
-  assert.match(dynamicRedirection.reason, /unsupported dynamic expansion/);
+  for (const command of [
+    "echo hi > $DYNAMIC_TARGET",
+    "echo hi > \"$DYNAMIC_TARGET\"",
+    "echo hi > $TARGET/MEMORY.md",
+    "cp x $TARGET",
+    "cp x \"$TARGET\"",
+    "mv x $TARGET",
+    "sed -i 's/a/b/' $TARGET",
+    "sed -i 's/a/b/' \"$TARGET\"",
+    "tee $TARGET",
+    "tee \"$TARGET\"",
+    "cp x \"$DIR/MEMORY.md\"",
+    "echo hi > ${X:-$(echo hi > $TARGET)}",
+  ]) {
+    const dynamicTarget = orchestratorToolCall({ toolName: "bash", input: { command } });
+    assert.equal(dynamicTarget?.block, true, `orchestrator bash must block dynamic write target: ${command}`);
+    assert.match(dynamicTarget.reason, /unsupported dynamic expansion/);
+  }
   for (const command of [
     `echo hi > ${join(home, "notes.txt")}`,
     `echo hi > ${join(home, "memory", "wiki", "topic.md")}`,
     `cp a ${join(home, "notes.txt")}`,
+    "sed -i 's/a$/b/' notes.txt",
+    "echo hi > 'notes$1.txt'",
+    "echo hi > 'notes`id`.txt'",
+    "echo hi > notes\\$1.txt",
+    "echo hi > '$HOME/notes.txt'",
+    "echo hi > \"notes\\$1.txt\"",
     "echo hi>notes.txt",
     "echo hi &> notes.txt",
     "echo hi 1<> notes.txt",

@@ -121,9 +121,41 @@ const COMMAND_SUBSTITUTION_MARKER = "\u0000";
 const MAX_ENV_SPLIT_EXPANSIONS = 32;
 const MAX_PREFIX_CANDIDATES = 64;
 const MAX_PREFIX_STATES = 256;
+const MODELED_EXPANSION_PREFIXES = ["${PI_KIT_HOME}", "$PI_KIT_HOME", "${HOME}", "$HOME"] as const;
+
+type ModeledExpansionPrefix = (typeof MODELED_EXPANSION_PREFIXES)[number];
+
+interface DynamicSpan {
+  start: number;
+  end: number;
+}
+
+interface TokenMeta {
+  dynamicSpans: DynamicSpan[];
+}
+
+const EMPTY_TOKEN_META: TokenMeta = { dynamicSpans: [] };
+
+function sliceMeta(meta: TokenMeta, start: number, end: number): TokenMeta {
+  if (meta.dynamicSpans.length === 0) return EMPTY_TOKEN_META;
+  const spans: DynamicSpan[] = [];
+  for (const span of meta.dynamicSpans) {
+    const overlapStart = Math.max(span.start, start);
+    const overlapEnd = Math.min(span.end, end);
+    if (overlapStart < overlapEnd) {
+      spans.push({ start: overlapStart - start, end: overlapEnd - start });
+    }
+  }
+  return spans.length === 0 ? EMPTY_TOKEN_META : { dynamicSpans: spans };
+}
+
+interface TokenizedSegment {
+  tokens: string[];
+  tokenMetadata: TokenMeta[];
+}
 
 interface TokenizedCommand {
-  segments: string[][];
+  segments: TokenizedSegment[];
   error?: string;
 }
 
@@ -226,6 +258,7 @@ const WRAPPER_SPECS: Record<string, WrapperSpec> = {
 
 interface ResolvedPrefix {
   tokens: string[];
+  tokenMetadata: TokenMeta[];
   assignments: string[];
   errors: string[];
 }
@@ -485,15 +518,53 @@ function readHeredocBody(
   return { body, nextIndex: cursor, error: `unterminated here-document (${delimiter})` };
 }
 
+function isDollarExpansionStart(character: string): boolean {
+  return /[A-Za-z_{]/.test(character) || /[0-9@*#?$!-]/.test(character);
+}
+
+function readDollarExpansionEnd(command: string, start: number): number {
+  const next = command[start + 1] ?? "";
+  if (/[A-Za-z_]/.test(next)) {
+    let cursor = start + 2;
+    while (cursor < command.length && /[A-Za-z0-9_]/.test(command[cursor] ?? "")) cursor += 1;
+    return cursor;
+  }
+  if (/[0-9@*#?$!-]/.test(next)) return start + 2;
+  return start + 1;
+}
+
 function tokenize(command: string): TokenizedCommand {
-  const segments: string[][] = [];
+  const segments: TokenizedSegment[] = [];
   let tokens: string[] = [];
+  let tokenMetadata: TokenMeta[] = [];
   let token = "";
+  let dynamicSpans: DynamicSpan[] = [];
   let hasToken = false;
   let tokenQuoted = false;
   let error: string | undefined;
   const pendingHeredocDelimiters: PendingHeredoc[] = [];
   let pendingHeredocOperator: { stripTabs: boolean } | null = null;
+  const appendDynamic = (text: string): void => {
+    const start = token.length;
+    token += text;
+    dynamicSpans.push({ start, end: token.length });
+  };
+  const appendDollarExpansion = (start: number): number => {
+    if (command[start + 1] === "{") {
+      for (const prefix of MODELED_EXPANSION_PREFIXES) {
+        if (prefix !== "${PI_KIT_HOME}" && prefix !== "${HOME}") continue;
+        if (command.startsWith(prefix, start)) {
+          appendDynamic(prefix);
+          return start + prefix.length;
+        }
+      }
+      appendDynamic("$");
+      return start + 1;
+    }
+    const end = readDollarExpansionEnd(command, start);
+    appendDynamic(command.slice(start, end));
+    return end;
+  };
   const pushToken = (): void => {
     if (hasToken) {
       if (pendingHeredocOperator !== null) {
@@ -505,7 +576,9 @@ function tokenize(command: string): TokenizedCommand {
         pendingHeredocOperator = null;
       }
       tokens.push(token);
+      tokenMetadata.push(dynamicSpans.length === 0 ? EMPTY_TOKEN_META : { dynamicSpans });
       token = "";
+      dynamicSpans = [];
       hasToken = false;
       tokenQuoted = false;
     }
@@ -513,8 +586,9 @@ function tokenize(command: string): TokenizedCommand {
   const endSegment = (): void => {
     pushToken();
     if (tokens.length > 0) {
-      segments.push(tokens);
+      segments.push({ tokens, tokenMetadata });
       tokens = [];
+      tokenMetadata = [];
     }
   };
   const absorbExecutedSubstitution = (
@@ -533,7 +607,7 @@ function tokenize(command: string): TokenizedCommand {
       error ??= substitution.error;
       return;
     }
-    token += COMMAND_SUBSTITUTION_MARKER;
+    appendDynamic(COMMAND_SUBSTITUTION_MARKER);
     hasToken = true;
     absorbExecutedSubstitution(substitution);
   };
@@ -648,6 +722,10 @@ function tokenize(command: string): TokenizedCommand {
           index = substitution.nextIndex;
           continue;
         }
+        if (next === "$" && isDollarExpansionStart(command[index + 1] ?? "")) {
+          index = appendDollarExpansion(index);
+          continue;
+        }
         token += next;
         index += 1;
       }
@@ -682,6 +760,11 @@ function tokenize(command: string): TokenizedCommand {
       index = substitution.nextIndex;
       continue;
     }
+    if (character === "$" && isDollarExpansionStart(command[index + 1] ?? "")) {
+      hasToken = true;
+      index = appendDollarExpansion(index);
+      continue;
+    }
     if (character === "#" && !hasToken) {
       index += 1;
       while (index < command.length && command[index] !== "\n") index += 1;
@@ -692,6 +775,7 @@ function tokenize(command: string): TokenizedCommand {
       if (hasToken && /^\d+$/.test(token)) {
         descriptor = token;
         token = "";
+        dynamicSpans = [];
         hasToken = false;
       } else {
         pushToken();
@@ -717,6 +801,7 @@ function tokenize(command: string): TokenizedCommand {
         }
       }
       tokens.push(`${descriptor}${operator}`);
+      tokenMetadata.push(EMPTY_TOKEN_META);
       if (operator === "<<" || operator === "<<-") {
         pendingHeredocOperator = { stripTabs: operator === "<<-" };
       }
@@ -731,6 +816,7 @@ function tokenize(command: string): TokenizedCommand {
         index += 1;
       }
       tokens.push(operator);
+      tokenMetadata.push(EMPTY_TOKEN_META);
       continue;
     }
     if (character === "\n") {
@@ -1035,17 +1121,19 @@ function resolveEnvLongOption(
 
 interface ParsedEnvPrefix {
   commandTokens: string[];
+  commandMetadata: TokenMeta[];
   assignments: string[];
   errors: string[];
 }
 
-function parseEnvPrefix(tokens: string[], start: number): ParsedEnvPrefix {
+function parseEnvPrefix(tokens: string[], tokenMetadata: TokenMeta[], start: number): ParsedEnvPrefix {
   let stream = tokens.slice(start);
+  let metaStream = tokenMetadata.slice(start);
   let index = 0;
   const assignments: string[] = [];
   const errors: string[] = [];
   let expansions = 0;
-  const expandSplit = (value: string, consumed: number): boolean => {
+  const expandSplit = (value: string, sourceMeta: TokenMeta, consumed: number): boolean => {
     expansions += 1;
     if (expansions > MAX_ENV_SPLIT_EXPANSIONS) {
       errors.push("env split-string recursion limit exceeded");
@@ -1056,11 +1144,18 @@ function parseEnvPrefix(tokens: string[], start: number): ParsedEnvPrefix {
       errors.push(`invalid env split-string (${split.error})`);
       return false;
     }
+    const splitMetadata = split.tokens.map((splitToken) => {
+      if (sourceMeta.dynamicSpans.length === 0) return EMPTY_TOKEN_META;
+      if (split.tokens.length === 1 && splitToken === value) return sourceMeta;
+      return { dynamicSpans: [{ start: 0, end: splitToken.length }] };
+    });
     stream = [...stream.slice(0, index), ...split.tokens, ...stream.slice(index + consumed)];
+    metaStream = [...metaStream.slice(0, index), ...splitMetadata, ...metaStream.slice(index + consumed)];
     return true;
   };
   while (index < stream.length) {
     const token = stream[index] ?? "";
+    const tokenMeta = metaStream[index] ?? EMPTY_TOKEN_META;
     if (token === "--") {
       index += 1;
       break;
@@ -1084,14 +1179,16 @@ function parseEnvPrefix(tokens: string[], start: number): ParsedEnvPrefix {
       const resolved = resolveEnvLongOption(name);
       if ("error" in resolved) {
         errors.push(resolved.error);
-        return { commandTokens: [], assignments, errors };
+        return { commandTokens: [], commandMetadata: [], assignments, errors };
       }
       const { option, kind } = resolved;
       if (kind === "required") {
         if (hasInlineValue) {
           if (option === "split-string") {
-            if (!expandSplit(inlineValue ?? "", 1)) {
-              return { commandTokens: [], assignments, errors };
+            const valueStart = 2 + equalsIndex + 1;
+            const sourceMeta = sliceMeta(tokenMeta, valueStart, token.length);
+            if (!expandSplit(inlineValue ?? "", sourceMeta, 1)) {
+              return { commandTokens: [], commandMetadata: [], assignments, errors };
             }
             continue;
           }
@@ -1101,11 +1198,12 @@ function parseEnvPrefix(tokens: string[], start: number): ParsedEnvPrefix {
         const value = stream[index + 1];
         if (value === undefined) {
           errors.push(`env option --${option} requires a value`);
-          return { commandTokens: [], assignments, errors };
+          return { commandTokens: [], commandMetadata: [], assignments, errors };
         }
         if (option === "split-string") {
-          if (!expandSplit(value, 2)) {
-            return { commandTokens: [], assignments, errors };
+          const sourceMeta = metaStream[index + 1] ?? EMPTY_TOKEN_META;
+          if (!expandSplit(value, sourceMeta, 2)) {
+            return { commandTokens: [], commandMetadata: [], assignments, errors };
           }
           continue;
         }
@@ -1118,7 +1216,7 @@ function parseEnvPrefix(tokens: string[], start: number): ParsedEnvPrefix {
       }
       if (hasInlineValue) {
         errors.push(`env option --${option} does not take a value`);
-        return { commandTokens: [], assignments, errors };
+        return { commandTokens: [], commandMetadata: [], assignments, errors };
       }
       index += 1;
       continue;
@@ -1129,22 +1227,25 @@ function parseEnvPrefix(tokens: string[], start: number): ParsedEnvPrefix {
       const option = token[cursor] ?? "";
       if (option === "a" || option === "u" || option === "C" || option === "S") {
         let value: string;
+        let sourceMeta: TokenMeta;
         let consumed: number;
         if (cursor + 1 < token.length) {
           value = token.slice(cursor + 1);
+          sourceMeta = sliceMeta(tokenMeta, cursor + 1, token.length);
           consumed = 1;
         } else {
           const nextValue = stream[index + 1];
           if (nextValue === undefined) {
             errors.push(`env option -${option} requires a value`);
-            return { commandTokens: [], assignments, errors };
+            return { commandTokens: [], commandMetadata: [], assignments, errors };
           }
           value = nextValue;
+          sourceMeta = metaStream[index + 1] ?? EMPTY_TOKEN_META;
           consumed = 2;
         }
         if (option === "S") {
-          if (!expandSplit(value, consumed)) {
-            return { commandTokens: [], assignments, errors };
+          if (!expandSplit(value, sourceMeta, consumed)) {
+            return { commandTokens: [], commandMetadata: [], assignments, errors };
           }
           advanced = true;
           break;
@@ -1157,13 +1258,21 @@ function parseEnvPrefix(tokens: string[], start: number): ParsedEnvPrefix {
     }
     if (!advanced) index += 1;
   }
-  return { commandTokens: stream.slice(index), assignments, errors };
+  return {
+    commandTokens: stream.slice(index),
+    commandMetadata: metaStream.slice(index),
+    assignments,
+    errors,
+  };
 }
 
-function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
+function resolvePrefixes(
+  rawTokens: string[],
+  rawMetadata: TokenMeta[] = rawTokens.map(() => EMPTY_TOKEN_META),
+): ResolvedPrefix[] {
   const results: ResolvedPrefix[] = [];
   const queue: PrefixState[] = [
-    { tokens: rawTokens, index: 0, assignments: [], errors: [], envRounds: 0 },
+    { tokens: rawTokens, tokenMetadata: rawMetadata, index: 0, assignments: [], errors: [], envRounds: 0 },
   ];
   const seen = new Set<string>();
   let processed = 0;
@@ -1172,10 +1281,11 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
     if (state === undefined) break;
     processed += 1;
     if (processed > MAX_PREFIX_STATES) {
-      return [{ tokens: [], assignments: [], errors: ["ambiguous prefix options exceed guard limit"] }];
+      return [{ tokens: [], tokenMetadata: [], assignments: [], errors: ["ambiguous prefix options exceed guard limit"] }];
     }
     const key = JSON.stringify([
       state.tokens,
+      state.tokenMetadata,
       state.index,
       state.assignments,
       state.errors,
@@ -1184,6 +1294,7 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
     if (seen.has(key)) continue;
     seen.add(key);
     let tokens = state.tokens;
+    let tokenMetadata = state.tokenMetadata;
     let index = state.index;
     let envRounds = state.envRounds;
     const assignments = [...state.assignments];
@@ -1202,21 +1313,23 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
         if (envRounds > MAX_ENV_SPLIT_EXPANSIONS) {
           results.push({
             tokens: [],
+            tokenMetadata: [],
             assignments,
             errors: [...errors, "env recursion limit exceeded"],
           });
           handled = true;
           break;
         }
-        const envPrefix = parseEnvPrefix(tokens, index + 1);
+        const envPrefix = parseEnvPrefix(tokens, tokenMetadata, index + 1);
         assignments.push(...envPrefix.assignments);
         errors.push(...envPrefix.errors);
         if (errors.length > 0) {
-          results.push({ tokens: [], assignments, errors });
+          results.push({ tokens: [], tokenMetadata: [], assignments, errors });
           handled = true;
           break;
         }
         tokens = envPrefix.commandTokens;
+        tokenMetadata = envPrefix.commandMetadata;
         index = 0;
         continue;
       }
@@ -1226,6 +1339,7 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
         if (nextIndices === null) {
           results.push({
             tokens: [],
+            tokenMetadata: [],
             assignments,
             errors: [...errors, "ambiguous wrapper options exceed guard limit"],
           });
@@ -1236,12 +1350,14 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
           if (nextIndex >= tokens.length) {
             results.push({
               tokens: tokens.slice(index),
+              tokenMetadata: tokenMetadata.slice(index),
               assignments: [...assignments],
               errors: [...errors],
             });
           } else {
             queue.push({
               tokens,
+              tokenMetadata,
               index: nextIndex,
               assignments: [...assignments],
               errors: [...errors],
@@ -1255,11 +1371,11 @@ function resolvePrefixes(rawTokens: string[]): ResolvedPrefix[] {
       break;
     }
     if (!handled) {
-      results.push({ tokens: tokens.slice(index), assignments, errors });
+      results.push({ tokens: tokens.slice(index), tokenMetadata: tokenMetadata.slice(index), assignments, errors });
     }
   }
   if (results.length === 0) {
-    return [{ tokens: rawTokens, assignments: [], errors: [] }];
+    return [{ tokens: rawTokens, tokenMetadata: rawMetadata, assignments: [], errors: [] }];
   }
   return results;
 }
@@ -1296,41 +1412,64 @@ function assignmentVariableName(token: string): string | undefined {
   return equalsIndex <= 0 ? undefined : token.slice(0, equalsIndex);
 }
 
-function hasUnsupportedPathExpansion(token: string, home: string): boolean {
-  const normalized = normalizeShellPathToken(token, home);
-  return (
-    normalized.includes(COMMAND_SUBSTITUTION_MARKER)
-    || normalized.includes("$")
-    || normalized.includes("`")
-  );
+interface PathToken {
+  value: string;
+  meta: TokenMeta;
 }
 
-function normalizeShellPathToken(token: string, home: string): string {
+interface ExpandedShellPath {
+  normalized: string;
+  unsupported: boolean;
+}
+
+function expandShellPathToken(value: string, meta: TokenMeta, home: string): ExpandedShellPath {
   const userHome = process.env.HOME ?? homedir();
-  if (token === "$PI_KIT_HOME") return home;
-  if (token.startsWith("$PI_KIT_HOME/")) return `${home}${token.slice("$PI_KIT_HOME".length)}`;
-  if (token === "${PI_KIT_HOME}" || token === "${PI_KIT_HOME}/") return home;
-  if (token.startsWith("${PI_KIT_HOME}/")) return `${home}${token.slice("${PI_KIT_HOME}".length)}`;
-  if (token === "$HOME") return userHome;
-  if (token.startsWith("$HOME/")) return `${userHome}${token.slice("$HOME".length)}`;
-  if (token === "${HOME}") return userHome;
-  if (token.startsWith("${HOME}/")) return `${userHome}${token.slice("${HOME}".length)}`;
-  return token;
+  if (value.includes(COMMAND_SUBSTITUTION_MARKER)) {
+    return { normalized: value, unsupported: true };
+  }
+  if (meta.dynamicSpans.length === 0) {
+    return { normalized: value, unsupported: false };
+  }
+  let modeledSpan: DynamicSpan | undefined;
+  let modeledPrefix: ModeledExpansionPrefix | undefined;
+  for (const span of meta.dynamicSpans) {
+    if (span.start !== 0) continue;
+    const text = value.slice(span.start, span.end);
+    if (!MODELED_EXPANSION_PREFIXES.includes(text as ModeledExpansionPrefix)) continue;
+    if (span.end !== value.length && value[span.end] !== "/") continue;
+    modeledSpan = span;
+    modeledPrefix = text as ModeledExpansionPrefix;
+    break;
+  }
+  if (modeledSpan === undefined || modeledPrefix === undefined) {
+    return { normalized: value, unsupported: true };
+  }
+  for (const span of meta.dynamicSpans) {
+    if (span !== modeledSpan) return { normalized: value, unsupported: true };
+  }
+  const remainder = value.slice(modeledSpan.end);
+  if (modeledPrefix === "${PI_KIT_HOME}" && remainder === "/") {
+    return { normalized: home, unsupported: false };
+  }
+  const replacement = modeledPrefix === "$PI_KIT_HOME" || modeledPrefix === "${PI_KIT_HOME}"
+    ? home
+    : userHome;
+  return { normalized: `${replacement}${remainder}`, unsupported: false };
 }
 
 function guardedBashWriteVerdict(
-  token: string,
+  token: PathToken,
   context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
   source: string,
 ): BashGuardVerdict | null {
-  if (token.length === 0 || token.startsWith("-")) return null;
-  if (hasUnsupportedPathExpansion(token, context.home)) {
+  if (token.value.length === 0 || token.value.startsWith("-")) return null;
+  const expanded = expandShellPathToken(token.value, token.meta, context.home);
+  if (expanded.unsupported) {
     return blocked(
-      `Blocked by the pi-kit orchestrator guard: ${source} target "${token}" uses an unsupported dynamic expansion`,
+      `Blocked by the pi-kit orchestrator guard: ${source} target "${token.value}" uses an unsupported dynamic expansion`,
     );
   }
-  const expanded = normalizeShellPathToken(token, context.home);
-  const match = matchGuardedMemoryPath(expanded, context.home, context.sectionBudgets);
+  const match = matchGuardedMemoryPath(expanded.normalized, context.home, context.sectionBudgets);
   if (match === null) return null;
   return blocked(
     `Blocked by the pi-kit memory guard: ${source} writes guarded memory file ${match.relativePath} (cap ${match.cap} chars); use write/edit so content length is checked, move detail to memory/wiki/<page>.md, and mark superseded content`,
@@ -1362,50 +1501,57 @@ function redirectionOperatorKind(token: string): "input" | "output" | null {
   return null;
 }
 
-function redirectionTargets(tokens: string[]): string[] {
-  const targets: string[] = [];
+function redirectionTargets(tokens: string[], tokenMetadata: TokenMeta[]): PathToken[] {
+  const targets: PathToken[] = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const kind = redirectionOperatorKind(tokens[index] ?? "");
     if (kind === null) continue;
     const target = tokens[index + 1];
     if (target === undefined) continue;
     if (redirectionOperatorKind(target) !== null) continue;
+    const meta = tokenMetadata[index + 1] ?? EMPTY_TOKEN_META;
     index += 1;
-    if (kind === "output") targets.push(target);
+    if (kind === "output") targets.push({ value: target, meta });
   }
   return targets;
 }
 
 interface CopyMoveOperands {
-  sources: string[];
-  destination?: string;
+  sources: PathToken[];
+  destination?: PathToken;
   targetDirectory: boolean;
 }
 
-function parseCopyMoveOperands(args: string[]): CopyMoveOperands {
-  const operands: string[] = [];
-  let targetDirectory: string | undefined;
+function parseCopyMoveOperands(args: string[], tokenMetadata: TokenMeta[]): CopyMoveOperands {
+  const tokenAt = (index: number): PathToken => ({
+    value: args[index] ?? "",
+    meta: tokenMetadata[index] ?? EMPTY_TOKEN_META,
+  });
+  const operands: PathToken[] = [];
+  let targetDirectory: PathToken | undefined;
   for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index] ?? "";
+    const token = tokenAt(index);
+    const arg = token.value;
     if (arg === "--") {
-      operands.push(...args.slice(index + 1));
+      for (let rest = index + 1; rest < args.length; rest += 1) operands.push(tokenAt(rest));
       break;
     }
     if (arg === "-t" || arg === "--target-directory") {
-      targetDirectory = args[index + 1];
+      if (index + 1 < args.length) targetDirectory = tokenAt(index + 1);
       index += 1;
       continue;
     }
     if (arg.startsWith("--target-directory=")) {
-      targetDirectory = arg.slice("--target-directory=".length);
+      const start = "--target-directory=".length;
+      targetDirectory = { value: arg.slice(start), meta: sliceMeta(token.meta, start, arg.length) };
       continue;
     }
     if (arg.startsWith("-t") && arg.length > 2) {
-      targetDirectory = arg.slice(2);
+      targetDirectory = { value: arg.slice(2), meta: sliceMeta(token.meta, 2, arg.length) };
       continue;
     }
     if (arg.startsWith("-") && arg !== "-") continue;
-    operands.push(arg);
+    operands.push(token);
   }
   if (targetDirectory !== undefined) {
     return { sources: operands, destination: targetDirectory, targetDirectory: true };
@@ -1421,12 +1567,13 @@ function parseCopyMoveOperands(args: string[]): CopyMoveOperands {
 }
 
 function isDirectoryOperand(
-  token: string,
+  token: PathToken,
   context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
 ): boolean {
-  if (token.endsWith("/")) return true;
-  const expanded = normalizeShellPathToken(token, context.home);
-  const resolved = resolveGuardedPath(expanded, context.home);
+  if (token.value.endsWith("/")) return true;
+  const expanded = expandShellPathToken(token.value, token.meta, context.home);
+  if (expanded.unsupported) return false;
+  const resolved = resolveGuardedPath(expanded.normalized, context.home);
   if (resolved === null) return false;
   try {
     return statSync(resolved).isDirectory();
@@ -1435,20 +1582,55 @@ function isDirectoryOperand(
   }
 }
 
-function sourceBasename(token: string): string {
-  const trimmed = token.replace(/\/+$/, "");
-  if (trimmed.length === 0) return "";
-  return basename(trimmed);
+function sourceBasename(token: PathToken): PathToken | undefined {
+  const trimmed = token.value.replace(/\/+$/, "");
+  if (trimmed.length === 0) return undefined;
+  const base = basename(trimmed);
+  if (base.length === 0) return undefined;
+  const start = trimmed.length - base.length;
+  return { value: base, meta: sliceMeta(token.meta, start, trimmed.length) };
+}
+
+function joinTokens(destination: PathToken, base: PathToken): PathToken {
+  const value = join(destination.value, base.value);
+  const spans: DynamicSpan[] = [];
+  if (destination.meta.dynamicSpans.length > 0) {
+    const destinationTrimmed = destination.value.replace(/\/+$/, "");
+    if (destinationTrimmed.length > 0 && value.startsWith(destinationTrimmed)) {
+      for (const span of destination.meta.dynamicSpans) {
+        const end = Math.min(span.end, destinationTrimmed.length);
+        if (span.start < end) spans.push({ start: span.start, end });
+      }
+    } else {
+      spans.push({ start: 0, end: Math.max(1, value.length) });
+    }
+  }
+  if (base.meta.dynamicSpans.length > 0) {
+    if (value.endsWith(base.value)) {
+      const offset = value.length - base.value.length;
+      for (const span of base.meta.dynamicSpans) {
+        spans.push({ start: span.start + offset, end: span.end + offset });
+      }
+    } else {
+      spans.push({ start: 0, end: Math.max(1, value.length) });
+    }
+  }
+  return { value, meta: spans.length === 0 ? EMPTY_TOKEN_META : { dynamicSpans: spans } };
 }
 
 function analyzeGuardedCommandWrite(
   name: string,
   args: string[],
+  argMetadata: TokenMeta[],
   context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
 ): BashGuardVerdict | null {
+  const tokenAt = (index: number): PathToken => ({
+    value: args[index] ?? "",
+    meta: argMetadata[index] ?? EMPTY_TOKEN_META,
+  });
   if (name === "tee") {
-    for (const arg of args) {
-      const verdict = guardedBashWriteVerdict(arg, context, "tee");
+    for (let index = 0; index < args.length; index += 1) {
+      const verdict = guardedBashWriteVerdict(tokenAt(index), context, "tee");
       if (verdict !== null) return verdict;
     }
     return null;
@@ -1460,22 +1642,22 @@ function analyzeGuardedCommandWrite(
       || /^-[A-Za-z]*i/.test(arg)
     ));
     if (!inPlace) return null;
-    for (const arg of args) {
-      const verdict = guardedBashWriteVerdict(arg, context, "sed -i");
+    for (let index = 0; index < args.length; index += 1) {
+      const verdict = guardedBashWriteVerdict(tokenAt(index), context, "sed -i");
       if (verdict !== null) return verdict;
     }
     return null;
   }
   if (name === "cp" || name === "mv") {
-    const { sources, destination, targetDirectory } = parseCopyMoveOperands(args);
+    const { sources, destination, targetDirectory } = parseCopyMoveOperands(args, argMetadata);
     if (destination === undefined) return null;
     const direct = guardedBashWriteVerdict(destination, context, name);
     if (direct !== null) return direct;
     if (!targetDirectory && !isDirectoryOperand(destination, context)) return null;
     for (const source of sources) {
       const base = sourceBasename(source);
-      if (base.length === 0) continue;
-      const verdict = guardedBashWriteVerdict(join(destination, base), context, name);
+      if (base === undefined) continue;
+      const verdict = guardedBashWriteVerdict(joinTokens(destination, base), context, name);
       if (verdict !== null) return verdict;
     }
     return null;
@@ -1484,18 +1666,21 @@ function analyzeGuardedCommandWrite(
 }
 
 function analyzeOrchestratorSegment(
-  rawTokens: string[],
+  segment: TokenizedSegment,
   context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
 ): BashGuardVerdict | null {
-  for (const target of redirectionTargets(rawTokens)) {
+  const rawTokens = segment.tokens;
+  const rawMetadata = segment.tokenMetadata;
+  for (const target of redirectionTargets(rawTokens, rawMetadata)) {
     const verdict = guardedBashWriteVerdict(target, context, "output redirection");
     if (verdict !== null) return verdict;
   }
-  for (const prefix of resolvePrefixes(rawTokens)) {
+  for (const prefix of resolvePrefixes(rawTokens, rawMetadata)) {
     const tokens = prefix.tokens;
     if (tokens.length === 0) continue;
     const name = commandName(tokens[0] ?? "");
     const args = tokens.slice(1);
+    const argMetadata = prefix.tokenMetadata.slice(1);
     if (SHELL_INTERPRETERS.has(name)) {
       const shell = parseShellInvocation(args);
       if (shell.error !== undefined) {
@@ -1507,7 +1692,7 @@ function analyzeOrchestratorSegment(
       }
       continue;
     }
-    const verdict = analyzeGuardedCommandWrite(name, args, context);
+    const verdict = analyzeGuardedCommandWrite(name, args, argMetadata, context);
     if (verdict !== null) return verdict;
   }
   return null;
@@ -1781,8 +1966,9 @@ export function analyzeBashCommand(
     return { blocked: false };
   }
   for (const segment of tokenized.segments) {
+    const tokens = segment.tokens;
     if (mode === "reviewer") {
-      for (const token of segment) {
+      for (const token of tokens) {
         if (redirectionOperatorKind(token) === "output") {
           return blocked(
             `Blocked by the pi-kit reviewer guard: write redirection "${token}" is not allowed`,
@@ -1790,7 +1976,7 @@ export function analyzeBashCommand(
         }
       }
     }
-    const verdict = analyzeSegment(segment, mode);
+    const verdict = analyzeSegment(tokens, mode);
     if (verdict !== null) return verdict;
   }
   return { blocked: false };
