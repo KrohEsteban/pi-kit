@@ -7,6 +7,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -137,6 +138,79 @@ test("purges old delegated sessions and agent runs while keeping recent files", 
   assert.ok(existsSync(join(recentRun, "prompt.md")));
   assert.ok(existsSync(join(invalidRun, "prompt.md")), "invalid run directory names are skipped");
   assert.equal(existsSync(paths.archiveDirectory), false);
+});
+
+test("rejects a symlinked delegated sessions root and keeps external files", (t) => {
+  const { root, paths } = fixture(t);
+  const outside = join(root, "outside-delegated");
+  const externalFile = join(outside, "developer", `${"a".repeat(64)}.jsonl`);
+  writeFile(externalFile, "external delegated\n");
+  symlinkSync(outside, join(paths.sessionsDirectory, "delegated"), "dir");
+
+  const logs = [];
+  const service = new RetentionService(paths, {
+    now: () => NOW,
+    logger: (entry) => logs.push(entry),
+  });
+  assert.deepEqual(service.stats().delegatedSessions, { files: 0, bytes: 0 });
+  const result = service.run();
+  assert.equal(result.delegatedSessions.files, 0);
+  assert.equal(result.delegatedSessions.bytes, 0);
+  assert.deepEqual(result.delegatedSessions.items, []);
+  assert.ok(existsSync(externalFile), "external delegated session must survive the purge");
+  assert.equal(readFileSync(externalFile, "utf8"), "external delegated\n");
+  assert.ok(logs.some((entry) => (
+    entry.level === "warn"
+    && entry.event === "retention_root_rejected"
+    && entry.category === "delegated_sessions"
+  )));
+});
+
+test("rejects a symlinked agent-runs root and keeps external files", (t) => {
+  const { root, paths } = fixture(t);
+  const outside = join(root, "outside-agent-runs");
+  const externalRun = join(outside, OLD_RUN);
+  const externalFile = join(externalRun, "prompt.md");
+  writeFile(externalFile, "external run\n");
+  setTreeOld(externalRun);
+  rmSync(paths.agentRunsDirectory, { recursive: true, force: true });
+  symlinkSync(outside, paths.agentRunsDirectory, "dir");
+
+  const logs = [];
+  const service = new RetentionService(paths, {
+    now: () => NOW,
+    logger: (entry) => logs.push(entry),
+  });
+  assert.deepEqual(service.stats().agentRuns, { directories: 0, files: 0, bytes: 0 });
+  const result = service.run();
+  assert.equal(result.agentRuns.runs, 0);
+  assert.equal(result.agentRuns.files, 0);
+  assert.deepEqual(result.agentRuns.items, []);
+  assert.ok(existsSync(externalRun), "external run directory must survive the purge");
+  assert.ok(existsSync(externalFile), "external run file must survive the purge");
+  assert.equal(readFileSync(externalFile, "utf8"), "external run\n");
+  assert.ok(logs.some((entry) => (
+    entry.level === "warn"
+    && entry.event === "retention_root_rejected"
+    && entry.category === "agent_runs"
+  )));
+});
+
+test("rejects non-directory retention roots without deleting anything", (t) => {
+  const { paths } = fixture(t);
+  writeFileSync(join(paths.sessionsDirectory, "delegated"), "not a directory");
+  rmSync(paths.agentRunsDirectory, { recursive: true, force: true });
+  writeFileSync(paths.agentRunsDirectory, "not a directory");
+  const logs = [];
+  const service = new RetentionService(paths, {
+    now: () => NOW,
+    logger: (entry) => logs.push(entry),
+  });
+  const result = service.run();
+  assert.deepEqual(result.totals, { items: 0, bytes: 0 });
+  assert.equal(readFileSync(join(paths.sessionsDirectory, "delegated"), "utf8"), "not a directory");
+  assert.equal(readFileSync(paths.agentRunsDirectory, "utf8"), "not a directory");
+  assert.equal(logs.filter((entry) => entry.event === "retention_root_rejected").length, 2);
 });
 
 test("skips active delegated sessions and active runs with existing guards", (t) => {

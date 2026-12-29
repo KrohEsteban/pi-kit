@@ -1,6 +1,6 @@
-import { existsSync, lstatSync, readdirSync, rmSync, rmdirSync } from "node:fs";
+import { lstatSync, readdirSync, rmSync, rmdirSync } from "node:fs";
 import type { Dirent, Stats } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import type { DreamLockReadResult } from "../domain/dream-lock.js";
 import { errorMessage } from "../domain/errors.js";
@@ -8,6 +8,7 @@ import { readDreamLockReadOnly } from "../infrastructure/dream-lock-repository.j
 import { SystemProcessLiveness } from "../infrastructure/process-liveness.js";
 import { readRetentionConfig } from "../infrastructure/runtime-config.js";
 import { classifyDreamLockWithLiveness } from "./dream-lock.js";
+import { defaultLogger, type Logger } from "./logger.js";
 import type { ProcessLiveness } from "./ports.js";
 
 const DAY_MS = 86_400_000;
@@ -24,7 +25,11 @@ export interface RetentionServiceOptions {
   isAgentRunActive?: (runId: string) => boolean;
   isDelegatedSessionActive?: (role: string, sessionId: string) => boolean;
   liveness?: ProcessLiveness;
+  logger?: Logger;
 }
+
+type RetentionRootCategory = "delegated_sessions" | "agent_runs";
+type DirectoryState = "directory" | "missing" | "unsafe";
 
 export interface RetentionStats {
   delegatedSessions: { files: number; bytes: number };
@@ -150,13 +155,37 @@ function isValidAgentRunId(name: string): boolean {
   return SAFE_AGENT_RUN_ID.test(name);
 }
 
-function isRealDirectory(path: string): boolean {
+function directoryState(path: string): DirectoryState {
   try {
     const stats = lstatSync(path);
-    return stats.isDirectory() && !stats.isSymbolicLink();
-  } catch {
-    return false;
+    return stats.isDirectory() && !stats.isSymbolicLink() ? "directory" : "unsafe";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unsafe";
   }
+}
+
+function isRealDirectory(path: string): boolean {
+  return directoryState(path) === "directory";
+}
+
+function rootDirectoryState(home: string, root: string): DirectoryState {
+  const relativePath = relative(home, root);
+  if (
+    relativePath === ""
+    || relativePath === ".."
+    || relativePath.startsWith(`..${sep}`)
+    || isAbsolute(relativePath)
+  ) {
+    return "unsafe";
+  }
+  let current = home;
+  for (const part of relativePath.split(sep)) {
+    if (part === "") continue;
+    current = join(current, part);
+    const state = directoryState(current);
+    if (state !== "directory") return state;
+  }
+  return "directory";
 }
 
 // Pi writes session files as <timestamp>_<sessionId>.jsonl; accept the bare <sessionId>.jsonl
@@ -169,9 +198,17 @@ function delegatedSessionIdFromFilename(name: string): string | null {
   return SAFE_SESSION_ID.test(candidate) ? candidate : null;
 }
 
-function delegatedSessionFiles(paths: RuntimePaths): DelegatedSessionFile[] {
+function delegatedSessionFiles(
+  paths: RuntimePaths,
+  onUnsafeRoot: (category: RetentionRootCategory, root: string) => void,
+): DelegatedSessionFile[] {
   const root = resolve(paths.sessionsDirectory, "delegated");
-  if (!existsSync(root)) return [];
+  const state = rootDirectoryState(paths.home, root);
+  if (state === "missing") return [];
+  if (state === "unsafe") {
+    onUnsafeRoot("delegated_sessions", root);
+    return [];
+  }
   let roleEntries: Dirent[];
   try {
     roleEntries = readdirSync(root, { withFileTypes: true });
@@ -219,6 +256,7 @@ export class RetentionService {
   readonly #isAgentRunActive: ((runId: string) => boolean) | undefined;
   readonly #isDelegatedSessionActive: ((role: string, sessionId: string) => boolean) | undefined;
   readonly #liveness: ProcessLiveness;
+  readonly #logger: Logger;
 
   public constructor(
     private readonly paths: RuntimePaths,
@@ -228,10 +266,31 @@ export class RetentionService {
     this.#isAgentRunActive = options.isAgentRunActive;
     this.#isDelegatedSessionActive = options.isDelegatedSessionActive;
     this.#liveness = options.liveness ?? new SystemProcessLiveness();
+    this.#logger = options.logger ?? defaultLogger;
+  }
+
+  #warnUnsafeRoot(category: RetentionRootCategory, root: string): void {
+    try {
+      this.#logger({
+        level: "warn",
+        event: "retention_root_rejected",
+        category,
+        path: root,
+        message: "retention skipped: root is not a regular directory",
+      });
+    } catch {
+      // Logging must not interrupt retention inspection or purge.
+    }
+  }
+
+  #delegatedSessionFiles(): DelegatedSessionFile[] {
+    return delegatedSessionFiles(this.paths, (category, root) => {
+      this.#warnUnsafeRoot(category, root);
+    });
   }
 
   public stats(): RetentionStats {
-    const delegated = delegatedSessionFiles(this.paths);
+    const delegated = this.#delegatedSessionFiles();
     const delegatedBytes = delegated.reduce((total, file) => {
       try {
         return total + Number(lstatSync(file.path).size);
@@ -244,7 +303,10 @@ export class RetentionService {
     let agentRunDirectories = 0;
     let agentRunFiles = 0;
     let agentRunBytes = 0;
-    if (existsSync(agentRunsRoot)) {
+    const agentRunsState = rootDirectoryState(this.paths.home, agentRunsRoot);
+    if (agentRunsState === "unsafe") {
+      this.#warnUnsafeRoot("agent_runs", agentRunsRoot);
+    } else if (agentRunsState === "directory") {
       let entries: Dirent[];
       try {
         entries = readdirSync(agentRunsRoot, { withFileTypes: true });
@@ -299,7 +361,7 @@ export class RetentionService {
 
     if (config.delegatedSessionRetentionDays > 0) {
       const cutoffMs = nowMs - config.delegatedSessionRetentionDays * DAY_MS;
-      for (const file of delegatedSessionFiles(this.paths)) {
+      for (const file of this.#delegatedSessionFiles()) {
         if (file.mtimeMs >= cutoffMs) continue;
         if (
           this.#isDelegatedSessionActive?.(file.role, file.sessionId) === true
@@ -322,37 +384,39 @@ export class RetentionService {
     }
 
     if (config.agentRunRetentionDays > 0) {
+      const root = this.paths.agentRunsDirectory;
+      const rootState = rootDirectoryState(this.paths.home, root);
+      if (rootState === "unsafe") {
+        this.#warnUnsafeRoot("agent_runs", root);
+      }
       const dreamLease = this.#inspectDreamLease();
       result.dreamLease = dreamLease;
       if (dreamLease.active) {
         result.agentRuns.skippedActiveDream = true;
-      } else {
+      } else if (rootState === "directory") {
         const cutoffMs = nowMs - config.agentRunRetentionDays * DAY_MS;
-        const root = this.paths.agentRunsDirectory;
-        if (existsSync(root)) {
-          let entries: Dirent[];
-          try {
-            entries = readdirSync(root, { withFileTypes: true });
-          } catch {
-            entries = [];
+        let entries: Dirent[];
+        try {
+          entries = readdirSync(root, { withFileTypes: true });
+        } catch {
+          entries = [];
+        }
+        for (const entry of entries) {
+          if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+          if (!isValidAgentRunId(entry.name)) continue;
+          if (this.#isAgentRunActive?.(entry.name) === true) {
+            result.agentRuns.skippedActive += 1;
+            continue;
           }
-          for (const entry of entries) {
-            if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-            if (!isValidAgentRunId(entry.name)) continue;
-            if (this.#isAgentRunActive?.(entry.name) === true) {
-              result.agentRuns.skippedActive += 1;
-              continue;
-            }
-            const runDirectory = join(root, entry.name);
-            if (!isRealDirectory(runDirectory)) continue;
-            const tree = inspectTree(runDirectory);
-            if (tree.newestMtimeMs >= cutoffMs) continue;
-            removeTree(runDirectory);
-            result.agentRuns.runs += 1;
-            result.agentRuns.files += tree.files.length;
-            result.agentRuns.bytes += tree.bytes;
-            result.agentRuns.items.push(relativePosix(this.paths.home, runDirectory));
-          }
+          const runDirectory = join(root, entry.name);
+          if (!isRealDirectory(runDirectory)) continue;
+          const tree = inspectTree(runDirectory);
+          if (tree.newestMtimeMs >= cutoffMs) continue;
+          removeTree(runDirectory);
+          result.agentRuns.runs += 1;
+          result.agentRuns.files += tree.files.length;
+          result.agentRuns.bytes += tree.bytes;
+          result.agentRuns.items.push(relativePosix(this.paths.home, runDirectory));
         }
       }
     }
