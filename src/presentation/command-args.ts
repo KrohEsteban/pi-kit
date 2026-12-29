@@ -104,7 +104,7 @@ const COMMAND_SPECS = new Map<string, CommandSpec>([
   }],
 ]);
 
-const CLI_ONLY_COMMANDS = new Set(["job", "serve", "prune"]);
+const CLI_ONLY_COMMANDS = new Set(["job", "serve"]);
 const EXTENSION_ONLY_COMMANDS = new Set(["compact"]);
 
 function usageError(command: string, detail: string): AppError {

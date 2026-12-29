@@ -73,10 +73,15 @@ test("creates only runtime state and owner-only secrets", (t) => {
     assert.equal(key in config, false, `retired ${key} is not seeded`);
   }
   assert.equal(config.job_run_timeout_seconds, 600);
-  assert.equal(config.session_retention_days, 0);
+  assert.equal(config.delegated_session_retention_days, 0);
   assert.equal(config.agent_run_retention_days, 0);
-  assert.equal(config.memory_history_retention_days, 0);
-  assert.equal(config.artifact_retention_days, 0);
+  for (const key of [
+    "session_retention_days",
+    "memory_history_retention_days",
+    "artifact_retention_days",
+  ]) {
+    assert.equal(key in config, false, `retired ${key} is not seeded`);
+  }
   assert.equal(paths.artifactsDirectory, join(paths.home, "artifacts"));
   assert.equal(paths.archiveDirectory, join(paths.home, "archive"));
   assert.equal(paths.stateDirectory, join(paths.home, "state"));
@@ -410,38 +415,40 @@ test("missing delegation credential reports an actionable error", (t) => {
   assert.match(status.detail, /pi-kit start/);
 });
 
-test("reads and validates retention configuration with disabled defaults", (t) => {
+test("reads and validates retention configuration with disabled defaults and ignores retired keys", (t) => {
   const paths = temporaryHome(t);
   assert.deepEqual(readRetentionConfig(paths), {
-    sessionRetentionDays: 0,
+    delegatedSessionRetentionDays: 0,
     agentRunRetentionDays: 0,
-    memoryHistoryRetentionDays: 0,
-    artifactRetentionDays: 0,
   });
   ensureRuntimeConfig(paths);
   assert.deepEqual(readRetentionConfig(paths), {
-    sessionRetentionDays: 0,
+    delegatedSessionRetentionDays: 0,
     agentRunRetentionDays: 0,
-    memoryHistoryRetentionDays: 0,
-    artifactRetentionDays: 0,
   });
   writeFileSync(paths.configFile, JSON.stringify({
-    session_retention_days: 30,
+    delegated_session_retention_days: 30,
     agent_run_retention_days: 0.5,
-    memory_history_retention_days: 7,
-    artifact_retention_days: 1.5,
   }));
   assert.deepEqual(readRetentionConfig(paths), {
-    sessionRetentionDays: 30,
+    delegatedSessionRetentionDays: 30,
     agentRunRetentionDays: 0.5,
-    memoryHistoryRetentionDays: 7,
-    artifactRetentionDays: 1.5,
   });
+  for (const retired of [
+    { session_retention_days: 30 },
+    { memory_history_retention_days: 30 },
+    { artifact_retention_days: 30 },
+    { session_retention_days: -1, memory_history_retention_days: "bad", artifact_retention_days: null },
+  ]) {
+    writeFileSync(paths.configFile, JSON.stringify(retired));
+    assert.deepEqual(readRetentionConfig(paths), {
+      delegatedSessionRetentionDays: 0,
+      agentRunRetentionDays: 0,
+    });
+  }
   for (const [key, code] of [
-    ["session_retention_days", "invalid_session_retention"],
+    ["delegated_session_retention_days", "invalid_delegated_session_retention"],
     ["agent_run_retention_days", "invalid_agent_run_retention"],
-    ["memory_history_retention_days", "invalid_memory_history_retention"],
-    ["artifact_retention_days", "invalid_artifact_retention"],
   ]) {
     for (const invalid of [-1, "30", null, true, 1e308]) {
       writeFileSync(paths.configFile, JSON.stringify({ [key]: invalid }));

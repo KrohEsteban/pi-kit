@@ -277,14 +277,15 @@ needs.
 - `pi-kit job add|list|enable|disable|remove|history` manages durable scheduled
   jobs from the CLI. The orchestrator's `cron` tool performs the same actions
   from chat; delegated roles do not receive it.
-- `pi-kit prune [--sessions] [--agent-runs] [--artifacts] [--older-than Nd] [--dry-run]` is
-  CLI-only. A live pruning run refuses while the engine is running
-  (`prune_requires_engine_stopped`); `--dry-run` is read-only. The engine
-  janitor performs automatic retention, and `pi-kit doctor` reports an optional
-  dry-run `retention` check. The same engine startup/daily cycle always purges
-  notifications older than the fixed 30-day `NOTIFICATION_RETENTION_DAYS`
-  retention window (read and unread) independently of retention config or
-  `prune` flags, logging the bounded `notifications_purged` count.
+- The engine startup/daily janitor purges delegated session files and agent-run
+  directories according to `delegated_session_retention_days` and
+  `agent_run_retention_days` (both default `0`, disabled), skipping active
+  delegated sessions/runs; there is no CLI prune command. `pi-kit doctor`
+  reports an optional read-only `retention` check with delegated-session and
+  agent-run sizes. The same cycle always purges notifications older than the
+  fixed 30-day `NOTIFICATION_RETENTION_DAYS` retention window (read and unread)
+  independently of purge config, logging the bounded `notifications_purged`
+  count.
 - `pi-kit serve` runs the engine in the foreground for hosts without systemd.
 - Hidden `pi-kit internal update-run <id>` and `pi-kit internal update-activate
   <id>` execute detached update transactions.
@@ -297,8 +298,7 @@ needs.
   `update [--tunnel]`, `status`, `compact`, `doctor`, `memory status`,
   `dream [--recover-lock]`, `backup [path]`, `rotate-secrets`, and
   `service install`, with strict per-command argument parsing and terminal
-  argument completions. CLI-only `job`, `prune`, and `serve` are rejected by
-  `/pi-kit`.
+  argument completions. CLI-only `job` and `serve` are rejected by `/pi-kit`.
 - Orchestrator tools: `memory_search` and `memory_propose` operate durable
   memory; `web_search` queries the local SearXNG instance; `web_fetch` extracts
   readable page content with SSRF guards; `notifications_list` and `notify`
@@ -328,8 +328,9 @@ needs.
   name/id, chat, summary or error, and chat ref, which can be inspected with
   `notifications_list`, and the scheduled turn runs through the normal chat
   prompt path.
-- Notifications have sources `dream`, `backup`, `update`, `job`, `retention`,
-  `memory`, and `orchestrator` and appear in the global `/notifications` inbox.
+- Notifications have sources `dream`, `backup`, `update`, `job`, `memory`, and
+  `orchestrator` (legacy `retention` rows can still be rendered) and appear in the
+  global `/notifications` inbox.
   Notifications older than the fixed 30-day `NOTIFICATION_RETENTION_DAYS`
   constant are purged automatically by the engine startup/daily cycle (read and
   unread), while
@@ -425,14 +426,13 @@ Verified in `web/pages/index.astro`, `web/pages/notifications.astro`,
   Dream trigger, doctor table with refresh, and backup destination form with
   progress/result; both actions run asynchronously and publish notifications.
   There is no retention/prune trigger panel; retention visibility is the
-  automatic janitor, `pi-kit prune` CLI, the optional doctor `retention` check,
-  and retention notifications.
+  automatic janitor and the optional doctor `retention` check.
 - **`/notifications`:** level and unread filters, unread count, scoped mark-all,
   refresh, cursor pagination with **Load more notifications**, mark-one read,
   safe reference links, 5-second visible-tab polling, and per-source card
   identity (`data-source`/`data-level`: token-based source colors distinguish
-  job/cron, dream, update, memory, backup, retention, and orchestrator with a
-  neutral engine/unknown fallback while level and read/unread labels/colors
+  job/cron, dream, update, memory, backup, legacy retention rows, and
+  orchestrator with a neutral engine/unknown fallback while level and read/unread labels/colors
   stay independent and textual labels remain the primary signal).
 - **`/login`:** web-token login into a pi-kit server-side session, locale
   switch, rate-limit and invalid-token errors, and install prompt. This is
@@ -513,7 +513,6 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | MCP tools | Pi MCP extension | partial | model tool call | Disabled in chat children by `--no-extensions`; available in terminal Pi when host MCP servers are configured, and management stays terminal (`pi mcp`). |
 | `pi-kit` CLI lifecycle/operations | pi-kit CLI | partial | execute prompt | Chat equivalents exist through `/pi-kit` and #261 palette catalog; direct host CLI is out of web scope. |
 | `pi-kit job add/list/enable/disable/remove/history` | pi-kit CLI / `cron` tool | absent | not exposed | CLI-only by design plus orchestrator `cron` tool; follow-up jobs page/API if operators need UI. |
-| `pi-kit prune [--sessions] [--agent-runs] [--artifacts] [--older-than Nd] [--dry-run]` | pi-kit CLI | absent | not exposed | CLI-only while engine is stopped; `/operations` has no retention trigger; follow-up retention panel only if needed. |
 | `pi-kit serve` | pi-kit CLI | not applicable | not exposed | Out of web scope; host foreground engine process for hosts without systemd. |
 | Pi CLI package/auth/mcp/session flags | Pi CLI | not applicable | not exposed | Out of web scope; host terminal commands. pi-kit installs/updates the package and launches its own Pi RPC children. |
 | `!shell` | Pi terminal TUI | absent | not exposed | Out of web scope; use prompt/bash tool capabilities instead of an interactive shell. |
@@ -546,5 +545,5 @@ thinking selection, session export/import, and copy/share/bug flows. Host-only
 or credential-sensitive capabilities remain terminal-only: provider
 `/login`/`/logout`, `/llama`, `/mcp` (both built-in extensions disabled in
 chat children), `/trust`, `/reload`, `/hotkeys`, `/bug`,
-`/share`, `rotate-secrets`, `job`/`prune`/`serve` CLI operations, and service
+`/share`, `rotate-secrets`, `job`/`serve` CLI operations, and service
 installation.

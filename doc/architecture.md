@@ -130,9 +130,9 @@ and other in-engine callers are refused by both `Operations.rotateSecrets()` and
 | Layer | Responsibility |
 | --- | --- |
 | `domain/` | Chat, notification, job/cron schedule, artifact validation/serving decisions, durable task schema/validation/brief rendering, delegation base contracts, and configuration contracts, application errors |
-| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, retention janitor, job service/scheduler, artifact upload parsing, durable task store, and lifecycle use cases; guards; ports for external boundaries including delegation base records |
+| `application/` | Chat, memory, notification, Dream, doctor, backup, operations, delegated-session/agent-run purge janitor, job service/scheduler, artifact upload parsing, durable task store, and lifecycle use cases; guards; ports for external boundaries including delegation base records |
 | `infrastructure/` | Pi RPC, shared streaming child runner, delegation runtime and delegation base store, artifact file store, shared SQLite database helper with chat/notification/job repositories, Docker Compose, systemd, process runner, config |
-| `presentation/` | HTTP engine and CLI composition roots (including `job` and `prune` argument parsing) |
+| `presentation/` | HTTP engine and CLI composition roots (including `job` argument parsing) |
 | `pi/` | Pi extension registering the `/pi-kit` command, memory/web/notification/cron/artifact/delegation tools, and role guards |
 
 ## Conversation flow
@@ -1403,7 +1403,7 @@ hygiene advisory without failing context health.
 cap, read-only, no `.dream_cursor` dependency); a `memory/wiki/index.md` over cap is a hygiene
 advisory signal in the optional `memory-context` doctor detail and `/operations` panel instead of
 making context health fail. `MemoryHealthMonitor` evaluates it at engine startup, on the daily
-retention maintenance interval, and from the memory refresh path with a 5-second throttle that
+janitor interval, and from the memory refresh path with a 5-second throttle that
 coalesces bursts into one trailing check. Before evaluating, the monitor runs the deterministic
 no-LLM compactor in `MemoryService`: over-cap `memory/MEMORY.md` moves the oldest `## Topics`
 dated `- [slug-YYYY-MM-DD](wiki/...)` entries verbatim from the tail into
@@ -1542,7 +1542,7 @@ run Dream verifies health, runs the deterministic compactor (under the held leas
 context, and publishes one escalation notification if memory is still over cap. Stall supervision applies to Dream with no git drift workspace;
 a stall fails with `dream_stalled`, a run timeout fails with `dream_timeout`, and cancellation
 remains `dream_failed`. `DreamResult`, cursor advance, staging archive, and partial artifact
-retention are unchanged.
+handling are unchanged.
 
 The extension registers a `tool_call` guard in Dream mode that blocks `write` and `edit` unless
 the symlink-resolved target is `memory/MEMORY.md` or inside `memory/wiki/`, and rejects
@@ -1754,7 +1754,7 @@ in English; only UI labels and controls are localized through ES/EN catalogs.
 
 Notification retention is fixed at 30 days (`NOTIFICATION_RETENTION_DAYS = 30` in
 `src/domain/notification.ts`) and applies to read and unread rows alike. The engine startup and
-24-hour janitor cycle calls `purgeOlderThan()` even when all opt-in retention days are 0, logs one
+24-hour janitor cycle calls `purgeOlderThan()` even when both opt-in purge categories are 0, logs one
 bounded structured `notifications_purged` line with the deleted count and `retention_days`, and
 logs `notifications_purge_failed` on failure. It deletes only rows from `notifications` (never
 `chat_notices`, `jobs`, or `chats`); recent rows, unread counts, `notifications_list`,
@@ -1773,7 +1773,7 @@ native level select and **Unread only** checkbox that compose into `level`/`unre
 (with `limit=50` and optional `cursor`), a visible global unread count plus `aria-live` status,
 localized timestamps/states, and independent level and source identity: every card exposes
 `data-level` and `data-source`, CSS tokens in `web/styles/app.css` color `job`/cron (exclusive),
-`dream`, `update`, `memory`, `backup`, `retention`, and `orchestrator` with a neutral
+`dream`, `update`, `memory`, `backup`, legacy `retention` rows, and `orchestrator` with a neutral
 `engine`/unknown fallback on the card border/tint and source badge, while info/warning/error keeps
 its own left border and level badge and read/unread opacity remains separate; text labels plus
 accessible `notifications.source_label` and level text keep color from being the only signal.
@@ -2012,81 +2012,45 @@ reads only the current chat's active stored tasks (`draft`/`ready`, excluding `r
 filtered by `dir=`, never ingests issues, files, URLs, or inline text as task sources, requires any issue
 or external origin to be recorded inside the task's description/objective, `links.issueUrl`, or brief,
 and fails closed without creating or delegating anything when the chat has no active tasks. The
-task store is not a retention or prune category — pruning never counts or touches `tasks/`, and deleting a
+task store is not a retention category — retention never counts or touches `tasks/`, and deleting a
 chat removes `tasks/<chatId>/`. Backups include `tasks/` because the whole `PI_KIT_HOME` is staged,
 and `pi-kit doctor` adds an optional read-only `task-store` check that validates tasks-root
 permissions (owner read/write/searchable), scans chat and task directories, and reports corrupt
 `task.json` paths.
 
-## Retention and artifact pruning
+## Retention and pruning
 
-`src/application/retention-service.ts` owns opt-in retention for durable artifacts. The config
-keys `session_retention_days`, `agent_run_retention_days`, `memory_history_retention_days`, and
-`artifact_retention_days`
-in `config.json` default to `0` (disabled, never touch) and are validated as finite non-negative
-numbers (`invalid_session_retention`, `invalid_agent_run_retention`,
-`invalid_memory_history_retention`, `invalid_artifact_retention`). Pruning is archive-by-default rather than destructive:
-regular files are gzip-compressed into `PI_KIT_HOME/archive/` at `archive/<relative-path>.gz`
-with mode 600 files in mode 700 directories before the source is removed, and memory history old
-records go to `archive/memory/history-<timestamp>.jsonl.gz`. Archives are never deleted
-automatically. The service reads chat rows (read-only SQLite when only planning or running
-`doctor`; the engine's `ChatRepository` otherwise) and uses file mtimes plus `chats.updated_at`.
-Session pruning never touches busy (`backend.isBusy`) or active chats: a chat-linked session is
-selected only when the chat row and all its session/upload/artifact mtimes are older than the
-window (an invalid timestamp skips it safely). Inactive chats are archived and removed as a unit
-— the chat row and `chat_notices` are deleted first, then the session JSONL files,
-`uploads/<chat-id>/`, and `artifacts/<chat-id>/` are archived and removed — so no chat row remains with a missing session
-that would render history empty, and a failed file step leaves orphan files for a later run.
-Row-only inactive chats (no session files, uploads, or artifacts) count as `chats/<chat-id>` items so
-notifications and the doctor overdue check include them; archive suffix collisions never
-overwrite an existing archive and exhaust with typed `archive_collision_exhausted`; dry-run chat
-store read failures surface as typed `chat_store_read_failed` instead of treating all sessions as
-orphans. Orphan session JSONL files, upload directories, and artifact directories with no chat row are archived/removed
-by age; delegated per-task session JSONL files under `sessions/delegated/<role>/` follow the
-session retention window and the same archive/remove policy, skipping sessions whose id is active
-in the delegation runtime, and are included in retention stats and the doctor retention check;
-`agent-runs/<runId>/` directories older than `agent_run_retention_days` are
-archived/removed while active run directories tracked by the delegation runtime and Dream are
-skipped. The `artifacts` category is per-file: it checks `artifacts/<chat-id>/` files by mtime against
-`artifact_retention_days` regardless of chat-row activity, archives each old file to
-`archive/artifacts/<chat-id>/<name>.gz` before removal, skips busy chats through the existing
-`isBusy` guard, removes emptied chat directories, supports dry-run, and contributes to stats,
-totals, doctor detail, and the notification `Artifacts:` line (including busy-skipped counts).
-The Dream lease guard applies to agent-runs and memory-history, not per-file artifact pruning.
-Memory history removes only records with parseable timestamps older than the window,
-keeps newer and unparseable lines in `memory/history.jsonl`, and rebases `memory/.dream_cursor`
-so processed kept records remain processed. When the shared Dream lease is active, unverifiable
-(missing or failed liveness probe), or corrupt, retention skips all agent-run and memory-history
-pruning for that run (not only per-run active directories or cursor rebase), leaving both
-artifact sets and the memory cursor untouched and recording the lease reason; the shared
-`classifyDreamLockWithLiveness` classifier and engine-record liveness check treat a missing or
-failing `processStatus` probe as unknown/unverifiable instead of falling back to `isAlive`. When
-anything is pruned a single bounded info notification is published with `source: retention`,
-`ref: /operations`, counts/bytes (including artifact busy-skipped counts), skipped active/busy chat
-counts, and any skipped Dream lease
-reason; nothing is sent when nothing is pruned, and publish failures are logged without
-discarding the prune result. The janitor runs synchronously at engine startup and on a
-24-hour `RETENTION_INTERVAL_MS` engine interval (unref'd and cleared on shutdown), and archive
-retention calls are skipped entirely when all configured days are 0. The same startup/24-hour
-cycle always purges notifications older than the fixed 30-day `NOTIFICATION_RETENTION_DAYS`
-constant independently of retention config or active categories, logging one bounded
+`src/application/retention-service.ts` owns the opt-in age purge for delegated session files and
+agent-run directories only. The config keys `delegated_session_retention_days` and
+`agent_run_retention_days` in `config.json` default to `0` (disabled, never delete) and are
+validated as finite non-negative numbers (`invalid_delegated_session_retention`,
+`invalid_agent_run_retention`). The retired keys `session_retention_days`,
+`memory_history_retention_days`, and `artifact_retention_days` are no longer seeded, validated, or
+read; existing config files carrying them still load with those keys ignored.
+
+Delegated per-task session JSONL files under `sessions/delegated/<role>/` whose mtime is older than
+`delegated_session_retention_days` are deleted in place, skipping sessions whose `(role, sessionId)`
+is active in the delegation runtime or whose session id is an active run. `agent-runs/<runId>/`
+directories whose newest nested mtime is older than `agent_run_retention_days` are removed
+recursively, skipping active run directories tracked by the delegation runtime and Dream, and
+failing closed by skipping the whole agent-run category while the shared Dream lease is active,
+unverifiable, or corrupt. Delegated role/session names and canonical UUID agent-run ids are
+validated and symlinks are skipped. There is no
+archive copy, gzip step, pre-archive, retention lock, retention notification, dry-run plan, or CLI
+prune command.
+
+The janitor runs synchronously at engine startup and on a 24-hour `RETENTION_INTERVAL_MS` interval
+(unref'd and cleared on shutdown), and each purge category is skipped when its configured days are
+0. The same startup/24-hour cycle always purges notifications older than the fixed 30-day
+`NOTIFICATION_RETENTION_DAYS` constant independently of purge config, logging one bounded
 `notifications_purged` count line (and `notifications_purge_failed` on failure) while leaving
-`chat_notices`, `jobs`, and other tables untouched. The janitor is the single writer for live
-state and calls `backend.removeChat(chatId)` after deleting a chat row to drop the resident Pi
-process and caches. `pi-kit prune` (`src/presentation/prune-args.ts`) parses `--sessions`, `--agent-runs`,
-`--artifacts`, `--older-than Nd`, `--dry-run` and rejects unknown, duplicate, positional, or malformed input
-with typed `invalid_prune_usage` (CLI exit 2); mutating CLI runs refuse with typed
-`prune_requires_engine_stopped` while the engine unit or live/unverifiable engine record is
-running, dry-run returns candidate paths/counts/bytes without touching files, rows, archive,
-cursor, or notifications, and every mutating run (janitor or standalone CLI) holds exclusive
-`run/retention.lock` with stale-lock recovery so pruning is single-writer. Notification purge is
-not a prune class: selectors and `--older-than` never change its fixed 30-day window. `DoctorService` adds
-an optional read-only `retention` check reporting sessions/agent-runs/uploads/artifacts/memory-history
-sizes/counts plus a dry-run plan (including the Dream lease skip reason) without mutating
-anything; optional failure does not change required-only `ok`. Retention requires
-no schema change, new dependency, or change to the existing chat-delete path. Durable tasks under `tasks/<chatId>/<taskId>/` are not a
-retention or prune category: retention never scans, archives, or counts them; deleting a chat
-removes `tasks/<chatId>/`, and individual tasks are deleted explicitly with `task_delete`.
+`chat_notices`, `jobs`, and other tables untouched. Chat sessions (`sessions/*.jsonl`), durable tasks
+under `tasks/<chatId>/<taskId>/`, artifacts under `artifacts/`, uploads, and memory history are not
+retention categories: the purge never scans, counts, or deletes them, and they are removed manually
+or through the existing explicit chat/task/artifact delete flows. `DoctorService` adds an optional
+read-only `retention` check reporting current delegated-session and agent-run counts/bytes without
+mutating anything; optional failure does not change required-only `ok`. Retention requires no
+schema change, new dependency, or change to the existing chat-delete path.
 
 ## Operations web surface
 
@@ -2155,9 +2119,8 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   with the truncated/omitted section summary when an injected section overflows its budget or
   `memory/MEMORY.md` exceeds its cap, so the operator can prune the source; a `memory/wiki/index.md`
   over cap is reported as a hygiene advisory without failing context health. The optional read-only
-  `retention` check reports sessions/agent-runs/
-  uploads/artifacts/memory-history sizes and counts plus a dry-run of the configured policy without mutating
-  files or the database. The optional read-only `task-store` check verifies the tasks directory is
+  `retention` check reports delegated-session and agent-run counts/bytes without mutating files or
+  the database. The optional read-only `task-store` check verifies the tasks directory is
   readable/writable and reports corrupt `task.json` paths. Optional failure does not change
   required-only overall `ok` or CLI exit status.
 - `BackupService` (`pi-kit backup [path]`) resolves the default destination under the runtime
@@ -2183,7 +2146,7 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   completed/failed notification per started run with no notification for validation or pre-abort,
   and always remove staging. Explicit destinations keep atomic overwrite semantics, relative paths
   resolve against the engine working directory, and the archive format, top-level directory, `run/`
-  contents, routes, retention, and notification schema are unchanged.
+  contents, routes, and notification schema are unchanged.
 - `.github/workflows/release.yml` creates a GitHub release for `v*.*.*` tags.
 - Dream change history/restore (`/dream-log`, `/dream-restore`) remains a documented follow-up.
 

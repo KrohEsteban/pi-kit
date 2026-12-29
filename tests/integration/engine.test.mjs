@@ -162,10 +162,8 @@ test("engine startup purges notifications older than 30 days even with retention
   const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
   mkdirSync(context.home, { recursive: true, mode: 0o700 });
   writeFileSync(paths.configFile, JSON.stringify({
-    session_retention_days: 0,
+    delegated_session_retention_days: 0,
     agent_run_retention_days: 0,
-    memory_history_retention_days: 0,
-    artifact_retention_days: 0,
   }));
   const nowMs = Date.now();
   const oldCreatedAt = new Date(nowMs - 31 * 86_400_000).toISOString();

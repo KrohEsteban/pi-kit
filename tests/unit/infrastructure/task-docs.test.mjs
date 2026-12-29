@@ -70,7 +70,7 @@ test("docs document the chat-scoped three-state task store, routes, UI, retentio
   assert.match(architecture, /brief\.md/);
   assert.match(architecture, /schema version 2/);
   assert.match(architecture, /task_brief_frozen/);
-  assert.match(architecture, /not a retention or prune category/i);
+  assert.match(architecture, /not\s+(?:a\s+)?retention(?:\s+or\s+prune)?\s+category/i);
   assert.match(architecture, /task-store/);
   assert.match(flat(architecture), /GET`\/`POST \/v1\/tasks\/<chatId>/);
   assert.match(flat(architecture), /GET`\/`PATCH`\/`DELETE \/v1\/tasks\/<chatId>\/<taskId>/);
