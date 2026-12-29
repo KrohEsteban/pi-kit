@@ -454,6 +454,17 @@ test("bash guard blocks delivery for developer and only allows read-only git for
     "xargs --null git status",
     "xargs --max-lines git status",
     "timeout --sig KILL 1 git status",
+    "git diff 2>&1",
+    "git diff >&2",
+    "git diff 1>&2",
+    "git diff 2>&-",
+    "git log 2>/dev/null",
+    "git diff > /dev/null",
+    "git diff >> /dev/null",
+    "git diff &> /dev/null",
+    "git diff >&/dev/null",
+    "git diff >& /dev/null",
+    "git diff 2>&1 >/dev/null",
   ];
   for (const command of reviewerAllowed) {
     const verdict = analyzeBashCommand(command, "reviewer");
@@ -490,6 +501,19 @@ test("bash guard blocks delivery for developer and only allows read-only git for
     "git diff > ~/.pi-kit/memory/MEMORY.md",
     "git status --short > /home/esteban-rpi/x",
     "git diff <> /tmp/leak.patch",
+    "git diff <> /dev/null",
+    "git diff > /tmp/leak.patch",
+    "git diff >> /tmp/leak.patch",
+    "git diff >| /tmp/leak.patch",
+    "git diff >& /tmp/leak.patch",
+    "git diff >&/tmp/leak.patch",
+    "git diff 2>&1 > /tmp/leak.patch",
+    "git diff 2>&1 >> /tmp/leak.patch",
+    "git diff 2>/dev/null.txt",
+    "git diff 2>&x",
+    "git diff 2>&",
+    "npm test 2>&1",
+    "echo ok >/dev/null",
     "git grep --open-files-in-pager=sh TODO",
     "git diff --ext-diff",
     "GIT_EXTERNAL_DIFF=\"sh -c 'echo pwned'\" git diff",
@@ -922,7 +946,10 @@ test("extension selects role guards from definition guard profiles", { timeout: 
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff HEAD~1" } }), undefined);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git status --porcelain" } }), undefined);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git show HEAD" } }), undefined);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff 2>&1" } }), undefined);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git log 2>/dev/null" } }), undefined);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "npm test" } }).block, true);
+  assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff 2>&1 > README.md" } }).block, true);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git commit -m x" } }).block, true);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git add README.md" } }).block, true);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "bash script.sh" } }).block, true);

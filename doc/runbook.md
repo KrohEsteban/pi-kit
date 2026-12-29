@@ -1173,8 +1173,9 @@ Guards are mechanical guardrails for cooperative agents over Pi tool calls, not 
 developer blocks writes outside the target directory or inside `PI_KIT_HOME`, git delivery
 commands, `gh`, shell `-c` commands containing them (including options before `-c`), and
 startup/environment injection (`BASH_ENV`, `ENV`, `env` assignments, `export`/`declare -x`, and
-startup shell options); reviewer allows only read-only git commands in `bash`, rejects write
-redirections and `<>`, and rejects write/edit; the orchestrator bash guard blocks writes to guarded
+startup shell options); reviewer allows only read-only git commands in `bash`, permits fd
+duplication (`2>&1`, `>&2`) and `/dev/null` output redirection, rejects write redirections to real
+files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and `<>`, and rejects write/edit; the orchestrator bash guard blocks writes to guarded
 memory paths through output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`. The bash guard's
 guaranteed property covers only its supported tokenizer subset (quotes, escapes, line
 continuations, heredoc syntax with quoted bodies not tokenized as shell, assignment/wrapper prefixes,

@@ -1091,7 +1091,7 @@ The **quality build** delegates coding work synchronously within the same chat t
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its session is separate from the developer
    session even for the same task, so it sees only its own prior rounds and never developer
    history or implementer narrative; its `bash` guard allows only read-only git
-   commands and rejects write redirections and `<>`. It receives the task brief or request, its acceptance criteria, and the full change since
+   commands, permits fd duplication (`2>&1`, `>&2`) and output redirection to `/dev/null`, and rejects write redirections to real files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and `<>`. It receives the task brief or request, its acceptance criteria, and the full change since
    the task base commit supplied by explicit `baseSha` or the durable per-task store (committed
    changes with `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and
    `git status`), without implementer narrative, never assumes `HEAD`, and its prompt always shows
@@ -1236,8 +1236,10 @@ prompts, tool allowlists, guard env flags, timeouts, artifact policy, workspace,
 supervision stay in one place. Guard profiles select the existing extension handlers without new
 environment variables: `none` registers no guard and relies on the tool allowlist, `developer`
 confines writes to the project and blocks delivery/`gh`/shell indirection and startup environment
-injection, `reviewer` blocks write/edit and allows only read-only git bash commands while rejecting
-write redirections and `<>`, and `dream` allows writes only under
+injection, `reviewer` blocks write/edit and allows only read-only git bash commands, permitting fd
+redirection duplication (`2>&1`, `>&2`) and `/dev/null` output redirection while rejecting
+write redirections to real files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and
+`<>`, and `dream` allows writes only under
 `memory/MEMORY.md` and `memory/wiki/`, resolving symlinks through the same path walker as the
 developer guard so symlink escapes and over-budget symlink chains fail closed.
 
@@ -2431,7 +2433,8 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
   `bash` tool calls, not an OS sandbox. Its guaranteed property is scoped to the supported
   tokenizer subset (quotes, escapes, line continuations, heredoc syntax with quoted bodies not tokenized
   as shell, assignment/wrapper prefixes, and modeled substitutions): reviewer allows only read-only
-  git and rejects write redirections/`<>`; orchestrator blocks guarded-memory writes through
+  git, permits fd duplication (`2>&1`, `>&2`) and `/dev/null` output redirection, and rejects write
+  redirections to real files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and `<>`; orchestrator blocks guarded-memory writes through
   output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`; developer blocks git delivery, `gh`,
   shell `-c` commands containing them (with options before `-c`), and startup/environment injection
   (`BASH_ENV`, `ENV`, `env`, `export`/`declare -x`, startup shell options). Unsupported constructs
