@@ -145,7 +145,7 @@ function streamWritable(response: ServerResponse): boolean {
   return !response.writableEnded && !response.destroyed;
 }
 
-export function writeSseStream(response: ServerResponse, payload: string): boolean {
+function writeStream(response: ServerResponse, payload: string): boolean {
   if (!streamWritable(response)) return false;
   try {
     response.write(payload);
@@ -153,6 +153,10 @@ export function writeSseStream(response: ServerResponse, payload: string): boole
   } catch {
     return false;
   }
+}
+
+export function writeSseStream(response: ServerResponse, payload: string): boolean {
+  return writeStream(response, payload);
 }
 
 function json(
@@ -455,15 +459,25 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           "cache-control": "no-store",
         });
         let finished = false;
+        let disconnected = false;
+        const cancelDelegation = (): void => {
+          try {
+            delegations.cancelChat(identity);
+          } catch (error) {
+            logError(defaultLogger, error, { code: "delegation_disconnect_cancel_failed" });
+          }
+        };
+        const onDisconnect = (): void => {
+          if (disconnected || finished) return;
+          disconnected = true;
+          cancelDelegation();
+        };
         const send = (record: unknown): void => {
-          if (!finished) response.write(`${JSON.stringify(record)}\n`);
+          if (finished || disconnected) return;
+          if (!writeStream(response, `${JSON.stringify(record)}\n`)) onDisconnect();
         };
-        const onClose = (): void => {
-          if (finished) return;
-          finished = true;
-          delegations.cancelChat(identity);
-        };
-        response.on("close", onClose);
+        response.on("error", onDisconnect);
+        response.on("close", onDisconnect);
         try {
           const result = await delegations.run(identity, delegation, (message, progress) => {
             const record: Record<string, unknown> = { type: "progress", message };
@@ -479,8 +493,8 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           send({ type: "error", code: appError.code, message: appError.message });
         } finally {
           finished = true;
-          response.off("close", onClose);
-          if (!response.writableEnded) response.end();
+          response.off("close", onDisconnect);
+          if (streamWritable(response)) response.end();
         }
         return;
       }

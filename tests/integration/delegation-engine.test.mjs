@@ -93,9 +93,11 @@ function setupContext(t, extraEnv = {}) {
     initialSha,
     envLog,
     argsLog,
+    stderr: "",
     engine: null,
   };
   context.start = async () => {
+    context.stderr = "";
     const child = spawn(process.execPath, [resolve("dist/cli.js"), "serve"], {
       cwd: process.cwd(),
       env: {
@@ -113,6 +115,7 @@ function setupContext(t, extraEnv = {}) {
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.stderr.on("data", (chunk) => { context.stderr += chunk.toString("utf8"); });
     context.engine = child;
     await waitFor(async () => (await fetch(`${baseUrl}/healthz`)).ok, "engine health");
   };
@@ -481,6 +484,48 @@ test("aborting the extension delegation transport cancels its child and releases
   await waitFor(() => !isAlive(delegatedPid), "delegated child exited after client abort");
   assert.equal(tools.has("deliver"), false);
   rmSync(pidFile, { force: true });
+});
+
+test("client disconnect during NDJSON delegation cancels the child and keeps the engine healthy", { timeout: 45_000 }, async (t) => {
+  const pidFile = join(tmpdir(), `pi-kit-delegate-disconnect-${Date.now()}-${Math.random()}.pid`);
+  const context = setupContext(t, {
+    FAKE_DELEGATE_HANG: "1",
+    FAKE_DELEGATE_PID_FILE: pidFile,
+  });
+  t.after(() => rmSync(pidFile, { force: true }));
+  await context.start();
+  const channel = await chatDelegationChannel(context);
+
+  const controller = new AbortController();
+  const pending = fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${channel.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      role: "developer",
+      directory: context.project,
+      task: "Hang until the client disconnects mid-stream.",
+    }),
+    signal: controller.signal,
+  });
+  const response = await pending;
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /application\/x-ndjson/);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const firstChunk = await reader.read();
+  assert.equal(firstChunk.done, false);
+  const firstRecord = JSON.parse(decoder.decode(firstChunk.value).trim().split("\n")[0]);
+  assert.equal(firstRecord.type, "progress");
+
+  await waitFor(() => existsSync(pidFile), "delegated child pid file");
+  const delegatedPid = Number(readFileSync(pidFile, "utf8"));
+  assert.equal(isAlive(delegatedPid), true);
+
+  controller.abort();
+  await waitFor(() => !isAlive(delegatedPid), "delegated child exited after NDJSON client disconnect");
+  assert.equal(context.engine.exitCode, null, "engine must stay alive after NDJSON client disconnect");
+  assert.equal((await fetch(`${context.baseUrl}/healthz`)).status, 200);
+  assert.doesNotMatch(context.stderr, /uncaught_exception|unhandled_rejection|Unhandled 'error' event/);
 });
 
 test("cancelling a chat cancels its active delegated child", { timeout: 45_000 }, async (t) => {
