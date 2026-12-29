@@ -110,6 +110,11 @@ function safeRefKind(ref: string): NotificationRefKind | null {
   return classifyNotificationRef(ref);
 }
 
+function normalizeNotificationSource(source: string): string {
+  const normalized = source.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : "unknown";
+}
+
 function createRefElement(ref: string): HTMLElement {
   const kind = safeRefKind(ref);
   if (kind === null) {
@@ -214,13 +219,17 @@ function createCardView(initialRecord: NotificationRecord): CardView {
 
   const update = (next: NotificationRecord): void => {
     record = next;
+    const normalizedSource = normalizeNotificationSource(record.source);
     card.dataset.level = record.level;
+    card.dataset.source = normalizedSource;
     card.dataset.read = String(record.readAt !== null);
     card.dataset.notificationId = record.id;
 
     level.dataset.level = record.level;
     level.textContent = t(`notifications.level_${record.level}` as TranslationKey);
-    source.textContent = record.source;
+    source.dataset.source = normalizedSource;
+    source.textContent = normalizedSource;
+    source.setAttribute("aria-label", formatMessage("notifications.source_label", { source: normalizedSource }));
     time.dateTime = record.createdAt;
     time.textContent = formatTimestamp(record.createdAt);
     state.textContent = record.readAt === null ? t("notifications.unread") : t("notifications.read");

@@ -79,7 +79,12 @@ while keeping user messages plain text, and uses the full Pi toolset (`read`, `b
 `/notifications` global inbox with an unread badge in the chat sidebar, composable level and unread
 filters, a visible unread count, cursor pagination with a native **Load more notifications** button
 (50 per page), mark-one and clearly scoped mark-all read actions, safe relative or http(s)
-reference links, and DOM-only keyed rendering. The page polls the engine every 5 seconds with a
+reference links, and DOM-only keyed rendering. Each card exposes `data-source` and `data-level`:
+token-based source colors distinguish `job`/cron, `dream`, `update`, `memory`, `backup`,
+`retention`, `orchestrator`, and `engine`/unknown (neutral fallback) on the card border/tint and
+source badge while info/warning/error keeps its own left-border and badge color, read/unread state
+stays independent, and visible plus accessible source/level labels keep color from being the only
+signal. The page polls the engine every 5 seconds with a
 single-flight recursive timer while visible, syncs immediately on focus, returning visible, and
 manual refresh, merges newly inserted notifications from other processes without duplicates, and
 preserves active filters and loaded older pages; mark-all applies only to the active
@@ -1065,7 +1070,8 @@ outcomes are delivered as `chat_notices`/SSE `notice` events in the target chat 
 the global notification centre as `update` notifications, while notification-centre records are
 never injected into Pi session transcripts. Stored notification titles and bodies stay English;
 the `/notifications` page localizes its own labels, filters, scope hints, pagination, and controls.
-Delegated roles do not receive `notifications_list`, `notify`, or `cron`.
+Chat notices carry no source field and stay level-coded only; source color identity applies to
+`/notifications` cards. Delegated roles do not receive `notifications_list`, `notify`, or `cron`.
 
 ## Chat artifacts
 

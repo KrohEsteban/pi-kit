@@ -1749,9 +1749,15 @@ forwarding the exact query string (including filters and cursor). The authentica
 `/notifications` page renders DOM APIs only (no `innerHTML`) with keyed card reconciliation, a
 native level select and **Unread only** checkbox that compose into `level`/`unread=1` list queries
 (with `limit=50` and optional `cursor`), a visible global unread count plus `aria-live` status,
-localized timestamps/states, level colors, distinct unfiltered/filtered empty and loading states,
-and safe references (same-origin relative links or external http(s) links with
-`rel="noopener noreferrer"`; non-safe references stay text and unsafe schemes are never linked).
+localized timestamps/states, and independent level and source identity: every card exposes
+`data-level` and `data-source`, CSS tokens in `web/styles/app.css` color `job`/cron (exclusive),
+`dream`, `update`, `memory`, `backup`, `retention`, and `orchestrator` with a neutral
+`engine`/unknown fallback on the card border/tint and source badge, while info/warning/error keeps
+its own left border and level badge and read/unread opacity remains separate; text labels plus
+accessible `notifications.source_label` and level text keep color from being the only signal.
+Distinct unfiltered/filtered empty and loading states and safe references (same-origin relative
+links or external http(s) links with `rel="noopener noreferrer"`; non-safe references stay text
+and unsafe schemes are never linked) are preserved.
 Filter changes reset loaded pages, cursor, and view epoch and ignore stale responses. The native
 **Load more notifications** button sends `nextCursor` with the same filters, appends only unseen
 ids in newest-first order (deduping overlapping pages), exposes `aria-busy`/disabled single-flight
@@ -2336,8 +2342,10 @@ array for old web clients, and the UI renders initial/older history, snapshot/to
 SSE notices, reload/switch/resync, and older pages once each with per-chat
 `renderedNoticeIds`/`renderedHistoryEntryIds` dedupe and `data-notice-id`; chat-scoped notices stay
 separate from notification-centre rows (projected into both channels for host updates) and neither
-is injected into Pi session transcripts. Deleting a chat removes its `chat_notices` rows in the
-same transaction while the update operation record and notification-centre row remain. `pi-kit
+is injected into Pi session transcripts. Chat notices have no source field and remain level-coded
+only; source color coding applies to `/notifications` cards. Deleting a chat removes its
+`chat_notices` rows in the same transaction while the update operation record and
+notification-centre row remain. `pi-kit
 doctor` exposes the latest operation as an optional `update-operation` check (status, id, kind,
 revisions, finish, error, step statuses; `ok` false for failed, interrupted, or cancelled) and
 operators inspect rows directly with SQLite; cancellation is the documented `systemctl --user stop

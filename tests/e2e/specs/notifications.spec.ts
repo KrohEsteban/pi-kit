@@ -25,7 +25,19 @@ function buildSeedNotifications(count = SEED_COUNT): SeedNotification[] {
   for (let index = 0; index < count; index += 1) {
     const createdAt = new Date(SEED_BASE_MS - index * 1000).toISOString();
     let level: NotificationLevel = index % 3 === 0 ? "info" : index % 3 === 1 ? "warning" : "error";
-    let source = ["dream", "backup", "update", "job", "orchestrator", "chat"][index % 6] ?? "chat";
+    let source = [
+      "dream",
+      "backup",
+      "update",
+      "job",
+      "orchestrator",
+      "chat",
+      "memory",
+      "retention",
+      "engine",
+      "cron",
+      "mystery",
+    ][index % 11] ?? "chat";
     let title = `Seed notification ${index}`;
     let ref: string | null = index % 2 === 0 ? "/operations" : null;
     let readAt: string | null = index >= 6 && index % 5 === 0
@@ -142,6 +154,10 @@ test("notification centre pages through 75 records, shows producer entries, and 
   }
   await expect(page.locator('[data-notification-id="seed-notification-5"] .notification-source')).toHaveText("dream");
   await expect(page.locator('[data-notification-id="seed-notification-5"] .notification-level')).toHaveText("Error");
+  await expect(page.locator('[data-notification-id="seed-notification-5"]')).toHaveAttribute("data-source", "dream");
+  await expect(page.locator('[data-notification-id="seed-notification-5"]')).toHaveAttribute("data-level", "error");
+  await expect(page.locator('[data-notification-id="seed-notification-3"]')).toHaveAttribute("data-source", "job");
+  await expect(page.locator('[data-notification-id="seed-notification-3"]')).toHaveAttribute("data-level", "info");
   const cardStateStyle = await page.locator(".notification-card .notification-state").first().evaluate((node) => {
     const style = getComputedStyle(node);
     return {
@@ -153,6 +169,68 @@ test("notification centre pages through 75 records, shows producer entries, and 
   expect(cardStateStyle.borderStyle).toBe("none");
   expect(cardStateStyle.paddingTop).toBe("0px");
   expect(cardStateStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+
+  const sourceIdentity = await page.evaluate(() => {
+    const read = (source: string) => {
+      const card = document.querySelector<HTMLElement>(`.notification-card[data-source="${source}"]`);
+      if (!card) throw new Error(`missing notification source ${source}`);
+      const badge = card.querySelector<HTMLElement>(".notification-source");
+      const levelBadge = card.querySelector<HTMLElement>(".notification-level");
+      if (!badge || !levelBadge) throw new Error(`missing badges for ${source}`);
+      const style = getComputedStyle(card);
+      return {
+        badgeColor: getComputedStyle(badge).color,
+        borderLeft: style.borderLeftColor,
+        borderTop: style.borderTopColor,
+        text: badge.textContent,
+        ariaLabel: badge.getAttribute("aria-label"),
+        levelText: levelBadge.textContent,
+      };
+    };
+    return {
+      job: read("job"),
+      cron: read("cron"),
+      dream: read("dream"),
+      update: read("update"),
+      memory: read("memory"),
+      backup: read("backup"),
+      retention: read("retention"),
+      orchestrator: read("orchestrator"),
+      engine: read("engine"),
+      unknown: read("chat"),
+    };
+  });
+  const distinctSources = [
+    "job",
+    "dream",
+    "update",
+    "memory",
+    "backup",
+    "retention",
+    "orchestrator",
+  ] as const;
+  expect(new Set(distinctSources.map((source) => sourceIdentity[source].badgeColor)).size).toBe(
+    distinctSources.length,
+  );
+  expect(sourceIdentity.cron.badgeColor).toBe(sourceIdentity.job.badgeColor);
+  expect(sourceIdentity.unknown.badgeColor).toBe(sourceIdentity.engine.badgeColor);
+  expect(sourceIdentity.job.badgeColor).not.toBe(sourceIdentity.unknown.badgeColor);
+  expect(sourceIdentity.job.borderTop).not.toBe(sourceIdentity.unknown.borderTop);
+  expect(sourceIdentity.job.text).toBe("job");
+  expect(sourceIdentity.job.ariaLabel).toBe("Source: job");
+  expect(sourceIdentity.job.levelText).toBe("Info");
+
+  const jobError = await page.locator('.notification-card[data-source="job"][data-level="error"]').first().evaluate((node) => {
+    const card = node as HTMLElement;
+    const badge = card.querySelector<HTMLElement>(".notification-source");
+    if (!badge) throw new Error("missing job error source badge");
+    return {
+      badgeColor: getComputedStyle(badge).color,
+      borderLeft: getComputedStyle(card).borderLeftColor,
+    };
+  });
+  expect(jobError.badgeColor).toBe(sourceIdentity.job.badgeColor);
+  expect(jobError.borderLeft).not.toBe(sourceIdentity.job.borderLeft);
 
   const loadMore = page.locator("#load-more-notifications");
   await expect(loadMore).toBeVisible();
@@ -275,6 +353,10 @@ test("mark-one, filtered mark-all scope, global mark-all, and unread counts pers
   await expect(firstCard).toHaveAttribute("data-read", "false");
   await firstCard.getByRole("button", { name: "Mark as read" }).click();
   await expect(firstCard).toHaveAttribute("data-read", "true");
+  await expect(firstCard).toHaveAttribute("data-source", "dream");
+  await expect(firstCard).toHaveAttribute("data-level", "info");
+  await expect(firstCard.locator(".notification-source")).toHaveText("dream");
+  await expect(firstCard.locator(".notification-level")).toHaveText("Info");
   await expect(firstCard.locator(".notification-state")).toHaveText("Read");
   await expect(firstCard.getByRole("button", { name: "Mark as read" })).toHaveCount(0);
   await expect(page.locator("#notifications-unread-count")).toHaveText(`${initialUnread - 1} unread`);

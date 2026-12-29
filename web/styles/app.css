@@ -17,6 +17,15 @@
   --success: #34d399;
   --danger: #fb7185;
   --warning: #fbbf24;
+  --notification-source-job: #22d3ee;
+  --notification-source-dream: #c4b5fd;
+  --notification-source-update: #4ade80;
+  --notification-source-memory: #f472b6;
+  --notification-source-backup: #fbbf24;
+  --notification-source-retention: #fb923c;
+  --notification-source-orchestrator: #60a5fa;
+  --notification-source-engine: #a1a1aa;
+  --notification-source-unknown: var(--notification-source-engine);
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -337,13 +346,22 @@ input:not([type="file"]), select { min-height: 2.75rem; }
 .notifications-scope-hint { margin: 0; color: var(--muted); font-size: .76rem; line-height: 1.4; overflow-wrap: anywhere; }
 .notification-list { display: grid; gap: .7rem; min-width: 0; }
 .notification-list > .notification-state { margin: 0; padding: .85rem .95rem; border: 1px dashed var(--border); border-radius: .75rem; background: var(--panel); color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; }
-.notification-card { display: grid; gap: .45rem; min-width: 0; padding: .85rem .95rem; border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: .75rem; background: var(--panel); }
+.notification-card { --notification-source: var(--notification-source-unknown); --notification-level: var(--accent); display: grid; gap: .45rem; min-width: 0; padding: .85rem .95rem; border: 1px solid color-mix(in srgb, var(--notification-source) 45%, var(--border)); border-left: 4px solid var(--notification-level); border-radius: .75rem; background: linear-gradient(90deg, color-mix(in srgb, var(--notification-source) 10%, var(--panel)) 0, var(--panel) 36%); }
 .notification-card:focus { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
-.notification-card[data-level="warning"] { border-left-color: var(--warning); }
-.notification-card[data-level="error"] { border-left-color: var(--danger); }
+.notification-card[data-source="job"], .notification-card[data-source="cron"] { --notification-source: var(--notification-source-job); }
+.notification-card[data-source="dream"] { --notification-source: var(--notification-source-dream); }
+.notification-card[data-source="update"] { --notification-source: var(--notification-source-update); }
+.notification-card[data-source="memory"] { --notification-source: var(--notification-source-memory); }
+.notification-card[data-source="backup"] { --notification-source: var(--notification-source-backup); }
+.notification-card[data-source="retention"] { --notification-source: var(--notification-source-retention); }
+.notification-card[data-source="orchestrator"] { --notification-source: var(--notification-source-orchestrator); }
+.notification-card[data-source="engine"], .notification-card[data-source="unknown"] { --notification-source: var(--notification-source-engine); }
+.notification-card[data-level="warning"] { --notification-level: var(--warning); }
+.notification-card[data-level="error"] { --notification-level: var(--danger); }
 .notification-card[data-read="true"] { opacity: .68; }
 .notification-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; color: var(--muted); font-size: .74rem; }
 .notification-level { padding: .1rem .4rem; border: 1px solid var(--border); border-radius: 999px; font-size: .65rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; }
+.notification-source { padding: .1rem .4rem; border: 1px solid color-mix(in srgb, var(--notification-source) 55%, var(--border)); border-radius: 999px; background: color-mix(in srgb, var(--notification-source) 14%, transparent); color: var(--notification-source); font-size: .65rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; overflow-wrap: anywhere; }
 .notification-level[data-level="info"] { color: var(--accent-soft); }
 .notification-level[data-level="warning"] { color: var(--warning); }
 .notification-level[data-level="error"] { color: var(--danger); }

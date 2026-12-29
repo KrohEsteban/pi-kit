@@ -680,7 +680,13 @@ does not change the contract for recent rows, unread counts, `notifications_list
 
 Publish failures log `notification_publish_failed` and preserve the original operation, job, or
 Dream outcome rather than rolling it back or duplicating work. Stored titles and bodies remain
-English; the web page localizes its own labels, scope hints, pagination, and errors.
+English; the web page localizes its own labels, scope hints, pagination, and errors. Each
+`/notifications` card exposes `data-source` and `data-level` for independent source and level
+styling: token-based source colors (job/cron exclusive, dream, update, memory, backup, retention,
+orchestrator, neutral engine/unknown fallback) style the card border/tint and source badge while
+the level retains its own left border and badge, read/unread stays separate, and visible plus
+accessible labels keep color from being the only signal. Inline chat notices have no source field
+and stay level-coded only.
 
 ### Inline chat notices versus the global inbox
 
