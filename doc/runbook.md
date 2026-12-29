@@ -1554,7 +1554,11 @@ the conflict. Pi loads only one context file per directory in the order `AGENTS.
 `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`, so any of those files already present in the
 agent directory is treated as the same conflict and pi-kit does not write `AGENTS.md`: review the
 file, then move it aside (or set `AGENTS.override.md` yourself) or copy the package instructions
-into your own file if you want to manage it yourself.
+into your own file if you want to manage it yourself. If the managed file is missing or the conflict
+leaves an operator file in place, the orchestrator extension injects the package `roles/AGENTS.md`
+as a prompt section in orchestrator sessions so the delegation and review contract still reaches the
+model; the extension's delegation tool descriptions and `promptGuidelines` stay compact pointers to
+`roles/AGENTS.md`, `skills/create-pr`, and `skills/code-review`.
 
 A terminal `pi` session and the web chat's Pi RPC process both load the shared file as a normal Pi
 context file. Terminal sessions additionally load project `AGENTS.md`/`CLAUDE.md`; the web chat runs

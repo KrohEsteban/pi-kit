@@ -988,15 +988,23 @@ re-evaluate the official client and examples. Upstream references:
 ## Orchestrator instructions
 
 `roles/AGENTS.md` is the only authoritative orchestrator instruction file. It stays minimal
-(identity, delegation and approval flow, memory/status pointers); tool descriptions, prompt
-templates, and these docs carry the details. The file starts with a pi-kit managed marker and is
-installed at `<agent dir>/AGENTS.md` (`~/.pi/agent/AGENTS.md`, or `PI_CODING_AGENT_DIR` when set) by
-`pi-kit start`, `pi-kit restart`, and `pi-kit service install`. A managed file is refreshed
+(identity, delegation and approval flow, memory/status pointers) while carrying the full delegation
+and review contract; the extension's delegation tool descriptions and `promptGuidelines` stay
+compact pointers to `roles/AGENTS.md`, `skills/create-pr`, and `skills/code-review`, and prompt
+templates and these docs carry supporting detail. The file starts with a pi-kit managed marker and
+is installed at `<agent dir>/AGENTS.md` (`~/.pi/agent/AGENTS.md`, or `PI_CODING_AGENT_DIR` when set)
+by `pi-kit start`, `pi-kit restart`, and `pi-kit service install`. A managed file is refreshed
 idempotently; an existing operator-authored `AGENTS.md` without the marker is preserved and reported
 by `pi-kit doctor` (`orchestrator-instructions`). Pi loads only one context file per directory
 (`AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD` in precedence order), so
 any other existing candidate in the agent directory is also treated as a conflict: pi-kit does not
 write `AGENTS.md`, leaves the operator file untouched, and doctor reports the conflict.
+
+If the managed file is missing or a conflict leaves an operator file in place, the orchestrator
+extension's `before_agent_start` handler injects the package `roles/AGENTS.md` as a
+`pi-kit-orchestrator-contract` prompt section, so the orchestrator still receives the contract
+without overwriting the operator file. When the managed file is loaded normally, no extra section is
+injected.
 
 Both a terminal `pi` session and the web chat's Pi RPC process load the shared file through Pi's
 normal context-file discovery. Context files are additive, so a terminal session in a project also

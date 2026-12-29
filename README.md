@@ -126,7 +126,11 @@ and `pi-kit service install` install it as `~/.pi/agent/AGENTS.md` (or
 chat's Pi RPC process both load it as a normal Pi context file; an operator-authored `AGENTS.md`
 without the pi-kit managed marker, or another Pi agent-directory context file
 (`AGENTS.override.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`), is never overwritten and
-`pi-kit doctor` reports the conflict. The chat RPC child passes
+`pi-kit doctor` reports the conflict. If the managed file is absent or a conflict leaves an operator
+file in place, the orchestrator extension injects the package `roles/AGENTS.md` for orchestrator
+sessions so the contract still reaches the model, while delegation tool descriptions and
+`promptGuidelines` stay compact pointers to `roles/AGENTS.md` and the `create-pr`/`code-review`
+skills. The chat RPC child passes
 `--no-extensions --extension extensions/index.ts`, keeping package prompt templates and skills
 enabled while disabling discovered and built-in extensions (including `/llama` and `/mcp`); see
 [Orchestrator instructions](doc/architecture.md#orchestrator-instructions) and the
