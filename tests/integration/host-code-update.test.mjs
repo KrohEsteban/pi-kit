@@ -884,6 +884,21 @@ async function startEngine(t, context) {
   };
 }
 
+function parseStderrJsonLines(stderr) {
+  return stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line));
+}
+
+function parseCliError(stderr, code) {
+  const error = parseStderrJsonLines(stderr)
+    .find((entry) => entry.event === undefined && entry.code === code);
+  if (error === undefined) throw new Error(`Missing CLI error ${code} in stderr: ${stderr}`);
+  return error;
+}
+
 function parseSseEvents(text) {
   return text.split("\n\n").flatMap((block) => {
     const data = block
@@ -1738,7 +1753,7 @@ test("update preflight refuses inactive units or a missing systemd-run before re
     const context = await setup(t, { engineActive: false });
     const result = runPackageCli(context, ["update"], inChatEnv());
     assert.equal(result.status, 1);
-    const error = JSON.parse(result.stderr);
+    const error = parseCliError(result.stderr, "update_dispatch_unavailable");
     assert.equal(error.code, "update_dispatch_unavailable");
     assert.match(error.message, /active pi-kit-engine\.service/);
     assert.match(error.message, /pi-kit service install/);
@@ -1758,7 +1773,7 @@ test("update preflight refuses inactive units or a missing systemd-run before re
     context.env = { ...context.env, PATH: context.localBin };
     const result = runPackageCli(context, ["update"], inChatEnv());
     assert.equal(result.status, 1);
-    const error = JSON.parse(result.stderr);
+    const error = parseCliError(result.stderr, "update_dispatch_unavailable");
     assert.equal(error.code, "update_dispatch_unavailable");
     assert.match(error.message, /systemd-run/);
     assert.match(error.message, /external terminal/);
@@ -1779,7 +1794,14 @@ test("update dispatch failure after recording leaves the notice pending, then th
   setConfig(context, { systemdRunDispatchFail: true });
   const result = runPackageCli(context, ["update"], inChatEnv());
   assert.equal(result.status, 1);
-  const error = JSON.parse(result.stderr);
+  const stderrEntries = parseStderrJsonLines(result.stderr);
+  const dispatchLog = stderrEntries.find((entry) => entry.event === "update_dispatch_failed");
+  assert.ok(dispatchLog, result.stderr);
+  assert.equal(dispatchLog.level, "error");
+  assert.equal(dispatchLog.code, "update_dispatch_unavailable");
+  assert.match(dispatchLog.operationId, OPERATION_ID_PATTERN);
+  assert.ok(!JSON.stringify(dispatchLog).includes("dispatch-secret"));
+  const error = parseCliError(result.stderr, "update_dispatch_unavailable");
   assert.equal(error.code, "update_dispatch_unavailable");
   assert.match(error.message, /systemd user session/);
   assert.ok(!error.message.includes("dispatch-secret"));
@@ -1790,6 +1812,7 @@ test("update dispatch failure after recording leaves the notice pending, then th
   t.after(() => chats.close());
   const latest = updates.latestOperation();
   const operationId = latest.operation.id;
+  assert.equal(operationId, dispatchLog.operationId);
   assert.equal(latest.operation.kind, "update");
   assert.equal(latest.operation.status, "failed");
   assert.equal(latest.operation.errorCode, "update_dispatch_unavailable");
@@ -1857,7 +1880,7 @@ test("restart and update share single-flight with 409 update_in_progress and no 
     const firstPayload = JSON.parse(first.stdout);
     const second = runPackageCli(context, ["restart"], inChatEnv());
     assert.equal(second.status, 1);
-    const error = JSON.parse(second.stderr);
+    const error = parseCliError(second.stderr, "update_in_progress");
     assert.equal(error.code, "update_in_progress");
     assert.ok(error.message.includes(firstPayload.operationId));
     const events = readEvents(context);
@@ -1877,7 +1900,7 @@ test("restart and update share single-flight with 409 update_in_progress and no 
     const firstPayload = JSON.parse(first.stdout);
     const second = runPackageCli(context, ["update"], inChatEnv());
     assert.equal(second.status, 1);
-    const error = JSON.parse(second.stderr);
+    const error = parseCliError(second.stderr, "update_in_progress");
     assert.equal(error.code, "update_in_progress");
     assert.ok(error.message.includes(firstPayload.operationId));
     const events = readEvents(context);
@@ -2105,7 +2128,7 @@ test("external terminal pi-kit update is refused without mutation while external
   const context = await setup(t);
   const refused = runExternalPackageCli(context, ["update"]);
   assert.equal(refused.status, 1);
-  const error = JSON.parse(refused.stderr);
+  const error = parseCliError(refused.stderr, "update_requires_host_pi_cli");
   assert.equal(error.code, "update_requires_host_pi_cli");
   assert.match(error.message, /pi update git:github\.com\/KrohEsteban\/pi-kit/);
   assert.match(error.message, /pi-kit restart \[--tunnel\]/);
@@ -2381,7 +2404,7 @@ test("direct CLI commands keep refusing a legacy migration while the engine is a
   for (const args of [["status"], ["doctor"], ["start"]]) {
     const refused = runPackageCli(context, args);
     assert.equal(refused.status, 1, `${args.join(" ")} must fail`);
-    const error = JSON.parse(refused.stderr);
+    const error = parseCliError(refused.stderr, "database_migration_requires_engine_stopped");
     assert.equal(error.code, "database_migration_requires_engine_stopped", args.join(" "));
     assert.match(error.message, /Stop pi-kit-engine\.service and restart it \(or restart the host\) to migrate/);
     assert.equal(existsSync(legacyPath), true);
@@ -2390,7 +2413,7 @@ test("direct CLI commands keep refusing a legacy migration while the engine is a
 
   const externalUpdate = runExternalPackageCli(context, ["update"]);
   assert.equal(externalUpdate.status, 1);
-  const externalError = JSON.parse(externalUpdate.stderr);
+  const externalError = parseCliError(externalUpdate.stderr, "update_requires_host_pi_cli");
   assert.equal(externalError.code, "update_requires_host_pi_cli");
   assert.equal(existsSync(legacyPath), true);
   assert.equal(existsSync(context.paths.databaseFile), false);
