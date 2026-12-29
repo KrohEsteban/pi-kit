@@ -214,6 +214,21 @@ function lines(path) {
   return content.length === 0 ? [] : content.split("\n");
 }
 
+function parseStderrJsonLines(stderr) {
+  return stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line));
+}
+
+function parseCliError(stderr, code) {
+  const error = parseStderrJsonLines(stderr)
+    .find((entry) => entry.event === undefined && entry.code === code);
+  if (error === undefined) throw new Error(`Missing CLI error ${code} in stderr: ${stderr}`);
+  return error;
+}
+
 function systemdRunCalls(context) {
   return lines(context.systemdRunLog).map((line) => JSON.parse(line));
 }
@@ -490,7 +505,7 @@ test("a second in-chat restart is rejected with update_in_progress and creates n
   assert.equal(first.status, 0, first.stderr || first.stdout);
   const second = runCli(context, ["restart"], inChatEnv({ FAKE_SYSTEMD_RUN_EXEC: "0" }));
   assert.equal(second.status, 1);
-  const error = JSON.parse(second.stderr);
+  const error = parseCliError(second.stderr, "update_in_progress");
   assert.equal(error.code, "update_in_progress");
   assert.match(error.message, new RegExp(JSON.parse(first.stdout).operationId));
   assert.equal(systemdRunCalls(context).length, 1);
@@ -506,15 +521,14 @@ test("unavailable systemd-run reports update_dispatch_unavailable with no host m
     FAKE_SYSTEMD_RUN_FAIL: "1",
   }));
   assert.equal(failed.status, 1);
-  const stderrEntries = failed.stderr.trim().split("\n").map((line) => JSON.parse(line));
+  const stderrEntries = parseStderrJsonLines(failed.stderr);
   const dispatchLog = stderrEntries.find((entry) => entry.event === "update_dispatch_failed");
   assert.ok(dispatchLog, failed.stderr);
   assert.equal(dispatchLog.level, "error");
   assert.equal(dispatchLog.code, "update_dispatch_unavailable");
   assert.match(dispatchLog.operationId, OPERATION_ID_PATTERN);
   assert.equal(typeof dispatchLog.message, "string");
-  const error = stderrEntries.find((entry) => entry.event === undefined && entry.code === "update_dispatch_unavailable");
-  assert.ok(error, failed.stderr);
+  const error = parseCliError(failed.stderr, "update_dispatch_unavailable");
   assert.equal(error.code, "update_dispatch_unavailable");
   assert.match(error.message, /systemd user session/);
   assert.match(error.message, /pi-kit service install/);
@@ -554,7 +568,7 @@ test("inactive engine unit refuses in-chat dispatch before recording an operatio
     FAKE_SYSTEMD_RUN_EXEC: "0",
   }));
   assert.equal(result.status, 1);
-  const error = JSON.parse(result.stderr);
+  const error = parseCliError(result.stderr, "update_dispatch_unavailable");
   assert.equal(error.code, "update_dispatch_unavailable");
   assert.match(error.message, /active pi-kit-engine\.service/);
   assert.match(error.message, /pi-kit service install/);
@@ -961,7 +975,7 @@ test("running internal update-run id is rejected before config or host construct
 
   const running = runCli(context, ["internal", "update-run", runningId]);
   assert.equal(running.status, 1);
-  assert.equal(JSON.parse(running.stderr).code, "update_operation_running");
+  assert.equal(parseCliError(running.stderr, "update_operation_running").code, "update_operation_running");
   assert.equal(existsSync(context.paths.configFile), false);
   assert.equal(existsSync(context.paths.envFile), false);
   assert.equal(existsSync(context.paths.memoryDirectory), false);
@@ -1035,7 +1049,7 @@ test("terminal and missing internal update-run ids exit without config, memory, 
 
   const missing = runCli(context, ["internal", "update-run", missingId]);
   assert.equal(missing.status, 1);
-  assert.equal(JSON.parse(missing.stderr).code, "update_operation_not_found");
+  assert.equal(parseCliError(missing.stderr, "update_operation_not_found").code, "update_operation_not_found");
   assert.equal(existsSync(context.paths.configFile), false);
   assert.equal(existsSync(context.paths.envFile), false);
   assert.equal(existsSync(context.paths.memoryDirectory), false);
@@ -1048,7 +1062,7 @@ test("terminal and missing internal update-run ids exit without config, memory, 
     { PI_KIT_HOME: emptyHome },
   );
   assert.equal(freshMissing.status, 1);
-  assert.equal(JSON.parse(freshMissing.stderr).code, "update_operation_not_found");
+  assert.equal(parseCliError(freshMissing.stderr, "update_operation_not_found").code, "update_operation_not_found");
   assert.equal(existsSync(emptyHome), false);
 });
 
