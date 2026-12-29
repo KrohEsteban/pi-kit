@@ -8,6 +8,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -111,6 +112,51 @@ test("engine startup janitor purges only old delegated sessions and agent runs",
   assert.equal(readFileSync(join(paths.home, "uploads", "chat-old", "file.txt"), "utf8"), "old upload\n");
   assert.equal(existsSync(join(paths.tasksDirectory, "chat-old", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "task.json")), true);
   assert.equal(readFileSync(historyPath, "utf8"), history);
+  assert.equal(existsSync(paths.archiveDirectory), false);
+});
+
+test("engine startup janitor refuses symlinked retention roots", { timeout: 45_000 }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-retention-symlink-"));
+  const home = join(root, "home");
+  const outside = join(root, "outside");
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: home });
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  writeFileSync(paths.configFile, JSON.stringify({
+    delegated_session_retention_days: 1,
+    agent_run_retention_days: 1,
+  }));
+  const externalDelegated = join(outside, "delegated", "developer", `${"a".repeat(64)}.jsonl`);
+  writeOld(externalDelegated, "external delegated session\n");
+  const externalRun = join(outside, "agent-runs", "11111111-1111-4111-8111-111111111111");
+  const externalRunFile = join(externalRun, "prompt.md");
+  writeOld(externalRunFile, "external run\n");
+  setTreeOld(externalRun);
+  mkdirSync(paths.sessionsDirectory, { recursive: true, mode: 0o700 });
+  symlinkSync(join(outside, "delegated"), join(paths.sessionsDirectory, "delegated"), "dir");
+  symlinkSync(join(outside, "agent-runs"), paths.agentRunsDirectory, "dir");
+  const port = 26_000 + Math.floor(Math.random() * 2_000);
+  let stderr = "";
+  const child = spawn(process.execPath, [resolve("dist/cli.js"), "serve"], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PI_KIT_HOME: home,
+      PI_KIT_ENGINE_BIND: "127.0.0.1",
+      PI_KIT_ENGINE_PORT: String(port),
+      PI_KIT_ENGINE_TOKEN: "f".repeat(64),
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+  t.after(async () => {
+    await stopEngine(child);
+    rmSync(root, { recursive: true, force: true });
+  });
+  await waitFor(async () => (await fetch(`http://127.0.0.1:${port}/healthz`)).ok, "engine health");
+  await waitFor(() => stderr.includes("retention_root_rejected"), "retention symlink warning");
+
+  assert.equal(readFileSync(externalDelegated, "utf8"), "external delegated session\n");
+  assert.equal(readFileSync(externalRunFile, "utf8"), "external run\n");
   assert.equal(existsSync(paths.archiveDirectory), false);
 });
 
