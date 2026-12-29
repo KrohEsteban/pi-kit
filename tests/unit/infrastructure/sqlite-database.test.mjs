@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { openSqliteDatabase, snapshotSqliteDatabase } from "../../../dist/infrastructure/sqlite-database.js";
+import { inspectSqliteIntegrity, openReadOnlySqliteDatabase, openSqliteDatabase, snapshotSqliteDatabase } from "../../../dist/infrastructure/sqlite-database.js";
 
 function tempRoot(t) {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-sqlite-test-"));
@@ -346,6 +346,26 @@ test("snapshotSqliteDatabase preserves existing WAL sidecars when it is the only
   } finally {
     snapshot.close();
   }
+});
+
+test("openReadOnlySqliteDatabase avoids sidecars and inspectSqliteIntegrity reports healthy and corrupt databases", (t) => {
+  const root = tempRoot(t);
+  const path = join(root, "state", "pi-kit.sqlite");
+  const database = openSqliteDatabase(path);
+  database.close();
+  assert.equal(existsSync(`${path}-wal`), false);
+  const readOnly = openReadOnlySqliteDatabase(path);
+  assert.equal(readOnly.prepare("PRAGMA quick_check").get().quick_check, "ok");
+  readOnly.close();
+  assert.equal(existsSync(`${path}-wal`), false);
+  assert.equal(existsSync(`${path}-shm`), false);
+
+  assert.deepEqual(inspectSqliteIntegrity(path), { ok: true, detail: "quick_check ok" });
+  const corrupt = join(root, "corrupt.sqlite");
+  writeFileSync(corrupt, "not a sqlite database");
+  const inspection = inspectSqliteIntegrity(corrupt);
+  assert.equal(inspection.ok, false);
+  assert.ok(inspection.detail.length > 0);
 });
 
 test("snapshotSqliteDatabase fails loudly when the source database is missing", (t) => {

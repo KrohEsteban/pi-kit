@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { DoctorService } from "../../../dist/application/doctor-service.js";
 import { ensureRuntimeConfig, resolveRuntimePaths } from "../../../dist/infrastructure/runtime-config.js";
 import { UpdateRepository } from "../../../dist/infrastructure/update-repository.js";
+import { openSqliteDatabase } from "../../../dist/infrastructure/sqlite-database.js";
 import { MAX_DOCTOR_UPDATE_DETAIL_CHARS } from "../../../dist/domain/update.js";
 
 class FakeRunner {
@@ -490,6 +491,111 @@ test("doctor reports the optional task-store check and flags corrupt task.json w
   mkdirSync(taskFile, { recursive: true });
   const invalidEntry = (await doctor.check()).find((check) => check.name === "task-store");
   assert.equal(invalidEntry.ok, false);
+});
+
+test("doctor sqlite-integrity is optional and passes for a missing or healthy database", async (t) => {
+  const { paths, doctor } = fixture(t);
+  const missing = (await doctor.check()).find((check) => check.name === "sqlite-integrity");
+  assert.equal(missing.required, false);
+  assert.equal(missing.ok, true);
+  assert.match(missing.detail, /no database yet/);
+  assert.ok(missing.detail.includes(paths.databaseFile));
+
+  ensureRuntimeConfig(paths);
+  const database = openSqliteDatabase(paths.databaseFile);
+  database.exec("CREATE TABLE doctor_demo (id INTEGER PRIMARY KEY, value TEXT)");
+  database.exec("INSERT INTO doctor_demo (value) VALUES ('ok')");
+  database.close();
+  chmodSync(paths.databaseFile, 0o600);
+  const before = readdirSync(paths.stateDirectory).sort();
+  const healthy = (await doctor.check()).find((check) => check.name === "sqlite-integrity");
+  assert.equal(healthy.required, false);
+  assert.equal(healthy.ok, true);
+  assert.match(healthy.detail, /quick_check ok/);
+  assert.ok(healthy.detail.includes(paths.databaseFile));
+  assert.deepEqual(readdirSync(paths.stateDirectory).sort(), before, "doctor must not create SQLite sidecars");
+});
+
+test("doctor sqlite-integrity reports a corrupt database with bounded detail", async (t) => {
+  const { paths, doctor } = fixture(t);
+  ensureRuntimeConfig(paths);
+  writeFileSync(paths.databaseFile, "not a sqlite database", { mode: 0o600 });
+  const check = (await doctor.check()).find((item) => item.name === "sqlite-integrity");
+  assert.equal(check.required, false);
+  assert.equal(check.ok, false);
+  assert.match(check.detail, /quick_check failed/);
+  assert.ok(check.detail.includes(paths.databaseFile));
+  assert.ok(check.detail.length <= 1024);
+  const report = await doctor.report({ force: true });
+  assert.equal(report.ok, true, "optional sqlite-integrity failure does not change required-only ok");
+});
+
+test("doctor home-permissions accepts missing state and private runtime permissions", async (t) => {
+  const { paths, doctor } = fixture(t);
+  const missing = (await doctor.check()).find((check) => check.name === "home-permissions");
+  assert.equal(missing.required, false);
+  assert.equal(missing.ok, true);
+  assert.match(missing.detail, /0 path\(s\) checked/);
+
+  ensureRuntimeConfig(paths);
+  const database = openSqliteDatabase(paths.databaseFile);
+  database.close();
+  chmodSync(paths.databaseFile, 0o600);
+  mkdirSync(paths.runDirectory, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    paths.delegationCredentialFile,
+    JSON.stringify({ version: 1, url: "http://127.0.0.1:8787", token: "doctor-permission-secret" }),
+    { mode: 0o600 },
+  );
+  const clean = (await doctor.check()).find((item) => item.name === "home-permissions");
+  assert.equal(clean.required, false);
+  assert.equal(clean.ok, true);
+  assert.match(clean.detail, /runtime permissions ok/);
+});
+
+test("doctor home-permissions reports lax file and directory modes without secrets or mutation", async (t) => {
+  const { paths, doctor } = fixture(t);
+  ensureRuntimeConfig(paths);
+  const database = openSqliteDatabase(paths.databaseFile);
+  database.close();
+  chmodSync(paths.databaseFile, 0o644);
+  chmodSync(paths.envFile, 0o640);
+  chmodSync(paths.stateDirectory, 0o755);
+  chmodSync(paths.memoryDirectory, 0o750);
+  mkdirSync(paths.runDirectory, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    paths.delegationCredentialFile,
+    JSON.stringify({ version: 1, url: "http://127.0.0.1:8787", token: "doctor-permission-secret" }),
+    { mode: 0o644 },
+  );
+  chmodSync(paths.delegationCredentialFile, 0o644);
+
+  const check = (await doctor.check()).find((item) => item.name === "home-permissions");
+  assert.equal(check.required, false);
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(`${paths.envFile} mode 0640`));
+  assert.ok(check.detail.includes(`${paths.databaseFile} mode 0644`));
+  assert.ok(check.detail.includes(`${paths.delegationCredentialFile} mode 0644`));
+  assert.ok(check.detail.includes(`${paths.stateDirectory} mode 0755`));
+  assert.ok(check.detail.includes(`${paths.memoryDirectory} mode 0750`));
+  assert.doesNotMatch(check.detail, /doctor-permission-secret/);
+  assert.equal(statSync(paths.envFile).mode & 0o777, 0o640, "doctor must not chmod files");
+  assert.equal(statSync(paths.delegationCredentialFile).mode & 0o777, 0o644, "doctor must not chmod files");
+  const report = await doctor.report({ force: true });
+  assert.equal(report.ok, true, "optional home-permissions failure does not change required-only ok");
+});
+
+test("doctor home-permissions flags non-regular runtime paths", async (t) => {
+  const { home, paths, doctor } = fixture(t);
+  ensureRuntimeConfig(paths);
+  rmSync(paths.stateDirectory, { recursive: true, force: true });
+  const outside = join(home, "outside-state");
+  mkdirSync(outside, { mode: 0o700 });
+  symlinkSync(outside, paths.stateDirectory, "dir");
+  const check = (await doctor.check()).find((item) => item.name === "home-permissions");
+  assert.equal(check.required, false);
+  assert.equal(check.ok, false);
+  assert.ok(check.detail.includes(`${paths.stateDirectory} is not a regular directory`));
 });
 
 test("doctor task-store check requires execute/search permission on the tasks directory", async (t) => {

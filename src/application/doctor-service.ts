@@ -1,5 +1,5 @@
 import { accessSync, constants, existsSync, lstatSync, readdirSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { ProcessRunner } from "./ports.js";
 import {
   DEFAULT_DOCTOR_CACHE_TTL_MS,
@@ -12,6 +12,7 @@ import { sharedAgentsStatus } from "../infrastructure/agent-instructions.js";
 import { delegationCredentialStatus, readMemoryContextBudget, readMemoryContextSectionBudgets } from "../infrastructure/runtime-config.js";
 import { MemoryStore } from "../infrastructure/memory-store.js";
 import { inspectPackageLock } from "../infrastructure/package-lock.js";
+import { inspectSqliteIntegrity } from "../infrastructure/sqlite-database.js";
 import { inspectPackagedPrompts, inspectPackagedSkills } from "../infrastructure/packaged-skills.js";
 import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { MAX_DOCTOR_UPDATE_DETAIL_CHARS, boundDiagnostic } from "../domain/update.js";
@@ -169,6 +170,128 @@ function taskStoreCheck(paths: RuntimePaths): DoctorCheck {
   }
 }
 
+const MAX_DOCTOR_CHECK_DETAIL_CHARS = 1024;
+
+function formatMode(mode: number): string {
+  return `0${(mode & 0o777).toString(8).padStart(3, "0")}`;
+}
+
+function sqliteIntegrityCheck(paths: RuntimePaths): DoctorCheck {
+  const databasePath = paths.databaseFile;
+  let stats;
+  try {
+    stats = lstatSync(databasePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return {
+        name: "sqlite-integrity",
+        required: false,
+        ok: true,
+        detail: `no database yet (${databasePath})`,
+      };
+    }
+    return {
+      name: "sqlite-integrity",
+      required: false,
+      ok: false,
+      detail: boundDiagnostic(
+        `could not inspect database ${databasePath}: ${errorMessage(error)}`,
+        MAX_DOCTOR_CHECK_DETAIL_CHARS,
+      ),
+    };
+  }
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    return {
+      name: "sqlite-integrity",
+      required: false,
+      ok: false,
+      detail: boundDiagnostic(
+        `database is not a regular file: ${databasePath}`,
+        MAX_DOCTOR_CHECK_DETAIL_CHARS,
+      ),
+    };
+  }
+  const inspection = inspectSqliteIntegrity(databasePath);
+  return {
+    name: "sqlite-integrity",
+    required: false,
+    ok: inspection.ok,
+    detail: boundDiagnostic(
+      inspection.ok
+        ? `quick_check ok (${databasePath})`
+        : `quick_check failed for ${databasePath}: ${inspection.detail}`,
+      MAX_DOCTOR_CHECK_DETAIL_CHARS,
+    ),
+  };
+}
+
+function homePermissionsCheck(paths: RuntimePaths): DoctorCheck {
+  const issues: string[] = [];
+  let checked = 0;
+  const directories = [
+    paths.home,
+    paths.sessionsDirectory,
+    paths.agentRunsDirectory,
+    paths.memoryDirectory,
+    paths.artifactsDirectory,
+    paths.tasksDirectory,
+    paths.archiveDirectory,
+    paths.stateDirectory,
+    paths.runDirectory,
+    dirname(paths.delegationBaseFile),
+  ];
+  for (const directory of new Set(directories)) {
+    let stats;
+    try {
+      stats = lstatSync(directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      issues.push(`${directory} could not be inspected: ${errorMessage(error)}`);
+      continue;
+    }
+    checked += 1;
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      issues.push(`${directory} is not a regular directory`);
+      continue;
+    }
+    const mode = stats.mode & 0o777;
+    if ((mode & 0o077) !== 0) {
+      issues.push(`${directory} mode ${formatMode(mode)} (expected 0700 or stricter)`);
+    }
+  }
+  const files = [paths.envFile, paths.databaseFile, paths.delegationCredentialFile];
+  for (const file of new Set(files)) {
+    let stats;
+    try {
+      stats = lstatSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      issues.push(`${file} could not be inspected: ${errorMessage(error)}`);
+      continue;
+    }
+    checked += 1;
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      issues.push(`${file} is not a regular file`);
+      continue;
+    }
+    const mode = stats.mode & 0o777;
+    if ((mode & 0o077) !== 0) {
+      issues.push(`${file} mode ${formatMode(mode)} (expected 0600 or stricter)`);
+    }
+  }
+  return {
+    name: "home-permissions",
+    required: false,
+    ok: issues.length === 0,
+    detail: boundDiagnostic(
+      issues.length === 0
+        ? `runtime permissions ok (${checked} path(s) checked)`
+        : issues.join("; "),
+      MAX_DOCTOR_CHECK_DETAIL_CHARS,
+    ),
+  };
+}
+
 function retentionCheck(paths: RuntimePaths): DoctorCheck {
   try {
     const stats = new RetentionService(paths).stats();
@@ -313,6 +436,8 @@ export class DoctorService {
     checks.push(memoryContextCheck(this.paths));
     checks.push(taskStoreCheck(this.paths));
     checks.push(retentionCheck(this.paths));
+    checks.push(sqliteIntegrityCheck(this.paths));
+    checks.push(homePermissionsCheck(this.paths));
     checks.push(this.updateOperationCheck());
     return checks;
   }

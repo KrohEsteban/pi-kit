@@ -2170,8 +2170,15 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   `retention` check reports delegated-session and agent-run counts/bytes without mutating files or
   the database and fails with the rejected root path when a root is not a regular directory. The
   optional read-only `task-store` check verifies the tasks directory is
-  readable/writable and reports corrupt `task.json` paths. Optional failure does not change
-  required-only overall `ok` or CLI exit status.
+  readable/writable and reports corrupt `task.json` paths. The optional read-only
+  `sqlite-integrity` check runs `PRAGMA quick_check` against `state/pi-kit.sqlite` (opening
+  immutable/non-WAL databases read-only so no sidecars are created), treats a missing database as
+  ok for a new host, and reports bounded failure detail for corrupt databases or non-regular
+  paths. The optional read-only `home-permissions` check reports existing `PI_KIT_HOME` state
+  directories with modes looser than 0700 and `.env`, `state/pi-kit.sqlite`, and
+  `run/delegation.json` with modes looser than 0600, including the path and observed mode, while
+  skipping paths not yet created and never mutating files or reading secret contents. Optional
+  failure does not change required-only overall `ok` or CLI exit status.
 - `BackupService` (`pi-kit backup [path]`) resolves the default destination under the runtime
   `paths.userHome` (`join(paths.userHome, "pi-kit-backups", "pi-kit-<timestamp>.tar.gz")`) rather
   than an ambient OS account-home lookup, while explicit destinations keep trim/validate/resolve
