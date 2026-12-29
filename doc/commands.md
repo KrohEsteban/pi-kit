@@ -415,7 +415,11 @@ Verified in `web/pages/index.astro`, `web/pages/notifications.astro`,
   and retention notifications.
 - **`/notifications`:** level and unread filters, unread count, scoped mark-all,
   refresh, cursor pagination with **Load more notifications**, mark-one read,
-  safe reference links, and 5-second visible-tab polling.
+  safe reference links, 5-second visible-tab polling, and per-source card
+  identity (`data-source`/`data-level`: token-based source colors distinguish
+  job/cron, dream, update, memory, backup, retention, and orchestrator with a
+  neutral engine/unknown fallback while level and read/unread labels/colors
+  stay independent and textual labels remain the primary signal).
 - **`/login`:** web-token login into a pi-kit server-side session, locale
   switch, rate-limit and invalid-token errors, and install prompt. This is
   pi-kit web authentication, not Pi provider `/login`.

@@ -49,6 +49,7 @@ Fallida
 falló
 Fase
 frontmatter
+Fuente
 generación
 gitleaks
 gofmt

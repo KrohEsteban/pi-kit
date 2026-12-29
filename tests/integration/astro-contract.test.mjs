@@ -439,6 +439,9 @@ test("notification centre page, BFF routes, badge, and catalogs are wired", () =
   assert.match(script, /notifications\.mark_scope_filtered/);
   assert.match(script, /notifications\.load_more_error/);
   assert.match(script, /notifications\.empty_filtered/);
+  assert.match(script, /notifications\.source_label/);
+  assert.match(script, /card\.dataset\.source/);
+  assert.match(script, /source\.dataset\.source/);
 
   const refHelper = readFileSync(resolve("src/domain/notification-ref.ts"), "utf8");
   assert.match(refHelper, /new URL\(ref, INTERNAL_REF_ORIGIN\)/);
@@ -467,6 +470,7 @@ test("notification centre page, BFF routes, badge, and catalogs are wired", () =
     "notifications.unread_badge",
     "notifications.unread_count",
     "notifications.open_reference",
+    "notifications.source_label",
     "notifications.refresh",
     "notifications.load_more",
     "notifications.load_more_busy",
@@ -479,6 +483,31 @@ test("notification centre page, BFF routes, badge, and catalogs are wired", () =
     assert.ok(esKeys.includes(key), `missing ES key ${key}`);
   }
   const css = readFileSync(resolve("web/styles/app.css"), "utf8");
+  for (const token of [
+    "job",
+    "dream",
+    "update",
+    "memory",
+    "backup",
+    "retention",
+    "orchestrator",
+    "engine",
+    "unknown",
+  ]) {
+    assert.match(css, new RegExp(`--notification-source-${token}:`), `missing source color token ${token}`);
+  }
+  assert.match(css, /\.notification-card\[data-source="job"\], \.notification-card\[data-source="cron"\]/);
+  assert.match(css, /\.notification-card\[data-source="dream"\]/);
+  assert.match(css, /\.notification-card\[data-source="update"\]/);
+  assert.match(css, /\.notification-card\[data-source="memory"\]/);
+  assert.match(css, /\.notification-card\[data-source="backup"\]/);
+  assert.match(css, /\.notification-card\[data-source="retention"\]/);
+  assert.match(css, /\.notification-card\[data-source="orchestrator"\]/);
+  assert.match(css, /\.notification-card\[data-source="engine"\], \.notification-card\[data-source="unknown"\]/);
+  assert.match(css, /color-mix\(in srgb, var\(--notification-source\)/);
+  assert.match(css, /\.notification-source\s*\{[^}]*color:\s*var\(--notification-source\)/s);
+  assert.match(css, /\.notification-card\[data-level="warning"\]\s*\{[^}]*--notification-level:\s*var\(--warning\)/s);
+  assert.match(css, /\.notification-card\[data-level="error"\]\s*\{[^}]*--notification-level:\s*var\(--danger\)/s);
   assert.match(css, /notification-card/);
   assert.match(css, /notification-badge/);
   assert.match(css, /notifications-toggle/);

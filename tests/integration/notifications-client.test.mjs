@@ -1099,6 +1099,61 @@ test("empty states localize unfiltered and filtered views in Spanish", async (t)
   assert.match(env.elements["mark-all-scope"].textContent, /filtros activos/);
 });
 
+test("notification cards expose source identity while keeping level and read state independent", async (t) => {
+  const rows = [
+    record("job", "2026-12-14T12:00:09.000Z", { source: "job", level: "info" }),
+    record("cron", "2026-12-14T12:00:08.000Z", { source: " CRON ", level: "error" }),
+    record("dream", "2026-12-14T12:00:07.000Z", { source: "dream", level: "warning" }),
+    record("update", "2026-12-14T12:00:06.000Z", { source: "update", level: "info" }),
+    record("memory", "2026-12-14T12:00:05.000Z", { source: "memory", level: "info" }),
+    record("backup", "2026-12-14T12:00:04.000Z", { source: "backup", level: "info" }),
+    record("retention", "2026-12-14T12:00:03.000Z", { source: "retention", level: "info" }),
+    record("orchestrator", "2026-12-14T12:00:02.000Z", { source: "orchestrator", level: "warning" }),
+    record("engine", "2026-12-14T12:00:01.000Z", { source: "engine", level: "info" }),
+    record("unknown", "2026-12-14T12:00:00.000Z", { source: "mystery", level: "info" }),
+    record("blank", "2026-12-14T11:59:59.000Z", { source: "", level: "error" }),
+  ];
+  const env = await mountNotifications(t, {
+    fetch: async (path) => {
+      if (path === "/api/notifications?limit=50") return jsonResponse(page(rows, 11, null));
+      throw new Error(`Unexpected path ${path}`);
+    },
+  });
+
+  const expected = {
+    job: "job",
+    cron: "cron",
+    dream: "dream",
+    update: "update",
+    memory: "memory",
+    backup: "backup",
+    retention: "retention",
+    orchestrator: "orchestrator",
+    engine: "engine",
+    unknown: "mystery",
+    blank: "unknown",
+  };
+  for (const [id, source] of Object.entries(expected)) {
+    const card = env.card(id);
+    assert.ok(card, `card ${id} exists`);
+    assert.equal(card.dataset.source, source);
+    assert.equal(card.dataset.read, "false");
+    const sourceLabel = card.querySelector(".notification-source");
+    assert.equal(sourceLabel.textContent, source);
+    assert.equal(sourceLabel.getAttribute("aria-label"), `Source: ${source}`);
+    assert.equal(sourceLabel.dataset.source, source);
+    const levelLabel = card.querySelector(".notification-level");
+    assert.equal(levelLabel.textContent, rows.find((row) => row.id === id).level === "info"
+      ? "Info"
+      : rows.find((row) => row.id === id).level === "warning" ? "Warning" : "Error");
+    assert.equal(card.querySelector(".notification-state").textContent, "Unread");
+  }
+  assert.equal(env.card("job").dataset.level, "info");
+  assert.equal(env.card("cron").dataset.level, "error");
+  assert.equal(env.card("dream").dataset.level, "warning");
+  assert.equal(env.card("orchestrator").dataset.level, "warning");
+});
+
 test("notification client avoids innerHTML and keeps safe reference handling", async () => {
   const { readFileSync } = await import("node:fs");
   const scriptText = readFileSync(resolve("web/scripts/notifications.ts"), "utf8");
