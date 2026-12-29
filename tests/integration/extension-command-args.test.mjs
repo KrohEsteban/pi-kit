@@ -111,6 +111,40 @@ test("extension dispatches strict /pi-kit arguments without leaking flags into b
   assert.equal(closeCalls, 2, "CLI-only commands must not create operations");
 });
 
+test("extension /pi-kit preserves Error code values at the command border", { timeout: 20_000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-extension-error-code-"));
+  const previousHome = process.env.PI_KIT_HOME;
+  process.env.PI_KIT_HOME = home;
+  const jiti = createJiti(import.meta.url);
+  const extension = await jiti.import(resolve("extensions/index.ts"));
+  const operationsModule = await jiti.import(resolve("src/application/operations.ts"));
+  const originalStatus = operationsModule.Operations.prototype.status;
+  t.after(() => {
+    operationsModule.Operations.prototype.status = originalStatus;
+    if (previousHome === undefined) delete process.env.PI_KIT_HOME;
+    else process.env.PI_KIT_HOME = previousHome;
+    rmSync(home, { recursive: true, force: true });
+  });
+  operationsModule.Operations.prototype.status = function () {
+    throw Object.assign(new Error("status probe failed"), { code: "compose_status_failed" });
+  };
+  const commands = new Map();
+  extension.default({
+    registerCommand: (name, options) => commands.set(name, options),
+    registerTool: () => {},
+    on: () => () => {},
+  });
+  const notices = [];
+  await commands.get("pi-kit").handler("status", {
+    ui: { notify: (message, level) => { notices.push({ message, level }); } },
+  });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].level, "error");
+  const payload = JSON.parse(notices[0].message);
+  assert.equal(payload.code, "compose_status_failed");
+  assert.equal(payload.message, "status probe failed");
+});
+
 test("extension /pi-kit compact triggers Pi compaction without creating host operations", { timeout: 20_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-extension-compact-"));
   const previousHome = process.env.PI_KIT_HOME;

@@ -14,7 +14,7 @@ import {
   validateMemoryFileWrite,
 } from "../application/memory-write-guard.js";
 import { DEFAULT_WEB_FETCH_MAX_CHARS, MAX_WEB_FETCH_MAX_CHARS, fetchPage } from "../application/web-fetch.js";
-import { AppError } from "../domain/errors.js";
+import { AppError, errorCode, errorMessage } from "../domain/errors.js";
 import {
   MAX_ARTIFACT_BYTES,
   artifactContentType,
@@ -344,10 +344,6 @@ interface DelegationToolSpec {
   promptGuidelines: string[];
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function delegationEngineError(message: string, code?: string): Error {
   if (code === undefined) return new Error(message);
   const error = new Error(`${code}: ${message}`) as Error & { code?: string };
@@ -374,8 +370,8 @@ function parseEngineErrorPayload(
 
 function throwDelegationToolError(error: unknown): never {
   const failure = new Error(errorMessage(error)) as Error & { code?: string };
-  const code = (error as { code?: unknown } | null)?.code;
-  if (typeof code === "string" && code.length > 0) failure.code = code;
+  const code = errorCode(error);
+  if (code !== undefined) failure.code = code;
   throw failure;
 }
 
@@ -710,8 +706,8 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         ctx.ui.notify(JSON.stringify(result, null, 2), "info");
       } catch (error) {
         ctx.ui.notify(JSON.stringify({
-          code: error instanceof AppError ? error.code : "operation_failed",
-          message: error instanceof Error ? error.message : String(error),
+          code: errorCode(error) ?? "operation_failed",
+          message: errorMessage(error),
         }), "error");
       }
     },

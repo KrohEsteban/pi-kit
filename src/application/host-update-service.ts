@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ChatEvent, ChatNotice } from "../domain/chat.js";
-import { AppError, errorMessage } from "../domain/errors.js";
+import { AppError, errorMessage, errorStack } from "../domain/errors.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import {
   MAX_UPDATE_ERROR_CHARS,
@@ -174,6 +174,7 @@ export class HostUpdateService {
           event: "update_dispatch_record_failed",
           operationId,
           message: boundDiagnostic(errorMessage(recordError), MAX_UPDATE_ERROR_CHARS),
+          stack: errorStack(recordError),
         });
       }
       if (recorded && this.#notifications !== undefined) {
@@ -185,6 +186,7 @@ export class HostUpdateService {
             event: "update_delivery_failed",
             operationId,
             message: boundDiagnostic(errorMessage(deliveryError), MAX_UPDATE_ERROR_CHARS),
+            stack: errorStack(deliveryError),
           });
         }
       }
@@ -194,6 +196,7 @@ export class HostUpdateService {
         operationId,
         code: "update_dispatch_unavailable",
         message,
+        stack: errorStack(error),
       });
       throw new AppError("update_dispatch_unavailable", message, 503);
     }
@@ -271,6 +274,7 @@ export class HostUpdateService {
         event: "notification_publish_failed",
         operationId: operation.id,
         message: boundDiagnostic(errorMessage(error), MAX_UPDATE_ERROR_CHARS),
+        stack: errorStack(error),
       });
       return false;
     }

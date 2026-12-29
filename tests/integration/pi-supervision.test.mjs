@@ -763,6 +763,58 @@ function ndjson(text) {
   return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 
+test("failing supervision git probes log errors with stack without aborting the run", { timeout: 30_000 }, async (t) => {
+  const context = fakePiFixture(t);
+  const initialSha = initGitProject(context.project);
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  ensureRuntimeConfig(paths);
+  const logs = [];
+  const failingProcessRunner = {
+    run() {
+      throw new Error("supervision git probe exploded");
+    },
+  };
+  const childRunner = new RpcPiChildRunner(failingProcessRunner, {
+    terminateGraceMs: 100,
+    supervisionTickMs: 25,
+    log: (entry) => logs.push(entry),
+  });
+  const outcome = await childRunner.run(buildRequest("supervision-failure-log", context.project, {
+    artifactDirectory: runDirectory(paths, "supervision-failure-log"),
+    workspace: { git: true, baseSha: initialSha },
+    driftSupervision: true,
+    supervision: {
+      stallTimeoutMs: 5_000,
+      stallAbortMultiplier: 2,
+      maxChangedFiles: 30,
+      driftGraceMs: 50,
+      driftHardMaxChangedFiles: 60,
+    },
+    extraEnv: {
+      PI_KIT_DEVELOPER_MODE: "1",
+      FAKE_DRIFT_FILES: "1",
+      FAKE_ROLE_DELAY_MS: "200",
+    },
+  }));
+  assert.equal(outcome.status, "completed");
+  assert.ok(
+    logs.some((entry) => (
+      entry.event === "pi_child_supervision_tick_failed"
+      && /supervision git probe exploded/.test(entry.message)
+      && typeof entry.stack === "string"
+      && entry.stack.includes("supervision git probe exploded")
+    )),
+    JSON.stringify(logs),
+  );
+  assert.ok(
+    logs.some((entry) => (
+      entry.event === "pi_child_git_probe_failed"
+      && typeof entry.stack === "string"
+    )),
+    JSON.stringify(logs),
+  );
+});
+
 test("engine ignores retired supervision keys, streams progress NDJSON, and keeps history pure", { timeout: 60_000 }, async (t) => {
   const context = fakePiFixture(t);
   const home = context.home;

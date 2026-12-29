@@ -12,7 +12,7 @@ import { PRUNE_USAGE, parsePruneArgs } from "./presentation/prune-args.js";
 import { startEngine } from "./presentation/engine.js";
 import { migrateDatabaseLocation } from "./infrastructure/database-migration.js";
 import { resolveRuntimePaths } from "./infrastructure/runtime-config.js";
-import { AppError } from "./domain/errors.js";
+import { AppError, errorCode, errorMessage } from "./domain/errors.js";
 
 function runJobCommand(argv: string[]): unknown {
   const invocation = parseJobArgs(argv);
@@ -177,8 +177,8 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   console.error(JSON.stringify({
-    code: error instanceof AppError ? error.code : "operation_failed",
-    message: error instanceof Error ? error.message : String(error),
+    code: errorCode(error) ?? "operation_failed",
+    message: errorMessage(error),
   }));
   process.exitCode = 1;
 });

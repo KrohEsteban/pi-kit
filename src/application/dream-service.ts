@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
-import { AppError, errorMessage } from "../domain/errors.js";
+import { AppError, errorMessage, errorStack } from "../domain/errors.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import type { RoleDefinition } from "../domain/role.js";
 import { DreamLockRepository } from "../infrastructure/dream-lock-repository.js";
@@ -182,6 +182,7 @@ export class DreamService {
         level: "error",
         code: "notification_publish_failed",
         message: errorMessage(notifyError),
+        stack: errorStack(notifyError),
       }));
     }
   }
@@ -218,6 +219,7 @@ export class DreamService {
         level: "error",
         code: "memory_health_check_failed",
         message: errorMessage(error),
+        stack: errorStack(error),
       }));
       return null;
     }
@@ -286,6 +288,7 @@ export class DreamService {
         level: "error",
         code: "notification_publish_failed",
         message: errorMessage(error),
+        stack: errorStack(error),
       }));
     }
   }
@@ -430,6 +433,7 @@ export class DreamService {
               level: "error",
               code: "dream_lock_child_record_failed",
               message: errorMessage(error),
+              stack: errorStack(error),
             }));
           }
         },
@@ -445,6 +449,7 @@ export class DreamService {
                 level: "error",
                 code: "memory_compaction_failed",
                 message: errorMessage(error),
+                stack: errorStack(error),
                 runId,
               }));
             }

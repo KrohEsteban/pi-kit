@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
-import { AppError, errorMessage } from "../domain/errors.js";
+import { AppError, errorMessage, errorStack } from "../domain/errors.js";
 import {
   MAX_NOTIFICATION_BODY_CHARS,
   MAX_NOTIFICATION_TITLE_CHARS,
@@ -373,6 +373,7 @@ export class MemoryHealthMonitor {
         level: "error",
         event: "memory_health_state_read_failed",
         message: errorMessage(error),
+        stack: errorStack(error),
       });
     }
   }
@@ -416,6 +417,7 @@ export class MemoryHealthMonitor {
         level: "error",
         event: "memory_compaction_failed",
         message: compactionFailure,
+        stack: errorStack(error),
       });
     }
     if (compaction?.status === "locked") return null;
@@ -429,6 +431,7 @@ export class MemoryHealthMonitor {
             level: "error",
             event: "memory_context_refresh_failed",
             message: errorMessage(error),
+            stack: errorStack(error),
           });
         }
       }
@@ -441,6 +444,7 @@ export class MemoryHealthMonitor {
         level: "error",
         event: "memory_health_check_failed",
         message: errorMessage(error),
+        stack: errorStack(error),
       });
       return null;
     }
@@ -472,6 +476,7 @@ export class MemoryHealthMonitor {
             level: "error",
             code: "notification_publish_failed",
             message: errorMessage(error),
+            stack: errorStack(error),
           });
           return null;
         }
@@ -528,6 +533,7 @@ export class MemoryHealthMonitor {
         level: "error",
         code: "notification_publish_failed",
         message: errorMessage(error),
+        stack: errorStack(error),
       });
       return null;
     }
@@ -561,6 +567,7 @@ export class MemoryHealthMonitor {
         level: "error",
         code: "memory_health_state_write_failed",
         message: errorMessage(error),
+        stack: errorStack(error),
       });
     }
   }

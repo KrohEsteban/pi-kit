@@ -24,7 +24,7 @@ import {
 } from "../domain/extension-ui.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
 import type { Logger } from "../application/logger.js";
-import { AppError, errorMessage, promptCancelledError } from "../domain/errors.js";
+import { AppError, errorMessage, errorStack, promptCancelledError } from "../domain/errors.js";
 import { boundDiagnostic } from "../domain/update.js";
 import { DEFAULT_LOCALE, translate, type Locale, type TranslationKey } from "../i18n/catalogs.js";
 import { readConfiguredLocale } from "./runtime-config.js";
@@ -86,6 +86,19 @@ function parseContextUsage(raw: unknown): ChatContextUsage | null {
 }
 
 const MAX_CONTEXT_USAGE_ERROR_CHARS = 300;
+const MAX_STDERR_TAIL_CHARS = 2_000;
+const MAX_STDERR_TAIL_LINES = 20;
+
+function appendStderrTail(current: string, chunk: string): string {
+  const lines = `${current}${chunk}`.split(/\r?\n/);
+  let tail = lines.slice(-MAX_STDERR_TAIL_LINES).join("\n");
+  if (tail.length > MAX_STDERR_TAIL_CHARS) {
+    tail = tail.slice(-MAX_STDERR_TAIL_CHARS);
+    const newline = tail.indexOf("\n");
+    if (newline >= 0 && newline < tail.length - 1) tail = tail.slice(newline + 1);
+  }
+  return tail;
+}
 
 export interface PiRpcPromptOptions {
   token?: object;
@@ -181,6 +194,8 @@ export class PiRpcProcess {
   readonly #pending = new Map<string, PendingRequest>();
   readonly #pendingUi = new Map<string, PendingExtensionUi>();
   readonly #decoder = new StringDecoder("utf8");
+  #stderrDecoder = new StringDecoder("utf8");
+  #stderrTail = "";
   #child: ChildProcessWithoutNullStreams | null = null;
   #buffer = "";
   #messageSequence = 0;
@@ -216,6 +231,8 @@ export class PiRpcProcess {
     this.#stopping = false;
     this.#startupFailure = null;
     this.#buffer = "";
+    this.#stderrDecoder = new StringDecoder("utf8");
+    this.#stderrTail = "";
     const memoryContextPath = resolve(this.paths.memoryDirectory, "context.md");
     const extensionPath = resolve(this.packageRoot, "extensions", "index.ts");
     const spec = chatRpcSpec({
@@ -234,17 +251,43 @@ export class PiRpcProcess {
     this.#child = child;
     this.#started = true;
     child.stdout.on("data", (chunk: Buffer) => this.#receive(chunk));
-    child.stderr.on("data", () => {});
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (this.#child !== child) return;
+      this.#stderrTail = appendStderrTail(this.#stderrTail, this.#stderrDecoder.write(chunk));
+    });
     child.once("error", (error) => {
       if (this.#stopping) return;
       if (this.#child !== child) return;
+      this.#log({
+        level: "error",
+        event: "chat_process_spawn_failed",
+        chat_id: this.chatId,
+        message: errorMessage(error),
+        stack: errorStack(error),
+        stderr: this.#stderrTail.trim(),
+      });
       this.#fail(error);
       this.onExit(this.chatId);
     });
     child.once("close", (code) => {
       if (this.#stopping) return;
       if (this.#child !== child) return;
-      const error = new AppError("pi_process_exited", `Pi exited with code ${code ?? -1}`, 502);
+      this.#stderrTail = appendStderrTail(this.#stderrTail, this.#stderrDecoder.end());
+      const stderr = this.#stderrTail.trim();
+      const error = new AppError(
+        "pi_process_exited",
+        `Pi exited with code ${code ?? -1}${stderr.length > 0 ? `: ${stderr}` : ""}`,
+        502,
+      );
+      this.#log({
+        level: "error",
+        event: "chat_process_exited",
+        chat_id: this.chatId,
+        exit_code: code ?? -1,
+        stderr,
+        message: error.message,
+        stack: errorStack(error),
+      });
       this.#fail(error);
       this.onExit(this.chatId);
     });
@@ -257,7 +300,16 @@ export class PiRpcProcess {
         if (this.#child === child) {
           this.#fail(failure, true);
           try {
-            await this.stop().catch(() => undefined);
+            await this.stop();
+          } catch (stopError) {
+            this.#log({
+              level: "error",
+              event: "chat_process_stop_failed",
+              chat_id: this.chatId,
+              reason: "startup_failure",
+              message: errorMessage(stopError),
+              stack: errorStack(stopError),
+            });
           } finally {
             this.onExit(this.chatId);
           }
@@ -620,17 +672,22 @@ export class PiRpcProcess {
     return !this.#stopping && this.#started && this.#child !== null;
   }
 
-  #logContextUsageFailure(error: unknown): void {
+  #log(entry: Record<string, unknown>): void {
     try {
-      this.log({
-        level: "warning",
-        event: "chat_context_usage_refresh_failed",
-        chat_id: this.chatId,
-        message: boundDiagnostic(errorMessage(error), MAX_CONTEXT_USAGE_ERROR_CHARS),
-      });
+      this.log(entry);
     } catch {
       // Logging must never break the RPC event loop.
     }
+  }
+
+  #logContextUsageFailure(error: unknown): void {
+    this.#log({
+      level: "warning",
+      event: "chat_context_usage_refresh_failed",
+      chat_id: this.chatId,
+      message: boundDiagnostic(errorMessage(error), MAX_CONTEXT_USAGE_ERROR_CHARS),
+      stack: errorStack(error),
+    });
   }
 
   #enqueueExtensionUi(record: RpcResponse): void {

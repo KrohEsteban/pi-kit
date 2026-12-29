@@ -73,7 +73,7 @@ import { SystemProcessLiveness, removeEngineRecord, writeEngineRecord } from "..
 import { SystemdManager } from "../infrastructure/systemd-manager.js";
 import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { translate } from "../i18n/catalogs.js";
-import { AppError, errorMessage } from "../domain/errors.js";
+import { AppError, errorMessage, errorStack } from "../domain/errors.js";
 import { RpcPiChildRunner } from "../infrastructure/pi-child-runner.js";
 import { PiDelegationRuntime } from "../infrastructure/pi-delegation-runtime.js";
 import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
@@ -299,6 +299,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           event: "retention_chat_cleanup_failed",
           chat_id: chatId,
           message: errorMessage(error),
+          stack: errorStack(error),
         }));
       }));
     },
@@ -317,6 +318,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         level: "error",
         event: "notifications_purge_failed",
         message: errorMessage(error),
+        stack: errorStack(error),
       }));
     }
     try {
@@ -326,6 +328,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         level: "error",
         event: "retention_failed",
         message: errorMessage(error),
+        stack: errorStack(error),
       }));
     }
     memoryHealth.check();
@@ -366,13 +369,23 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   const operations = new OperationService(dreamService, backupService, {
     onEvent: (event) => broadcast(event),
   });
+  const logDisposeFailure = (error: unknown): void => {
+    console.error(JSON.stringify({
+      level: "error",
+      event: "runtime_dispose_failed",
+      message: errorMessage(error),
+      stack: errorStack(error),
+    }));
+  };
   const disposeRuntime = async (): Promise<void> => {
-    await Promise.allSettled([
+    for (const result of await Promise.allSettled([
       operations.dispose(),
       chats.dispose(),
       delegations.dispose(),
-    ]);
-    await Promise.allSettled([
+    ])) {
+      if (result.status === "rejected") logDisposeFailure(result.reason);
+    }
+    for (const result of await Promise.allSettled([
       Promise.resolve().then(() => { memoryHealth.dispose(); }),
       Promise.resolve().then(() => { dreamService.close(); }),
       Promise.resolve().then(() => { notifications.close(); }),
@@ -380,14 +393,21 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       Promise.resolve().then(() => { webAuth.dispose(); webSessions.close(); }),
       Promise.resolve().then(() => { updateRepository.close(); }),
       Promise.resolve().then(() => { removeEngineRecord(paths, process.pid); }),
-    ]);
+    ])) {
+      if (result.status === "rejected") logDisposeFailure(result.reason);
+    }
   };
   chats.subscribe((event) => {
     if (event.type === "message" && (event.message.role === "user" || event.message.role === "assistant")) {
       try {
         memory.appendHistory(event.chatId, event.message.role, event.message.text);
       } catch (error) {
-        console.error(JSON.stringify({ level: "error", code: "history_append_failed", message: errorMessage(error) }));
+        console.error(JSON.stringify({
+          level: "error",
+          code: "history_append_failed",
+          message: errorMessage(error),
+          stack: errorStack(error),
+        }));
       }
     }
     if (event.type === "ui_request" || event.type === "ui_resolved") {
@@ -798,6 +818,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
                     level: "error",
                     code: "chat_ui_disconnect_failed",
                     message: errorMessage(error),
+                    stack: errorStack(error),
                   }));
                 }
               }
@@ -869,7 +890,14 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     publishDelegationCredential(paths, delegationUrl, operatorToken);
   } catch (error) {
     await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
-    jobScheduler.stop().catch(() => undefined);
+    jobScheduler.stop().catch((error: unknown) => {
+      console.error(JSON.stringify({
+        level: "error",
+        event: "job_shutdown_failed",
+        message: errorMessage(error),
+        stack: errorStack(error),
+      }));
+    });
     await disposeRuntime();
     throw error;
   }
@@ -888,7 +916,12 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   let updateTick: Promise<void> | null = null;
   const jobPoll = setInterval(() => {
     void jobScheduler.tick().catch((error: unknown) => {
-      console.error(JSON.stringify({ level: "error", event: "job_tick_failed", message: errorMessage(error) }));
+      console.error(JSON.stringify({
+        level: "error",
+        event: "job_tick_failed",
+        message: errorMessage(error),
+        stack: errorStack(error),
+      }));
     });
   }, JOB_POLL_INTERVAL_MS);
   jobPoll.unref?.();
@@ -901,7 +934,12 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       await hostUpdate.deliverOutcomes();
     })().catch((error: unknown) => {
       if (shuttingDown) return;
-      console.error(JSON.stringify({ level: "error", event: "update_tick_failed", message: errorMessage(error) }));
+      console.error(JSON.stringify({
+        level: "error",
+        event: "update_tick_failed",
+        message: errorMessage(error),
+        stack: errorStack(error),
+      }));
     }).finally(() => {
       updateTick = null;
     });
@@ -923,7 +961,12 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       try {
         await jobScheduler.stop();
       } catch (error) {
-        console.error(JSON.stringify({ level: "error", event: "job_shutdown_failed", message: errorMessage(error) }));
+        console.error(JSON.stringify({
+          level: "error",
+          event: "job_shutdown_failed",
+          message: errorMessage(error),
+          stack: errorStack(error),
+        }));
       }
       if (pendingUpdateTick !== null) await pendingUpdateTick;
       await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
