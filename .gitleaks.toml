@@ -7,13 +7,13 @@ useDefault = true
 description = "Committed placeholders and guard fixtures."
 paths = [
   '''(^|/)\.env\.dist$''',
-  '''(^|/)\.docker/\.env$''',
-  '''(^|/)\.env$''',
+  '''^\.docker/\.env$''',
+  '''^\.env$''',
   '''(^|/)node_modules/''',
   '''(^|/)\.npm-cache/''',
   '''(^|/)dist/''',
-  '''(^|/)tests/e2e/test-results/''',
-  '''(^|/)tests/e2e/playwright-report/''',
+  '''^tests/e2e/test-results/''',
+  '''^tests/e2e/playwright-report/''',
   '''^test-results/''',
   '''(^|/)coverage/''',
   '''(^|/)\.astro/''',

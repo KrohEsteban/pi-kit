@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -440,6 +440,26 @@ test("doctor reports delegated session and agent run sizes without deleting them
   assert.ok(existsSync(artifact));
   const report = await doctor.report({ force: true });
   assert.equal(report.ok, true);
+});
+
+test("doctor retention check fails when a retention root is rejected as unsafe", async (t) => {
+  const { home, paths, doctor } = fixture(t);
+  ensureRuntimeConfig(paths);
+  const outside = join(home, "outside-delegated");
+  mkdirSync(join(paths.sessionsDirectory), { recursive: true, mode: 0o700 });
+  symlinkSync(outside, join(paths.sessionsDirectory, "delegated"), "dir");
+  rmSync(paths.agentRunsDirectory, { recursive: true, force: true });
+  writeFileSync(paths.agentRunsDirectory, "not a directory");
+
+  const check = (await doctor.check()).find((item) => item.name === "retention");
+  assert.equal(check.required, false);
+  assert.equal(check.ok, false);
+  assert.match(check.detail, /delegated-sessions 0 files\/0B/);
+  assert.match(check.detail, /agent-runs 0 dirs\/0B/);
+  assert.ok(check.detail.includes(join(paths.sessionsDirectory, "delegated")));
+  assert.ok(check.detail.includes(paths.agentRunsDirectory));
+  assert.match(check.detail, /delegated_sessions root rejected/);
+  assert.match(check.detail, /agent_runs root rejected/);
 });
 
 test("doctor reports the optional task-store check and flags corrupt task.json with its path", async (t) => {

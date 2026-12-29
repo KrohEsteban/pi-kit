@@ -152,7 +152,12 @@ test("rejects a symlinked delegated sessions root and keeps external files", (t)
     now: () => NOW,
     logger: (entry) => logs.push(entry),
   });
-  assert.deepEqual(service.stats().delegatedSessions, { files: 0, bytes: 0 });
+  const stats = service.stats();
+  assert.deepEqual(stats.delegatedSessions, { files: 0, bytes: 0 });
+  assert.deepEqual(stats.rejectedRoots, [{
+    category: "delegated_sessions",
+    path: join(paths.sessionsDirectory, "delegated"),
+  }]);
   const result = service.run();
   assert.equal(result.delegatedSessions.files, 0);
   assert.equal(result.delegatedSessions.bytes, 0);
@@ -181,7 +186,12 @@ test("rejects a symlinked agent-runs root and keeps external files", (t) => {
     now: () => NOW,
     logger: (entry) => logs.push(entry),
   });
-  assert.deepEqual(service.stats().agentRuns, { directories: 0, files: 0, bytes: 0 });
+  const stats = service.stats();
+  assert.deepEqual(stats.agentRuns, { directories: 0, files: 0, bytes: 0 });
+  assert.deepEqual(stats.rejectedRoots, [{
+    category: "agent_runs",
+    path: paths.agentRunsDirectory,
+  }]);
   const result = service.run();
   assert.equal(result.agentRuns.runs, 0);
   assert.equal(result.agentRuns.files, 0);
@@ -322,6 +332,7 @@ test("missing and empty retention directories report zero sizes and run cleanly"
   assert.deepEqual(service.stats(), {
     delegatedSessions: { files: 0, bytes: 0 },
     agentRuns: { directories: 0, files: 0, bytes: 0 },
+    rejectedRoots: [],
   });
   assert.deepEqual(service.run().totals, { items: 0, bytes: 0 });
 });

@@ -172,14 +172,18 @@ function taskStoreCheck(paths: RuntimePaths): DoctorCheck {
 function retentionCheck(paths: RuntimePaths): DoctorCheck {
   try {
     const stats = new RetentionService(paths).stats();
+    const detail = [
+      `delegated-sessions ${stats.delegatedSessions.files} files/${stats.delegatedSessions.bytes}B`,
+      `agent-runs ${stats.agentRuns.directories} dirs/${stats.agentRuns.bytes}B`,
+      ...stats.rejectedRoots.map((root) => (
+        `${root.category} root rejected (not a regular directory): ${root.path}`
+      )),
+    ].join("; ");
     return {
       name: "retention",
       required: false,
-      ok: true,
-      detail: [
-        `delegated-sessions ${stats.delegatedSessions.files} files/${stats.delegatedSessions.bytes}B`,
-        `agent-runs ${stats.agentRuns.directories} dirs/${stats.agentRuns.bytes}B`,
-      ].join("; "),
+      ok: stats.rejectedRoots.length === 0,
+      detail,
     };
   } catch (error) {
     return {
