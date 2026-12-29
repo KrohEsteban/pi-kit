@@ -1042,8 +1042,10 @@ notifications:
   external-terminal restarts record succeeded/failed with `ref: /operations` and key
   `update:external:<invocationId>:outcome`.
 - Executed and interrupted scheduled jobs record one notification per run with source `job`, level
-  `info` for success or `error` for failure, and `ref: /?chat=<chatId>`; key
-  `job:<runId>:outcome`.
+  `info` for success or `error` for failure, title `Job succeeded: <name>` or `Job failed: <name>`,
+  body naming the job name and id, chat, and summary or error, and `ref: /?chat=<chatId>` so the
+  operator can open the session and review it; key `job:<runId>:outcome`. Inspect job notifications
+  with `notifications_list`.
 - Memory health checks record one warning per cause class with source `memory`, a bounded body
   naming truncated/omitted sections (included/raw/budget chars) and over-cap paths (raw/max
   chars), and `ref: /operations`. Causes are path plus truncated/omitted/over-cap status, never exact
@@ -1245,7 +1247,12 @@ Durable scheduled jobs are owned by the engine and persisted in `state/pi-kit.sq
 `job_runs`, schema v3). Each job runs an agent turn in an existing target chat as the
 orchestrator, through the normal chat prompt path, and delivers the result as a `job` notification.
 The orchestrator manages them with the `cron` tool (`action` `add`, `list`, `enable`, `disable`,
-`remove`, `history`) and operators can use the CLI:
+`remove`, `history`). When the operator asks for something to be done later, a reminder, or a
+periodic task, the orchestrator creates a durable job with `cron` `action=add` in the current chat
+by default instead of only answering in text, and confirms the job id, name, schedule, chat, and
+next run. `chatId` defaults to the current web chat (`PI_KIT_CHAT_ID`) when omitted; a terminal
+session without a current chat must pass an explicit existing `chatId`, and targeting another chat
+also passes it explicitly. Operators can use the CLI:
 
 ```bash
 pi-kit job add --name "Morning report" --kind cron --schedule "0 7 * * *" \

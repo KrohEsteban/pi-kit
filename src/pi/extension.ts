@@ -1239,11 +1239,12 @@ export default function registerPiKit(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "cron",
     label: "Cron Jobs",
-    description: "Manage durable scheduled jobs that run an agent turn in a target chat and deliver the result as a notification.",
-    promptSnippet: "Add, list, enable, disable, remove, or inspect durable scheduled jobs",
+    description: "Manage durable scheduled jobs that run an agent turn in a target chat and deliver the result as a notification; action=add defaults to the current chat.",
+    promptSnippet: "Add, list, enable, disable, remove, or inspect durable scheduled jobs (add defaults to the current chat)",
     promptGuidelines: [
-      "Use cron with action=add to schedule a durable turn in an existing chatId; the schedule kind can be cron (5 fields, local time), interval (for example 15m), or once (ISO-8601 with Z or offset).",
-      "Use cron action=list, enable, disable, remove, or history to operate jobs; scheduled runs deliver their result as notifications with source job.",
+      "When the operator asks for something to be done later, a reminder, or a periodic or recurring task, do not answer in text only: use cron action=add to create a durable job in the current chat by default (schedule kind cron, interval, or once), then confirm the job id, name, schedule, chat, and next run.",
+      "cron action=add defaults chatId to the current chat (PI_KIT_CHAT_ID); in a terminal session without a current chat pass an explicit existing chatId, and pass chatId explicitly when targeting another chat.",
+      "Use cron action=list, enable, disable, remove, or history to operate jobs; each executed or interrupted run publishes a notification with source job (name/job id, chat, summary or error, and chat ref), which the operator can open from the notification and the agent can inspect with notifications_list.",
     ],
     parameters: Type.Object({
       action: StringEnum(["add", "list", "enable", "disable", "remove", "history"] as const, {
@@ -1262,7 +1263,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
         description: "Prompt sent to the target chat when the job runs (add)",
         maxLength: MAX_JOB_MESSAGE_CHARS,
       })),
-      chatId: Type.Optional(Type.String({ description: "Existing target chat id (add)" })),
+      chatId: Type.Optional(Type.String({ description: "Existing target chat id (add); defaults to the current chat (PI_KIT_CHAT_ID)" })),
       limit: Type.Optional(Type.Integer({
         description: `Maximum history entries (default 20, max ${MAX_JOB_HISTORY_LIMIT})`,
         minimum: 1,
@@ -1273,16 +1274,30 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       const service = createJobService();
       try {
         if (params.action === "add") {
+          let chatId: string;
+          if (params.chatId !== undefined) {
+            chatId = validateChatId(params.chatId.trim());
+          } else {
+            const currentChatId = harness.chatId;
+            if (currentChatId === undefined || currentChatId.trim().length === 0) {
+              throw new AppError(
+                "invalid_job_request",
+                "chatId is required when no current chat is available (PI_KIT_CHAT_ID is unset); pass chatId explicitly",
+                400,
+              );
+            }
+            chatId = validateChatId(currentChatId.trim());
+          }
           const job = service.add({
             name: params.name,
             kind: params.kind,
             schedule: params.schedule,
             message: params.message,
-            chatId: params.chatId,
+            chatId,
           });
           const payload: Record<string, unknown> = { ok: true, job };
           return {
-            content: [{ type: "text", text: `Added job ${job.id}: ${job.name} (${job.scheduleKind}=${job.scheduleValue}, next=${job.nextRunAt ?? "-"})` }],
+            content: [{ type: "text", text: `Added job ${job.id}: ${job.name} (${job.scheduleKind}=${job.scheduleValue}, chat=${job.chatId}, next=${job.nextRunAt ?? "-"})` }],
             details: payload,
           };
         }

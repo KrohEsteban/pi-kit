@@ -302,7 +302,9 @@ needs.
 - Orchestrator tools: `memory_search` and `memory_propose` operate durable
   memory; `web_search` queries the local SearXNG instance; `web_fetch` extracts
   readable page content with SSRF guards; `notifications_list` and `notify`
-  read and record durable notifications; `cron` manages scheduled jobs;
+  read and record durable notifications (including `job` run notifications); `cron`
+  manages scheduled jobs and defaults `add` to the current chat when `chatId` is
+  omitted;
   `write_artifact` and `list_artifacts` upsert/list per-chat artifacts through the
   engine with same-origin relative `/artifacts/<chatId>/<name>` URLs;
   `task_create`, `task_list`, `task_get`, `task_update`, and `task_delete` manage
@@ -320,8 +322,12 @@ needs.
 - Prompt templates `/pi-kit-status` and `/task-loop` and all fifteen
   `/skill:<name>` commands.
 - Durable jobs are engine-owned with cron, interval, and one-shot schedules;
-  each executed or interrupted run publishes one `job` notification and the
-  scheduled turn runs through the normal chat prompt path.
+  `cron` `action=add` defaults to the current chat (`PI_KIT_CHAT_ID`) and
+  requires an explicit `chatId` in a terminal session without a current chat;
+  each executed or interrupted run publishes one `job` notification with job
+  name/id, chat, summary or error, and chat ref, which can be inspected with
+  `notifications_list`, and the scheduled turn runs through the normal chat
+  prompt path.
 - Notifications have sources `dream`, `backup`, `update`, `job`, `retention`,
   `memory`, and `orchestrator` and appear in the global `/notifications` inbox.
   Notifications older than the fixed 30-day `NOTIFICATION_RETENTION_DAYS`
@@ -490,11 +496,11 @@ modes: `insert text`, `execute prompt`, `client action`, `page/button/link`,
 | `codemode`, `tool_search` | Pi built-in extension tools | absent | not exposed | Out of web scope; off by default and not configured for chat. |
 | `memory_search`, `memory_propose` | Extension tools | available | model tool call | Out of web scope as UI; agent invokes them during chat. |
 | `web_search`, `web_fetch` | Extension tools | available | model tool call | Out of web scope as UI; agent research tools with local SearXNG/SSRF guards. |
-| `notifications_list`, `notify` | Extension tools | available | model tool call | Model-facing; operator UI is `/notifications`; no #261 command needed. |
+| `notifications_list`, `notify` | Extension tools | available | model tool call | Model-facing; operator UI is `/notifications`; `notifications_list` also exposes `job` run notifications for review; no #261 command needed. |
 | `write_artifact`, `list_artifacts` | Extension tools | available | model tool call | Model-facing per-chat artifact helpers; engine artifact endpoints back the files and relative `/artifacts/<chatId>/<name>` URLs. |
 | `task_create`, `task_list`, `task_get`, `task_update`, `task_delete` | Extension tools | available | model tool call | Model-facing chat-scoped task helpers under `PI_KIT_HOME/tasks/<chatId>/<taskId>/` for the current chat from `PI_KIT_CHAT_ID`; chat-scoped engine routes support draft/ready freeze, `draft` -> `ready` -> `resolved` transitions, links updates, delete in any status, and typed errors. |
 | Engine task routes (`GET`/`POST /v1/tasks/<chatId>`, `GET`/`PATCH`/`DELETE /v1/tasks/<chatId>/<taskId>`) | Engine HTTP API | available | model tool call / HTTP | Authenticated with engine bearer or local operator for any chat, or chat delegation token for its own chat only (`403` cross-chat); schema version 2 `task.json` plus deterministic `brief.md`, mode 600 files in mode 700 chat/task directories, sorted per-chat listing, draft preview, brief integrity check, and hard delete returning `{ deleted: true, id }`; old global `/v1/tasks` routes removed. |
-| `cron` | Extension tool | available | model tool call | Model-facing job management; no jobs page yet (follow-up if needed). |
+| `cron` | Extension tool | available | model tool call | Model-facing job management; `add` defaults to the current chat (`PI_KIT_CHAT_ID`) or requires explicit `chatId` without a current chat, and runs notify via `job` notifications; no jobs page yet (follow-up if needed). |
 | `developer`, `reviewer` | Extension tools | available | model tool call | Model-facing delegation; no manual web trigger. |
 | MCP tools | Pi MCP extension | partial | model tool call | Disabled in chat children by `--no-extensions`; available in terminal Pi when host MCP servers are configured, and management stays terminal (`pi mcp`). |
 | `pi-kit` CLI lifecycle/operations | pi-kit CLI | partial | execute prompt | Chat equivalents exist through `/pi-kit` and #261 palette catalog; direct host CLI is out of web scope. |

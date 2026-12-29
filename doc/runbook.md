@@ -619,10 +619,14 @@ pi-kit job history <jobId> [--limit N]
 ```
 
 Inside Pi use `cron` with `action` `add`, `list`, `enable`, `disable`, `remove`, or `history`
-(`add` needs `name`, `kind`, `schedule`, `message`, and an existing `chatId`; `enable`/`disable`/
-`remove`/`history` need `jobId`). Validation failures return `cron error [code]: message` tool
-results instead of crashing. Invalid CLI usage prints JSON with `usage` and exits 2; typed domain
-errors print JSON to stderr and exit 1.
+(`add` needs `name`, `kind`, `schedule`, and `message`; `chatId` defaults to the current chat from
+`PI_KIT_CHAT_ID` when omitted, while a terminal session without a current chat must pass an
+existing `chatId` explicitly, and targeting another chat also passes it explicitly;
+`enable`/`disable`/`remove`/`history` need `jobId`). When the operator asks for something later, a
+reminder, or a periodic task, the orchestrator creates a durable job with `cron` `action=add`
+instead of only answering in text and confirms the job id, name, schedule, chat, and next run.
+Validation failures return `cron error [code]: message` tool results instead of crashing. Invalid
+CLI usage prints JSON with `usage` and exits 2; typed domain errors print JSON to stderr and exit 1.
 
 Schedules are 5-field cron expressions in the host's local timezone (Vixie day-of-month or
 day-of-week semantics; no names, seconds, or `@` shorthands), interval durations (`60s`, `15m`,
@@ -641,7 +645,10 @@ occurrence is scheduled past the current time. If the target chat is busy with a
 the run fails with `chat_busy` and publishes an error notification; it is not deferred. Runs left
 `running` by a crash or shutdown are reconciled as failed (`Interrupted: engine stopped before run
 completed`) on the next engine start with one error notification each. Only executed or recovered
-runs notify (`source: job`, `/?chat=<chatId>`); skipped rows do not.
+runs notify (`source: job`, title `Job succeeded: <name>` or `Job failed: <name>`, body with job
+name/id, chat, summary or error, and `ref: /?chat=<chatId>` so the operator can open and review the
+session; skipped rows do not). Inspect job notifications with `notifications_list` or job history
+with `cron` `action=history`.
 
 Scheduled turns run with the normal orchestrator tools, including `cron`, so a scheduled turn can
 add or edit jobs; recursion is documented as a known limitation with no mechanical guard in #54.
@@ -674,7 +681,7 @@ does not change the contract for recent rows, unread counts, `notifications_list
 | Backup from `/operations` or `pi-kit backup` | `backup` | One `Backup completed`/`Backup failed` row with path/size or error and the credentials/secrets warning; `ref: /operations` | `backup:<runId>:outcome` (web run uses the operation id) |
 | Engine-managed host update transaction (`/pi-kit restart`, `/pi-kit update`, in-engine CLI restart/update, reconciliation/cancel) | `update` | `Host update succeeded`/`failed`/`interrupted`/`cancelled` with status, operation id, `Kind: restart\|update`, and step diagnostics; `ref: /?chat=<chatId>` while the chat exists, else `/operations` | `update:<operationId>:outcome` |
 | External-terminal `pi-kit restart` | `update` | Succeeded/failed with invocation and engine/compose or error detail; `ref: /operations` | `update:external:<invocationId>:outcome` |
-| Scheduled job run | `job` | One row per executed or recovered run (`Job succeeded: <name>` info or `Job failed: <name>` error, summary/error and catch-up policy); `ref: /?chat=<chatId>` | `job:<runId>:outcome` |
+| Scheduled job run | `job` | One row per executed or recovered run (`Job succeeded: <name>` info or `Job failed: <name>` error, job name/id, chat, summary/error and catch-up policy); `ref: /?chat=<chatId>`; inspect with `notifications_list` | `job:<runId>:outcome` |
 | Memory health check (startup, daily retention pass, debounced memory-context refresh) | `memory` | One `Memory context unhealthy` warning per cause class naming truncated/omitted sections (included/raw/budget chars) and over-cap paths (raw/max chars), plus `Memory context healthy` resolution info when recovered; `ref: /operations` | Causes are path plus truncated/omitted/over-cap (no exact char counts) with a 60-second cooldown; version 2 state persisted in `PI_KIT_HOME/run/memory-health.json` (mode 600); each new/recurring incident uses `memory:health:<24-hex cause-class hash>:r<epoch>-<transition>` while the SQLite unique key only guards concurrent duplicate transition attempts; legacy v1 `unhealthy:` state migrates without an extra warning |
 | Skipped/overlap job occurrences, Dream progress/stall warnings, and rejected single-flight triggers | — | No notification row | — |
 

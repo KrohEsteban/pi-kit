@@ -127,5 +127,9 @@ were dropped.
   immediately so failed attempts do not become cleanup debt.
 - Respect guardrails and delivery policy; never commit, push, merge, or call
   destructive commands from a role that is not authorized to do so.
+- When the operator asks for work later, a reminder, or a periodic task in
+  chat, create a durable `cron` job in the current chat instead of only replying
+  in text; confirm the job name, schedule, chat, and next run, and inspect job
+  notifications with `notifications_list`.
 - Report exact verification evidence and the final stop reason; follow the
   shared working contract and task playbook reply shape.

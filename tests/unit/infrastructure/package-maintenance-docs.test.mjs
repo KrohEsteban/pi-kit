@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import {
   assertBatchRepeatedClassBrakeContract,
+  assertCronSchedulingContract,
   assertCurrentRuntimeGuidance,
   assertDraftPrFirstContract,
   assertNoNineReviewCap,
@@ -497,6 +498,51 @@ test("review and role contract helpers reject stale wording and keep contract su
   assertNoNineReviewCap(workflowContract, { label: "doc/workflow-contract.md" });
   assertWorkflowContractDoc(workflowContract);
   assertCurrentRuntimeGuidance(readFileSync(resolve("src/pi/extension.ts"), "utf8"));
+});
+
+test("scheduling guidance and docs cover cron default chat and job notification inspection", () => {
+  const agents = readFileSync(resolve("roles/AGENTS.md"), "utf8");
+  assertCronSchedulingContract(agents, { label: "roles/AGENTS.md" });
+
+  const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
+  const cronBlock = extension.slice(extension.indexOf('name: "cron"'));
+  assert.match(cronBlock, /current chat/i);
+  assert.match(cronBlock, /do not answer in text only/i);
+  assert.match(cronBlock, /PI_KIT_CHAT_ID/);
+  assert.match(cronBlock, /terminal session without a current chat/i);
+  assert.match(cronBlock, /notifications_list/);
+  assert.match(cronBlock, /source job/i);
+
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/runbook.md", runbook],
+    ["doc/architecture.md", architecture],
+    ["doc/commands.md", commandsAudit],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assert.match(flat, /current chat/i, `${label} must document the current-chat default`);
+    assert.match(flat, /terminal session without a current chat/i, `${label} must document the terminal explicit-chatId requirement`);
+    assert.match(flat, /notifications_list/, `${label} must document notifications_list for job notifications`);
+    assert.match(flat, /job (?:name\/id|name and id|name\/job id)|name\/id, chat|job name and id/i, `${label} must document job notification metadata`);
+  }
+  assert.match(readme, /Job succeeded: <name>/);
+  assert.match(readme, /Job failed: <name>/);
+
+  const autonomousRun = readFileSync(resolve("skills/autonomous-run/SKILL.md"), "utf8");
+  assert.match(autonomousRun.replace(/\s+/g, " "), /durable `cron` job in the current chat/i);
+  assert.match(autonomousRun, /notifications_list/);
+
+  const statusPrompt = readFileSync(resolve("prompts/pi-kit-status.md"), "utf8");
+  assert.match(statusPrompt, /scheduled jobs/i);
+  assert.match(statusPrompt, /notifications_list/);
+
+  const unreleased = changelog.slice(
+    changelog.indexOf("## [Unreleased]"),
+    changelog.indexOf("\n## ", changelog.indexOf("## [Unreleased]") + 1),
+  );
+  assert.match(unreleased, /cron` `action=add` now defaults `chatId` to the current chat/i);
+  assert.match(unreleased, /notifications_list/);
+  assert.match(unreleased, /No schedule parser, job schema, UI, dependency, or lockfile changes/i);
 });
 
 test("runtime promptGuidelines pin review authority in developer and reviewer blocks separately", () => {

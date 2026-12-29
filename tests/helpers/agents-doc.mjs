@@ -798,6 +798,24 @@ export function assertSharedWorkingContract(content, { label = "document" } = {}
   );
 }
 
+export function assertCronSchedulingContract(content, { label = "roles/AGENTS.md" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /something to (?:do|be done) later|work later/i, `${label} must cover later-work requests`);
+  assert.match(flat, /reminder/i, `${label} must cover reminders`);
+  assert.match(flat, /periodic|recurring/i, `${label} must cover periodic tasks`);
+  assert.match(flat, /`cron`/, `${label} must direct scheduling through cron`);
+  assert.match(flat, /action=add|action `add`/i, `${label} must use cron action=add`);
+  assert.match(flat, /current chat/i, `${label} must default the job to the current chat`);
+  assert.match(flat, /`cron`, `interval`, or `once`|`cron`\/`interval`\/`once`/i, `${label} must list cron/interval/once schedule kinds`);
+  assert.match(flat, /confirm[^.]{0,120}name[^.]{0,120}schedule[^.]{0,120}chat/i, `${label} must require confirming name, schedule, and chat`);
+  assert.match(flat, /do not answer in text only|instead of (?:only )?(?:replying|answering) in text/i, `${label} must forbid text-only replies`);
+  assert.match(flat, /source `job`/i, `${label} must name the job notification source`);
+  assert.match(flat, /name and id|name\/job id|name\/id/i, `${label} must include the job name and id`);
+  assert.match(flat, /summary or error/i, `${label} must include summary or error`);
+  assert.match(flat, /ref to that chat|chat ref|\/\?chat=/i, `${label} must point notifications at the executed chat`);
+  assert.match(flat, /notifications_list/, `${label} must let the agent inspect job notifications with notifications_list`);
+}
+
 export function assertSharedAgentsInstructions(instructions) {
   const flat = instructions.replace(/\s+/g, " ");
   assert.match(flat, /pi-kit orchestrator/);
