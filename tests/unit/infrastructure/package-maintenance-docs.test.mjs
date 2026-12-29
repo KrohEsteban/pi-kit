@@ -288,6 +288,52 @@ test("docs document the canonical commands, configuration keys, and error codes"
   }
 });
 
+test("README notification and retention wording matches the runbook and architecture policy", () => {
+  const flatReadme = readme.replace(/\s+/g, " ");
+  for (const token of [
+    "NOTIFICATION_RETENTION_DAYS",
+    "notifications_purged",
+    "notifications_purge_failed",
+    "background:<failureClass>:<YYYY-MM-DD>",
+    "ref: /operations",
+    "job_tick_failed",
+    "job_claim_failed",
+    "retention_failed",
+  ]) {
+    for (const [label, content] of [
+      ["README.md", readme],
+      ["doc/runbook.md", runbook],
+      ["doc/architecture.md", architecture],
+    ]) {
+      assert.ok(content.includes(token), `${label} must document ${token}`);
+    }
+  }
+  assert.ok(
+    flatReadme.includes("per-run success notification"),
+    "README.md must document the per-run success notification boundary",
+  );
+  assert.ok(readme.includes("update_tick_failed"), "README.md must document update_tick_failed");
+  assert.match(
+    flatReadme,
+    /normal ticks publish nothing extra, while pending host update outcomes still publish/i,
+    "README.md must preserve host update outcome notifications on normal ticks",
+  );
+  for (const source of ["job", "update", "retention"]) {
+    assert.match(
+      flatReadme,
+      new RegExp(`one daily deduplicated \`warning\`[^.]*source \`${source}\``),
+      `README.md must document daily deduplicated ${source} background warnings`,
+    );
+  }
+  assert.match(flatReadme, /purges notifications older than the fixed 30-day/i);
+  assert.match(flatReadme, /deletes only `notifications` rows/i);
+  assert.doesNotMatch(
+    readme,
+    /no\s+retention\s+notification/i,
+    "README.md must not claim retention failures publish no notification",
+  );
+});
+
 test("docs enumerate packaged skills and prompt templates from the repository", () => {
   const skillNames = readdirSync(resolve("skills"), { withFileTypes: true })
     .filter((entry) => entry.isDirectory())

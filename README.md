@@ -110,7 +110,11 @@ routine update path. Never run direct `pi update` from web chat, chat bash, or a
 process; the supported in-chat path is the detached `/pi-kit update [--tunnel]` (or an
 engine-managed CLI `pi-kit update`), while an external terminal `pi-kit update` is refused with
 `update_requires_host_pi_cli`. Secret rotation from an engine-managed scope is refused with
-`secret_rotation_requires_host_terminal`.
+`secret_rotation_requires_host_terminal`. Failed background update delivery ticks
+(`update_tick_failed`) log with a bounded stack and publish one daily deduplicated `warning` with
+source `update`, `ref: /operations`, and dedupe key `background:<failureClass>:<YYYY-MM-DD>`
+(UTC), not one notification per tick; normal ticks publish nothing extra, while pending host update
+outcomes still publish their `update` notifications.
 
 Full preflight, step inspection, failure handling, cancellation, rollback, and verification are in
 the [Upgrades runbook](doc/runbook.md#upgrades), with implementation detail in
@@ -304,7 +308,11 @@ orchestrator manages them with the `cron` tool (`action` `add`, `list`, `enable`
 the current chat (`PI_KIT_CHAT_ID`) when omitted; a terminal session without a current chat must
 pass an explicit existing `chatId`. Executed and interrupted runs publish one `job` notification
 per run, which can be inspected with `notifications_list` and carries job name and id, chat,
-summary or error, and a chat reference; titles are `Job succeeded: <name>` or `Job failed: <name>`. Job
+summary or error, and a chat reference; titles are `Job succeeded: <name>` or `Job failed: <name>`.
+Failed scheduler ticks (`job_tick_failed`) and due-job claim failures (`job_claim_failed`) log with
+a bounded stack and publish one daily deduplicated `warning` with source `job`, `ref: /operations`,
+and dedupe key `background:<failureClass>:<YYYY-MM-DD>` (UTC), not one notification per retry or
+tick; normal ticks publish no background notification. Job
 schedules, catch-up policy, limits, CLI examples, and notification details are in the
 [Scheduled jobs runbook](doc/runbook.md#scheduled-jobs) and
 [Scheduled jobs architecture](doc/architecture.md#scheduled-jobs). The `pi-kit-dream.timer` is
@@ -315,9 +323,15 @@ independent and never modified by jobs.
 Retention is opt-in age purging for delegated sessions and agent-run directories only:
 `delegated_session_retention_days` and `agent_run_retention_days` in `config.json` default to `0`
 (never delete). The same startup/24-hour janitor cycle always purges notifications older than the
-fixed 30-day `NOTIFICATION_RETENTION_DAYS` window. Retention never touches chat sessions, durable
-tasks (`tasks/`), artifacts, uploads, or memory history; `pi-kit doctor` adds optional read-only
-`retention` and `task-store` checks. There is no archive copy or CLI prune command. See
+fixed 30-day `NOTIFICATION_RETENTION_DAYS` window, read and unread, even when both opt-in purge
+categories are 0. Each pass logs one bounded `notifications_purged` count and deletes only
+`notifications` rows (never `chat_notices`, `jobs`, or `chats`); there is no archive copy, per-run
+success notification, or CLI prune command. Janitor failures (`retention_failed` and
+`notifications_purge_failed`) log with a bounded stack and publish one daily deduplicated `warning`
+with source `retention`, `ref: /operations`, and dedupe key
+`background:<failureClass>:<YYYY-MM-DD>` (UTC), not one notification per retry or tick. Retention
+never touches chat sessions, durable tasks (`tasks/`), artifacts, uploads, or memory history;
+`pi-kit doctor` adds optional read-only `retention` and `task-store` checks. See
 [Retention and purge maintenance](doc/runbook.md#retention-and-purge-maintenance) and
 [Retention and pruning](doc/architecture.md#retention-and-pruning).
 
@@ -333,8 +347,9 @@ tasks (`tasks/`), artifacts, uploads, or memory history; `pi-kit doctor` adds op
 - **`/operations`:** memory status and Dream trigger, doctor checks, and backup creation; see
   [Operations web page](doc/runbook.md#operations-web-page) and
   [Operations web surface](doc/architecture.md#operations-web-surface).
-- **`/notifications`:** durable inbox with unread badge, filters, pagination, per-source identity,
-  and polling; see
+- **`/notifications`:** durable inbox with unread badge, filters, pagination, per-source identity
+  (`job`, `update`, `retention`, `dream`, `memory`, `backup`, `orchestrator`), fixed 30-day
+  retention, daily deduplicated background warning rows, and polling; see
   [Notifications and notification centre](doc/runbook.md#notifications-and-notification-centre).
 - **PWA and mobile:** installable shell without a service worker; see
   [Mobile and responsive web UI](doc/runbook.md#mobile-and-responsive-web-ui) and
