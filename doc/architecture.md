@@ -1303,17 +1303,11 @@ are cancelled on session stop,
 client request abort, or engine shutdown; a second
 concurrent delegated run on the same directory is rejected. The runner writes atomic mode-600
 `prompt.md`, `output.md`, and `meta.json` under a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory
-and preserves partial output with `cancelled`/`timed_out` metadata. On `delegation_timeout`
-(developer/reviewer), the orchestrator inspects the run artifacts
-(`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`), error/exit details, and worktree state
-(`git status` and `git diff`), splits the task when much remains, or re-calls the subagent in the
-same conversation/worktree with the previous run's artifact paths and a concise done/remaining
-summary in `feedback` when little remains. On `dream_timeout` (Dream), it inspects the Dream run
-artifacts (`~/.pi-kit/agent-runs/<runId>/meta.json`, `output.md`, `report.md`), error/exit details,
-Dream notifications, and the Dream lock lease; Dream has no `feedback` parameter and no git
-worktree, so the orchestrator re-runs Dream or lets the next scheduled run continue instead of
-passing `feedback` or inspecting a git worktree. It never treats a timeout as success or silently
-discards partial work. Delegated children do not
+and preserves partial output with `cancelled`/`timed_out` metadata. A delegation timeout surfaces
+as `delegation_timeout` (developer/reviewer) and a Dream timeout as `dream_timeout` (Dream);
+timeouts preserve partial artifacts and are never treated as success or as permission to silently
+discard partial work. Follow the
+[timeout recovery procedure](runbook.md#orchestrator-delegation). Delegated children do not
 inherit the delegation token or other engine secrets. There is no task database, queue, approval
 state machine, or background task runner.
 
