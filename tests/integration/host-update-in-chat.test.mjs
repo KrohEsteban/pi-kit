@@ -506,7 +506,15 @@ test("unavailable systemd-run reports update_dispatch_unavailable with no host m
     FAKE_SYSTEMD_RUN_FAIL: "1",
   }));
   assert.equal(failed.status, 1);
-  const error = JSON.parse(failed.stderr);
+  const stderrEntries = failed.stderr.trim().split("\n").map((line) => JSON.parse(line));
+  const dispatchLog = stderrEntries.find((entry) => entry.event === "update_dispatch_failed");
+  assert.ok(dispatchLog, failed.stderr);
+  assert.equal(dispatchLog.level, "error");
+  assert.equal(dispatchLog.code, "update_dispatch_unavailable");
+  assert.match(dispatchLog.operationId, OPERATION_ID_PATTERN);
+  assert.equal(typeof dispatchLog.message, "string");
+  const error = stderrEntries.find((entry) => entry.event === undefined && entry.code === "update_dispatch_unavailable");
+  assert.ok(error, failed.stderr);
   assert.equal(error.code, "update_dispatch_unavailable");
   assert.match(error.message, /systemd user session/);
   assert.match(error.message, /pi-kit service install/);
@@ -518,6 +526,7 @@ test("unavailable systemd-run reports update_dispatch_unavailable with no host m
   const { updates } = openRepositories(context);
   t.after(() => updates.close());
   const latest = updates.latestOperation();
+  assert.equal(latest.operation.id, dispatchLog.operationId);
   assert.equal(latest.operation.status, "failed");
   assert.equal(latest.operation.errorCode, "update_dispatch_unavailable");
   assert.equal(latest.operation.activeKey, null);
