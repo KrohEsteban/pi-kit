@@ -31,6 +31,7 @@ código
 deepseek
 Detalles
 Detener
+dirfd
 Dockerfiles
 earendil
 Editar
@@ -38,6 +39,7 @@ Ejecutando
 ejecutar
 Ejecutándose
 Empezá
+ENOENT
 Enviar
 esac
 Escribí
@@ -80,6 +82,7 @@ noreferrer
 Nueva
 nuevo
 Ocultar
+openat
 opencode
 opencode-go
 opencontainers
@@ -109,6 +112,7 @@ smhd
 SETUID
 supera
 superan
+syscall
 tarea
 Tareas
 tmpfs

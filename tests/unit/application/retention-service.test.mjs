@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -204,6 +206,134 @@ test("rejects a symlinked agent-runs root and keeps external files", (t) => {
     && entry.event === "retention_root_rejected"
     && entry.category === "agent_runs"
   )));
+});
+
+test("fails closed when delegated root becomes a symlink before deletion", (t) => {
+  const { root, paths } = fixture(t);
+  const stamp = "2026-01-01T00-00-00-000Z";
+  const sessionId = "a".repeat(64);
+  const delegatedRoot = join(paths.sessionsDirectory, "delegated");
+  const oldFile = join(delegatedRoot, "developer", `${stamp}_${sessionId}.jsonl`);
+  writeFile(oldFile, "old delegated\n");
+  const outside = join(root, "outside-delegated-race");
+  const externalFile = join(outside, "developer", `${stamp}_${sessionId}.jsonl`);
+  writeFile(externalFile, "external delegated\n");
+  const movedRoot = join(paths.sessionsDirectory, "delegated-moved");
+  let swapped = false;
+
+  const service = new RetentionService(paths, {
+    now: () => NOW,
+    isDelegatedSessionActive: () => {
+      if (!swapped) {
+        swapped = true;
+        renameSync(delegatedRoot, movedRoot);
+        symlinkSync(outside, delegatedRoot, "dir");
+      }
+      return false;
+    },
+  });
+  const result = service.run();
+
+  assert.equal(swapped, true);
+  assert.equal(result.delegatedSessions.files, 0);
+  assert.equal(result.delegatedSessions.bytes, 0);
+  assert.deepEqual(result.delegatedSessions.items, []);
+  assert.equal(readFileSync(externalFile, "utf8"), "external delegated\n");
+  assert.equal(
+    readFileSync(join(movedRoot, "developer", `${stamp}_${sessionId}.jsonl`), "utf8"),
+    "old delegated\n",
+  );
+});
+
+test("fails closed when agent-runs root becomes a symlink before deletion", (t) => {
+  const { root, paths } = fixture(t);
+  const agentRunsRoot = paths.agentRunsDirectory;
+  const oldRun = join(agentRunsRoot, OLD_RUN);
+  writeFile(join(oldRun, "prompt.md"), "old run\n");
+  setTreeOld(oldRun);
+  const outside = join(root, "outside-agent-runs-race");
+  const externalRun = join(outside, OLD_RUN);
+  const externalFile = join(externalRun, "prompt.md");
+  writeFile(externalFile, "external run\n");
+  setTreeOld(externalRun);
+  const movedRoot = join(root, "agent-runs-moved");
+  let swapped = false;
+
+  const service = new RetentionService(paths, {
+    now: () => NOW,
+    isAgentRunActive: (runId) => {
+      if (!swapped && runId === OLD_RUN) {
+        swapped = true;
+        renameSync(agentRunsRoot, movedRoot);
+        symlinkSync(outside, agentRunsRoot, "dir");
+      }
+      return false;
+    },
+  });
+  const result = service.run();
+
+  assert.equal(swapped, true);
+  assert.equal(result.agentRuns.runs, 0);
+  assert.equal(result.agentRuns.files, 0);
+  assert.equal(result.agentRuns.bytes, 0);
+  assert.deepEqual(result.agentRuns.items, []);
+  assert.equal(readFileSync(externalFile, "utf8"), "external run\n");
+  assert.equal(readFileSync(join(movedRoot, OLD_RUN, "prompt.md"), "utf8"), "old run\n");
+});
+
+test("removes old runs with symlink entries without touching external targets", (t) => {
+  const { root, paths } = fixture(t);
+  const oldRun = join(paths.agentRunsDirectory, OLD_RUN);
+  writeFile(join(oldRun, "prompt.md"), "old run\n");
+  const outside = join(root, "outside-target.txt");
+  writeFile(outside, "keep\n");
+  symlinkSync(outside, join(oldRun, "linked.txt"));
+  setTreeOld(oldRun);
+
+  const result = new RetentionService(paths, { now: () => NOW }).run();
+  assert.equal(result.agentRuns.runs, 1);
+  assert.equal(existsSync(oldRun), false);
+  assert.equal(readFileSync(outside, "utf8"), "keep\n");
+});
+
+test("surfaces unexpected delegated deletion errors instead of silently skipping", (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("requires non-root permissions");
+    return;
+  }
+  const { paths } = fixture(t);
+  const roleDirectory = join(paths.sessionsDirectory, "delegated", "developer");
+  const oldFile = join(roleDirectory, `${"a".repeat(64)}.jsonl`);
+  writeFile(oldFile, "old delegated\n");
+  chmodSync(roleDirectory, 0o500);
+  try {
+    assert.throws(
+      () => new RetentionService(paths, { now: () => NOW }).run(),
+      (error) => error.code === "EACCES" || error.code === "EPERM",
+    );
+    assert.ok(existsSync(oldFile));
+  } finally {
+    chmodSync(roleDirectory, 0o700);
+  }
+});
+
+test("surfaces unexpected agent-run tree deletion errors instead of silently skipping", (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("requires non-root permissions");
+    return;
+  }
+  const { paths } = fixture(t);
+  const oldRun = seedOldAgentRun(paths);
+  chmodSync(oldRun, 0o500);
+  try {
+    assert.throws(
+      () => new RetentionService(paths, { now: () => NOW }).run(),
+      (error) => error.code === "EACCES" || error.code === "EPERM",
+    );
+    assert.ok(existsSync(join(oldRun, "prompt.md")));
+  } finally {
+    chmodSync(oldRun, 0o700);
+  }
 });
 
 test("rejects non-directory retention roots without deleting anything", (t) => {

@@ -2076,7 +2076,11 @@ directories whose newest nested mtime is older than `agent_run_retention_days` a
 recursively, skipping active run directories tracked by the delegation runtime and Dream, and
 failing closed by skipping the whole agent-run category while the shared Dream lease is active,
 unreadable, or corrupt. Delegated role/session names and canonical UUID agent-run ids are
-validated and symlinks are skipped. There is no
+validated and symlinks are skipped; every directory listing and deletion re-validates each path
+component from `PI_KIT_HOME` with `lstat`/no-follow immediately before use, and an unsafe or
+swapped root or entry is skipped fail-closed without following the symlink. Because Node exposes no
+`openat`/dirfd binding, a narrow check-then-use window remains between the last re-validation and
+the syscall. There is no
 archive copy, gzip step, pre-archive, retention lock, per-run success notification, dry-run plan, or
 CLI prune command; only background failure warnings are published.
 
