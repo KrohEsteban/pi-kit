@@ -4,6 +4,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
+import { resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
+import { openSqliteDatabase } from "../../dist/infrastructure/sqlite-database.js";
 
 async function waitFor(check, description) {
   const deadline = Date.now() + 15_000;
@@ -135,6 +137,64 @@ test("streams a prompt and restores the chat after an engine restart", { timeout
   assert.equal(restored.summary.title, "Hello fake Pi");
   assert.ok(restored.messages.some((message) => message.text.includes("Fake response")));
   assert.equal(historyLines().length, 2);
+});
+
+test("engine startup purges notifications older than 30 days even with retention disabled", { timeout: 45_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-notification-purge-"));
+  const context = {
+    directory,
+    home: join(directory, "home"),
+    history: join(directory, "history.json"),
+    args: join(directory, "args.json"),
+    port: 18_000 + Math.floor(Math.random() * 1_000),
+    token: "e".repeat(64),
+    children: [],
+  };
+  context.baseUrl = `http://127.0.0.1:${context.port}`;
+  t.after(async () => {
+    for (const child of context.children) await stopEngine(child);
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const paths = resolveRuntimePaths({ PI_KIT_HOME: context.home });
+  mkdirSync(context.home, { recursive: true, mode: 0o700 });
+  writeFileSync(paths.configFile, JSON.stringify({
+    session_retention_days: 0,
+    agent_run_retention_days: 0,
+    memory_history_retention_days: 0,
+    artifact_retention_days: 0,
+  }));
+  const nowMs = Date.now();
+  const oldCreatedAt = new Date(nowMs - 31 * 86_400_000).toISOString();
+  const recentCreatedAt = new Date(nowMs - 29 * 86_400_000).toISOString();
+  const database = openSqliteDatabase(paths.databaseFile);
+  try {
+    const insert = database.prepare(
+      "INSERT INTO notifications (id, created_at, level, source, title, body, ref, read_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    insert.run("old-unread", oldCreatedAt, "info", "test", "Old unread", "Body", null, null);
+    insert.run("old-read", oldCreatedAt, "warning", "test", "Old read", "Body", null, oldCreatedAt);
+    insert.run("recent", recentCreatedAt, "info", "test", "Recent", "Body", null, null);
+  } finally {
+    database.close();
+  }
+
+  await startEngine(context);
+  let stdout = "";
+  context.children[0].stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+  await waitFor(() => stdout.includes('"event":"notifications_purged"'), "notification purge log");
+  assert.match(stdout, /"event":"notifications_purged","deleted":2,"retention_days":30/);
+
+  const remaining = await waitFor(() => {
+    const check = openSqliteDatabase(paths.databaseFile);
+    try {
+      const rows = check.prepare("SELECT id, read_at FROM notifications ORDER BY id").all();
+      return rows.length === 1 ? [{ id: rows[0].id, read_at: rows[0].read_at }] : null;
+    } finally {
+      check.close();
+    }
+  }, "notification purge");
+  assert.deepEqual(remaining, [{ id: "recent", read_at: null }]);
 });
 
 test("returns the backend prompt disposition in the accepted response", { timeout: 45_000 }, async (t) => {

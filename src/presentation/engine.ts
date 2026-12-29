@@ -20,6 +20,7 @@ import type { ChatHistoryQuery } from "../domain/chat-history.js";
 import type { OperationEvent } from "../domain/operation.js";
 import { JOB_POLL_INTERVAL_MS } from "../domain/job.js";
 import { UPDATE_DELIVERY_POLL_INTERVAL_MS } from "../domain/update.js";
+import { NOTIFICATION_RETENTION_DAYS } from "../domain/notification.js";
 import type {
   NotificationLevel,
   NotificationQuery,
@@ -303,6 +304,21 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     },
   });
   const runRetention = async (): Promise<void> => {
+    try {
+      const deleted = notifications.purgeOlderThan();
+      console.log(JSON.stringify({
+        level: "info",
+        event: "notifications_purged",
+        deleted,
+        retention_days: NOTIFICATION_RETENTION_DAYS,
+      }));
+    } catch (error) {
+      console.error(JSON.stringify({
+        level: "error",
+        event: "notifications_purge_failed",
+        message: errorMessage(error),
+      }));
+    }
     try {
       retentionService.run({ isBusy: (chatId) => backend.isBusy(chatId) });
     } catch (error) {

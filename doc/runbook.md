@@ -656,6 +656,15 @@ shown together in the authenticated `/notifications` inbox plus the sidebar unre
 `(created_at DESC, id DESC)` index make producer retries and reconciliation idempotent; notification
 rows never appear in Pi session transcripts.
 
+Notification retention is fixed at 30 days (`NOTIFICATION_RETENTION_DAYS = 30`): at engine startup
+and on the 24-hour janitor cycle, all notifications with `created_at` older than 30 days are
+deleted whether read or unread. This purge runs even when all opt-in retention days are 0 or only
+some retention categories are configured, and each pass logs one bounded structured
+`notifications_purged` line with the deleted count and `retention_days` (`notifications_purge_failed`
+on failure). It deletes only from `notifications` — never `chat_notices`, `jobs`, or `chats` — and
+does not change the contract for recent rows, unread counts, `notifications_list`,
+`/v1/notifications`, or the `/notifications` page.
+
 ### What records where
 
 | Producer / entry point | Source | Outcome and reference | Dedupe key |
@@ -723,9 +732,14 @@ sqlite3 ~/.pi-kit/state/pi-kit.sqlite \
 sqlite3 ~/.pi-kit/state/pi-kit.sqlite \
   "SELECT dedupe_key, COUNT(*) AS duplicates FROM notifications \
    WHERE dedupe_key IS NOT NULL GROUP BY dedupe_key HAVING COUNT(*) > 1;"
+sqlite3 ~/.pi-kit/state/pi-kit.sqlite \
+  "SELECT COUNT(*) AS expired FROM notifications \
+   WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days');"
 ```
 
-`PRAGMA user_version` should be `9` and the duplicate query should return no rows. In the browser,
+`PRAGMA user_version` should be `9`, the duplicate query should return no rows, and `expired`
+should be `0` after an engine startup/daily janitor pass (engine logs `notifications_purged` with
+the bounded count). In the browser,
 open `/notifications`, verify the unread count, filter by level and unread-only, load a second page
 until the button hides, mark one card read, and confirm filtered mark-all changes only matching
 rows before clearing filters for a global mark-all. Reload to confirm read state and counts persist.
@@ -1352,8 +1366,11 @@ written to `archive/memory/history-<timestamp>.jsonl.gz`; everything else mirror
 (for example `sessions/<file>.jsonl.gz`, `uploads/<chat-id>/<file>.gz`,
 `artifacts/<chat-id>/<file>.gz`, `agent-runs/<runId>/<file>.gz`). Archives are never deleted automatically.
 
-The janitor runs once at engine startup and every 24 hours while the engine is running, and is
-skipped when all retention days are 0. Live-state pruning is single-writer: the engine janitor is
+The janitor runs once at engine startup and every 24 hours while the engine is running; archive
+retention is skipped when all retention days are 0, but the same cycle always purges notifications
+older than the fixed 30-day `NOTIFICATION_RETENTION_DAYS` constant (read and unread) and logs the
+bounded `notifications_purged` count, regardless of configured categories or `pi-kit prune` flags.
+Live-state pruning is single-writer: the engine janitor is
 the only path that prunes while the engine runs and executes synchronously in the engine event
 loop, so no awaits interleave between reading, archiving, and renaming history, session, upload,
 artifact, or run state. For sessions, a whole chat is treated as the unit: it is pruned only when
@@ -1403,7 +1420,9 @@ cannot race each other or the janitor. `--dry-run` lists candidates and changes 
 `--sessions`, `--agent-runs`, and `--artifacts` select classes; without selectors all configured classes
 (including memory history) apply; `--older-than Nd` overrides the window and manually enables the
 selected/all classes even when their config value is 0. Unknown flags, duplicates, positionals,
-and malformed `Nd` values fail with typed `invalid_prune_usage` and CLI exit status 2.
+and malformed `Nd` values fail with typed `invalid_prune_usage` and CLI exit status 2. Notification
+retention is separate from these flags: the engine always uses the fixed 30-day constant and only
+the `prune` command's archive classes are controlled by selectors/`--older-than`.
 
 To restore archived artifacts, stop the engine first and decompress each needed `.gz` file back
 to its original relative path, for example:

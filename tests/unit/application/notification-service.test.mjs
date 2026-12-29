@@ -457,6 +457,32 @@ test("mark-all-read filters by level, preserves read rows, and reports determini
   assert.throws(() => service.markAllRead({ unread: "yes" }), expectAppError("invalid_notification_query"));
 });
 
+test("purges notifications older than 30 days with a controlled clock", (t) => {
+  let now = new Date("2026-12-14T12:00:00.000Z");
+  const service = fixture(t, () => now);
+
+  now = new Date("2026-11-13T12:00:00.000Z");
+  const oldUnread = service.publish({ level: "info", source: "test", title: "Old unread", body: "Body" });
+  const oldRead = service.publish({ level: "warning", source: "test", title: "Old read", body: "Body" });
+  service.markRead(oldRead.id);
+
+  now = new Date("2026-11-14T12:00:00.000Z");
+  const boundary = service.publish({ level: "error", source: "test", title: "Boundary", body: "Body" });
+  service.markRead(boundary.id);
+
+  now = new Date("2026-12-14T12:00:00.000Z");
+  const recent = service.publish({ level: "info", source: "test", title: "Recent", body: "Body" });
+
+  assert.equal(service.purgeOlderThan(), 2);
+  assert.equal(service.purgeOlderThan(), 0);
+  const page = service.list({ limit: 10 });
+  assert.deepEqual(page.notifications.map((record) => record.id), [recent.id, boundary.id]);
+  assert.equal(page.unreadCount, 1);
+  assert.equal(service.unreadCount(), 1);
+  assert.throws(() => service.get(oldUnread.id), expectAppError("notification_not_found", 404));
+  assert.throws(() => service.get(oldRead.id), expectAppError("notification_not_found", 404));
+});
+
 test("mark-read and get update unread count idempotently", (t) => {
   const service = fixture(t);
   const first = service.publish({ level: "info", source: "test", title: "First", body: "Body" });
