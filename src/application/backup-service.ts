@@ -18,6 +18,7 @@ import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { defaultLogger, logError } from "./logger.js";
 import type { NotificationPublisher } from "../domain/notification.js";
+import { publishOrLog } from "./notification-publish.js";
 import { snapshotSqliteDatabase } from "../infrastructure/sqlite-database.js";
 import { BackupNotificationProducer } from "./backup-notification-producer.js";
 import type { ProcessRunner } from "./ports.js";
@@ -103,12 +104,9 @@ export class BackupService {
   }
 
   #publish(event: Parameters<BackupNotificationProducer["publish"]>[0]): void {
-    if (this.notifications === undefined) return;
-    try {
-      this.#producer.publish(event, this.notifications);
-    } catch (error) {
-      logError(defaultLogger, error, { code: "notification_publish_failed" });
-    }
+    const notifications = this.notifications;
+    if (notifications === undefined) return;
+    publishOrLog(() => this.#producer.publish(event, notifications));
   }
 
   public async create(

@@ -7,6 +7,7 @@ import {
   type NotificationRecord,
 } from "../domain/notification.js";
 import { boundDiagnostic } from "../domain/update.js";
+import { truncateText } from "../domain/text.js";
 
 export type DreamFailureCode =
   | "dream_failed"
@@ -42,19 +43,12 @@ const LEVELS: Record<DreamFailureCode, NotificationLevel> = {
   dream_cancelled: "warning",
 };
 
-function truncate(value: string, maxChars: number): string {
-  if (maxChars <= 0) return "";
-  if (value.length <= maxChars) return value;
-  if (maxChars === 1) return "…";
-  return `${value.slice(0, maxChars - 1)}…`;
-}
-
 function dedupeKey(runId: string): string {
   return `dream:${runId}:outcome`;
 }
 
 function boundedTitle(title: string): string {
-  return truncate(boundDiagnostic(title, MAX_NOTIFICATION_TITLE_CHARS), MAX_NOTIFICATION_TITLE_CHARS);
+  return truncateText(boundDiagnostic(title, MAX_NOTIFICATION_TITLE_CHARS), MAX_NOTIFICATION_TITLE_CHARS);
 }
 
 export class DreamFailureProducer implements NotificationProducer<DreamFailureEvent> {
@@ -71,7 +65,7 @@ export class DreamFailureProducer implements NotificationProducer<DreamFailureEv
       MAX_NOTIFICATION_BODY_CHARS,
     ) || "Dream run failed";
     const available = Math.max(1, MAX_NOTIFICATION_BODY_CHARS - suffix.length);
-    const message = truncate(cleaned, available);
+    const message = truncateText(cleaned, available);
     const body = `${message}${suffix}`.slice(0, MAX_NOTIFICATION_BODY_CHARS);
     return publisher.publish({
       level: LEVELS[event.code],

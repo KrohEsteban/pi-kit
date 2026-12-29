@@ -11,7 +11,6 @@ import {
   parseJobSchedule,
   parseStoredJobSchedule,
   serializeJobSchedule,
-  truncateText,
   validateJobMessage,
   validateJobName,
 } from "../../../dist/domain/job.js";
@@ -133,7 +132,7 @@ test("counts missed occurrences for interval schedules with cap", () => {
   );
 });
 
-test("validates names, messages, policy lines, and truncation", () => {
+test("validates names, messages, and policy lines", () => {
   assert.equal(validateJobName("  Morning  "), "Morning");
   assert.equal(validateJobMessage("  hello  "), "hello");
   assert.throws(() => validateJobName(" "), (error) => error.code === "invalid_job_name");
@@ -150,7 +149,4 @@ test("validates names, messages, policy lines, and truncation", () => {
   assert.equal(catchUpPolicyLine(3), "Catch-up policy: run_once; skipped 3 missed occurrence(s)");
   assert.equal(catchUpPolicyLine(1000, true), "Catch-up policy: run_once; skipped 1000+ missed occurrence(s)");
   assert.equal(catchUpPolicyLine(0), "Catch-up policy: run_once; ran late");
-  assert.equal(truncateText("abcdef", 4), "abc…");
-  assert.equal(truncateText("abc", 10), "abc");
-  assert.equal(truncateText("abc", 0), "");
 });

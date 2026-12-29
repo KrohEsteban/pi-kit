@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { AppError, errorMessage } from "../domain/errors.js";
-import { defaultLogger, logError } from "./logger.js";
+import { publishOrLog } from "./notification-publish.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import { PI_KIT_PACKAGE_SOURCE, boundDiagnostic } from "../domain/update.js";
 import type { ComposeManager } from "../infrastructure/compose-manager.js";
@@ -137,15 +137,16 @@ export class Operations {
   }
 
   #publishExternal(event: ExternalUpdateRestartEvent): void {
-    if (this.notifications === undefined) return;
-    try {
-      this.#externalUpdateProducer.publish(event, this.notifications);
-    } catch (error) {
-      logError(defaultLogger, error, {
-        code: "notification_publish_failed",
-        message: boundDiagnostic(errorMessage(error), 500),
-      });
-    }
+    const notifications = this.notifications;
+    if (notifications === undefined) return;
+    publishOrLog(
+      () => this.#externalUpdateProducer.publish(event, notifications),
+      {
+        context: (error) => ({
+          message: boundDiagnostic(errorMessage(error), 500),
+        }),
+      },
+    );
   }
 
   public serviceInstall() {

@@ -223,12 +223,6 @@ export function catchUpPolicyLine(missedCount: number, capped = false): string {
   return "Catch-up policy: run_once; ran late";
 }
 
-export function truncateText(value: string, maxChars: number): string {
-  if (maxChars <= 0) return "";
-  if (value.length <= maxChars) return value;
-  if (maxChars === 1) return "…";
-  return `${value.slice(0, maxChars - 1)}…`;
-}
 
 export function validateJobName(raw: unknown): string {
   if (typeof raw !== "string") throw new AppError("invalid_job_name", "name must be a string", 400);

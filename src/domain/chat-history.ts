@@ -1,4 +1,5 @@
 import type { ChatContextUsage, ChatMessage, ChatNotice, ChatSummary } from "./chat.js";
+import { createCursorCodec } from "./cursor-codec.js";
 import { AppError } from "./errors.js";
 
 export const DEFAULT_CHAT_HISTORY_LIMIT = 30;
@@ -114,43 +115,32 @@ export function validateChatHistoryLimit(raw: unknown): number {
   return value;
 }
 
+const chatHistoryCursorCodec = createCursorCodec<ChatHistoryCursor>({
+  errorCode: "invalid_chat_history_cursor",
+  maxChars: MAX_CHAT_HISTORY_CURSOR_CHARS,
+  toPayload: (cursor) => ({ v: 1, chatId: cursor.chatId, before: cursor.before }),
+  fromRecord: (record) => {
+    if (
+      record.v !== 1
+      || typeof record.chatId !== "string"
+      || record.chatId.length === 0
+      || record.chatId.length > MAX_CHAT_HISTORY_CURSOR_CHARS
+      || typeof record.before !== "string"
+      || record.before.length === 0
+      || record.before.length > MAX_CHAT_HISTORY_CURSOR_CHARS
+    ) {
+      return null;
+    }
+    return { v: 1, chatId: record.chatId, before: record.before };
+  },
+});
+
 export function encodeChatHistoryCursor(cursor: ChatHistoryCursor): string {
-  return Buffer.from(
-    JSON.stringify({ v: 1, chatId: cursor.chatId, before: cursor.before }),
-    "utf8",
-  ).toString("base64url");
+  return chatHistoryCursorCodec.encode(cursor);
 }
 
 export function decodeChatHistoryCursor(raw: unknown): ChatHistoryCursor | null {
-  if (raw === undefined) return null;
-  if (
-    typeof raw !== "string"
-    || raw.length === 0
-    || raw.length > MAX_CHAT_HISTORY_CURSOR_CHARS
-    || !/^[A-Za-z0-9_-]+$/.test(raw)
-  ) {
-    throw invalidCursor();
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
-  } catch {
-    throw invalidCursor();
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw invalidCursor();
-  const record = parsed as Record<string, unknown>;
-  if (
-    record.v !== 1
-    || typeof record.chatId !== "string"
-    || record.chatId.length === 0
-    || record.chatId.length > MAX_CHAT_HISTORY_CURSOR_CHARS
-    || typeof record.before !== "string"
-    || record.before.length === 0
-    || record.before.length > MAX_CHAT_HISTORY_CURSOR_CHARS
-  ) {
-    throw invalidCursor();
-  }
-  return { v: 1, chatId: record.chatId, before: record.before };
+  return chatHistoryCursorCodec.decode(raw);
 }
 
 export function boundHistoryText(value: string, maxChars: number): string {

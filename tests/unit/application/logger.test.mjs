@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { AppError } from "../../../dist/domain/errors.js";
-import { errorLogEntry, logError } from "../../../dist/application/logger.js";
+import { errorLogEntry, logError, logFailureWithStack } from "../../../dist/application/logger.js";
 
 test("errorLogEntry keeps code/event and adds stack for unexpected errors but not AppError", () => {
   const unexpected = new Error("unexpected failure");
@@ -39,6 +39,19 @@ test("errorLogEntry keeps code/event and adds stack for unexpected errors but no
     message: "bounded failure",
     stack: entry.stack,
   }]);
+});
+
+test("logFailureWithStack adds a bounded stack even for AppError failures", () => {
+  const collected = [];
+  const expected = new AppError("invalid_request", "bad request", 400);
+  logFailureWithStack((record) => collected.push(record), expected, {
+    code: "history_append_failed",
+  });
+  assert.equal(collected.length, 1);
+  assert.equal(collected[0].level, "error");
+  assert.equal(collected[0].code, "history_append_failed");
+  assert.equal(collected[0].message, "bad request");
+  assert.match(collected[0].stack, /invalid_request|bad request/);
 });
 
 test("installProcessErrorHandlers logs stack and exits 1 for uncaught exceptions and rejections", () => {

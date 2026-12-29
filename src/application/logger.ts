@@ -33,6 +33,19 @@ export function logError(logger: Logger, error: unknown, context: ErrorLogContex
   logger(errorLogEntry(error, context));
 }
 
+export function logFailureWithStack(
+  logger: Logger,
+  error: unknown,
+  context: ErrorLogContext = {},
+): void {
+  const entry = errorLogEntry(error, context);
+  if (entry.stack === undefined) {
+    const stack = errorStack(error);
+    if (stack !== undefined) entry.stack = stack;
+  }
+  logger(entry);
+}
+
 let processErrorHandlersInstalled = false;
 
 export function installProcessErrorHandlers(logger: Logger = defaultLogger): void {
