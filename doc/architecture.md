@@ -2426,19 +2426,31 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
   not an OS sandbox: agents and host commands still run as the same OS user and can read
   `~/.pi-kit/.env` and `run/delegation.json` from disk.
 - Bash guard threat model: `src/application/bash-guard.ts` is a guardrail over cooperative Pi
-  `bash` tool calls, not an OS sandbox. Its guaranteed property is scoped to the supported
-  tokenizer subset (quotes, escapes, line continuations, heredoc syntax with quoted bodies not tokenized
-  as shell, assignment/wrapper prefixes, and modeled substitutions): reviewer allows only read-only
-  git, permits fd duplication (`2>&1`, `>&2`) and `/dev/null` output redirection, and rejects write
-  redirections to real files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and `<>`; orchestrator blocks guarded-memory writes through
-  output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv` and blocks startup/trace environment
-  injection before executing supported shells; developer blocks git delivery, `gh`, shell `-c`
-  commands containing them (with options before `-c`), and startup/trace environment injection.
-  Developer and orchestrator block the exact variables `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`,
-  `ZDOTDIR`, and `PS4` before executing supported shells (`bash`, `sh`, `zsh`, `dash`, `ksh`)
-  through assignment prefixes, `env` assignments, and `export`/`declare`/`typeset`. Unknown shell
-  startup options and unsupported constructs that redirect output to files, change startup or
-  command resolution, or write dynamic targets fail closed.
+  `bash` tool calls, not an OS sandbox. Its guaranteed property is: orchestrator blocks writes to
+  guarded memory paths through output/`<>` redirections, `tee`, `sed -i`, `cp`/`mv`, and `find`
+  write actions `-fprint`, `-fprint0`, `-fls`, and `-fprintf`; developer and orchestrator block git
+  delivery, `gh`, and startup/trace environment injection, including the `mv --exchange`/`--exch`,
+  `find -exec` shell script/`eval`, unquoted glob/brace destination, and `BASH_FUNC_%%=` `env`
+  witnesses; reviewer allows only read-only git, permits fd duplication (`2>&1`, `>&2`) and
+  `/dev/null` output redirection, and rejects write redirections to real files (`>`, `>>`, `>|`,
+  `&>`, `&>>`, `>&` with a real-file target) and `<>`. Guarded-memory path enforcement inside bash
+  is scoped to the orchestrator profile; the developer bash guard does not itself enforce memory
+  caps. The supported subset is the current tokenizer (quotes, escapes, line continuations, heredoc
+  syntax with quoted bodies not tokenized as shell, assignment/wrapper prefixes, modeled
+  substitutions), `find -exec`/`-execdir`/`-ok`/`-okdir`, a closed `find` predicate/action allowlist
+  with predicate arities (`-fprint`, `-fprint0`, `-fls`, `-fprintf`, ...), and unquoted glob/brace
+  tokens treated as expansion. Any construct or token outside that subset that could write files,
+  change command resolution, or inject environment fails closed (blocks): unquoted glob/brace write
+  destinations and command positions are rejected in all modes, unclassified `find` predicates or
+  token/argument positions and unsupported actions such as `find -delete` fail closed,
+  unclassified `env` tokens (including non-standard `BASH_FUNC_*%%` assignments and unknown
+  options) fail closed, `mv --exchange` is rejected in all modes, and malformed `cp`/`mv`/`sed`/
+  `find` options fail closed. Orchestrator `find -exec` shell script/`eval` follows the
+  developer/reviewer policy. Developer and orchestrator block the exact variables `BASH_ENV`,
+  `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, and `PS4` before executing supported shells (`bash`,
+  `sh`, `zsh`, `dash`, `ksh`) through assignment prefixes, `env` assignments, and
+  `export`/`declare`/`typeset`. Unknown shell startup options and other unsupported constructs fail
+  closed.
 - The engine is the only process with access to Pi credentials and the projects.
 - The web container runs read-only, without Linux capabilities, as the `node` user.
 - SearXNG publishes only loopback by default.
