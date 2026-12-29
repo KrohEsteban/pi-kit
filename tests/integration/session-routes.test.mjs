@@ -7,6 +7,7 @@ const jiti = createJiti(import.meta.url);
 const sessionRoute = await jiti.import(resolve("web/pages/api/sessions/[id]/index.ts"));
 const sessionsRoute = await jiti.import(resolve("web/pages/api/sessions/index.ts"));
 const promptRoute = await jiti.import(resolve("web/pages/api/sessions/[id]/prompt.ts"));
+const compactRoute = await jiti.import(resolve("web/pages/api/sessions/[id]/compact.ts"));
 
 const SESSION_ID = "session-abc123";
 const ENGINE_TOKEN = "e".repeat(64);
@@ -402,4 +403,77 @@ test("prompt BFF proxies the original body and passes through 202 dispositions a
   assert.equal(calls.length, 2);
   assert.equal(calls[1].url, `http://engine.test:8787/v1/sessions/${SESSION_ID}/prompt`);
   assert.equal(calls[1].init.body, busyBody);
+});
+
+
+test("compact BFF requires auth, validates optional instructions, and proxies the engine route", async (t) => {
+  const calls = withStubEnvironment(t, (_url, init) => {
+    const body = JSON.parse(String(init.body));
+    if (body.customInstructions === "fail") {
+      return Response.json({ code: "pi_rpc_error", message: "Compaction failed" }, { status: 502 });
+    }
+    return Response.json({ accepted: true }, { status: 202 });
+  });
+
+  const unauthorized = await compactRoute.POST({
+    request: new Request(`http://localhost/api/sessions/${SESSION_ID}/compact`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    }),
+    params: { id: SESSION_ID },
+  });
+  assert.equal(unauthorized.status, 401);
+  assert.equal(calls.length, 0);
+
+  const invalid = await compactRoute.POST({
+    request: new Request(`http://localhost/api/sessions/${SESSION_ID}/compact`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: JSON.stringify({ customInstructions: 42 }),
+    }),
+    params: { id: SESSION_ID },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).code, "invalid_compact_instructions");
+  assert.equal(calls.length, 0);
+
+  const rawBody = '{ "customInstructions" : "focus on decisions" }';
+  const accepted = await compactRoute.POST({
+    request: new Request(`http://localhost/api/sessions/${SESSION_ID}/compact`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: rawBody,
+    }),
+    params: { id: SESSION_ID },
+  });
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(await accepted.json(), { accepted: true });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `http://engine.test:8787/v1/sessions/${SESSION_ID}/compact`);
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.body, rawBody);
+  assert.equal(new Headers(calls[0].init.headers).get("authorization"), `Bearer ${ENGINE_TOKEN}`);
+
+  const empty = await compactRoute.POST({
+    request: new Request(`http://localhost/api/sessions/${SESSION_ID}/compact`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+    }),
+    params: { id: SESSION_ID },
+  });
+  assert.equal(empty.status, 202);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].init.body, "{}");
+
+  const failed = await compactRoute.POST({
+    request: new Request(`http://localhost/api/sessions/${SESSION_ID}/compact`, {
+      method: "POST",
+      headers: AUTH_HEADERS,
+      body: JSON.stringify({ customInstructions: "fail" }),
+    }),
+    params: { id: SESSION_ID },
+  });
+  assert.equal(failed.status, 502);
+  assert.deepEqual(await failed.json(), { code: "pi_rpc_error", message: "Compaction failed" });
 });

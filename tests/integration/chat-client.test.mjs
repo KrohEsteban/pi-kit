@@ -3711,7 +3711,7 @@ test("command palette renders grouped Pi commands, pi-kit catalog, client action
   const labels = options.map((option) => option.querySelector(".slash-name").textContent);
   for (const label of [
     "/pi-kit", "/pi-kit-status", "/skill:testing",
-    "/pi-kit status", "/pi-kit doctor", "/pi-kit memory status", "/pi-kit compact",
+    "/pi-kit status", "/pi-kit doctor", "/pi-kit memory status",
     "/pi-kit dream", "/pi-kit backup", "/pi-kit start", "/pi-kit stop",
     "/pi-kit restart", "/pi-kit update", "/nuevo", "/idioma", "/limpiar",
   ]) {
@@ -3731,7 +3731,7 @@ test("command palette renders grouped Pi commands, pi-kit catalog, client action
   assert.equal(sourceCounts.extension, 1);
   assert.equal(sourceCounts.prompt, 1);
   assert.equal(sourceCounts.skill, 12);
-  assert.equal(sourceCounts["pi-kit"], 10);
+  assert.equal(sourceCounts["pi-kit"], 9);
   assert.equal(sourceCounts.web, 3);
 
   palette.input.value = "/skill:";
@@ -3753,7 +3753,7 @@ test("command palette renders grouped Pi commands, pi-kit catalog, client action
   palette.input.value = "/";
   palette.input.dispatchEvent("input");
   await flush();
-  assert.equal(paletteOptions(chat).length, 27, "14 Pi commands + 10 pi-kit catalog + 3 client slash actions");
+  assert.equal(paletteOptions(chat).length, 26, "14 Pi commands + 9 pi-kit catalog + 3 client slash actions");
   assert.equal(commandCalls, 1, "reopening or filtering reuses cached commands");
 
   palette.input.value = "plain prompt";
@@ -3919,7 +3919,7 @@ test("command palette insert vs execute semantics preserve drafts, insert lifecy
 
   input.value = "keep draft";
   input.dispatchEvent("input");
-  for (const command of ["/pi-kit status", "/pi-kit doctor", "/pi-kit memory status", "/pi-kit compact"]) {
+  for (const command of ["/pi-kit status", "/pi-kit doctor", "/pi-kit memory status"]) {
     palette.openButton.click();
     await flush();
     palette.input.value = command;
@@ -3935,7 +3935,7 @@ test("command palette insert vs execute semantics preserve drafts, insert lifecy
   await flush();
   assert.deepEqual(
     promptBodies.slice(1).map((body) => body.text),
-    ["/pi-kit status", "/pi-kit doctor", "/pi-kit memory status", "/pi-kit compact"],
+    ["/pi-kit status", "/pi-kit doctor", "/pi-kit memory status"],
   );
   assert.equal(input.value, "keep draft", "direct palette commands preserve the composer draft");
 
@@ -3957,7 +3957,7 @@ test("command palette insert vs execute semantics preserve drafts, insert lifecy
   await flush();
   optionByLabel(chat, "/pi-kit-status").click();
   assert.equal(input.value, "keep draft /pi-kit-status ", "loaded Pi commands insert text preserving the draft");
-  assert.equal(promptBodies.length, 6, "inserting a Pi command never sends a prompt");
+  assert.equal(promptBodies.length, 5, "inserting a Pi command never sends a prompt");
 });
 
 test("command palette actions clear drafts, switch locale, focus, scroll, navigate, compact, and manage sessions", { timeout: 20_000 }, async (t) => {
@@ -3966,6 +3966,7 @@ test("command palette actions clear drafts, switch locale, focus, scroll, naviga
   const chatNew = { id: "chat-new", title: "New chat", busy: false };
   let sessions = [chatA, chatB];
   const promptBodies = [];
+  const compactBodies = [];
   const deleteCalls = [];
   const chat = await mountChat(t, {
     sessions,
@@ -3975,6 +3976,10 @@ test("command palette actions clear drafts, switch locale, focus, scroll, naviga
       if (path === "/api/sessions" && method === "POST") {
         sessions = [chatNew, ...sessions];
         return jsonResponse({ session: chatNew });
+      }
+      if (path === "/api/sessions/chat-a/compact" && method === "POST") {
+        compactBodies.push(JSON.parse(init.body));
+        return jsonResponse({ accepted: true }, true, 202);
       }
       if (path === "/api/sessions") return jsonResponse({ sessions, nextCursor: null });
       if (path === "/api/sessions/chat-a?limit=30") return jsonResponse({ summary: chatA, messages: [{ id: "m1", role: "assistant", text: "hello" }] });
@@ -4065,7 +4070,13 @@ test("command palette actions clear drafts, switch locale, focus, scroll, naviga
   await flush();
   optionByLabel(chat, "Compact context").click();
   await flush();
-  assert.equal(promptBodies.at(-1).text, "/pi-kit compact");
+  assert.equal(compactBodies.length, 1, "compact action calls the compact route once");
+  assert.deepEqual(compactBodies[0], {}, "compact action sends the simple no-instructions body");
+  assert.equal(promptBodies.length, 0, "compact action never sends a prompt or /pi-kit compact");
+  assert.ok(
+    chat.fetchCalls.some((call) => call.method === "POST" && call.path === "/api/sessions/chat-a/compact"),
+    "compact action uses the session compact route",
+  );
   assertPaletteClosedAria(palette.input, palette.overlay, palette.results, "compact action");
 
   palette.openButton.click();
@@ -6138,7 +6149,7 @@ test("IME composition takes precedence over palette handling while closed-compos
   assert.equal(input.value, "");
   assert.equal(palette.input.value, "/");
   const initialOptions = paletteOptions(chat);
-  assert.equal(initialOptions.length, 27);
+  assert.equal(initialOptions.length, 26);
   assert.equal(initialOptions[0].getAttribute("aria-selected"), "true");
   assertPaletteOpenAria(palette.input, palette.overlay, palette.results, 0, "IME initial palette");
   const initialActiveId = palette.input.getAttribute("aria-activedescendant");
@@ -6155,7 +6166,7 @@ test("IME composition takes precedence over palette handling while closed-compos
     assert.equal(result.defaultPrevented, false, `${label} is left to the IME`);
     assert.equal(palette.input.value, "/", `${label} does not insert a command`);
     assert.equal(palette.overlay.hidden, false, `${label} does not hide the palette`);
-    assert.equal(paletteOptions(chat).length, 27, `${label} keeps the palette open`);
+    assert.equal(paletteOptions(chat).length, 26, `${label} keeps the palette open`);
     assert.equal(paletteOptions(chat)[0].getAttribute("aria-selected"), "true", `${label} does not move selection`);
     assert.equal(palette.input.getAttribute("aria-activedescendant"), initialActiveId, `${label} keeps the active descendant`);
   }
@@ -8690,6 +8701,45 @@ test("compaction failure SSE renders a localized notice instead of raw Pi error 
   assert.ok(!chat.elements.messages.textContent.includes("provider down"));
 });
 
+
+test("compact palette action renders localized failure when the engine route rejects", { timeout: 20_000 }, async (t) => {
+  let compactCalls = 0;
+  const chat = await mountChat(t, {
+    locale: "es",
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    fetch: async (path, init = {}) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path === "/api/sessions/chat-a/compact" && init.method === "POST") {
+        compactCalls += 1;
+        return jsonResponse({ code: "chat_not_running", message: "Chat is not running" }, false, 409);
+      }
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const palette = paletteOf(chat);
+  palette.openButton.click();
+  await flush();
+  palette.input.value = "compactar contexto";
+  palette.input.dispatchEvent("input");
+  await flush();
+  optionByLabel(chat, "Compactar contexto").click();
+  await flush();
+  assert.equal(compactCalls, 1);
+  const notices = chat.elements.messages.querySelectorAll(".notice");
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].getAttribute("role"), "alert");
+  assert.equal(notices[0].querySelector(".notice-body")?.textContent, "Falló la compactación");
+  assert.ok(!chat.elements.messages.textContent.includes("Chat is not running"));
+  assert.equal(
+    chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length,
+    0,
+    "failed compact action never sends a prompt",
+  );
+});
 
 test("uncertain prompt probe retries to exhaustion, releases the lock, preserves draft/error, and leaves the bubble for late SSE", { timeout: 20_000 }, async (t) => {
   let snapshotCalls = 0;

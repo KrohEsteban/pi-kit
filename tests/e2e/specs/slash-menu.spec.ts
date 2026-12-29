@@ -97,7 +97,7 @@ test("command palette opens via slash/button/Ctrl+K, groups commands and actions
 
   await input.fill("/");
   await expect(overlay).toBeVisible();
-  await expect(results.locator(".slash-item")).toHaveCount(27);
+  await expect(results.locator(".slash-item")).toHaveCount(26);
   await expect.poll(() => commandRequests).toBe(1);
   await expect(search).toBeFocused();
   await expect(input).toHaveValue("");
@@ -131,7 +131,7 @@ test("command palette opens via slash/button/Ctrl+K, groups commands and actions
       return counts;
     }, {})
   ));
-  expect(sourceCounts).toEqual({ extension: 1, prompt: 1, skill: 12, "pi-kit": 10, web: 3 });
+  expect(sourceCounts).toEqual({ extension: 1, prompt: 1, skill: 12, "pi-kit": 9, web: 3 });
   const labels = await results.locator(".slash-name").allTextContents();
   for (const label of [
     "/pi-kit",
@@ -140,7 +140,6 @@ test("command palette opens via slash/button/Ctrl+K, groups commands and actions
     "/pi-kit status",
     "/pi-kit doctor",
     "/pi-kit memory status",
-    "/pi-kit compact",
     "/pi-kit dream",
     "/pi-kit backup",
     "/pi-kit start",
@@ -190,7 +189,7 @@ test("command palette opens via slash/button/Ctrl+K, groups commands and actions
   expect(metrics.documentOverflow).toBeLessThanOrEqual(1);
 
   await expect(search).toBeFocused();
-  for (let step = 0; step < 26; step += 1) await page.keyboard.press("ArrowDown");
+  for (let step = 0; step < 25; step += 1) await page.keyboard.press("ArrowDown");
   await expect(items.last()).toHaveAttribute("aria-selected", "true");
   await expect(results.locator('.slash-item[aria-selected="true"]')).toHaveCount(1);
   expect(await search.getAttribute("aria-activedescendant")).toBe(await items.last().getAttribute("id"));
@@ -359,7 +358,7 @@ test.describe("command palette on touch mobile", () => {
 
     await input.fill("/");
     await expect(overlay).toBeVisible();
-    await expect(items).toHaveCount(27);
+    await expect(items).toHaveCount(26);
     await expect.poll(() => commandRequests).toBe(1);
     const layout = await results.evaluate((element) => {
       const resultsElement = element as HTMLElement;
@@ -392,7 +391,7 @@ test.describe("command palette on touch mobile", () => {
     const optionHeights = await items.evaluateAll((elements) => (
       elements.map((element) => element.getBoundingClientRect().height)
     ));
-    expect(optionHeights).toHaveLength(27);
+    expect(optionHeights).toHaveLength(26);
     for (const height of optionHeights) expect(height).toBeGreaterThanOrEqual(43.5);
 
     await search.fill("/skill:testing");

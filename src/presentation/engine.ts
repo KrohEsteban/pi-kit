@@ -724,7 +724,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         const session = await chats.createChat(input.title);
         return json(response, 201, { session });
       }
-      const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel|commands|ui-events|ui-response))?$/.exec(url.pathname);
+      const match = /^\/v1\/sessions\/([a-f0-9-]+)(?:\/(prompt|cancel|compact|commands|ui-events|ui-response))?$/.exec(url.pathname);
       if (match?.[1] !== undefined) {
         const chatId = match[1];
         const action = match[2];
@@ -763,6 +763,18 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           });
           const accepted: PromptAcceptedResponse = { accepted: true, disposition };
           return json(response, 202, accepted);
+        }
+        if (action === "compact" && request.method === "POST") {
+          const input = await body(request, MAX_PROMPT_BODY_BYTES);
+          const rawInstructions = input.customInstructions;
+          if (rawInstructions !== undefined && typeof rawInstructions !== "string") {
+            throw new AppError("invalid_compact_instructions", "customInstructions must be a string", 400);
+          }
+          const customInstructions = typeof rawInstructions === "string" && rawInstructions.trim().length > 0
+            ? rawInstructions.trim()
+            : undefined;
+          await chats.compact(chatId, customInstructions);
+          return json(response, 202, { accepted: true });
         }
         if (action === "commands" && request.method === "GET") {
           return json(response, 200, { commands: await chats.listCommands(chatId) });

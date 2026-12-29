@@ -664,6 +664,9 @@ process.stdin.on("data", (chunk) => {
       }
     } else if (command.type === "abort") {
       log({ type: "abort" });
+    } else if (command.type === "compact") {
+      log({ type: "compact", pid: process.pid, customInstructions: command.customInstructions });
+      response(command, { summary: "controlled compact" });
     } else response(command);
   }
 });
@@ -874,6 +877,34 @@ test("post-dispatch cancel ignores late old events, sends one best-effort abort,
   assert.ok(events.some((event) => event.type === "message" && event.message.text === "second-reply"));
   await backend.dispose();
   await waitFor(() => !isAlive(secondPid), "second child disposed");
+});
+
+test("compact retires a tainted process and runs on a fresh child after cancellation", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: CONTROLLED_PROMPT_PI });
+  const requestLog = join(context.root, "requests.jsonl");
+  const oldRelease = join(context.root, "old.release");
+  setEnv(t, "FAKE_REQUEST_LOG", requestLog);
+  setEnv(t, "FAKE_OLD_RELEASE", oldRelease);
+  const { backend, logs } = backendFor(context, { idleTimeoutMs: 5_000 });
+
+  const firstPrompt = backend.prompt("chat-taint", "slow-first");
+  await waitFor(() => requestLogEntries(context).some((entry) => entry.message === "slow-first"), "old prompt dispatched");
+  const [firstPid] = readLines(context.pidLog).map(Number);
+  await backend.cancel("chat-taint");
+  assert.equal(backend.isBusy("chat-taint"), false);
+  writeFileSync(oldRelease, "go\n");
+  assert.equal(await firstPrompt, "started");
+
+  await backend.compact("chat-taint", "focus");
+  await waitFor(() => readLines(context.pidLog).length === 2, "replacement child spawned for compact");
+  const [, replacementPid] = readLines(context.pidLog).map(Number);
+  await waitFor(() => !isAlive(firstPid), "tainted old process retired");
+  const compact = requestLogEntries(context).find((entry) => entry.type === "compact");
+  assert.equal(compact?.pid, replacementPid, "compact must run on the fresh replacement child");
+  assert.equal(compact?.customInstructions, "focus");
+  assert.ok(logs.some((entry) => entry.event === "chat_process_reap" && entry.reason === "cancelled"));
+  await backend.dispose();
+  await waitFor(() => !isAlive(replacementPid), "replacement child disposed");
 });
 
 const ABORT_SETTLES_FIRST_PI = `

@@ -468,6 +468,12 @@ export class ChatService {
     return this.backend.commands(chatId);
   }
 
+  public async compact(chatId: string, customInstructions?: string): Promise<void> {
+    this.repository.require(chatId);
+    if (this.backend.isBusy(chatId)) throw new AppError("chat_busy", "This chat already has an active run", 409);
+    await this.backend.compact(chatId, customInstructions);
+  }
+
   public async cancel(chatId: string): Promise<void> {
     this.repository.require(chatId);
     await this.backend.cancel(chatId);

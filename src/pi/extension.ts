@@ -57,9 +57,7 @@ import {
   type DelegatedRoleId,
   type GuardProfile,
 } from "../domain/role.js";
-import { DEFAULT_LOCALE, translate, type Locale, type TranslationKey } from "../i18n/catalogs.js";
 import {
-  readConfiguredLocale,
   readDelegationCredential,
   readMemoryContextSectionBudgets,
   readSearxngBaseUrl,
@@ -72,14 +70,6 @@ import {
   createNotificationService,
   createOperations,
 } from "../presentation/operations-factory.js";
-
-function configuredLocale(): Locale {
-  try {
-    return readConfiguredLocale(resolveRuntimePaths());
-  } catch {
-    return DEFAULT_LOCALE;
-  }
-}
 
 interface PiHarnessConfig {
   readonly guardProfile: GuardProfile;
@@ -113,10 +103,6 @@ function captureHarnessConfig(): PiHarnessConfig {
   return config;
 }
 
-function isWebChatProcess(config: PiHarnessConfig): boolean {
-  return config.chatId !== undefined;
-}
-
 function operationsEnvironment(config: PiHarnessConfig): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   if (config.enginePid !== undefined) env.PI_KIT_ENGINE_PID = config.enginePid;
@@ -127,7 +113,7 @@ function operationsEnvironment(config: PiHarnessConfig): NodeJS.ProcessEnv {
 function usage(): string {
   return [
     "Usage: /pi-kit <command> [--tunnel] (--tunnel is optional; omit on hosts without a tunnel/personal PC)",
-    "Commands: start, stop, restart, update (detached code update from chat; --tunnel optional), status, compact, doctor, memory status, dream [--recover-lock], backup, rotate-secrets (external host terminal or terminal Pi outside pi-kit-engine.service only), service install",
+    "Commands: start, stop, restart, update (detached code update from chat; --tunnel optional), status, doctor, memory status, dream [--recover-lock], backup, rotate-secrets (external host terminal or terminal Pi outside pi-kit-engine.service only), service install",
   ].join("\n");
 }
 
@@ -644,7 +630,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       try {
         let invocation;
         try {
-          invocation = parseCommandArgs(args.trim().split(/\s+/).filter(Boolean), { allowExtensionOnly: true });
+          invocation = parseCommandArgs(args.trim().split(/\s+/).filter(Boolean));
         } catch (error) {
           if (error instanceof AppError && error.code === "invalid_command") {
             ctx.ui.notify(JSON.stringify({ code: "invalid_command", message: usage() }, null, 2), "info");
@@ -653,32 +639,6 @@ export default function registerPiKit(pi: ExtensionAPI): void {
           throw error;
         }
         const { command, subcommand, tunnel, recoverLock, destination } = invocation;
-        if (command === "compact") {
-          // Web chat drives localized compaction notices from SSE; terminal Pi has no SSE.
-          const webChat = isWebChatProcess(harness);
-          const locale = configuredLocale();
-          const notify = (key: TranslationKey, level: "info" | "error"): void => {
-            if (!webChat) ctx.ui.notify(translate(locale, key), level);
-          };
-          notify("chat.compacting", "info");
-          const notifyFailure = (error?: unknown): void => {
-            const aborted = error instanceof Error && /cancel/i.test(error.message);
-            notify(aborted ? "chat.compaction_aborted" : "chat.compaction_failed", aborted ? "info" : "error");
-          };
-          try {
-            ctx.compact({
-              onComplete: () => {
-                notify("chat.compaction_done", "info");
-              },
-              onError: (error) => {
-                notifyFailure(error);
-              },
-            });
-          } catch {
-            notifyFailure();
-          }
-          return;
-        }
         const operations = createOperations(operationsEnvironment(harness), {
           migrateDatabase: command !== "restart" && command !== "update",
         });

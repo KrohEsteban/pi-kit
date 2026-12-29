@@ -398,6 +398,14 @@ test("allows rename while busy but rejects delete with chat_busy until cancelled
   const busyDelete = await fetch(`${baseUrl}/v1/sessions/${chatId}`, { method: "DELETE", headers });
   assert.equal(busyDelete.status, 409);
   assert.equal((await busyDelete.json()).code, "chat_busy");
+
+  const busyCompact = await fetch(`${baseUrl}/v1/sessions/${chatId}/compact`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(busyCompact.status, 409);
+  assert.equal((await busyCompact.json()).code, "chat_busy");
   assert.equal((await fetch(`${baseUrl}/v1/sessions/${chatId}`, { headers })).status, 200);
   assert.equal(existsSync(join(home, "uploads", chatId, "held.txt")), true);
   assert.equal(existsSync(join(home, "sessions", `2026-12-14T12-00-00-000Z_${chatId}.jsonl`)), true);

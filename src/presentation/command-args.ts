@@ -35,10 +35,6 @@ const FLAG_DESCRIPTIONS: Record<string, string> = {
   "--recover-lock": "Clear a stale or unreadable Dream lock without running Dream",
 };
 
-export interface ParseCommandArgsOptions {
-  allowExtensionOnly?: boolean;
-}
-
 const COMMAND_SPECS = new Map<string, CommandSpec>([
   ["start", {
     flags: ["--tunnel"],
@@ -81,11 +77,6 @@ const COMMAND_SPECS = new Map<string, CommandSpec>([
     maxPositionals: 0,
     description: "Consolidate pending history into memory and the wiki",
   }],
-  ["compact", {
-    flags: [],
-    maxPositionals: 0,
-    description: "Compact the current Pi session context",
-  }],
   ["backup", {
     flags: [],
     maxPositionals: 1,
@@ -105,7 +96,6 @@ const COMMAND_SPECS = new Map<string, CommandSpec>([
 ]);
 
 const CLI_ONLY_COMMANDS = new Set(["job", "serve"]);
-const EXTENSION_ONLY_COMMANDS = new Set(["compact"]);
 
 function usageError(command: string, detail: string): AppError {
   return new AppError("invalid_command_usage", `${command}: ${detail}`, 400);
@@ -214,15 +204,9 @@ export function getPiKitArgumentCompletions(
   return matches.length > 0 ? matches : null;
 }
 
-export function parseCommandArgs(
-  argv: string[],
-  options: ParseCommandArgsOptions = {},
-): CommandInvocation {
+export function parseCommandArgs(argv: string[]): CommandInvocation {
   const [rawCommand, ...rest] = argv;
   const command = rawCommand !== undefined && rawCommand !== "" ? rawCommand : "status";
-  if (EXTENSION_ONLY_COMMANDS.has(command) && options.allowExtensionOnly !== true) {
-    throw usageError(command, `extension-only command; use /pi-kit ${command} in Pi sessions`);
-  }
   const spec = COMMAND_SPECS.get(command);
   if (spec === undefined) {
     const message = CLI_ONLY_COMMANDS.has(command)

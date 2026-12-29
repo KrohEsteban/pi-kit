@@ -267,6 +267,22 @@ test("streams context usage and compaction events and persists compaction histor
   assert.equal(createdResponse.status, 201);
   const { session } = await createdResponse.json();
 
+  const coldCompact = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/compact`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(coldCompact.status, 409);
+  assert.equal((await coldCompact.json()).code, "chat_not_running");
+
+  const unknownCompact = await fetch(`${context.baseUrl}/v1/sessions/00000000-0000-0000-0000-000000000000/compact`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(unknownCompact.status, 404);
+  assert.equal((await unknownCompact.json()).code, "chat_not_found");
+
   const eventResponse = await fetch(`${context.baseUrl}/v1/events`, { headers });
   assert.equal(eventResponse.status, 200);
   const reader = eventResponse.body.getReader();
@@ -310,19 +326,37 @@ test("streams context usage and compaction events and persists compaction histor
     "pi-kit must not send compaction-setting RPCs at chat process start",
   );
 
-  const compact = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/prompt`, {
+  const invalidCompact = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/compact`, {
     method: "POST",
     headers,
-    body: JSON.stringify({ text: "/pi-kit compact" }),
+    body: JSON.stringify({ customInstructions: 42 }),
+  });
+  assert.equal(invalidCompact.status, 400);
+  assert.equal((await invalidCompact.json()).code, "invalid_compact_instructions");
+
+  const compact = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/compact`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ customInstructions: "  focus on decisions  " }),
   });
   assert.equal(compact.status, 202);
-  assert.deepEqual(await compact.json(), { accepted: true, disposition: "handled" });
+  assert.deepEqual(await compact.json(), { accepted: true });
   await waitFor(
     () => eventsText.includes('"type":"compaction"')
       && eventsText.includes('"phase":"start"')
       && eventsText.includes('"phase":"end"')
       && eventsText.includes('"percent":null'),
     "compaction and null-percent context SSE events",
+  );
+  const compactCommands = readFileSync(context.commandLog, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.ok(
+    compactCommands.some((command) =>
+      command.type === "compact" && command.customInstructions === "focus on decisions"),
+    "compact route sends the RPC with optional customInstructions",
   );
   const afterCompact = await (await fetch(`${context.baseUrl}/v1/sessions/${session.id}`, { headers })).json();
   assert.deepEqual(afterCompact.context, { tokens: null, contextWindow: 200000, percent: null });
@@ -348,6 +382,104 @@ test("streams context usage and compaction events and persists compaction histor
 
   await reader.cancel();
   await reading;
+});
+
+test("compact route propagates typed RPC errors immediately", { timeout: 45_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-compact-rpc-error-"));
+  const context = {
+    directory,
+    home: join(directory, "home"),
+    history: join(directory, "history.json"),
+    args: join(directory, "args.json"),
+    port: 19_000 + Math.floor(Math.random() * 1_000),
+    token: "f".repeat(64),
+    children: [],
+    env: { FAKE_PI_COMPACT_FAILURE: "Already compacted" },
+  };
+  context.baseUrl = `http://127.0.0.1:${context.port}`;
+  mkdirSync(context.home, { recursive: true });
+  const fakePi = join(directory, "pi");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  chmodSync(fakePi, 0o755);
+  t.after(async () => {
+    for (const child of context.children) await stopEngine(child);
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}`, "content-type": "application/json" };
+  const createdResponse = await fetch(`${context.baseUrl}/v1/sessions`, { method: "POST", headers, body: "{}" });
+  assert.equal(createdResponse.status, 201);
+  const { session } = await createdResponse.json();
+  const promptResponse = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "Warm the child" }),
+  });
+  assert.equal(promptResponse.status, 202);
+  await waitFor(async () => {
+    const snapshot = await (await fetch(`${context.baseUrl}/v1/sessions/${session.id}`, { headers })).json();
+    return snapshot.summary.busy === false ? snapshot : null;
+  }, "warm chat idle");
+
+  const compact = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/compact`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(compact.status, 502);
+  const error = await compact.json();
+  assert.equal(error.code, "pi_rpc_error");
+  assert.equal(error.message, "Already compacted");
+});
+
+test("compact route allows RPC responses longer than the generic 30s timeout", { timeout: 60_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-compact-long-"));
+  const context = {
+    directory,
+    home: join(directory, "home"),
+    history: join(directory, "history.json"),
+    args: join(directory, "args.json"),
+    port: 19_000 + Math.floor(Math.random() * 1_000),
+    token: "f".repeat(64),
+    children: [],
+    env: { FAKE_PI_COMPACT_DELAY_MS: "30500" },
+  };
+  context.baseUrl = `http://127.0.0.1:${context.port}`;
+  mkdirSync(context.home, { recursive: true });
+  const fakePi = join(directory, "pi");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  chmodSync(fakePi, 0o755);
+  t.after(async () => {
+    for (const child of context.children) await stopEngine(child);
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}`, "content-type": "application/json" };
+  const createdResponse = await fetch(`${context.baseUrl}/v1/sessions`, { method: "POST", headers, body: "{}" });
+  assert.equal(createdResponse.status, 201);
+  const { session } = await createdResponse.json();
+  const promptResponse = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "Warm the child" }),
+  });
+  assert.equal(promptResponse.status, 202);
+  await waitFor(async () => {
+    const snapshot = await (await fetch(`${context.baseUrl}/v1/sessions/${session.id}`, { headers })).json();
+    return snapshot.summary.busy === false ? snapshot : null;
+  }, "warm chat idle");
+
+  const startedAt = Date.now();
+  const compact = await fetch(`${context.baseUrl}/v1/sessions/${session.id}/compact`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  });
+  assert.equal(compact.status, 202);
+  assert.deepEqual(await compact.json(), { accepted: true });
+  assert.ok(Date.now() - startedAt >= 30_000, "compact RPC waited for the delayed response");
 });
 
 test("disconnected SSE clients are cleaned up without crashing the engine", { timeout: 45_000 }, async (t) => {

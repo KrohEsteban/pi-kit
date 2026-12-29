@@ -1596,8 +1596,14 @@ refresh. `compaction_start`/`compaction_end` become `{ type: "compaction", chatI
 status and a completion, abort, or failure notice while the persisted `compaction` history block
 continues to render on reload.
 
-Use `/pi-kit compact` in a chat for manual compaction; the extension calls Pi's session compaction
-directly and relies on the same compaction events and history entry. Compaction behavior and
+Terminal Pi uses its built-in `/compact [instructions]` for manual compaction. In web chat, the
+palette **Compact context** action calls `POST /api/sessions/:id/compact` → engine
+`POST /v1/sessions/:id/compact`, which sends Pi's `compact` RPC with optional
+`{ customInstructions, ... }` to the running chat child, returns `202 { accepted: true }` when
+accepted, propagates typed immediate errors (`chat_not_found` 404, `chat_not_running` 409,
+`chat_busy` 409, `invalid_compact_instructions` 400, `pi_not_running` 503, `pi_rpc_error` 502),
+and relies on the same compaction events, context refresh, and history entry. The removed
+`/pi-kit compact` subcommand is not accepted by the extension or CLI. Compaction behavior and
 thresholds are operator-owned Pi settings in `~/.pi/agent/settings.json` (or
 `$PI_CODING_AGENT_DIR/settings.json`), not in pi-kit's `config.json`; pi-kit never writes or
 merges that file. Do not expect a project `.pi/settings.json` to apply to the web chat because
@@ -1851,10 +1857,12 @@ token or appends, direct-execute entries return focus to the composer, and slash
 message when no command matches so slash-prefixed prompts send through `/prompt` while preserving
 the active-chat draft (landing selection still uses single-flight creation). It shows all matching extension, prompt, and skill commands plus the explicit `/pi-kit`
 subcommand catalog with argument hints and local client slash actions `/nuevo`, `/idioma`,
-`/limpiar`; safe no-arg `/pi-kit status`, `/pi-kit doctor`, `/pi-kit memory status`, and `/pi-kit
-compact` execute through the optimistic prompt path preserving the draft, lifecycle/flagged entries
-insert `/pi-kit …` with a trailing space for confirmation, and host-only
-`rotate-secrets`/`service install` stay hidden. Actions cover new conversation, clear
+`/limpiar`; safe no-arg `/pi-kit status`, `/pi-kit doctor`, and `/pi-kit memory status` execute
+through the optimistic prompt path preserving the draft, lifecycle/flagged entries insert
+`/pi-kit …` with a trailing space for confirmation, and host-only
+`rotate-secrets`/`service install` stay hidden. The **Compact context** action calls
+`POST /api/sessions/:id/compact` (engine `compact` RPC) rather than sending a prompt and shows
+localized failures from that route. Actions cover new conversation, clear
 draft/attachments (bumping the draft generation, clearing reservations/queue, ignoring
 old-generation attachment reads, and clearing `aria-busy`), locale switch (refreshing the hidden
 `return_to` to the current URL after client-side navigation/popstate), focus composer, jump to
