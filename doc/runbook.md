@@ -591,7 +591,8 @@ uses the same engine services and auth as the CLI.
   without starting `tar`. Relative paths keep CLI semantics (resolved against the engine working
   directory). Existing destination files are replaced atomically only after `tar` succeeds: the
   archive is built in a same-directory hidden mode-600 `.pi-kit-backup-<pid>-<random>.tmp`, set to
-  mode 600, sized, and renamed over the target; failed, aborted, or timed-out runs remove the temp
+  mode 600, sized, flushed with fsync, and renamed over the target with a best-effort parent-directory fsync;
+  failed, aborted, or timed-out runs remove the temp
   and leave any previous target untouched, and old backups are not deleted automatically. SQLite is
   snapshotted consistently into a private staging tree before tar runs; the form warns that
   archives contain credentials and runtime secrets (including `run/`); results show the absolute
@@ -1287,8 +1288,10 @@ archive as before. The archive includes durable tasks under `tasks/<chatId>/<tas
 `brief.md`) as part of the whole `PI_KIT_HOME`, and restoring an archive restores them unchanged.
 
 The archive is written to a hidden same-directory temporary file
-`.pi-kit-backup-<pid>-<random>.tmp` (created mode 600), set to mode 600, sized, and atomically
-renamed over the destination only after `tar` exits 0; explicit existing destinations are therefore
+`.pi-kit-backup-<pid>-<random>.tmp` (created mode 600), set to mode 600, sized, flushed with
+fsync, and atomically renamed over the destination only after `tar` exits 0, followed by a
+best-effort fsync of
+the parent directory; explicit existing destinations are therefore
 replaced atomically and old backups are not removed automatically (no retention). Failed, aborted,
 or timed-out runs remove the temporary archive and leave any previous destination byte-for-byte
 unchanged. Temporary cleanup failures log `backup_temp_cleanup_failed` without masking the backup
@@ -1337,9 +1340,10 @@ Backup runs online while the engine is active:
 3. Portable `tar -czf <temp> -C <staging> <basename(PI_KIT_HOME)>` archives the staged tree into
    the hidden same-directory temporary file `<dir>/.pi-kit-backup-<pid>-<random>.tmp`, never
    directly into the final target. After `tar` exits 0 the service verifies the temp file exists
-   and is non-empty, rechecks for abort, enforces mode 600, reads its size, and atomically renames
-   it onto `<target>`; the previous target stays untouched until that rename succeeds. Non-zero
-   exit, empty or missing archive, abort, timeout, or finalization failure removes the temp in a
+   and is non-empty, rechecks for abort, enforces mode 600, reads its size, runs fsync on the temp
+   archive, atomically renames it onto `<target>`, and performs a best-effort fsync of the parent
+   directory (matching `writeFileAtomic`); the previous target stays untouched until that rename succeeds.
+   Non-zero exit, empty or missing archive, abort, timeout, or finalization failure removes the temp in a
    separate cleanup path and publishes a failed outcome; temp cleanup failures log
    `backup_temp_cleanup_failed` without masking the primary error. The staging directory is always
    removed afterwards. Staging uses temporary disk and I/O roughly equal to the non-database state

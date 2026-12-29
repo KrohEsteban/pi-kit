@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
+import fs, {
   chmodSync,
   closeSync,
   cpSync,
@@ -27,6 +27,28 @@ const BACKUP_TIMEOUT_MS = 300_000;
 
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
+}
+
+function fsyncFile(path: string): void {
+  const descriptor = fs.openSync(path, "r");
+  try {
+    fs.fsyncSync(descriptor);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+function fsyncDirectoryBestEffort(directory: string): void {
+  try {
+    const descriptor = fs.openSync(directory, "r");
+    try {
+      fs.fsyncSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  } catch {
+    // Directory fsync is best effort on filesystems that do not support it.
+  }
 }
 
 export interface BackupCreateOptions {
@@ -200,8 +222,10 @@ export class BackupService {
           try {
             chmodSync(temp, 0o600);
             const bytes = statSync(temp).size;
-            renameSync(temp, target);
+            fsyncFile(temp);
+            fs.renameSync(temp, target);
             committed = true;
+            fsyncDirectoryBestEffort(dirname(target));
             result = { path: target, bytes };
           } catch (error) {
             throw new AppError("backup_failed", `Failed to finalize backup: ${errorMessage(error)}`, 500);
