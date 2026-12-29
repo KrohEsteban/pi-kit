@@ -1476,8 +1476,12 @@ function guardedBashWriteVerdict(
   );
 }
 
+function redirectionOperatorName(token: string): string {
+  return token.replace(/^(?:\d+|\{[^}]+\})/, "");
+}
+
 function redirectionOperatorKind(token: string): "input" | "output" | null {
-  const operator = token.replace(/^(?:\d+|\{[^}]+\})/, "");
+  const operator = redirectionOperatorName(token);
   if (
     operator === ">"
     || operator === ">>"
@@ -1499,6 +1503,24 @@ function redirectionOperatorKind(token: string): "input" | "output" | null {
     return "input";
   }
   return null;
+}
+
+function safeReviewerRedirection(operatorToken: string, target: string | undefined): boolean {
+  if (target === undefined) return false;
+  const operator = redirectionOperatorName(operatorToken);
+  if (operator === ">&") {
+    return target === "/dev/null" || target === "-" || /^\d+$/.test(target);
+  }
+  if (
+    operator === ">"
+    || operator === ">>"
+    || operator === ">|"
+    || operator === "&>"
+    || operator === "&>>"
+  ) {
+    return target === "/dev/null";
+  }
+  return false;
 }
 
 function redirectionTargets(tokens: string[], tokenMetadata: TokenMeta[]): PathToken[] {
@@ -1968,12 +1990,17 @@ export function analyzeBashCommand(
   for (const segment of tokenized.segments) {
     const tokens = segment.tokens;
     if (mode === "reviewer") {
-      for (const token of tokens) {
-        if (redirectionOperatorKind(token) === "output") {
-          return blocked(
-            `Blocked by the pi-kit reviewer guard: write redirection "${token}" is not allowed`,
-          );
+      for (let index = 0; index < tokens.length; index += 1) {
+        const token = tokens[index] ?? "";
+        if (redirectionOperatorKind(token) !== "output") continue;
+        const target = tokens[index + 1];
+        if (safeReviewerRedirection(token, target)) {
+          index += 1;
+          continue;
         }
+        return blocked(
+          `Blocked by the pi-kit reviewer guard: write redirection "${token}" is not allowed`,
+        );
       }
     }
     const verdict = analyzeSegment(tokens, mode);
