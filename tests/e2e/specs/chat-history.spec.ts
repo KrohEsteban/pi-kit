@@ -17,7 +17,7 @@ test("opens structured paginated history without spawning Pi and loads earlier m
   ];
   let parentId: string | null = null;
   let index = 0;
-  const pushMessage = (role: string, message: Record<string, unknown>): string => {
+  const pushMessage = (message: Record<string, unknown>): string => {
     const id = `e${index}`;
     index += 1;
     records.push({
@@ -31,12 +31,12 @@ test("opens structured paginated history without spawning Pi and loads earlier m
     return id;
   };
   for (let item = 0; item < 28; item += 1) {
-    pushMessage(item % 2 === 0 ? "user" : "assistant", {
+    pushMessage({
       role: item % 2 === 0 ? "user" : "assistant",
       content: [{ type: "text", text: `history message ${item}` }],
     });
   }
-  const assistantId = pushMessage("assistant", {
+  const assistantId = pushMessage({
     role: "assistant",
     content: [
       { type: "thinking", thinking: "history reasoning" },

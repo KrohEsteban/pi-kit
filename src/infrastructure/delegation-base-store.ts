@@ -13,11 +13,6 @@ import {
 import { AppError } from "../domain/errors.js";
 import { writeFileAtomic } from "./atomic-file.js";
 
-interface DelegationBaseFile {
-  version: typeof DELEGATION_BASE_SCHEMA_VERSION;
-  entries: DelegationBaseRecord[];
-}
-
 /**
  * Durable per-task delegation base store backed by a bounded JSON file. There is no in-memory
  * cache: every read and write goes to disk so restarts and other runtimes see the same state.
