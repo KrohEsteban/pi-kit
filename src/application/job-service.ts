@@ -29,7 +29,7 @@ export interface JobServiceOptions {
   now?: () => Date;
 }
 
-function invalidEnabled(value: unknown): AppError {
+function invalidEnabled(): AppError {
   return new AppError("invalid_job_request", "enabled must be a boolean", 400);
 }
 
@@ -67,7 +67,7 @@ export class JobService {
     }
     let enabled = true;
     if (input.enabled !== undefined) {
-      if (typeof input.enabled !== "boolean") throw invalidEnabled(input.enabled);
+      if (typeof input.enabled !== "boolean") throw invalidEnabled();
       enabled = input.enabled;
     }
     if (typeof input.chatId !== "string" || input.chatId.trim().length === 0) {

@@ -2,7 +2,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Page } from "@playwright/test";
 import { expect, signIn, test } from "../fixtures.js";
-import type { Stack } from "../support/stack.js";
 
 type NotificationLevel = "info" | "warning" | "error";
 

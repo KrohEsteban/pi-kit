@@ -10,7 +10,7 @@ import { supervisionInputFromDelegationConfig } from "../application/pi-child.js
 import { Operations } from "../application/operations.js";
 import { SecretRotationService } from "../application/secret-rotation-service.js";
 import { isInEngineScope } from "../application/engine-scope.js";
-import type { ProcessLiveness, UpdateStore } from "../application/ports.js";
+import type { UpdateStore } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { detectUpdateOrigin } from "../application/update-origin.js";
 import {
@@ -353,7 +353,6 @@ export function createOperations(
 
 function createUpdateTransactionHost(
   packageRoot: string,
-  paths: ReturnType<typeof resolveRuntimePaths>,
   compose: ComposeManager,
   systemd: SystemdManager,
   packageUpdate: PackageUpdateRunner,
@@ -445,7 +444,6 @@ export async function runInternalUpdateTransaction(
       probe,
       host: createUpdateTransactionHost(
         packageRoot,
-        paths,
         compose,
         systemd,
         packageUpdate,
@@ -500,7 +498,7 @@ export async function runInternalUpdateActivation(
     const transaction = new UpdateTransaction({
       store,
       probe,
-      host: createUpdateTransactionHost(packageRoot, paths, compose, systemd, packageUpdate),
+      host: createUpdateTransactionHost(packageRoot, compose, systemd, packageUpdate),
       selfIdentity: () => ({
         pid: process.pid,
         starttime: liveness.selfStarttime(),
