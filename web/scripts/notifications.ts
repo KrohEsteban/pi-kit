@@ -1,5 +1,6 @@
 import { classifyNotificationRef, type NotificationRefKind } from "../../src/domain/notification-ref.js";
 import { catalogs, type Locale, type TranslationKey } from "../i18n/catalogs.js";
+import { localizedErrorMessage } from "../lib/errors.js";
 
 type NotificationLevel = "info" | "warning" | "error";
 
@@ -33,6 +34,15 @@ interface ReadAllResponse {
 interface CardView {
   element: HTMLElement;
   update(record: NotificationRecord): void;
+}
+
+class ApiError extends Error {
+  readonly code: string | null;
+
+  public constructor(code: string | null, message: string) {
+    super(message);
+    this.code = code;
+  }
 }
 
 const PAGE_LIMIT = 50;
@@ -91,8 +101,11 @@ function formatMessage(key: TranslationKey, values: Record<string, string | numb
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
-  const body = await response.json() as { message?: string } & T;
-  if (!response.ok) throw new Error(body.message ?? t("notifications.action_error"));
+  const body = await response.json() as { code?: unknown; message?: unknown } & T;
+  if (!response.ok) {
+    const code = typeof body.code === "string" ? body.code : null;
+    throw new ApiError(code, localizedErrorMessage(locale, { code }, "notifications.action_error"));
+  }
   return body;
 }
 
@@ -526,13 +539,13 @@ async function reloadFirstPage(): Promise<void> {
     if (requestView !== viewEpoch || sequence !== firstPageRequest) return;
     applyFirstPage(page);
     setError(null);
-  } catch {
+  } catch (error) {
     if (requestView !== viewEpoch || sequence !== firstPageRequest) return;
     loadingFirst = false;
     updateUnreadUi();
     updateLoadMoreUi();
     render();
-    setError(t("notifications.load_error"));
+    setError(localizedErrorMessage(locale, error, "notifications.load_error"));
   }
 }
 
@@ -552,9 +565,9 @@ function syncNewest(): Promise<void> {
         applyNewestPage(page);
       }
       setError(null);
-    } catch {
+    } catch (error) {
       if (requestView !== viewEpoch || requestSync !== syncEpoch || sequence !== pollSequence) return;
-      setError(t("notifications.load_error"));
+      setError(localizedErrorMessage(locale, error, "notifications.load_error"));
     }
   })();
   pollInFlight = task.finally(() => {
@@ -582,7 +595,7 @@ async function loadMore(): Promise<void> {
     loadingMore = false;
     applyNextPage(page);
     setError(null);
-  } catch {
+  } catch (error) {
     if (
       requestView !== viewEpoch
       || requestSync !== syncEpoch
@@ -590,7 +603,7 @@ async function loadMore(): Promise<void> {
     ) return;
     loadingMore = false;
     updateLoadMoreUi();
-    setError(t("notifications.load_more_error"));
+    setError(localizedErrorMessage(locale, error, "notifications.load_more_error"));
   }
 }
 
@@ -623,13 +636,13 @@ async function markOneRead(id: string, button: HTMLButtonElement): Promise<void>
     updateLoadMoreUi();
     render();
     setError(null);
-  } catch {
+  } catch (error) {
     pendingReadIds.delete(id);
     if (requestView !== viewEpoch) return;
     const existing = recordsById.get(id);
     const view = cardViews.get(id);
     if (existing !== undefined && view !== undefined) view.update(existing);
-    setError(t("notifications.action_error"));
+    setError(localizedErrorMessage(locale, error, "notifications.action_error"));
   }
 }
 
@@ -649,10 +662,10 @@ async function markAllRead(): Promise<void> {
     unreadCount = typeof result.unreadCount === "number" ? result.unreadCount : 0;
     updateUnreadUi();
     await reloadFirstPage();
-  } catch {
+  } catch (error) {
     markAllInFlight = false;
     updateControls();
-    if (requestView === viewEpoch) setError(t("notifications.action_error"));
+    if (requestView === viewEpoch) setError(localizedErrorMessage(locale, error, "notifications.action_error"));
   }
 }
 

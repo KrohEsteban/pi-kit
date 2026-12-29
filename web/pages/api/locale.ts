@@ -3,8 +3,9 @@ import { cookieOptions } from "../../lib/auth";
 import { localeCookie } from "../../lib/locale";
 import { safeReturnTo } from "../../lib/return-to";
 import { DEFAULT_LOCALE, isLocale } from "../../i18n/catalogs";
+import { withApiErrors } from "../../lib/api-route";
 
-export const POST: APIRoute = async ({ request }) => {
+export const POST: APIRoute = withApiErrors(async ({ request }) => {
   const form = await request.formData();
   const requested = form.get("locale");
   const locale = isLocale(requested) ? requested : DEFAULT_LOCALE;
@@ -17,4 +18,4 @@ export const POST: APIRoute = async ({ request }) => {
       "set-cookie": `${localeCookie}=${locale}; ${cookieOptions(request)}`,
     },
   });
-};
+});

@@ -1,5 +1,6 @@
 import { isValidChatId } from "../../src/domain/artifacts.js";
 import { isValidTaskId, isValidTaskStatus, TASK_STATUSES } from "../../src/domain/tasks.js";
+import { unauthorizedResponse } from "./api-route";
 import { engineFetch } from "./engine.js";
 
 export const MAX_TASK_PATCH_BODY_BYTES = 16_384;
@@ -34,7 +35,7 @@ function errorResponse(status: number, code: string, message: string): Response 
 }
 
 export function taskUnauthorized(): Response {
-  return errorResponse(401, "unauthorized", "Unauthorized");
+  return unauthorizedResponse();
 }
 
 export function taskForbiddenOrigin(): Response {

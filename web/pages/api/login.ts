@@ -6,6 +6,7 @@ import {
   loginClientKey,
 } from "../../lib/auth";
 import { engineFetch } from "../../lib/engine";
+import { withApiErrors } from "../../lib/api-route";
 
 function redirectTo(location: string, extraHeaders: Record<string, string> = {}): Response {
   return new Response(null, {
@@ -18,7 +19,7 @@ function redirectTo(location: string, extraHeaders: Record<string, string> = {})
   });
 }
 
-export const POST: APIRoute = async ({ request, clientAddress }) => {
+export const POST: APIRoute = withApiErrors(async ({ request, clientAddress }) => {
   const form = await request.formData();
   const token = form.get("token");
   if (typeof token !== "string" || token.length === 0) return redirectTo("/login?error=1");
@@ -65,4 +66,4 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
       "set-cookie": `${authCookie}=${encodeURIComponent(sessionId)}; ${cookieOptions(request, maxAgeSeconds)}`,
     },
   });
-};
+});

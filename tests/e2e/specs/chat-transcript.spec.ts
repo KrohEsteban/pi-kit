@@ -111,7 +111,7 @@ test("desktop live transcript renders clean thinking, tool cards, Markdown table
   await expect(page).toHaveURL(/[?&]chat=[a-f0-9-]+/);
   await expect(page.locator("#messages .message-assistant .message-text").last()).toContainText("Done after tools.");
   await expect(page.locator("#chat-status")).toHaveAttribute("data-busy", "false");
-  await expect(page.locator(".message-error")).toContainText("provider failed");
+  await expect(page.locator(".message-error")).toHaveText("Something went wrong. Try again.");
   await expectTranscriptContent(page, { live: true });
 
   let records: Array<Record<string, unknown>> = [];

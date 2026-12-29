@@ -13,8 +13,9 @@ import {
   validChatId,
   validTaskId,
 } from "../../../../lib/task-bff";
+import { withApiErrors } from "../../../../lib/api-route";
 
-export const GET: APIRoute = async ({ request, params }) => {
+export const GET: APIRoute = withApiErrors(async ({ request, params }) => {
   if (!(await isAuthenticated(request))) return taskUnauthorized();
   if (!sameOriginAllowed(request)) return taskForbiddenOrigin();
   if (validChatId(params.chatId) === null) return taskInvalidChatId();
@@ -22,9 +23,9 @@ export const GET: APIRoute = async ({ request, params }) => {
   if (id === null) return taskInvalidTaskId();
   const chatId = params.chatId as string;
   return proxy(`/v1/tasks/${encodeURIComponent(chatId)}/${encodeURIComponent(id)}`);
-};
+});
 
-export const PATCH: APIRoute = async ({ request, params }) => {
+export const PATCH: APIRoute = withApiErrors(async ({ request, params }) => {
   if (!(await isAuthenticated(request))) return taskUnauthorized();
   if (!sameOriginAllowed(request)) return taskForbiddenOrigin();
   if (validChatId(params.chatId) === null) return taskInvalidChatId();
@@ -40,9 +41,9 @@ export const PATCH: APIRoute = async ({ request, params }) => {
     headers: { "content-type": "application/json" },
     body: parsed.text,
   });
-};
+});
 
-export const DELETE: APIRoute = async ({ request, params }) => {
+export const DELETE: APIRoute = withApiErrors(async ({ request, params }) => {
   if (!(await isAuthenticated(request))) return taskUnauthorized();
   if (!sameOriginAllowed(request)) return taskForbiddenOrigin();
   if (validChatId(params.chatId) === null) return taskInvalidChatId();
@@ -52,4 +53,4 @@ export const DELETE: APIRoute = async ({ request, params }) => {
   return proxy(`/v1/tasks/${encodeURIComponent(chatId)}/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
-};
+});
