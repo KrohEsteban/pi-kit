@@ -62,7 +62,14 @@ const GIT_DEVELOPER_SUBCOMMANDS = new Set([
 ]);
 
 const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
-const SHELL_STARTUP_ENV_VARS = new Set(["BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"]);
+const SHELL_STARTUP_ENV_VARS = new Set([
+  "BASH_ENV",
+  "ENV",
+  "SHELLOPTS",
+  "BASHOPTS",
+  "ZDOTDIR",
+  "PS4",
+]);
 const SHELL_ALLOWED_SHORT_FLAGS = new Set([
   "a",
   "b",
@@ -1856,6 +1863,13 @@ function analyzeOrchestratorSegment(
     if (verdict !== null) return verdict;
   }
   for (const prefix of resolvePrefixes(rawTokens, rawMetadata)) {
+    if (prefix.errors.length > 0) {
+      return blocked(
+        `Blocked by the pi-kit orchestrator guard: ${prefix.errors[0] ?? "invalid env option"}`,
+      );
+    }
+    const startupAssignmentVerdict = forbiddenStartupEnvironmentAssignment("orchestrator", prefix.assignments);
+    if (startupAssignmentVerdict !== null) return startupAssignmentVerdict;
     const tokens = prefix.tokens;
     if (tokens.length === 0) continue;
     const commandToken = tokens[0] ?? "";
@@ -1868,6 +1882,8 @@ function analyzeOrchestratorSegment(
     const name = commandName(commandToken);
     const args = tokens.slice(1);
     const argMetadata = prefix.tokenMetadata.slice(1);
+    const startupCommandVerdict = forbiddenStartupEnvironmentCommand("orchestrator", name, args);
+    if (startupCommandVerdict !== null) return startupCommandVerdict;
     if (SHELL_INTERPRETERS.has(name)) {
       const shell = parseShellInvocation(args);
       if (shell.error !== undefined) {
@@ -2023,7 +2039,23 @@ function parseShellInvocation(args: string[]): ParsedShellInvocation {
   return {};
 }
 
+function forbiddenStartupEnvironmentAssignment(
+  mode: BashGuardMode,
+  assignments: string[],
+): BashGuardVerdict | null {
+  for (const assignment of assignments) {
+    const variable = assignmentVariableName(assignment);
+    if (variable !== undefined && SHELL_STARTUP_ENV_VARS.has(variable)) {
+      return blocked(
+        `Blocked by the pi-kit ${mode} guard: startup environment assignment "${assignment}" is not allowed`,
+      );
+    }
+  }
+  return null;
+}
+
 function forbiddenStartupEnvironmentCommand(
+  mode: BashGuardMode,
   name: string,
   args: string[],
 ): BashGuardVerdict | null {
@@ -2039,7 +2071,7 @@ function forbiddenStartupEnvironmentCommand(
       ?? (/^[A-Za-z_][A-Za-z0-9_]*$/.test(arg) ? arg : undefined);
     if (variable !== undefined && SHELL_STARTUP_ENV_VARS.has(variable)) {
       return blocked(
-        `Blocked by the pi-kit developer guard: startup environment ${name} ${variable} is not allowed`,
+        `Blocked by the pi-kit ${mode} guard: startup environment ${name} ${variable} is not allowed`,
       );
     }
   }
@@ -2056,15 +2088,9 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
     const assignment = prefixes.assignments[0] ?? "";
     return blocked(`Blocked by the pi-kit reviewer guard: environment assignment "${assignment}" is not allowed`);
   }
-  if (mode === "developer") {
-    for (const assignment of prefixes.assignments) {
-      const variable = assignmentVariableName(assignment);
-      if (variable !== undefined && SHELL_STARTUP_ENV_VARS.has(variable)) {
-        return blocked(
-          `Blocked by the pi-kit developer guard: startup environment assignment "${assignment}" is not allowed`,
-        );
-      }
-    }
+  if (mode === "developer" || mode === "orchestrator") {
+    const startupAssignmentVerdict = forbiddenStartupEnvironmentAssignment(mode, prefixes.assignments);
+    if (startupAssignmentVerdict !== null) return startupAssignmentVerdict;
   }
   const tokens = prefixes.tokens;
   if (tokens.length === 0) return null;
@@ -2104,8 +2130,8 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
   if (name === "source" || name === ".") {
     return blocked(`Blocked by the pi-kit ${mode} guard: sourcing scripts is not allowed`);
   }
-  if (mode === "developer") {
-    const startupVerdict = forbiddenStartupEnvironmentCommand(name, args);
+  if (mode === "developer" || mode === "orchestrator") {
+    const startupVerdict = forbiddenStartupEnvironmentCommand(mode, name, args);
     if (startupVerdict !== null) return startupVerdict;
   }
 

@@ -1172,15 +1172,18 @@ branch only, never a shared or base branch and never a plain `--force`.
 Guards are mechanical guardrails for cooperative agents over Pi tool calls, not an OS sandbox:
 developer blocks writes outside the target directory or inside `PI_KIT_HOME`, git delivery
 commands, `gh`, shell `-c` commands containing them (including options before `-c`), and
-startup/environment injection (`BASH_ENV`, `ENV`, `env` assignments, `export`/`declare -x`, and
-startup shell options); reviewer allows only read-only git commands in `bash`, permits fd
+startup/trace environment injection (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4`
+through assignment prefixes, `env` assignments, `export`/`declare`/`typeset`, and startup shell
+options); reviewer allows only read-only git commands in `bash`, permits fd
 duplication (`2>&1`, `>&2`) and `/dev/null` output redirection, rejects write redirections to real
 files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and `<>`, and rejects write/edit; the orchestrator bash guard blocks writes to guarded
-memory paths through output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`. The bash guard's
-guaranteed property covers only its supported tokenizer subset (quotes, escapes, line
-continuations, heredoc syntax with quoted bodies not tokenized as shell, assignment/wrapper prefixes,
-and modeled substitutions); unsupported constructs that redirect output to files, change startup or
-command resolution, or write dynamic targets fail closed. `web_search` uses the local
+memory paths through output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`, and blocks the same
+startup/trace environment injection before executing supported shells. The exact startup/trace
+variable subset is those six variables matched by exact name (`bash`, `sh`, `zsh`, `dash`, `ksh`).
+The bash guard's guaranteed property covers only its supported tokenizer subset (quotes, escapes,
+line continuations, heredoc syntax with quoted bodies not tokenized as shell,
+assignment/wrapper prefixes, and modeled substitutions); unsupported constructs that redirect output
+to files, change startup or command resolution, or write dynamic targets fail closed. `web_search` uses the local
 SearXNG service; `PI_KIT_SEARXNG_URL` overrides the `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT`
 values from `PI_KIT_HOME/.env` (default `http://127.0.0.1:8888`), and rejects whitespace-only
 queries. `web_fetch` reads an `http`/`https` page into readable text with a configurable character

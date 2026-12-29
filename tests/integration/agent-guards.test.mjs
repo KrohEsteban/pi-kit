@@ -333,6 +333,22 @@ test("bash guard blocks delivery for developer and only allows read-only git for
     "declare -x BASH_ENV=/tmp/x; bash -c ':'",
     "builtin declare -x BASH_ENV=/tmp/x; bash -c ':'",
     "declare -x ENV=/tmp/x; sh -c ':'",
+    "ZDOTDIR=/tmp/x zsh -c ':'",
+    "env ZDOTDIR=/tmp/x zsh -c ':'",
+    "/usr/bin/env ZDOTDIR=/tmp/x zsh -c ':'",
+    "export ZDOTDIR=/tmp/x; zsh -c ':'",
+    "export ZDOTDIR=/tmp/x",
+    "builtin export ZDOTDIR=/tmp/x; zsh -c ':'",
+    "declare -x ZDOTDIR=/tmp/x; zsh -c ':'",
+    "declare -x ZDOTDIR=/tmp/x",
+    "PS4='$(git push)' bash -x -c ':'",
+    "env PS4='$(git push)' bash -x -c ':'",
+    "/usr/bin/env PS4='$(git push)' bash -x -c ':'",
+    "export PS4='$(git push)'; bash -x -c ':'",
+    "builtin export PS4='$(git push)'; bash -x -c ':'",
+    "declare -x PS4='$(git push)'; bash -x -c ':'",
+    "typeset -x PS4='$(git push)'; bash -x -c ':'",
+    "PS4='$(git push)' zsh -x -c ':'",
     "sh -c 'gh pr create'",
     "bash script.sh",
     "eval \"git commit\"",
@@ -375,6 +391,9 @@ test("bash guard blocks delivery for developer and only allows read-only git for
     "bash -c \"npm test\"",
     "bash -o pipefail -c 'npm test'",
     "sh -c 'git status'",
+    "zsh -c 'echo ok'",
+    "FOO=1 zsh -c ':'",
+    "echo ZDOTDIR PS4",
     "builtin echo hello",
     "cat > /tmp/x.md <<'EOF'\nline with '\nEOF",
     "cat <<'EOF' > /tmp/x.md\nline with '\nEOF\n",
@@ -577,6 +596,8 @@ test("bash guard blocks delivery for developer and only allows read-only git for
     "xargs git push",
     "find . -exec git push \\;",
     "find . -exec rm -rf /tmp/x \\;",
+    "ZDOTDIR=/tmp/x zsh -c ':'",
+    "PS4='$(git push)' bash -x -c ':'",
   ];
   for (const command of reviewerBlocked) {
     const verdict = analyzeBashCommand(command, "reviewer");
@@ -886,6 +907,22 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     assert.match(unknownOption.reason, /memory guard/);
   }
   for (const command of [
+    "ZDOTDIR=/tmp/x zsh -c ':'",
+    "env ZDOTDIR=/tmp/x zsh -c ':'",
+    "export ZDOTDIR=/tmp/x; zsh -c ':'",
+    "PS4='$(git push)' bash -x -c ':'",
+    "env PS4='$(git push)' bash -x -c ':'",
+    "export PS4='$(git push)'; bash -x -c ':'",
+    "PS4='$(echo hi > memory/MEMORY.md)' bash -x -c ':'",
+    "A=ZDOTDIR=/tmp/x env -S '${A} zsh -c \":\"'",
+    "A=PS4='$(git push)' env -S '${A} bash -x -c \":\"'",
+    "env --unknown-option zsh -c ':'",
+  ]) {
+    const blocked = orchestratorToolCall({ toolName: "bash", input: { command } });
+    assert.equal(blocked?.block, true, `orchestrator bash must block startup/trace environment: ${command}`);
+    assert.match(blocked.reason, /orchestrator guard/);
+  }
+  for (const command of [
     `echo hi > ${join(home, "notes.txt")}`,
     `echo hi > ${join(home, "memory", "wiki", "topic.md")}`,
     `cp a ${join(home, "notes.txt")}`,
@@ -910,6 +947,8 @@ test("extension selects role guards from definition guard profiles", { timeout: 
     "sed --expression='s/a/b/' notes.txt",
     "echo hello",
     "npm test",
+    "FOO=1 bash -c 'echo ok'",
+    "echo ZDOTDIR PS4",
     "find . -name '*.ts'",
     "find . -exec echo {} \\;",
     "find . -exec tee notes.txt \\;",
