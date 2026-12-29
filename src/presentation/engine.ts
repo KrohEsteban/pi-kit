@@ -290,7 +290,12 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     () => new Date(),
     new PiSessionHistory(paths),
     new PromptAttachmentStore(paths),
-    { onChatDeleted: (chatId) => { delegations.revokeChat(chatId); } },
+    {
+      onChatDeleted: (chatId) => {
+        delegations.revokeChat(chatId);
+        delegations.cancelChat(chatId);
+      },
+    },
   );
   const artifactStore = new ArtifactStore(paths);
   const taskStore = new TaskStore(paths);
@@ -436,6 +441,9 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           });
         }
         const input = await body(request, 4_000_000);
+        if (chatId !== undefined && repository.find(chatId) === null) {
+          throw new AppError("chat_not_found", "Chat not found", 404);
+        }
         const sessionMode = parseSessionMode(input.sessionMode);
         const identity = chatId !== undefined ? chatId : parseSessionId(input.sessionId);
         const delegationInput = { ...input };

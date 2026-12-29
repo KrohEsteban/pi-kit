@@ -175,9 +175,10 @@ Delete is a hard delete with no archive step. `ChatService.deleteChat` checks th
 and partial `.tmp` files), `artifacts/<chat-id>/`, matching Pi session JSONL files
 (`<timestamp>_<id>.jsonl` and
 `<id>.jsonl`), and the SQLite row before awaiting `PiRpcBackend.removeChat`. Deletion also revokes
-the chat's in-memory delegation token through `PiDelegationRuntime.revokeChat`; token authorization
-checks that the chat still exists and fails closed otherwise, so a retained token from a deleted
-chat cannot start delegations or authenticate chat-scoped routes. The backend re-checks
+the chat's in-memory delegation token through `PiDelegationRuntime.revokeChat` and cancels any
+active or pending delegations for that chat through `PiDelegationRuntime.cancelChat`; token
+authorization checks that the chat still exists and fails closed otherwise, so a retained token
+from a deleted chat cannot start delegations or authenticate chat-scoped routes. The backend re-checks
 busy, clears resident process/context/lease/busy/seen state, logs `chat_process_stop` with reason
 `deleted`, and stops the child. Cleanup is contained to those chat artifacts and never touches
 other chats, `memory/history.jsonl`, or Dream memory; scheduled jobs keep their `chat_id` and fail
@@ -1243,7 +1244,10 @@ call. Every request carries `sessionId` and `sessionMode` from the Pi tool conte
 `chatId` for per-chat tokens and the validated Pi session id for the operator credential, and
 records the origin in `meta.json`. Per-chat token authorization fails closed when the chat no
 longer exists, and chat deletion revokes its token, so tokens retained after deletion are
-rejected. The local channel is same-user trust, not a sandbox.
+rejected. `POST /v1/delegations` rechecks chat existence after reading the request body and
+before starting the run, so a chat deleted while the body streams returns `404 chat_not_found`
+without spawning a child; once a run has started, deleting the chat cancels it. The local channel
+is same-user trust, not a sandbox.
 The engine exposes no delivery tool or `/v1/deliveries` route. The extension client uses `node:http`/`node:https` rather
 than global `fetch`, so Pi's global undici dispatcher and its `httpIdleTimeoutMs` setting (default
 `300000` ms) do not cancel long NDJSON delegation streams; an explicit tool abort still destroys
