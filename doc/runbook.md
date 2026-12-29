@@ -403,19 +403,16 @@ existing cross-process `dream_locks` lease and skip while a Dream run is active;
 runs after a successful Dream run. SOUL.md, USER.md, and AGENTS.md are operator-owned and are never
 rewritten; if over budget they produce one advisory. Unhealthy context publishes a bounded `warning`
 notification with source `memory` and `ref: /operations` naming the unhealthy sections
-(included/raw/budget chars) and over-cap paths (raw/max chars). Causes are deduped by cause class
-(path plus truncated/omitted/over-cap, never exact char counts), so size drift while already over
-cap does not re-notify, and a 60-second cooldown spans edit transitions. Recovery publishes a
-`Memory context healthy` resolution info notification in `/notifications`. The monitor persists
-version 2 state (`healthy` or `unhealthy:<cause-class signature>`, epoch,
-transition, last notified state, last-notified timestamp) atomically with mode 600 in
-`PI_KIT_HOME/run/memory-health.json`; repeated checks and restarts with the same cause publish
-nothing. Every new or recurring incident uses `memory:health:<24-hex cause-class hash>:r<epoch>-<transition>`
-so old rows with the same cause class do not suppress recurrence and the SQLite unique dedupe key
-only guards concurrent duplicate transition attempts. Legacy version 1 `unhealthy:` state is
-migrated in place without emitting an extra post-upgrade warning. Missing, corrupt, or unreadable
-state is treated as unknown fail-safe (an unhealthy check publishes and rewrites it). Publish,
-evaluation, compaction, and state read/write failures log
+(included/raw/budget chars) and over-cap paths (raw/max chars). Dedupe is by health state: one
+warning on the transition to unhealthy, no repeats while memory stays unhealthy regardless of size
+or cause drift, and a `Memory context healthy` resolution info notification in `/notifications`
+when recovered; repeated healthy checks stay quiet and there is no cooldown or cause-class hash.
+The monitor persists a single simplified state (`healthy` or `unhealthy`) atomically with mode 600
+as `{version: 2, state}` in `PI_KIT_HOME/run/memory-health.json`; repeated checks and restarts with
+the same state publish nothing. Legacy version 1 files (cause signature, epoch, transition) are
+read tolerantly and rewritten in the simplified format without deleting memory. Missing, corrupt,
+or unreadable state is treated as unknown fail-safe (an unhealthy check publishes and rewrites it).
+Publish, evaluation, compaction, and state read/write failures log
 `notification_publish_failed`/`memory_health_check_failed`/`memory_compaction_failed`/
 `memory_health_state_read_failed`/`memory_health_state_write_failed` and never block startup or
 refresh; if a state write fails after publish, in-memory state still advances so the running engine
@@ -686,7 +683,7 @@ does not change the contract for recent rows, unread counts, `notifications_list
 | Engine-managed host update transaction (`/pi-kit restart`, `/pi-kit update`, in-engine CLI restart/update, reconciliation/cancel) | `update` | `Host update succeeded`/`failed`/`interrupted`/`cancelled` with status, operation id, `Kind: restart\|update`, and step diagnostics; `ref: /?chat=<chatId>` while the chat exists, else `/operations` | `update:<operationId>:outcome` |
 | External-terminal `pi-kit restart` | `update` | Succeeded/failed with invocation and engine/compose or error detail; `ref: /operations` | `update:external:<invocationId>:outcome` |
 | Scheduled job run | `job` | One row per executed or recovered run (`Job succeeded: <name>` info or `Job failed: <name>` error, job name/id, chat, summary/error and catch-up policy); `ref: /?chat=<chatId>`; inspect with `notifications_list` | `job:<runId>:outcome` |
-| Memory health check (startup, daily retention pass, debounced memory-context refresh) | `memory` | One `Memory context unhealthy` warning per cause class naming truncated/omitted sections (included/raw/budget chars) and over-cap paths (raw/max chars), plus `Memory context healthy` resolution info when recovered; `ref: /operations` | Causes are path plus truncated/omitted/over-cap (no exact char counts) with a 60-second cooldown; version 2 state persisted in `PI_KIT_HOME/run/memory-health.json` (mode 600); each new/recurring incident uses `memory:health:<24-hex cause-class hash>:r<epoch>-<transition>` while the SQLite unique key only guards concurrent duplicate transition attempts; legacy v1 `unhealthy:` state migrates without an extra warning |
+| Memory health check (startup, daily retention pass, debounced memory-context refresh) | `memory` | One `Memory context unhealthy` warning on the transition to unhealthy naming truncated/omitted sections (included/raw/budget chars) and over-cap paths (raw/max chars), plus `Memory context healthy` resolution info when recovered; `ref: /operations` | Dedupe by health state with no cooldown or cause-class hash; simplified `{version: 2, state}` state (`healthy`/`unhealthy`) persisted in `PI_KIT_HOME/run/memory-health.json` (mode 600); repeated checks/restarts with the same state publish nothing; legacy v1 state with cause signature/epoch/transition is read tolerantly and rewritten without deleting memory; Dream maintenance escalations keep the `memory:health:dream-<runId>` dedupe key |
 | Skipped/overlap job occurrences, Dream progress/stall warnings, and rejected single-flight triggers | — | No notification row | — |
 
 Publish failures log `notification_publish_failed` and preserve the original operation, job, or

@@ -1,4 +1,3 @@
-import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { writeFileAtomic } from "../infrastructure/atomic-file.js";
@@ -24,20 +23,21 @@ import type {
 export const MEMORY_HEALTH_NOTIFICATION_SOURCE = "memory";
 export const MEMORY_HEALTH_NOTIFICATION_REF = "/operations";
 export const MEMORY_HEALTH_REFRESH_INTERVAL_MS = 5_000;
-export const MEMORY_HEALTH_COOLDOWN_MS = 60_000;
+
+export type MemoryHealthState = "healthy" | "unhealthy";
 
 export interface MemoryHealthEvent {
   contextChars: number;
   contextBudget: number;
   sections: MemoryContextSectionStatus[];
   overCapIndexes: MemoryIndexStatus[];
-  dedupeKey: string;
+  dedupeKey?: string;
   details?: string[];
   operatorOverBudget?: string[];
 }
 
 export interface MemoryHealthResolutionEvent {
-  dedupeKey: string;
+  dedupeKey?: string;
 }
 
 export interface MemoryHealthEscalationEvent extends MemoryHealthEvent {
@@ -45,32 +45,26 @@ export interface MemoryHealthEscalationEvent extends MemoryHealthEvent {
 }
 
 const MEMORY_HEALTH_STATE_VERSION = 2;
-const STATE_EPOCH_PATTERN = /^[a-f0-9]{8,32}$/;
 
-interface PersistedMemoryHealthStateV1 {
-  version: 1;
-  state: string;
-  epoch: string;
-  transition: number;
-}
-
-interface PersistedMemoryHealthStateV2 {
+interface PersistedMemoryHealthState {
   version: 2;
-  state: string;
-  epoch: string;
-  transition: number;
-  lastNotifiedState: string | null;
-  lastNotifiedAt: number | null;
+  state: MemoryHealthState;
 }
 
-type PersistedMemoryHealthState = PersistedMemoryHealthStateV1 | PersistedMemoryHealthStateV2;
-
-function isValidMemoryHealthState(value: unknown): value is string {
-  return typeof value === "string"
-    && (value === "healthy" || (value.startsWith("unhealthy:") && value.length > "unhealthy:".length));
+interface LoadedMemoryHealthState {
+  state: MemoryHealthState;
+  needsRewrite: boolean;
 }
 
-function readMemoryHealthState(path: string): PersistedMemoryHealthState | null {
+function normalizeMemoryHealthState(value: unknown): MemoryHealthState | null {
+  if (value === "healthy" || value === "unhealthy") return value;
+  if (typeof value === "string" && value.startsWith("unhealthy:") && value.length > "unhealthy:".length) {
+    return "unhealthy";
+  }
+  return null;
+}
+
+function readMemoryHealthState(path: string): LoadedMemoryHealthState | null {
   let raw: string;
   try {
     raw = readFileSync(path, "utf8");
@@ -91,73 +85,24 @@ function readMemoryHealthState(path: string): PersistedMemoryHealthState | null 
   if (record.version !== 1 && record.version !== MEMORY_HEALTH_STATE_VERSION) {
     throw new Error("memory health state version is unsupported");
   }
-  if (!isValidMemoryHealthState(record.state)) {
+  const state = normalizeMemoryHealthState(record.state);
+  if (state === null) {
     throw new Error("memory health state value is invalid");
   }
-  if (typeof record.epoch !== "string" || !STATE_EPOCH_PATTERN.test(record.epoch)) {
-    throw new Error("memory health state epoch is invalid");
-  }
-  if (
-    typeof record.transition !== "number"
-    || !Number.isSafeInteger(record.transition)
-    || record.transition < 0
-  ) {
-    throw new Error("memory health state transition is invalid");
-  }
-  if (record.version === 1) {
-    return {
-      version: 1,
-      state: record.state,
-      epoch: record.epoch,
-      transition: record.transition,
-    };
-  }
-  const lastNotifiedState = record.lastNotifiedState;
-  if (
-    lastNotifiedState !== null
-    && lastNotifiedState !== undefined
-    && !isValidMemoryHealthState(lastNotifiedState)
-  ) {
-    throw new Error("memory health state notified value is invalid");
-  }
-  const lastNotifiedAt = record.lastNotifiedAt;
-  if (
-    lastNotifiedAt !== null
-    && lastNotifiedAt !== undefined
-    && (typeof lastNotifiedAt !== "number" || !Number.isFinite(lastNotifiedAt) || lastNotifiedAt < 0)
-  ) {
-    throw new Error("memory health state lastNotifiedAt is invalid");
-  }
-  return {
-    version: 2,
-    state: record.state,
-    epoch: record.epoch,
-    transition: record.transition,
-    lastNotifiedState: lastNotifiedState ?? record.state,
-    lastNotifiedAt: lastNotifiedAt ?? null,
-  };
+  const canonical = record.version === MEMORY_HEALTH_STATE_VERSION
+    && Object.keys(record).every((key) => key === "version" || key === "state");
+  return { state, needsRewrite: !canonical };
 }
 
-function writeMemoryHealthState(
-  path: string,
-  state: string,
-  epoch: string,
-  transition: number,
-  lastNotifiedState: string | null,
-  lastNotifiedAt: number | null,
-): void {
-  writeFileAtomic(
-    path,
-    `${JSON.stringify({
-      version: MEMORY_HEALTH_STATE_VERSION,
-      state,
-      epoch,
-      transition,
-      lastNotifiedState,
-      lastNotifiedAt,
-    }, null, 2)}\n`,
-    { mode: 0o600, directoryMode: 0o700 },
-  );
+function writeMemoryHealthState(path: string, state: MemoryHealthState): void {
+  const persisted: PersistedMemoryHealthState = {
+    version: MEMORY_HEALTH_STATE_VERSION,
+    state,
+  };
+  writeFileAtomic(path, `${JSON.stringify(persisted, null, 2)}\n`, {
+    mode: 0o600,
+    directoryMode: 0o700,
+  });
 }
 
 function truncate(value: string, maxChars: number): string {
@@ -169,38 +114,6 @@ function truncate(value: string, maxChars: number): string {
 
 function boundedTitle(title: string): string {
   return truncate(boundDiagnostic(title, MAX_NOTIFICATION_TITLE_CHARS), MAX_NOTIFICATION_TITLE_CHARS);
-}
-
-function summarizeCauseSignature(
-  summary: Pick<MemoryHealthSummary, "unhealthySections" | "overCapIndexes">,
-  extraCauses: readonly string[] = [],
-): string {
-  return [
-    ...summary.unhealthySections.map((section) => (
-      `section:${section.path || section.key}:${section.omitted ? "omitted" : "truncated"}`
-    )),
-    ...summary.overCapIndexes.map((index) => `index:${index.path}:over-cap`),
-    ...extraCauses,
-  ].join("|");
-}
-
-export function memoryHealthSignature(
-  summary: Pick<MemoryHealthSummary, "unhealthySections" | "overCapIndexes">,
-): string {
-  return summarizeCauseSignature(summary);
-}
-
-export function memoryHealthDedupeKey(signature: string): string {
-  const digest = createHash("sha256").update(signature).digest("hex").slice(0, 24);
-  return `memory:health:${digest}`;
-}
-
-export function memoryHealthTransitionDedupeKey(
-  signature: string,
-  epoch: string,
-  transition: number,
-): string {
-  return `${memoryHealthDedupeKey(signature)}:r${epoch}-${transition}`;
 }
 
 export class MemoryHealthNotificationProducer implements NotificationProducer<MemoryHealthEvent> {
@@ -243,7 +156,7 @@ export class MemoryHealthNotificationProducer implements NotificationProducer<Me
       title: boundedTitle(this.#title(event)),
       body,
       ref: MEMORY_HEALTH_NOTIFICATION_REF,
-      dedupeKey: event.dedupeKey,
+      ...(event.dedupeKey === undefined ? {} : { dedupeKey: event.dedupeKey }),
     });
   }
 
@@ -257,7 +170,7 @@ export class MemoryHealthNotificationProducer implements NotificationProducer<Me
       title: boundedTitle("Memory context healthy"),
       body: "Resolution: memory context is healthy again; the previous memory warning is resolved.",
       ref: MEMORY_HEALTH_NOTIFICATION_REF,
-      dedupeKey: event.dedupeKey,
+      ...(event.dedupeKey === undefined ? {} : { dedupeKey: event.dedupeKey }),
     });
   }
 
@@ -274,7 +187,7 @@ export class MemoryHealthNotificationProducer implements NotificationProducer<Me
       title: boundedTitle(this.#title(event)),
       body,
       ref: MEMORY_HEALTH_NOTIFICATION_REF,
-      dedupeKey: event.dedupeKey,
+      ...(event.dedupeKey === undefined ? {} : { dedupeKey: event.dedupeKey }),
     });
   }
 }
@@ -282,7 +195,6 @@ export class MemoryHealthNotificationProducer implements NotificationProducer<Me
 export interface MemoryHealthMonitorOptions {
   stateFile: string;
   refreshIntervalMs?: number;
-  cooldownMs?: number;
   now?: () => number;
   log?: (entry: Record<string, unknown>) => void;
 }
@@ -293,15 +205,10 @@ export class MemoryHealthMonitor {
   readonly #publisher: NotificationPublisher;
   readonly #stateFile: string;
   readonly #refreshIntervalMs: number;
-  readonly #cooldownMs: number;
   readonly #now: () => number;
   readonly #log: (entry: Record<string, unknown>) => void;
-  #lastState: string | null = null;
-  #lastNotifiedState: string | null = null;
-  #lastNotifiedAt: number | null = null;
-  #stateEpoch: string | null = null;
-  #stateTransition = 0;
-  #legacyUnhealthy = false;
+  #state: MemoryHealthState | null = null;
+  #needsRewrite = false;
   #lastCheckAt = Number.NEGATIVE_INFINITY;
   #refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -318,35 +225,17 @@ export class MemoryHealthMonitor {
         500,
       );
     }
-    const cooldown = options.cooldownMs ?? MEMORY_HEALTH_COOLDOWN_MS;
-    if (!Number.isFinite(cooldown) || cooldown < 0) {
-      throw new AppError(
-        "invalid_memory_health_cooldown",
-        "memory health cooldown must be a non-negative finite number",
-        500,
-      );
-    }
     this.#memory = memory;
     this.#publisher = publisher;
     this.#stateFile = options.stateFile;
     this.#refreshIntervalMs = interval;
-    this.#cooldownMs = cooldown;
     this.#now = options.now ?? (() => Date.now());
     this.#log = options.log ?? defaultLogger;
     try {
       const persisted = readMemoryHealthState(this.#stateFile);
       if (persisted !== null) {
-        this.#lastState = persisted.state;
-        this.#stateEpoch = persisted.epoch;
-        this.#stateTransition = persisted.transition;
-        if (persisted.version === 1) {
-          this.#lastNotifiedState = persisted.state;
-          this.#lastNotifiedAt = null;
-          this.#legacyUnhealthy = persisted.state !== "healthy";
-        } else {
-          this.#lastNotifiedState = persisted.lastNotifiedState;
-          this.#lastNotifiedAt = persisted.lastNotifiedAt;
-        }
+        this.#state = persisted.state;
+        this.#needsRewrite = persisted.needsRewrite;
       }
     } catch (error) {
       logError(this.#log, error, { event: "memory_health_state_read_failed" });
@@ -414,64 +303,32 @@ export class MemoryHealthMonitor {
       details.push(`Compaction failed: ${compactionFailure}; memory files were evaluated without compaction.`);
     }
     const operatorOverBudget = compaction?.operatorOverBudget ?? [];
-    const signature = summarizeCauseSignature(summary, compactionCauses);
-    if (signature.length === 0) {
-      if (this.#legacyUnhealthy) {
-        this.#legacyUnhealthy = false;
-        const epoch = this.#stateEpoch ?? randomBytes(6).toString("hex");
-        const transition = this.#stateEpoch === null ? 0 : this.#stateTransition;
-        this.#commitState("healthy", epoch, transition, "healthy", this.#lastNotifiedAt);
-        return null;
-      }
-      const openWarning = this.#lastNotifiedState !== null && this.#lastNotifiedState !== "healthy";
-      if (openWarning) {
-        const epoch = this.#stateEpoch ?? randomBytes(6).toString("hex");
-        const transition = this.#stateEpoch === null ? 1 : this.#stateTransition + 1;
-        const dedupeKey = memoryHealthTransitionDedupeKey("healthy", epoch, transition);
+    const unhealthy = summary.unhealthySections.length > 0
+      || summary.overCapIndexes.length > 0
+      || compactionCauses.length > 0;
+    if (!unhealthy) {
+      if (this.#state === "unhealthy") {
         let record: NotificationRecord | null;
         try {
-          record = this.#producer.publishResolution({ dedupeKey }, this.#publisher);
+          record = this.#producer.publishResolution({}, this.#publisher);
         } catch (error) {
           logError(this.#log, error, { code: "notification_publish_failed" });
           return null;
         }
-        this.#commitState("healthy", epoch, transition, "healthy", this.#lastNotifiedAt);
+        this.#commitState("healthy");
         return record;
       }
-      if (this.#lastState !== "healthy" || this.#lastNotifiedState !== "healthy") {
-        const epoch = this.#stateEpoch ?? randomBytes(6).toString("hex");
-        const transition = this.#stateEpoch === null ? 0 : this.#stateTransition;
-        this.#commitState("healthy", epoch, transition, "healthy", this.#lastNotifiedAt);
+      if (this.#state !== "healthy") {
+        this.#commitState("healthy");
+      } else {
+        this.#persistIfNeeded("healthy");
       }
       return null;
     }
-    const state = `unhealthy:${signature}`;
-    if (this.#legacyUnhealthy) {
-      this.#legacyUnhealthy = false;
-      const epoch = this.#stateEpoch ?? randomBytes(6).toString("hex");
-      const transition = this.#stateEpoch === null ? 1 : this.#stateTransition;
-      this.#commitState(state, epoch, transition, state, null);
+    if (this.#state === "unhealthy") {
+      this.#persistIfNeeded("unhealthy");
       return null;
     }
-    if (this.#lastNotifiedState === state) {
-      if (this.#lastState !== state) {
-        const epoch = this.#stateEpoch ?? randomBytes(6).toString("hex");
-        this.#commitState(state, epoch, this.#stateTransition, state, this.#lastNotifiedAt);
-      }
-      return null;
-    }
-    const now = this.#now();
-    if (this.#lastNotifiedAt !== null && now - this.#lastNotifiedAt < this.#cooldownMs) {
-      if (this.#lastState !== state) {
-        const epoch = this.#stateEpoch ?? randomBytes(6).toString("hex");
-        const transition = this.#stateEpoch === null ? 0 : this.#stateTransition;
-        this.#commitState(state, epoch, transition, this.#lastNotifiedState, this.#lastNotifiedAt);
-      }
-      return null;
-    }
-    const epoch = this.#stateEpoch ?? randomBytes(6).toString("hex");
-    const transition = this.#stateEpoch === null ? 1 : this.#stateTransition + 1;
-    const dedupeKey = memoryHealthTransitionDedupeKey(signature, epoch, transition);
     let record: NotificationRecord | null;
     try {
       record = this.#producer.publish({
@@ -479,7 +336,6 @@ export class MemoryHealthMonitor {
         contextBudget: summary.context.budget,
         sections: summary.unhealthySections,
         overCapIndexes: summary.overCapIndexes,
-        dedupeKey,
         details,
         operatorOverBudget,
       }, this.#publisher);
@@ -487,31 +343,24 @@ export class MemoryHealthMonitor {
       logError(this.#log, error, { code: "notification_publish_failed" });
       return null;
     }
-    this.#commitState(state, epoch, transition, state, now);
+    this.#commitState("unhealthy");
     return record;
   }
 
-  #commitState(
-    state: string,
-    epoch: string,
-    transition: number,
-    lastNotifiedState: string | null,
-    lastNotifiedAt: number | null,
-  ): void {
-    this.#lastState = state;
-    this.#stateEpoch = epoch;
-    this.#stateTransition = transition;
-    this.#lastNotifiedState = lastNotifiedState;
-    this.#lastNotifiedAt = lastNotifiedAt;
+  #commitState(state: MemoryHealthState): void {
+    this.#state = state;
+    this.#writeState(state);
+  }
+
+  #persistIfNeeded(state: MemoryHealthState): void {
+    if (!this.#needsRewrite) return;
+    this.#writeState(state);
+  }
+
+  #writeState(state: MemoryHealthState): void {
     try {
-      writeMemoryHealthState(
-        this.#stateFile,
-        state,
-        epoch,
-        transition,
-        lastNotifiedState,
-        lastNotifiedAt,
-      );
+      writeMemoryHealthState(this.#stateFile, state);
+      this.#needsRewrite = false;
     } catch (error) {
       logError(this.#log, error, { code: "memory_health_state_write_failed" });
     }

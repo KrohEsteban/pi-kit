@@ -1155,7 +1155,7 @@ test("Dream publishes one escalation notification when memory remains unhealthy 
   assert.equal(memoryNotifications[0].ref, "/operations");
   assert.match(memoryNotifications[0].body, /Escalation:/);
   assert.match(memoryNotifications[0].body, /Compaction skipped for memory\/MEMORY\.md/);
-  assert.match(memoryNotifications[0].dedupeKey, /^memory:health:[0-9a-f]{24}:dream-/);
+  assert.match(memoryNotifications[0].dedupeKey, /^memory:health:dream-.+$/);
   assert.equal(readFileSync(memoryFile, "utf8"), malformed, "malformed structure is not guessed or truncated");
 });
 
