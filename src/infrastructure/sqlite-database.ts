@@ -1,6 +1,8 @@
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
+import { errorMessage } from "../domain/errors.js";
 
 interface Migration {
   version: number;
@@ -237,6 +239,7 @@ export interface OpenSqliteDatabaseOptions {
 }
 
 export const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5_000;
+export const DEFAULT_SQLITE_READ_ONLY_BUSY_TIMEOUT_MS = 1_000;
 
 export function openSqliteDatabase(path: string, options: OpenSqliteDatabaseOptions = {}): DatabaseSync {
   const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_SQLITE_BUSY_TIMEOUT_MS;
@@ -262,6 +265,66 @@ export function openSqliteDatabase(path: string, options: OpenSqliteDatabaseOpti
   } catch (error) {
     database.close();
     throw error;
+  }
+}
+
+export interface OpenReadOnlySqliteDatabaseOptions {
+  busyTimeoutMs?: number;
+}
+
+/**
+ * Opens an existing database without migrating or writing. Non-WAL databases use an immutable URI
+ * so SQLite does not create -wal/-shm sidecars for a read-only inspection.
+ */
+export function openReadOnlySqliteDatabase(
+  path: string,
+  options: OpenReadOnlySqliteDatabaseOptions = {},
+): DatabaseSync {
+  const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_SQLITE_READ_ONLY_BUSY_TIMEOUT_MS;
+  if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs <= 0) {
+    throw new RangeError("busyTimeoutMs must be a positive integer");
+  }
+  let database: DatabaseSync;
+  if (existsSync(`${path}-wal`)) {
+    database = new DatabaseSync(path, { readOnly: true });
+  } else {
+    const url = pathToFileURL(path);
+    url.searchParams.set("immutable", "1");
+    database = new DatabaseSync(url, { readOnly: true });
+  }
+  try {
+    database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+    return database;
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+export interface SqliteIntegrityInspection {
+  ok: boolean;
+  detail: string;
+}
+
+export function inspectSqliteIntegrity(path: string): SqliteIntegrityInspection {
+  let database: DatabaseSync | null = null;
+  try {
+    database = openReadOnlySqliteDatabase(path);
+    const rows = database.prepare("PRAGMA quick_check").all() as Record<string, unknown>[];
+    const messages = rows
+      .map((row) => {
+        const value = Object.values(row)[0];
+        return typeof value === "string" ? value : String(value ?? "");
+      })
+      .filter((message) => message.length > 0);
+    if (messages.length === 1 && messages[0] === "ok") {
+      return { ok: true, detail: "quick_check ok" };
+    }
+    return { ok: false, detail: messages.join("; ") || "quick_check returned no result" };
+  } catch (error) {
+    return { ok: false, detail: errorMessage(error) };
+  } finally {
+    database?.close();
   }
 }
 

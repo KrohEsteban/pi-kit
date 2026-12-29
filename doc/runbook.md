@@ -1294,7 +1294,13 @@ reporting delegated-session and agent-run counts/bytes without mutating files or
 (and failing with the rejected root path when a root is not a regular directory), an
 optional `task-store` check that validates tasks-root
 permissions (owner read/write/searchable), scans chat and task directories, and reports corrupt
-`task.json` paths, and the latest host
+`task.json` paths, the optional read-only `sqlite-integrity` check that runs `PRAGMA quick_check`
+against `state/pi-kit.sqlite` without creating sidecars (a missing database is ok/not yet created,
+and failures report bounded detail), the optional read-only `home-permissions` check that reports
+existing `PI_KIT_HOME` state directories with modes looser than 0700 and `.env`,
+`state/pi-kit.sqlite`, and `run/delegation.json` with modes looser than 0600 (including path and
+observed mode, skipping paths not yet created, and never mutating or reading secret contents), and
+the latest host
 update transaction
 (`update-operation`, optional; detail summarizes `status`, `id`, `kind`, `finished`, `error`,
 `previous` and `current` revisions, and per-step statuses, and `ok` is false for failed,

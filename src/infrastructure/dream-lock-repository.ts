@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
+import type { DatabaseSync } from "node:sqlite";
 import type { DreamLockChildIdentity, DreamLockStore } from "../application/ports.js";
 import {
   DREAM_LOCK_BUSY_TIMEOUT_MS,
@@ -14,7 +13,7 @@ import {
   type DreamLockReadResult,
   type DreamLockRecord,
 } from "../domain/dream-lock.js";
-import { openSqliteDatabase } from "./sqlite-database.js";
+import { openReadOnlySqliteDatabase, openSqliteDatabase } from "./sqlite-database.js";
 
 const DREAM_LOCK_COLUMNS = [
   "run_id",
@@ -69,14 +68,7 @@ export function readDreamLockReadOnly(databaseFile: string): DreamLockReadResult
   if (!existsSync(databaseFile)) return { status: "empty" };
   let database: DatabaseSync | null = null;
   try {
-    if (existsSync(`${databaseFile}-wal`)) {
-      database = new DatabaseSync(databaseFile, { readOnly: true });
-    } else {
-      const url = pathToFileURL(databaseFile);
-      url.searchParams.set("immutable", "1");
-      database = new DatabaseSync(url, { readOnly: true });
-    }
-    database.exec("PRAGMA busy_timeout = 1000");
+    database = openReadOnlySqliteDatabase(databaseFile);
     let row: DreamLockRow | undefined;
     try {
       row = database.prepare(

@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { ensureRuntimeConfig, resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
+import { openSqliteDatabase } from "../../dist/infrastructure/sqlite-database.js";
 
 test("package manifest exposes the extension, prompt, skills, shared AGENTS.md, and CLI", () => {
   const manifest = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
@@ -111,6 +113,41 @@ test("CLI doctor exits non-zero when a required tool fails", () => {
     assert.equal(result.status, 1, result.stderr);
     const checks = JSON.parse(result.stdout);
     assert.ok(checks.some((check) => check.name === "pi" && check.required === true && check.ok === false));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("CLI doctor reports sqlite integrity and home permissions checks without failing optional issues", () => {
+  const home = mkdtempSync(join(tmpdir(), "pi-kit-cli-doctor-health-"));
+  try {
+    const state = join(home, "state");
+    const paths = resolveRuntimePaths({ PI_KIT_HOME: state, HOME: home });
+    ensureRuntimeConfig(paths);
+    const database = openSqliteDatabase(paths.databaseFile);
+    database.exec("CREATE TABLE doctor_demo (id INTEGER PRIMARY KEY)");
+    database.close();
+    chmodSync(paths.databaseFile, 0o600);
+    const env = { ...process.env, PI_KIT_HOME: state, HOME: home, PATH: fakeDoctorPath(home) };
+    const healthy = spawnSync(process.execPath, [resolve("dist/cli.js"), "doctor"], { env, encoding: "utf8" });
+    assert.equal(healthy.status, 0, healthy.stderr);
+    const healthyChecks = JSON.parse(healthy.stdout);
+    assert.ok(healthyChecks.some((check) => check.name === "sqlite-integrity" && check.required === false && check.ok === true));
+    assert.ok(healthyChecks.some((check) => check.name === "home-permissions" && check.required === false && check.ok === true));
+
+    writeFileSync(paths.databaseFile, "not a sqlite database", { mode: 0o600 });
+    chmodSync(paths.envFile, 0o640);
+    const broken = spawnSync(process.execPath, [resolve("dist/cli.js"), "doctor"], { env, encoding: "utf8" });
+    assert.equal(broken.status, 0, broken.stderr);
+    const brokenChecks = JSON.parse(broken.stdout);
+    const integrity = brokenChecks.find((check) => check.name === "sqlite-integrity");
+    assert.equal(integrity.required, false);
+    assert.equal(integrity.ok, false);
+    assert.match(integrity.detail, /quick_check failed/);
+    const permissions = brokenChecks.find((check) => check.name === "home-permissions");
+    assert.equal(permissions.required, false);
+    assert.equal(permissions.ok, false);
+    assert.ok(permissions.detail.includes(`${paths.envFile} mode 0640`));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
