@@ -1,4 +1,5 @@
 import { catalogs, type Locale, type TranslationKey } from "../i18n/catalogs.js";
+import { localizedErrorMessage } from "../lib/errors.js";
 import type { DoctorReport } from "../../src/domain/config.js";
 import type { MemoryStatus } from "../../src/domain/memory.js";
 import type { OperationError, OperationEvent, OperationSnapshot } from "../../src/domain/operation.js";
@@ -92,9 +93,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const record = (typeof body === "object" && body !== null ? body : {}) as ApiErrorBody & T;
   if (!response.ok) {
     const code = typeof record.code === "string" ? record.code : null;
-    const message = typeof record.message === "string" && record.message.length > 0
-      ? record.message
-      : t("operations.common.action_error");
+    const message = localizedErrorMessage(locale, { code }, "operations.common.action_error");
     throw new ApiError(code, message);
   }
   return record;
@@ -122,7 +121,7 @@ function operationErrorText(
   if (error !== null) {
     const key = mapped[error.code];
     if (key !== undefined) return t(key);
-    if (error.message.trim().length > 0) return error.message;
+    return localizedErrorMessage(locale, { code: error.code }, fallbackKey);
   }
   return t(fallbackKey);
 }
@@ -206,9 +205,9 @@ async function loadMemoryStatus(): Promise<void> {
     const status = await api<MemoryStatusResponse>("/api/operations/memory");
     if (sequence !== memorySequence) return;
     renderMemoryStatus(status);
-  } catch {
+  } catch (error) {
     if (sequence !== memorySequence) return;
-    setAlert(memoryError, t("operations.memory.error_load"));
+    setAlert(memoryError, localizedErrorMessage(locale, error, "operations.memory.error_load"));
   }
 }
 
@@ -345,9 +344,9 @@ async function loadDoctor(force: boolean): Promise<void> {
     const report = await api<DoctorReport>(`/api/operations/doctor${force ? "?refresh=1" : ""}`);
     if (sequence !== doctorSequence) return;
     renderDoctor(report);
-  } catch {
+  } catch (error) {
     if (sequence !== doctorSequence) return;
-    setAlert(doctorError, t("operations.doctor.error_load"));
+    setAlert(doctorError, localizedErrorMessage(locale, error, "operations.doctor.error_load"));
   } finally {
     if (sequence === doctorSequence) {
       doctorRefreshButton.disabled = false;
@@ -368,9 +367,9 @@ async function loadOperations(): Promise<void> {
       seen.add(operation.kind);
       applyOperation(operation);
     }
-  } catch {
+  } catch (error) {
     if (sequence !== operationsSequence) return;
-    setAlert(operationsError, t("operations.common.load_error"));
+    setAlert(operationsError, localizedErrorMessage(locale, error, "operations.common.load_error"));
   }
 }
 
@@ -390,10 +389,8 @@ dreamButton.addEventListener("click", () => {
       if (error instanceof ApiError && error.code === "dream_running") {
         dreamActionError = t("operations.memory.error_running");
         void loadOperations();
-      } else if (error instanceof ApiError) {
-        dreamActionError = error.message;
       } else {
-        dreamActionError = t("operations.memory.error_action");
+        dreamActionError = localizedErrorMessage(locale, error, "operations.memory.error_action");
       }
     } finally {
       dreamStarting = false;
@@ -421,17 +418,13 @@ backupForm.addEventListener("submit", (event) => {
       backupActionError = null;
       applyOperation(response.operation);
     } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.code === "invalid_backup_path") {
-          backupActionError = t("operations.backup.error_invalid_path");
-        } else if (error.code === "backup_running") {
-          backupActionError = t("operations.backup.error_running");
-          void loadOperations();
-        } else {
-          backupActionError = error.message;
-        }
+      if (error instanceof ApiError && error.code === "invalid_backup_path") {
+        backupActionError = t("operations.backup.error_invalid_path");
+      } else if (error instanceof ApiError && error.code === "backup_running") {
+        backupActionError = t("operations.backup.error_running");
+        void loadOperations();
       } else {
-        backupActionError = t("operations.backup.error_action");
+        backupActionError = localizedErrorMessage(locale, error, "operations.backup.error_action");
       }
     } finally {
       backupStarting = false;

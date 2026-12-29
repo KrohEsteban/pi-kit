@@ -2,12 +2,10 @@ import type { APIRoute } from "astro";
 import { isAuthenticated } from "../../../../lib/auth";
 import { readBody } from "../../../../lib/body";
 import { proxy } from "../../../../lib/engine";
+import { unauthorizedResponse, withApiErrors } from "../../../../lib/api-route";
 
 const MAX_TITLE_BODY_BYTES = 16_384;
 
-function unauthorized(): Response {
-  return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
-}
 
 function invalidJson(): Response {
   return Response.json(
@@ -25,14 +23,14 @@ function isJsonObject(text: string): boolean {
   }
 }
 
-export const GET: APIRoute = async ({ request, params }) => {
-  if (!(await isAuthenticated(request))) return unauthorized();
+export const GET: APIRoute = withApiErrors(async ({ request, params }) => {
+  if (!(await isAuthenticated(request))) return unauthorizedResponse();
   const search = new URL(request.url).search;
   return proxy(`/v1/sessions/${encodeURIComponent(params.id ?? "")}${search}`);
-};
+});
 
-export const PATCH: APIRoute = async ({ request, params }) => {
-  if (!(await isAuthenticated(request))) return unauthorized();
+export const PATCH: APIRoute = withApiErrors(async ({ request, params }) => {
+  if (!(await isAuthenticated(request))) return unauthorizedResponse();
   const body = await readBody(request, MAX_TITLE_BODY_BYTES);
   if (!body.ok) return body.response;
   const text = body.text.trim();
@@ -42,9 +40,9 @@ export const PATCH: APIRoute = async ({ request, params }) => {
     headers: { "content-type": "application/json" },
     body: text.length > 0 ? body.text : "{}",
   });
-};
+});
 
-export const DELETE: APIRoute = async ({ request, params }) => {
-  if (!(await isAuthenticated(request))) return unauthorized();
+export const DELETE: APIRoute = withApiErrors(async ({ request, params }) => {
+  if (!(await isAuthenticated(request))) return unauthorizedResponse();
   return proxy(`/v1/sessions/${encodeURIComponent(params.id ?? "")}`, { method: "DELETE" });
-};
+});

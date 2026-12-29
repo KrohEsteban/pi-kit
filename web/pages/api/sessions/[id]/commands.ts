@@ -1,8 +1,9 @@
 import type { APIRoute } from "astro";
 import { isAuthenticated } from "../../../../lib/auth";
 import { proxy } from "../../../../lib/engine";
+import { unauthorizedResponse, withApiErrors } from "../../../../lib/api-route";
 
-export const GET: APIRoute = async ({ request, params }) => {
-  if (!(await isAuthenticated(request))) return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
+export const GET: APIRoute = withApiErrors(async ({ request, params }) => {
+  if (!(await isAuthenticated(request))) return unauthorizedResponse();
   return proxy(`/v1/sessions/${encodeURIComponent(params.id ?? "")}/commands`);
-};
+});

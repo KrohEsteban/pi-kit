@@ -2,12 +2,10 @@ import type { APIRoute } from "astro";
 import { isAuthenticated } from "../../../lib/auth";
 import { readBody } from "../../../lib/body";
 import { proxy } from "../../../lib/engine";
+import { unauthorizedResponse, withApiErrors } from "../../../lib/api-route";
 
 const MAX_TITLE_BODY_BYTES = 16_384;
 
-function unauthorized(): Response {
-  return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
-}
 
 function invalidJson(): Response {
   return Response.json(
@@ -16,14 +14,14 @@ function invalidJson(): Response {
   );
 }
 
-export const GET: APIRoute = async ({ request }) => {
-  if (!(await isAuthenticated(request))) return unauthorized();
+export const GET: APIRoute = withApiErrors(async ({ request }) => {
+  if (!(await isAuthenticated(request))) return unauthorizedResponse();
   const search = new URL(request.url).search;
   return proxy(`/v1/sessions${search}`);
-};
+});
 
-export const POST: APIRoute = async ({ request }) => {
-  if (!(await isAuthenticated(request))) return unauthorized();
+export const POST: APIRoute = withApiErrors(async ({ request }) => {
+  if (!(await isAuthenticated(request))) return unauthorizedResponse();
   const body = await readBody(request, MAX_TITLE_BODY_BYTES);
   if (!body.ok) return body.response;
   const text = body.text.trim();
@@ -42,4 +40,4 @@ export const POST: APIRoute = async ({ request }) => {
     headers: { "content-type": "application/json" },
     body: rawBody,
   });
-};
+});

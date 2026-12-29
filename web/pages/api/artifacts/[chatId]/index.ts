@@ -3,10 +3,8 @@ import { isAuthenticated } from "../../../../lib/auth";
 import { readBody } from "../../../../lib/body";
 import { proxy } from "../../../../lib/engine";
 import { MAX_PROMPT_BODY_BYTES } from "../../../../../src/domain/attachments";
+import { unauthorizedResponse, withApiErrors } from "../../../../lib/api-route";
 
-function unauthorized(): Response {
-  return Response.json({ code: "unauthorized", message: "Unauthorized" }, { status: 401 });
-}
 
 function invalidJson(): Response {
   return Response.json(
@@ -24,14 +22,14 @@ function isJsonObject(text: string): boolean {
   }
 }
 
-export const GET: APIRoute = async ({ request, params }) => {
-  if (!(await isAuthenticated(request))) return unauthorized();
+export const GET: APIRoute = withApiErrors(async ({ request, params }) => {
+  if (!(await isAuthenticated(request))) return unauthorizedResponse();
   const search = new URL(request.url).search;
   return proxy(`/v1/artifacts/${encodeURIComponent(params.chatId ?? "")}${search}`);
-};
+});
 
-export const POST: APIRoute = async ({ request, params }) => {
-  if (!(await isAuthenticated(request))) return unauthorized();
+export const POST: APIRoute = withApiErrors(async ({ request, params }) => {
+  if (!(await isAuthenticated(request))) return unauthorizedResponse();
   const body = await readBody(request, MAX_PROMPT_BODY_BYTES);
   if (!body.ok) return body.response;
   if (!isJsonObject(body.text.trim())) return invalidJson();
@@ -45,4 +43,4 @@ export const POST: APIRoute = async ({ request, params }) => {
       body: body.text,
     },
   );
-};
+});

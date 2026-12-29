@@ -1161,3 +1161,44 @@ test("notification client avoids innerHTML and keeps safe reference handling", a
   assert.match(scriptText, /classifyNotificationRef/);
   assert.match(scriptText, /noopener noreferrer/);
 });
+
+test("notifications HTTP error codes are preserved and mapped to localized messages", async (t) => {
+  const env = await mountNotifications(t, {
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/notifications?limit=50") {
+        return jsonResponse({ code: "unauthorized", message: "Unauthorized" }, false, 401);
+      }
+      throw new Error(`Unexpected path ${path}`);
+    },
+  });
+  assert.equal(env.elements["notifications-error"].hidden, false);
+  assert.equal(
+    env.elements["notifications-error"].textContent,
+    "Your session is no longer valid. Sign in again.",
+  );
+  assert.equal(env.elements["notifications-error"].textContent.includes("Unauthorized"), false);
+
+  const actionEnv = await mountNotifications(t, {
+    locale: "en",
+    fetch: async (path, init) => {
+      if (path === "/api/notifications?limit=50") {
+        return jsonResponse(page([record("a", "2026-12-14T12:00:00.000Z")], 1, null));
+      }
+      if (path === "/api/notifications/a/read" && init.method === "POST") {
+        return jsonResponse({ code: "internal_error", message: "<html>boom</html>" }, false, 500);
+      }
+      throw new Error(`Unexpected request ${init.method ?? "GET"} ${path}`);
+    },
+  });
+  const button = actionEnv.cardButton(actionEnv.card("a"));
+  assert.ok(button);
+  button.click();
+  await flush();
+  assert.equal(actionEnv.elements["notifications-error"].hidden, false);
+  assert.equal(
+    actionEnv.elements["notifications-error"].textContent,
+    "Something went wrong on the server. Try again.",
+  );
+  assert.equal(actionEnv.elements["notifications-error"].textContent.includes("Html"), false);
+});

@@ -1,8 +1,9 @@
 import type { APIRoute } from "astro";
 import { authCookie, cookieOptions, readAuthCookie } from "../../lib/auth";
 import { engineFetch } from "../../lib/engine";
+import { withApiErrors } from "../../lib/api-route";
 
-export const POST: APIRoute = async ({ request }) => {
+export const POST: APIRoute = withApiErrors(async ({ request }) => {
   const sessionId = readAuthCookie(request);
   if (sessionId !== undefined) {
     try {
@@ -31,4 +32,4 @@ export const POST: APIRoute = async ({ request }) => {
       "set-cookie": `${authCookie}=; ${cookieOptions(request, 0)}`,
     },
   });
-};
+});

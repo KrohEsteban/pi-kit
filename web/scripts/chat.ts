@@ -7,6 +7,7 @@ import {
   screenAttachmentBatch,
 } from "../lib/attachment-input.js";
 import { createComposerDraftStore } from "../lib/composer-draft.js";
+import { errorCodeKey, localizedErrorMessage } from "../lib/errors.js";
 import {
   MAX_CHAT_TITLE_CHARS,
   validateChatTitle,
@@ -324,7 +325,7 @@ type ChatEvent =
     aborted?: boolean;
     errorMessage?: string;
   }
-  | { type: "error"; chatId: string; message: string };
+  | { type: "error"; chatId: string; code?: string; message: string };
 
 type ExtensionUiStreamEvent =
   | { type: "ready" }
@@ -1254,6 +1255,7 @@ async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
       const shared = error instanceof Error ? error as ApiError : createApiError(t("chat.error_network"), { code: "network", kind: "network" });
       if (shared.code === undefined) shared.code = "network";
       if (shared.kind === undefined) shared.kind = "network";
+      shared.message = localizedErrorMessage(locale, { code: shared.code }, "chat.error_network");
       throw shared;
     }
     let parsed = false;
@@ -1270,12 +1272,10 @@ async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
       const record = parsed && typeof body === "object" && body !== null
         ? body as { message?: unknown; code?: unknown }
         : {};
-      const detail = typeof record.message === "string" && record.message.trim().length > 0
-        ? record.message
-        : t("chat.error");
       const code = typeof record.code === "string" && record.code.length > 0
         ? record.code
         : "http_error";
+      const detail = localizedErrorMessage(locale, { code }, "chat.error");
       throw createApiError(detail, { code, status: response.status, kind: "http" });
     }
     if (!parsed) {
@@ -1920,9 +1920,9 @@ async function refreshArtifacts(options: { selectName?: string; quiet?: boolean 
     if (selected === undefined) clearArtifactPreview();
     else renderArtifactPreview(selected);
     if (artifactsOpen && !artifactsUploadInFlight) setArtifactsError(null);
-  } catch {
+  } catch (error) {
     if (sequence === artifactsListingSequence && artifactsChatId === chatId && artifactsOpen) {
-      setArtifactsError(t("chat.files_load_error"));
+      setArtifactsError(localizedErrorMessage(locale, error, "chat.files_load_error"));
     }
   }
 }
@@ -2029,6 +2029,7 @@ async function uploadArtifactFiles(files: ArtifactUploadFile[]): Promise<void> {
   setArtifactsStatus(t("chat.files_uploading"));
   let lastUploadedName: string | null = null;
   let uploadFailed = false;
+  let uploadError: unknown = null;
   try {
     for (const file of files) {
       if (artifactsChatId !== chatId) break;
@@ -2036,10 +2037,11 @@ async function uploadArtifactFiles(files: ArtifactUploadFile[]): Promise<void> {
         const uploaded = await uploadArtifactFile(chatId, file);
         if (artifactsChatId !== chatId) break;
         if (uploaded) lastUploadedName = file.name;
-      } catch {
+      } catch (error) {
         if (artifactsChatId !== chatId) break;
         uploadFailed = true;
-        setArtifactsError(t("chat.files_upload_error"));
+        uploadError = error;
+        setArtifactsError(localizedErrorMessage(locale, error, "chat.files_upload_error"));
       }
     }
   } finally {
@@ -2054,7 +2056,7 @@ async function uploadArtifactFiles(files: ArtifactUploadFile[]): Promise<void> {
       : { selectName: lastUploadedName, quiet: true },
   );
   if (artifactsChatId !== chatId || uploadSequence !== artifactsUploadSequence) return;
-  if (uploadFailed) setArtifactsError(t("chat.files_upload_error"));
+  if (uploadFailed) setArtifactsError(localizedErrorMessage(locale, uploadError, "chat.files_upload_error"));
 }
 
 function requestDeleteArtifact(entry: ArtifactEntry, trigger: HTMLElement): void {
@@ -2088,9 +2090,9 @@ async function deleteArtifactConfirmed(
     }
     dropInlineConfirm(state, { render: true, resolveReplace: false });
     await refreshArtifacts({ quiet: true });
-  } catch {
+  } catch (error) {
     if (artifactsChatId === chatId) {
-      setArtifactsError(t("chat.files_delete_error"));
+      setArtifactsError(localizedErrorMessage(locale, error, "chat.files_delete_error"));
       dropInlineConfirm(state, { render: true, resolveReplace: false });
     }
   } finally {
@@ -2408,10 +2410,7 @@ async function loadTaskDetail(id: string, options: { quiet?: boolean } = {}): Pr
     tasksDetailLoading = false;
     tasksDetail = null;
     renderTaskDetail();
-    const message = error instanceof Error && error.message.trim().length > 0
-      ? error.message
-      : t("chat.tasks_detail_error");
-    setTaskDetailError(message);
+    setTaskDetailError(localizedErrorMessage(locale, error, "chat.tasks_detail_error"));
   }
 }
 
@@ -2449,10 +2448,7 @@ async function refreshTasks(options: { quiet?: boolean } = {}): Promise<void> {
 }
 
 function taskActionErrorKey(code: string | undefined): TranslationKey {
-  if (code === "task_brief_frozen") return "chat.tasks_action_error_frozen";
-  if (code === "invalid_task_transition") return "chat.tasks_action_error_transition";
-  if (code === "task_not_found") return "chat.tasks_action_error_not_found";
-  return "chat.tasks_action_error";
+  return errorCodeKey(code) ?? "chat.tasks_action_error";
 }
 
 async function transitionSelectedTask(status: "ready" | "resolved"): Promise<void> {
@@ -2541,9 +2537,8 @@ async function deleteSelectedTaskConfirmed(
     }
   } catch (error) {
     if (tasksChatId === chatId) {
-      const code = error instanceof Error ? (error as Error & { code?: string }).code : undefined;
       setTasksStatus(null);
-      setTasksError(t(code === "task_not_found" ? "chat.tasks_action_error_not_found" : "chat.tasks_action_delete_error"));
+      setTasksError(localizedErrorMessage(locale, error, "chat.tasks_action_delete_error"));
     }
   } finally {
     tasksActionInFlight = false;
@@ -3049,10 +3044,7 @@ function clearHistoryError(): void {
 }
 
 function showHistoryError(error: unknown): void {
-  const detail = error instanceof Error ? error.message.trim() : "";
-  historyError.textContent = detail.length > 0 && detail !== t("chat.error")
-    ? detail
-    : t("chat.load_older_error");
+  historyError.textContent = localizedErrorMessage(locale, error, "chat.load_older_error");
   historyError.hidden = false;
 }
 
@@ -3163,7 +3155,7 @@ function showError(error: unknown): void {
   const element = document.createElement("p");
   element.className = "form-error message-error";
   element.setAttribute("role", "alert");
-  element.textContent = error instanceof Error ? error.message : t("chat.error");
+  element.textContent = localizedErrorMessage(locale, error, "chat.error");
   messages.append(element);
   applyNewContent(stick);
 }
@@ -3181,9 +3173,7 @@ function sessionErrorMessage(error: unknown, action: "rename" | "delete"): strin
   const code = error instanceof Error ? (error as Error & { code?: string }).code : undefined;
   if (code === "invalid_chat_title") return t("chat.title_invalid");
   if (code === "chat_busy") return t("chat.delete_busy");
-  const detail = error instanceof Error ? error.message.trim() : "";
-  if (detail.length > 0 && detail !== t("chat.error")) return detail;
-  return t(action === "rename" ? "chat.rename_error" : "chat.delete_error");
+  return localizedErrorMessage(locale, error, action === "rename" ? "chat.rename_error" : "chat.delete_error");
 }
 
 function showConnectionError(): void {
@@ -4800,7 +4790,7 @@ async function ingestAttachmentFiles(
     setComposerErrorForState(state, firstIssue === undefined ? null : attachmentIssueMessage(firstIssue));
   } catch (error) {
     if (generation === state.generation && !deletedChatIds.has(state.key)) {
-      setComposerErrorForState(state, error instanceof Error ? error.message : t("chat.error"));
+      setComposerErrorForState(state, localizedErrorMessage(locale, error, "chat.error"));
     }
   } finally {
     state.reservations.delete(reservationId);
@@ -5532,20 +5522,29 @@ function promptErrorMessage(error: unknown): string {
   if (kind === "timeout" || code === "timeout") return t("chat.prompt_timeout");
   if (kind === "network" || code === "network") return t("chat.prompt_network");
   if (kind === "aborted" || code === "aborted") return t("chat.error");
+  if (code === "chat_busy") return t("error.chat_busy");
+  if (code === "chat_not_found") return t("chat.prompt_not_found");
+  if (code === "not_found") return t("chat.not_found");
+  if (code === "empty_prompt") return t("chat.empty_prompt");
+  if (code === "prompt_too_long") return t("chat.prompt_too_long");
+  if (code === "invalid_prompt") return t("chat.prompt_invalid");
+  if (
+    code === "too_many_attachments"
+    || code === "attachment_too_large"
+    || code === "attachments_too_large"
+    || code === "invalid_attachment"
+    || code === "invalid_attachments"
+  ) return t("chat.prompt_attachments_rejected");
+  if (code !== undefined && code !== "http_error" && code !== "invalid_response") {
+    const key = errorCodeKey(code);
+    if (key !== null) return t(key);
+  }
   if (status === 400 || status === 404 || status === 413) {
-    if (status === 404) {
-      return code === "not_found" ? t("chat.not_found") : t("chat.prompt_not_found");
-    }
-    if (status === 413) {
-      return code === "prompt_too_long"
-        ? t("chat.prompt_too_long")
-        : t("chat.prompt_attachments_rejected");
-    }
-    if (code === "empty_prompt") return t("chat.empty_prompt");
+    if (status === 404) return t("chat.prompt_not_found");
+    if (status === 413) return t("chat.prompt_attachments_rejected");
     return t("chat.prompt_invalid");
   }
-  const detail = error instanceof Error ? error.message.trim() : "";
-  return detail.length > 0 ? detail : t("chat.error");
+  return t("chat.error");
 }
 
 function isUncertainPromptError(error: unknown): boolean {
@@ -7024,7 +7023,7 @@ promptForm.addEventListener("submit", (event) => {
       }
     } catch (error) {
       if (promptSent && (promptChatId === null || currentChatId === promptChatId)) setBusy(false);
-      const message = error instanceof Error ? error.message : t("chat.error");
+      const message = promptErrorMessage(error);
       const errorKey = promptChatId !== null ? composerKey(promptChatId) : landingKey;
       if (!deletedChatIds.has(errorKey)) setComposerErrorForDraft(errorKey, message);
     } finally {
@@ -7347,7 +7346,7 @@ function openEventStream(): EventSource {
     } else if (event.type === "error") {
       setBusy(false);
       settlePendingPromptsForChat(event.chatId);
-      showError(new Error(event.message));
+      showError({ code: event.code });
     }
   };
   return source;

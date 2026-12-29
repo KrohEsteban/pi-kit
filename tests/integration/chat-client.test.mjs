@@ -5428,7 +5428,7 @@ test("load earlier failures surface near the control without jump state and clea
   assert.equal(cursorAttempts, 1, "scrolling near the top auto-loads the earlier page");
   assert.equal(historyError.hidden, false);
   assert.equal(historyError.getAttribute("role"), "alert");
-  assert.equal(historyError.textContent, "older page failed");
+  assert.equal(historyError.textContent, "Something went wrong on the server. Try again.");
   assert.equal(messages.querySelector(".message-error"), null, "failed earlier loads do not append to messages");
   assert.equal(messages.children.length, 1);
   assert.equal(messages.scrollTop, 0, "failed earlier loads leave the viewport untouched");
@@ -5449,7 +5449,7 @@ test("load earlier failures surface near the control without jump state and clea
   await flush();
   assert.equal(cursorAttempts, 2);
   assert.equal(historyError.hidden, false);
-  assert.equal(historyError.textContent, "Could not load earlier messages. Try again.");
+  assert.equal(historyError.textContent, "Something went wrong on the server. Try again.");
   assert.equal(messages.querySelector(".message-error"), null);
   assert.equal(jump.hidden, true);
   assert.equal(loadOlder.hidden, false);
@@ -6596,7 +6596,7 @@ test("failed creation resyncs once, preserves draft and attachments, and retries
   assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length, 0);
   assert.equal(chat.elements["composer-error"].hidden, false);
   assert.equal(chat.elements["composer-error"].getAttribute("role"), "alert");
-  assert.equal(chat.elements["composer-error"].textContent, "network down");
+  assert.equal(chat.elements["composer-error"].textContent, "Could not send the message because the connection failed. Try again.");
   assert.equal(input.value, "keep draft");
   assert.equal(chat.elements.attachments.children.length, 1);
 
@@ -6754,7 +6754,7 @@ test("callers sharing a failed creation trigger only one resync and then retry",
   );
   assert.equal(chat.fetchCalls.filter((call) => call.path.endsWith("/prompt")).length, 0);
   assert.equal(chat.elements["composer-error"].hidden, false);
-  assert.equal(chat.elements["composer-error"].textContent, "shared boom");
+  assert.equal(chat.elements["composer-error"].textContent, "Could not send the message because the connection failed. Try again.");
   assert.equal(input.value, "shared draft");
   const messageErrors = chat.elements["messages"].querySelectorAll(".message-error");
   assert.equal(messageErrors.length, 1);
@@ -6972,7 +6972,7 @@ test("failed creation does not clear the busy state of a newer selection", { tim
   await flush();
   assert.equal(input.value, "still here", "the landing draft survives");
   assert.equal(chat.elements["composer-error"].hidden, false);
-  assert.equal(chat.elements["composer-error"].textContent, "late failure");
+  assert.equal(chat.elements["composer-error"].textContent, "Could not send the message because the connection failed. Try again.");
 });
 
 test("existing chat submit renders an optimistic bubble synchronously, dedupes submits, and reconciles user SSE in place", { timeout: 20_000 }, async (t) => {
@@ -9209,7 +9209,7 @@ test("409 chat_busy releases the pending lock even when the busy resync snapshot
   assert.equal(chat.elements.messages.querySelector(".message-pending"), null);
   assert.equal(chat.elements.messages.querySelectorAll(".message-user").length, 0);
   assert.equal(input.value, "busy prompt", "chat_busy rejection restores the intact draft");
-  assert.equal(chat.elements["composer-error"].textContent, "This chat already has an active run");
+  assert.equal(chat.elements["composer-error"].textContent, "This chat already has an active run. Wait for it to finish and try again.");
   assert.equal(chat.elements["chat-status"].dataset.busy, "false");
   assert.equal(chat.elements["send-prompt"].hidden, false);
 
@@ -9526,7 +9526,7 @@ for (const status of [500, 408, 429]) {
     assert.ok(chat.elements.messages.querySelector(".message-pending") !== null);
     assert.equal(input.value, "status prompt");
     assert.equal(chat.elements["composer-error"].hidden, false);
-    assert.equal(chat.elements["composer-error"].textContent, "try later");
+    assert.equal(chat.elements["composer-error"].textContent, "Something went wrong. Try again.");
     assert.equal(snapshotCalls, 2);
 
     actionButton(sessionRowByTitle(chat, "Chat B"), "session-item").click();
@@ -10739,7 +10739,7 @@ test("palette rename surfaces sidebar refresh failure instead of hiding it in th
   const refreshError = chat.elements.messages.querySelector(".form-error");
   assert.ok(refreshError !== null, "refresh failure is visible in the chat area");
   assert.equal(refreshError.getAttribute("role"), "alert");
-  assert.equal(refreshError.textContent, "Refresh failed");
+  assert.equal(refreshError.textContent, "Something went wrong on the server. Try again.");
 });
 
 test("palette session search paginates nextCursor results and falls back to local sessions on failure", { timeout: 20_000 }, async (t) => {
@@ -11577,7 +11577,7 @@ test("chat artifacts uploads multiple files sequentially with per-file conflicts
   assert.equal(chat.elements["artifacts-status"].hidden, true);
   assert.equal(chat.elements["artifacts-status"].textContent, "");
   assert.equal(chat.elements["artifacts-error"].hidden, false);
-  assert.equal(chat.elements["artifacts-error"].textContent, "Could not upload the file. Try again.");
+  assert.equal(chat.elements["artifacts-error"].textContent, "The file is too large. Choose a smaller file.");
   const lastItem = chat.elements["artifacts-list"].querySelectorAll(".artifact-item")
     .find((item) => item.dataset.name === "last.md");
   assert.ok(lastItem);
@@ -12096,4 +12096,35 @@ test("chat panel divider clamps an oversized restored width to the current maxim
   });
   assert.equal(chat.elements["chat-panel-resizer"].getAttribute("aria-valuenow"), "674");
   assert.equal(chat.elements["app-shell"].style["--side-panel-width"], "674px");
+});
+
+test("SSE error events localize mapped codes and fall back to generic text for unmapped provider errors", { timeout: 20_000 }, async (t) => {
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path) => {
+      if (path === "/api/sessions/chat-a?limit=30") {
+        return jsonResponse({ summary: { id: "chat-a", title: "Chat A", busy: false }, messages: [] });
+      }
+      if (path.endsWith("/commands")) return jsonResponse({ commands: [] });
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush();
+  const events = chat.eventSources.find((source) => source.url === "/api/events");
+  assert.ok(events !== undefined);
+  events.emit({ type: "error", chatId: "chat-a", message: "provider failed" });
+  await flush();
+  let errors = chat.elements.messages.querySelectorAll(".message-error");
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].textContent, "Something went wrong. Try again.");
+  assert.equal(chat.elements.messages.textContent.includes("provider failed"), false);
+
+  events.emit({ type: "error", chatId: "chat-a", code: "engine_unavailable", message: "<html>raw</html>" });
+  await flush();
+  errors = chat.elements.messages.querySelectorAll(".message-error");
+  assert.equal(errors.length, 2);
+  assert.equal(errors[1].textContent, "The Pi engine is unavailable. Try again.");
+  assert.equal(chat.elements.messages.textContent.includes("<html>raw</html>"), false);
 });
