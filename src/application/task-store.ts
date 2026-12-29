@@ -5,13 +5,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { validateChatId } from "../domain/artifacts.js";
+import { writeFileAtomic } from "../infrastructure/atomic-file.js";
 import {
   applyTaskPatch,
   cloneTaskRecord,
@@ -481,22 +480,7 @@ export class TaskStore {
       mkdirSync(resolvedDirectory, { recursive: true, mode: 0o700 });
       chmodSync(resolvedDirectory, 0o700);
     }
-    const temporary = resolve(
-      resolvedDirectory,
-      `.${process.pid}-${randomUUID()}.tmp`,
-    );
-    try {
-      writeFileSync(temporary, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
-      renameSync(temporary, resolvedTarget);
-      chmodSync(resolvedTarget, 0o600);
-    } catch (error) {
-      try {
-        rmSync(temporary, { force: true });
-      } catch {
-        // Preserve the primary write failure.
-      }
-      throw error;
-    }
+    writeFileAtomic(resolvedTarget, content, { mode: 0o600, directoryMode: 0o700 });
   }
 }
 

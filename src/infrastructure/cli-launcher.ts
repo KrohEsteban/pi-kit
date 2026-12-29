@@ -1,6 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { chmodSync, existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
+import { writeFileAtomic } from "./atomic-file.js";
 
 const CLI_ENTRYPOINT = "bin/pi-kit.mjs";
 
@@ -42,10 +43,6 @@ export function installCliLauncher(
     chmodSync(paths.launcherFile, 0o755);
     return { path: paths.launcherFile, changed: false };
   }
-  mkdirSync(dirname(paths.launcherFile), { recursive: true, mode: 0o755 });
-  const temporary = `${paths.launcherFile}.${process.pid}.tmp`;
-  writeFileSync(temporary, content, { encoding: "utf8", mode: 0o755 });
-  renameSync(temporary, paths.launcherFile);
-  chmodSync(paths.launcherFile, 0o755);
+  writeFileAtomic(paths.launcherFile, content, { mode: 0o755, directoryMode: 0o755 });
   return { path: paths.launcherFile, changed: true };
 }

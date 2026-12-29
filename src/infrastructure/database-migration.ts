@@ -8,7 +8,6 @@ import {
   renameSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,6 +15,7 @@ import type { RuntimePaths } from "../domain/config.js";
 import { ENGINE_SERVICE_UNIT } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
 import type { ProcessStatus } from "../application/ports.js";
+import { writeFileAtomic } from "./atomic-file.js";
 import { SystemProcessLiveness, readEngineRecord } from "./process-liveness.js";
 import { openSqliteDatabase } from "./sqlite-database.js";
 
@@ -110,13 +110,10 @@ function ensureArchiveDirectory(paths: RuntimePaths): string {
 }
 
 function writeJsonAtomic(path: string, value: unknown): void {
-  const temporary = `${path}.${process.pid}.tmp`;
   const content = `${JSON.stringify(value, (_key, item: unknown) => (
     typeof item === "bigint" ? item.toString() : item
   ), 2)}\n`;
-  writeFileSync(temporary, content, { encoding: "utf8", mode: 0o600 });
-  renameSync(temporary, path);
-  chmodSync(path, 0o600);
+  writeFileAtomic(path, content, { mode: 0o600, directoryMode: 0o700 });
 }
 
 function dumpLegacyTasksTable(legacyDb: string, paths: RuntimePaths): void {

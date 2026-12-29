@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -177,4 +178,35 @@ test("enforces per-file, per-chat total, and file-count limits including replace
     false,
   );
   assert.equal(store.list("chat-count").length, MAX_CHAT_ARTIFACTS);
+});
+test("writes and replaces maximum-length artifact names without temp suffix overflow", (t) => {
+  const { home, store } = fixture(t);
+  const name = "a".repeat(255);
+  const target = join(home, "artifacts", "chat-1", name);
+
+  const written = store.write("chat-1", name, Buffer.from("v1"));
+  assert.equal(written.created, true);
+  assert.equal(written.entry.name, name);
+  assert.equal(readFileSync(target, "utf8"), "v1");
+  assert.equal(statSync(target).mode & 0o777, 0o600);
+
+  const replaced = store.write("chat-1", name, Buffer.from("v2"), { replace: true });
+  assert.equal(replaced.created, false);
+  assert.equal(replaced.entry.size, 2);
+  assert.equal(readFileSync(target, "utf8"), "v2");
+  assert.deepEqual(readdirSync(join(home, "artifacts", "chat-1")), [name]);
+});
+
+test("ignores hidden atomic-write temp files in listings and artifact counts", (t) => {
+  const { home, store } = fixture(t);
+  const directory = join(home, "artifacts", "chat-hidden-temp");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, `.${process.pid}.0123456789ab.tmp`), "orphan\n");
+
+  assert.deepEqual(store.list("chat-hidden-temp"), []);
+  for (let index = 0; index < MAX_CHAT_ARTIFACTS; index += 1) {
+    store.write("chat-hidden-temp", `visible-${String(index).padStart(2, "0")}.txt`, Buffer.from("x"));
+  }
+  assert.equal(store.list("chat-hidden-temp").length, MAX_CHAT_ARTIFACTS);
+  assert.equal(store.list("chat-hidden-temp").some((entry) => entry.name.endsWith(".tmp")), false);
 });

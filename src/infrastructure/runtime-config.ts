@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -28,19 +28,12 @@ import {
   MIN_MEMORY_CONTEXT_CHARS,
 } from "../application/memory-service.js";
 import { resolveProgressIntervalMs, resolveSupervisionConfig } from "../application/pi-child.js";
+import { writeFileAtomic } from "./atomic-file.js";
 import { parseEnvValues, updateEnvFileAtomic, writeEnvFileAtomic } from "./env-file.js";
 import { migrateDatabaseLocation } from "./database-migration.js";
 import { MemoryStore } from "./memory-store.js";
 
 const DEFAULT_ENGINE_PORT = 8787;
-
-function writeAtomic(path: string, content: string, mode: number): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, content, { encoding: "utf8", mode });
-  renameSync(temporary, path);
-  chmodSync(path, mode);
-}
 
 function parseEnv(content: string): Map<string, string> {
   return parseEnvValues(content);
@@ -105,7 +98,7 @@ export function publishDelegationCredential(paths: RuntimePaths, url: string, va
     token: value,
     issuedAt: new Date().toISOString(),
   }, null, 2)}\n`;
-  writeAtomic(paths.delegationCredentialFile, content, 0o600);
+  writeFileAtomic(paths.delegationCredentialFile, content, { mode: 0o600, directoryMode: 0o700 });
 }
 
 export function rotateDelegationCredential(paths: RuntimePaths, url: string): string {
@@ -215,7 +208,7 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
   }
   new MemoryStore().ensureSeed(paths);
   if (!existsSync(paths.configFile)) {
-    writeAtomic(
+    writeFileAtomic(
       paths.configFile,
       `${JSON.stringify({
         version: 1,
@@ -228,7 +221,7 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
         delegated_session_retention_days: DEFAULT_DELEGATED_SESSION_RETENTION_DAYS,
         agent_run_retention_days: DEFAULT_AGENT_RUN_RETENTION_DAYS,
       }, null, 2)}\n`,
-      0o600,
+      { mode: 0o600, directoryMode: 0o700 },
     );
   }
   const envFileExists = existsSync(paths.envFile);

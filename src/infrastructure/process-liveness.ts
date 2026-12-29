@@ -1,8 +1,9 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ProcessLiveness, ProcessStatus } from "../application/ports.js";
 import type { RuntimePaths } from "../domain/config.js";
 import { isValidEngineRecord, type EngineRecord } from "../domain/update.js";
+import { writeFileAtomic } from "./atomic-file.js";
 
 interface StatFields {
   state: string;
@@ -116,10 +117,7 @@ export function writeEngineRecord(paths: RuntimePaths, record: EngineRecord): vo
   mkdirSync(paths.runDirectory, { recursive: true, mode: 0o700 });
   chmodSync(paths.runDirectory, 0o700);
   const target = join(paths.runDirectory, "engine.json");
-  const temporary = `${target}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  renameSync(temporary, target);
-  chmodSync(target, 0o600);
+  writeFileAtomic(target, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, directoryMode: 0o700 });
 }
 
 /**

@@ -1,10 +1,11 @@
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { defaultLogger, logError } from "./logger.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import type { RoleDefinition } from "../domain/role.js";
+import { writeFileAtomic } from "../infrastructure/atomic-file.js";
 import { DreamLockRepository } from "../infrastructure/dream-lock-repository.js";
 import type { MemoryStore } from "../infrastructure/memory-store.js";
 import { SystemProcessLiveness } from "../infrastructure/process-liveness.js";
@@ -77,11 +78,7 @@ interface DreamRunMeta {
 }
 
 function writeRunFile(runDirectory: string, name: string, content: string): void {
-  const target = join(runDirectory, name);
-  const temporary = `${target}.${process.pid}.tmp`;
-  writeFileSync(temporary, content, { encoding: "utf8", mode: 0o600 });
-  renameSync(temporary, target);
-  chmodSync(target, 0o600);
+  writeFileAtomic(join(runDirectory, name), content, { mode: 0o600, directoryMode: 0o700 });
 }
 
 export class DreamService {

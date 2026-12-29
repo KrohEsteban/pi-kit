@@ -1,17 +1,5 @@
-import { randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  closeSync,
-  fchmodSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { writeFileAtomic } from "./atomic-file.js";
 
 const ENV_KEY_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 
@@ -95,57 +83,12 @@ function updateEnvContent(content: string, updates: Map<string, string>): string
   return missing.length > 0 || hadTrailingNewline ? `${rendered}${lineEnding}` : rendered;
 }
 
-function writeEnvContentAtomic(path: string, content: string): void {
-  const directory = dirname(path);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  let descriptor: number | undefined;
-  let renamed = false;
-  try {
-    descriptor = openSync(temporary, "wx", 0o600);
-    fchmodSync(descriptor, 0o600);
-    writeFileSync(descriptor, content, { encoding: "utf8" });
-    fsyncSync(descriptor);
-    closeSync(descriptor);
-    descriptor = undefined;
-    renameSync(temporary, path);
-    renamed = true;
-    chmodSync(path, 0o600);
-    try {
-      const directoryDescriptor = openSync(directory, "r");
-      try {
-        fsyncSync(directoryDescriptor);
-      } finally {
-        closeSync(directoryDescriptor);
-      }
-    } catch {
-      // Directory fsync is best effort on filesystems that do not support it.
-    }
-  } finally {
-    if (descriptor !== undefined) {
-      try {
-        closeSync(descriptor);
-      } catch {
-        // Ignore close failures while cleaning up.
-      }
-    }
-    if (!renamed) {
-      try {
-        unlinkSync(temporary);
-      } catch {
-        // Temp file may not have been created.
-      }
-    }
-  }
-}
-
 /**
- * Writes an env file atomically with mode 600: an exclusive same-directory temp file is
- * fsynced, renamed over the destination, and followed by a best-effort directory fsync.
+ * Writes an env file atomically with mode 600 through the shared durable atomic writer.
  * Unrelated keys in the supplied map are preserved; secret values never appear in errors.
  */
 export function writeEnvFileAtomic(path: string, values: EnvValues): void {
-  writeEnvContentAtomic(path, serializeEnvValues(values));
+  writeFileAtomic(path, serializeEnvValues(values), { mode: 0o600, directoryMode: 0o700 });
 }
 
 /**
@@ -160,5 +103,5 @@ export function updateEnvFileAtomic(path: string, values: EnvValues): void {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  writeEnvContentAtomic(path, updateEnvContent(original, updates));
+  writeFileAtomic(path, updateEnvContent(original, updates), { mode: 0o600, directoryMode: 0o700 });
 }
