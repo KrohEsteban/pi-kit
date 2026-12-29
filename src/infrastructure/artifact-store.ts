@@ -1,12 +1,9 @@
-import { randomUUID } from "node:crypto";
 import {
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import {
@@ -20,6 +17,7 @@ import {
   type ArtifactListingEntry,
 } from "../domain/artifacts.js";
 import { AppError } from "../domain/errors.js";
+import { writeFileAtomic } from "./atomic-file.js";
 
 export interface ArtifactStorePaths {
   home?: string;
@@ -190,18 +188,7 @@ export class ArtifactStore {
       );
     }
     this.#ensureDirectory(directory);
-    const temporary = resolve(directory, `.${process.pid}-${randomUUID()}.tmp`);
-    try {
-      writeFileSync(temporary, bytes, { mode: 0o600, flag: "wx" });
-      renameSync(temporary, target);
-    } catch (error) {
-      try {
-        rmSync(temporary, { force: true });
-      } catch {
-        // Preserve the primary write failure.
-      }
-      throw error;
-    }
+    writeFileAtomic(target, bytes, { mode: 0o600, directoryMode: 0o700 });
     const stats = lstatSync(target);
     return {
       created: existing === null,

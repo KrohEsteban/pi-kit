@@ -385,8 +385,8 @@ printf '%s\n' "$*" >> "$FAKE_SYSTEMD_RUN_LOG"
 exit 1
 `);
   let longSessionDir = context.root;
-  while (longSessionDir.length < 3980) {
-    const remaining = 3980 - longSessionDir.length;
+  while (longSessionDir.length < 4010) {
+    const remaining = 4010 - longSessionDir.length;
     longSessionDir = join(longSessionDir, "d".repeat(Math.min(200, remaining)));
   }
   longSessionDir = join(longSessionDir, "sessions");

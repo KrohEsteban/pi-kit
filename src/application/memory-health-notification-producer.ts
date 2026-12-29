@@ -1,14 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
 import { AppError, errorMessage } from "../domain/errors.js";
+import { writeFileAtomic } from "../infrastructure/atomic-file.js";
 import { defaultLogger, logError } from "./logger.js";
 import {
   MAX_NOTIFICATION_BODY_CHARS,
@@ -153,32 +146,18 @@ function writeMemoryHealthState(
   lastNotifiedState: string | null,
   lastNotifiedAt: number | null,
 ): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  try {
-    writeFileSync(
-      temporary,
-      `${JSON.stringify({
-        version: MEMORY_HEALTH_STATE_VERSION,
-        state,
-        epoch,
-        transition,
-        lastNotifiedState,
-        lastNotifiedAt,
-      }, null, 2)}\n`,
-      { encoding: "utf8", mode: 0o600 },
-    );
-    chmodSync(temporary, 0o600);
-    renameSync(temporary, path);
-    chmodSync(path, 0o600);
-  } catch (error) {
-    try {
-      rmSync(temporary, { force: true });
-    } catch {
-      // Best-effort cleanup of the temporary sibling.
-    }
-    throw error;
-  }
+  writeFileAtomic(
+    path,
+    `${JSON.stringify({
+      version: MEMORY_HEALTH_STATE_VERSION,
+      state,
+      epoch,
+      transition,
+      lastNotifiedState,
+      lastNotifiedAt,
+    }, null, 2)}\n`,
+    { mode: 0o600, directoryMode: 0o700 },
+  );
 }
 
 function truncate(value: string, maxChars: number): string {

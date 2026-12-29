@@ -1,16 +1,13 @@
 import {
-  chmodSync,
   existsSync,
-  mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import { writeFileAtomic } from "./atomic-file.js";
 
 export const MANAGED_AGENTS_MARKER =
   "<!-- pi-kit-managed: roles/AGENTS.md; overwritten by pi-kit start, restart, and service install -->";
@@ -107,11 +104,7 @@ export function installSharedAgentsInstructions(
       return { path: destination, installed: false, conflict: true };
     }
   }
-  mkdirSync(dirname(destination), { recursive: true, mode: 0o755 });
-  const temporary = `${destination}.${process.pid}.tmp`;
-  writeFileSync(temporary, content, { encoding: "utf8", mode: 0o644 });
-  renameSync(temporary, destination);
-  chmodSync(destination, 0o644);
+  writeFileAtomic(destination, content, { mode: 0o644, directoryMode: 0o755 });
   return { path: destination, installed: true, conflict: false };
 }
 

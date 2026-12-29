@@ -1,17 +1,16 @@
 import {
   appendFileSync,
-  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError } from "../domain/errors.js";
+import { writeFileAtomic } from "./atomic-file.js";
 import { MEMORY_CONTEXT_SECTION_SPECS } from "../domain/memory.js";
 import type {
   MemoryFileStatus,
@@ -71,14 +70,6 @@ const SEED_FILES: Record<string, string> = {
   ].join("\n"),
 };
 
-function writeFileAtomic(path: string, content: string, mode: number): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, content, { encoding: "utf8", mode });
-  renameSync(temporary, path);
-  chmodSync(path, mode);
-}
-
 function relativePosix(root: string, path: string): string {
   return relative(root, path).split(sep).join("/");
 }
@@ -116,10 +107,10 @@ export class MemoryStore {
     mkdirSync(join(paths.memoryDirectory, "wiki"), { recursive: true, mode: 0o700 });
     for (const [relativePath, content] of Object.entries(SEED_FILES)) {
       const target = join(paths.home, relativePath);
-      if (!existsSync(target)) writeFileAtomic(target, content, 0o600);
+      if (!existsSync(target)) writeFileAtomic(target, content, { mode: 0o600, directoryMode: 0o700 });
     }
     const history = join(paths.memoryDirectory, "history.jsonl");
-    if (!existsSync(history)) writeFileAtomic(history, "", 0o600);
+    if (!existsSync(history)) writeFileAtomic(history, "", { mode: 0o600, directoryMode: 0o700 });
   }
 
   public readText(paths: RuntimePaths, relativePath: string): string {
@@ -204,7 +195,7 @@ export class MemoryStore {
     if (target !== stagingRoot && !target.startsWith(`${stagingRoot}${sep}`)) {
       throw new AppError("invalid_memory_proposal", "Memory proposals must stay inside memory/staging", 400);
     }
-    writeFileAtomic(target, content, 0o600);
+    writeFileAtomic(target, content, { mode: 0o600, directoryMode: 0o700 });
     return {
       path: relativePosix(paths.home, target),
       bytes: Buffer.byteLength(content, "utf8"),
@@ -221,7 +212,7 @@ export class MemoryStore {
 
   public writeContext(paths: RuntimePaths, content: string): string {
     const target = join(paths.memoryDirectory, "context.md");
-    writeFileAtomic(target, content, 0o600);
+    writeFileAtomic(target, content, { mode: 0o600, directoryMode: 0o700 });
     return target;
   }
 
@@ -231,7 +222,7 @@ export class MemoryStore {
     if (target !== root && !target.startsWith(`${root}${sep}`)) {
       throw new AppError("invalid_memory_path", "Memory write must stay inside the runtime home", 400);
     }
-    writeFileAtomic(target, content, mode);
+    writeFileAtomic(target, content, { mode, directoryMode: 0o700 });
   }
 
   public historyRecords(paths: RuntimePaths): MemoryHistoryRecord[] {
@@ -277,7 +268,7 @@ export class MemoryStore {
   }
 
   public writeDreamCursor(paths: RuntimePaths, cursor: number): void {
-    writeFileAtomic(join(paths.memoryDirectory, ".dream_cursor"), `${cursor}\n`, 0o600);
+    writeFileAtomic(join(paths.memoryDirectory, ".dream_cursor"), `${cursor}\n`, { mode: 0o600, directoryMode: 0o700 });
   }
 
   public listStagingProposals(paths: RuntimePaths): string[] {

@@ -1,5 +1,4 @@
-import { randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DelegationBaseStore } from "../application/ports.js";
 import {
@@ -12,6 +11,7 @@ import {
   type DelegationBaseRecord,
 } from "../domain/delegation-base.js";
 import { AppError } from "../domain/errors.js";
+import { writeFileAtomic } from "./atomic-file.js";
 
 interface DelegationBaseFile {
   version: typeof DELEGATION_BASE_SCHEMA_VERSION;
@@ -52,15 +52,7 @@ export class FileDelegationBaseStore implements DelegationBaseStore {
     const directory = dirname(this.filePath);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     chmodSync(directory, 0o700);
-    const temporary = `${this.filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-    try {
-      writeFileSync(temporary, content, { encoding: "utf8", mode: 0o600 });
-      renameSync(temporary, this.filePath);
-      chmodSync(this.filePath, 0o600);
-    } catch (error) {
-      rmSync(temporary, { force: true });
-      throw error;
-    }
+    writeFileAtomic(this.filePath, content, { mode: 0o600, directoryMode: 0o700 });
   }
 
   #readEntries(): DelegationBaseRecord[] {

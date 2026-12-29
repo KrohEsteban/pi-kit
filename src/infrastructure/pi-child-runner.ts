@@ -10,13 +10,12 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { writeFileAtomic } from "./atomic-file.js";
 import { StringDecoder } from "node:string_decoder";
 import {
   boundText,
@@ -212,12 +211,7 @@ function ensureRunDirectory(directory: string): void {
 
 function writeRunFile(directory: string, name: string, content: string): void {
   ensureRunDirectory(directory);
-  const target = join(directory, name);
-  const temporary = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
-  writeFileSync(temporary, content, { encoding: "utf8", mode: 0o600 });
-  chmodSync(temporary, 0o600);
-  renameSync(temporary, target);
-  chmodSync(target, 0o600);
+  writeFileAtomic(join(directory, name), content, { mode: 0o600, directoryMode: 0o700 });
 }
 
 function ensureSessionDirectory(directory: string): void {
@@ -292,23 +286,10 @@ function ensureSessionFile(session: PiChildSessionSpec, cwd: string): string | n
     session.directory,
     `${timestamp.replace(/[:.]/g, "-")}_${session.id}.jsonl`,
   );
-  const temporary = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    writeFileSync(temporary, `${JSON.stringify(header)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-      flag: "wx",
-    });
-    chmodSync(temporary, 0o600);
-    renameSync(temporary, target);
-    chmodSync(target, 0o600);
+    writeFileAtomic(target, `${JSON.stringify(header)}\n`, { mode: 0o600, directoryMode: 0o700 });
     return target;
   } catch (error) {
-    try {
-      rmSync(temporary, { force: true });
-    } catch {
-      // Best-effort cleanup of an unpublished session header.
-    }
     const existing = matchingSessionFiles(session);
     if (existing.length === 0) throw error;
     tightenSessionFilePermissions(session);
