@@ -179,6 +179,73 @@ const ENV_LONG_OPTIONS: Record<string, EnvLongOptionKind> = {
   "env0-from": "required",
 };
 
+type GuardedLongOptionKind = "required" | "flag";
+
+const COPY_MOVE_LONG_OPTIONS: Record<string, GuardedLongOptionKind> = {
+  backup: "flag",
+  debug: "flag",
+  force: "flag",
+  help: "flag",
+  interactive: "flag",
+  "no-clobber": "flag",
+  "no-target-directory": "flag",
+  suffix: "required",
+  "strip-trailing-slashes": "flag",
+  "target-directory": "required",
+  update: "flag",
+  verbose: "flag",
+  version: "flag",
+};
+
+const COPY_LONG_OPTIONS: Record<string, GuardedLongOptionKind> = {
+  ...COPY_MOVE_LONG_OPTIONS,
+  archive: "flag",
+  "attributes-only": "flag",
+  context: "flag",
+  "copy-contents": "flag",
+  dereference: "flag",
+  "keep-directory-symlink": "flag",
+  link: "flag",
+  "no-dereference": "flag",
+  "no-preserve": "required",
+  "one-file-system": "flag",
+  parents: "flag",
+  preserve: "flag",
+  recursive: "flag",
+  reflink: "flag",
+  "remove-destination": "flag",
+  sparse: "required",
+  "symbolic-link": "flag",
+};
+
+const MOVE_LONG_OPTIONS: Record<string, GuardedLongOptionKind> = {
+  ...COPY_MOVE_LONG_OPTIONS,
+  context: "flag",
+  exchange: "flag",
+  "no-copy": "flag",
+};
+
+const SED_LONG_OPTIONS: Record<string, GuardedLongOptionKind> = {
+  binary: "flag",
+  debug: "flag",
+  expression: "required",
+  file: "required",
+  "follow-symlinks": "flag",
+  help: "flag",
+  "in-place": "flag",
+  "line-length": "required",
+  "null-data": "flag",
+  posix: "flag",
+  quiet: "flag",
+  "regexp-extended": "flag",
+  sandbox: "flag",
+  separate: "flag",
+  silent: "flag",
+  unbuffered: "flag",
+  version: "flag",
+  "zero-terminated": "flag",
+};
+
 interface WrapperSpec {
   shortValue: ReadonlySet<string>;
   optionalShortValue?: ReadonlySet<string>;
@@ -1542,9 +1609,32 @@ interface CopyMoveOperands {
   sources: PathToken[];
   destination?: PathToken;
   targetDirectory: boolean;
+  error?: string;
 }
 
-function parseCopyMoveOperands(args: string[], tokenMetadata: TokenMeta[]): CopyMoveOperands {
+function resolveGuardedLongOption(
+  name: string,
+  options: Readonly<Record<string, GuardedLongOptionKind>>,
+): { option: string; kind: GuardedLongOptionKind } | { error: string } {
+  if (Object.hasOwn(options, name)) {
+    const kind = options[name];
+    if (kind !== undefined) return { option: name, kind };
+  }
+  const matches = Object.keys(options).filter((option) => option.startsWith(name));
+  if (matches.length === 1) {
+    const option = matches[0] ?? "";
+    const kind = options[option];
+    if (kind !== undefined) return { option, kind };
+  }
+  if (matches.length > 1) return { error: `ambiguous long option --${name}` };
+  return { error: `unsupported long option --${name}` };
+}
+
+function parseCopyMoveOperands(
+  args: string[],
+  tokenMetadata: TokenMeta[],
+  longOptions: Readonly<Record<string, GuardedLongOptionKind>>,
+): CopyMoveOperands {
   const tokenAt = (index: number): PathToken => ({
     value: args[index] ?? "",
     meta: tokenMetadata[index] ?? EMPTY_TOKEN_META,
@@ -1558,21 +1648,47 @@ function parseCopyMoveOperands(args: string[], tokenMetadata: TokenMeta[]): Copy
       for (let rest = index + 1; rest < args.length; rest += 1) operands.push(tokenAt(rest));
       break;
     }
-    if (arg === "-t" || arg === "--target-directory") {
-      if (index + 1 < args.length) targetDirectory = tokenAt(index + 1);
-      index += 1;
+    if (arg.startsWith("--")) {
+      const equalsIndex = arg.indexOf("=");
+      const name = equalsIndex === -1 ? arg.slice(2) : arg.slice(2, equalsIndex);
+      const resolved = resolveGuardedLongOption(name, longOptions);
+      if ("error" in resolved) {
+        return { sources: [], targetDirectory: false, error: resolved.error };
+      }
+      if (resolved.option === "target-directory") {
+        if (equalsIndex !== -1) {
+          const start = equalsIndex + 1;
+          targetDirectory = { value: arg.slice(start), meta: sliceMeta(token.meta, start, arg.length) };
+        } else if (index + 1 < args.length) {
+          targetDirectory = tokenAt(index + 1);
+          index += 1;
+        }
+        continue;
+      }
+      if (resolved.kind === "required" && equalsIndex === -1) index += 1;
       continue;
     }
-    if (arg.startsWith("--target-directory=")) {
-      const start = "--target-directory=".length;
-      targetDirectory = { value: arg.slice(start), meta: sliceMeta(token.meta, start, arg.length) };
+    if (arg.startsWith("-") && arg !== "-") {
+      let cursor = 1;
+      while (cursor < arg.length) {
+        const flag = arg[cursor] ?? "";
+        if (flag === "t") {
+          if (cursor + 1 < arg.length) {
+            targetDirectory = { value: arg.slice(cursor + 1), meta: sliceMeta(token.meta, cursor + 1, arg.length) };
+          } else if (index + 1 < args.length) {
+            targetDirectory = tokenAt(index + 1);
+            index += 1;
+          }
+          break;
+        }
+        if (flag === "S") {
+          if (cursor + 1 >= arg.length) index += 1;
+          break;
+        }
+        cursor += 1;
+      }
       continue;
     }
-    if (arg.startsWith("-t") && arg.length > 2) {
-      targetDirectory = { value: arg.slice(2), meta: sliceMeta(token.meta, 2, arg.length) };
-      continue;
-    }
-    if (arg.startsWith("-") && arg !== "-") continue;
     operands.push(token);
   }
   if (targetDirectory !== undefined) {
@@ -1586,6 +1702,41 @@ function parseCopyMoveOperands(args: string[], tokenMetadata: TokenMeta[]): Copy
     destination,
     targetDirectory: false,
   };
+}
+
+interface ParsedSedOptions {
+  inPlace: boolean;
+  error?: string;
+}
+
+function parseSedOptions(args: string[]): ParsedSedOptions {
+  let inPlace = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--") break;
+    if (arg.startsWith("--")) {
+      const equalsIndex = arg.indexOf("=");
+      const name = equalsIndex === -1 ? arg.slice(2) : arg.slice(2, equalsIndex);
+      const resolved = resolveGuardedLongOption(name, SED_LONG_OPTIONS);
+      if ("error" in resolved) return { inPlace, error: resolved.error };
+      if (resolved.option === "in-place") inPlace = true;
+      if (resolved.kind === "required" && equalsIndex === -1) index += 1;
+      continue;
+    }
+    if (!arg.startsWith("-") || arg === "-") continue;
+    for (let cursor = 1; cursor < arg.length; cursor += 1) {
+      const flag = arg[cursor] ?? "";
+      if (flag === "i") {
+        inPlace = true;
+        break;
+      }
+      if (flag === "e" || flag === "f" || flag === "l") {
+        if (cursor + 1 >= arg.length) index += 1;
+        break;
+      }
+    }
+  }
+  return { inPlace };
 }
 
 function isDirectoryOperand(
@@ -1658,12 +1809,11 @@ function analyzeGuardedCommandWrite(
     return null;
   }
   if (name === "sed") {
-    const inPlace = args.some((arg) => (
-      arg === "--in-place"
-      || arg.startsWith("--in-place=")
-      || /^-[A-Za-z]*i/.test(arg)
-    ));
-    if (!inPlace) return null;
+    const sedOptions = parseSedOptions(args);
+    if (sedOptions.error !== undefined) {
+      return blocked(`Blocked by the pi-kit memory guard: sed ${sedOptions.error}; it may change the write target`);
+    }
+    if (!sedOptions.inPlace) return null;
     for (let index = 0; index < args.length; index += 1) {
       const verdict = guardedBashWriteVerdict(tokenAt(index), context, "sed -i");
       if (verdict !== null) return verdict;
@@ -1671,7 +1821,15 @@ function analyzeGuardedCommandWrite(
     return null;
   }
   if (name === "cp" || name === "mv") {
-    const { sources, destination, targetDirectory } = parseCopyMoveOperands(args, argMetadata);
+    const parsed = parseCopyMoveOperands(
+      args,
+      argMetadata,
+      name === "cp" ? COPY_LONG_OPTIONS : MOVE_LONG_OPTIONS,
+    );
+    if (parsed.error !== undefined) {
+      return blocked(`Blocked by the pi-kit memory guard: ${name} ${parsed.error}; it may change the write target`);
+    }
+    const { sources, destination, targetDirectory } = parsed;
     if (destination === undefined) return null;
     const direct = guardedBashWriteVerdict(destination, context, name);
     if (direct !== null) return direct;
