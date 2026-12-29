@@ -1075,8 +1075,16 @@ The **quality build** delegates coding work synchronously within the same chat t
    to `ready` so `brief.md`/`briefSha256` freeze; the frozen brief text is passed verbatim as the
    delegation `task` and never changed across review rounds or rework (deltas go in `feedback`),
    and `links` (`issueUrl`, `pr`, `branch`) plus the `ready` -> `resolved` transition are updated
-   as the loop and batch progress. Tasks are individual: splits create independent tasks and
-   Follow-ups are issues or pull request comments.
+   as the loop and batch progress. Tasks are individual: splits create independent tasks, small
+   same-surface Follow-ups are folded into the same PR, and deferred Follow-ups are registered as
+   `draft` tasks in the current chat's task store with `task_create` (the repository `directory`,
+   `objective`, `acceptanceCriteria`, `scope`, and `verification` taken from the Follow-up), not as
+   GitHub issues (`gh issue create` is not used for Follow-ups; issues only when the operator
+   explicitly asks or an external origin already exists). Before starting a loop adjustment block,
+   define the block's tasks and transition them to `ready`; `draft` tasks do not enter the loop.
+   Draft tasks created as Follow-ups during a block do not join that block and are
+   reviewed/readied afterwards. Task PRs use `Closes #N` only when the task's `links.issueUrl` is an
+   explicit operator-supplied reference; never derive issue closing references otherwise.
 2. After the build finishes, the orchestrator shows the result and waits for explicit operator
    confirmation. The quality build's delivery options are working tree/local, local branch + single
    commit, draft PR -> ready -> merge (the published delivery option), and service
@@ -1100,7 +1108,11 @@ The **quality build** delegates coding work synchronously within the same chat t
    Findings is `None.`, or `VERDICT: REQUEST CHANGES` when Findings exist;
    `REQUEST_CHANGES` and case/markdown emphasis normalized), plus an optional
    `SCOPE: OK | SPLIT <one-line reason>` line (default `OK`), followed by `## Findings`,
-   `## Follow-ups`, and `## Notes` sections in that order. Within a section only bullet lines are
+   `## Follow-ups`, and `## Notes` sections in that order. Class/root-cause check on touched
+   surfaces: developer and reviewer search for nearby variants and pre-existing defects in the same
+   subsystem or files the change touches, not only the brief's witness or test case; concrete
+   variants are treated as Findings or foldable same-surface Follow-ups in the same PR, and the fix
+   covers the class/pattern rather than a single instance. Within a section only bullet lines are
    collected; `None.` closes the section (`no follow-ups` also closes Follow-ups), and trailing
    prose is ignored. Every Finding must demonstrate a concrete failure
    mechanism or scenario with a `file:line` reference, expected versus actual behavior, the
@@ -1155,17 +1167,25 @@ The **quality build** delegates coding work synchronously within the same chat t
    lines with the blamed commit (`git blame` traceability), adjacent variants beyond the declared
    threat model, and hardening with a concrete failure mechanism. Each Follow-up bullet starts
    with a severity tag (`- [high|medium|low] path:line — mechanism/expected-vs-actual/violated criterion/evidence`).
-   Follow-ups do not block this PR and are never looped, but the orchestrator relays them in the
-   pull request comment and must register every Follow-up before marking the PR ready (open a
-   follow-up issue when the project uses issues and link the issue in the PR comment, record it in
-   the pull request comment, or fold a small same-surface Follow-up into the same PR when it
-   stays small); unrecorded Follow-ups block ready. Notes are
+   Small same-surface Follow-ups — same subsystem or file the PR already touches and bounded (a few
+   lines, no new dependencies, no schema or API changes) — are folded into the same PR by default:
+   the reviewer marks them `same-surface/foldable`, the orchestrator passes them to `developer` as
+   feedback, the root cause is fixed, the single PR commit is amended, and the PR is re-reviewed
+   before ready or merge. Only Follow-ups outside the PR's surface or too large to stay bounded are
+   deferred. Deferred Follow-ups do not block this PR and are never looped, but the orchestrator
+   relays them in the pull request comment and must register every Follow-up before marking the PR
+   ready: foldable same-surface Follow-ups are folded as above, and deferred Follow-ups are
+   registered as `draft` tasks in the current chat's task store with `task_create` (the repository
+   `directory`, `objective`, `acceptanceCriteria`, `scope`, and `verification` taken from the
+   Follow-up), not as GitHub issues (`gh issue create` is not used for Follow-ups; issues only
+   when the operator explicitly asks or an external origin already exists, and `links.issueUrl`
+   remains an optional reference). Unrecorded Follow-ups block ready. Notes are
    style/taste/speculation only without a concrete failure mechanism: style, taste, naming polish,
    or speculative future risk. Notes never trigger rework, never block ready or merge, and never
    escalate; the orchestrator relays them in the pull request comment and final message, never
    loops them, and never sends them to the developer. Any concrete failure mechanism must be a
    Finding (in-scope) or a Follow-up (out-of-scope), never a Note. Findings are looped to zero
-   before merge; Follow-ups are never looped; Notes are explicitly not looped.
+   before merge; Deferred Follow-ups are never looped; Notes are explicitly not looped.
    Repeated-class loop brake: if two consecutive review rounds return Findings of the same class
    (same subsystem or same failure family, for example shell-syntax variants of one parser) or the
    change grows beyond roughly twice the scope/brief intent, the orchestrator stops patching round
@@ -1177,8 +1197,9 @@ The **quality build** delegates coding work synchronously within the same chat t
    so the orchestrator can apply the brake; concrete in-scope mechanisms remain Findings.
    `SCOPE: SPLIT <reason>` means the change is too
    large or mixes unrelated responsibilities; the orchestrator decides the split (creates
-   independent tasks in the loop-task store queued in the batch, creates issues or pull requests
-   when needed, keeps `Part of`/`Closes` references) and continues, never stopping for the
+   independent tasks in the loop-task store queued in the batch, creates pull requests when needed,
+   uses `Part of`/`Closes` references only when the task has an explicit operator-supplied
+   `links.issueUrl`, and never creates issues on its own) and continues, never stopping for the
    operator. Routine review bookkeeping and trivial scope decisions are orchestrator
    decisions recorded in the pull request comment; operator escalation is reserved for ambiguous or
    contradictory requirements, irreversible or operator-only decisions, the repeated-class loop
@@ -1188,16 +1209,16 @@ The **quality build** delegates coding work synchronously within the same chat t
    margin rounded to 10), with the repeated-class loop brake escalating non-converging classes as a
    design decision before it does; at the cap escalate to the operator with status and options (continue,
    revise scope or task, stop), never cut the flow mid-way. On `request_changes`, the orchestrator
-   relays reviewer Findings, Follow-ups, and Notes as a pull request comment, sends Findings and
-   their evidence and reproduction back to `developer` with feedback (same `task` text, deltas in
-   `feedback`) to fix in the working tree, updates the draft PR branch with `git commit --amend`
-   and a lease push, and calls `reviewer` again until APPROVE with no remaining Findings;
-   Follow-ups are relayed in the pull request comment and registered before ready; Notes are
-   relayed in the pull request comment and final message but never sent as required feedback,
-   never looped, and never block ready or merge. Checks and review
-   target the same commit SHA that is later marked ready.
-5. Only after review.action is approved with no remaining Findings, every Follow-up is recorded,
-   and required checks are green on
+   relays reviewer Findings, Follow-ups, and Notes as a pull request comment, sends Findings,
+   their evidence and reproduction, and any foldable same-surface Follow-ups back to `developer`
+   with feedback (same `task` text, deltas in `feedback`) to fix in the working tree, updates the
+   draft PR branch with `git commit --amend` and a lease push, and calls `reviewer` again until
+   APPROVE with no remaining Findings; Follow-ups are folded or registered as draft tasks and
+   relayed in the pull request comment before ready; Notes are relayed in the pull request comment
+   and final message but never sent as required feedback, never looped, and never block ready or
+   merge. Checks and review target the same commit SHA that is later marked ready.
+5. Only after review.action is approved with no remaining Findings, every Follow-up is folded or
+   registered, and required checks are green on
    that same commit SHA, the orchestrator marks the PR ready with `gh pr ready`. Default (operator-only) path: stop and
    ask the operator to review and merge. With a repository or task merge-after-review opt-in,
    follow the [review and merge authority](workflow-contract.md#review-and-merge-authority) to
@@ -2049,10 +2070,13 @@ frozen brief or draft preview through `web/lib/markdown.ts` without `innerHTML`,
 `Files | Tasks` tabs in one sheet; opening Files or Tasks closes the other so both panels are never
 open at once. The standalone `/tasks` page, its BFF routes, client script, and navigation links are
 removed. The task store is the unit of work for the quality-build loop and `/task-loop`; `/task-loop`
-reads only the current chat's active stored tasks (`draft`/`ready`, excluding `resolved`), optionally
-filtered by `dir=`, never ingests issues, files, URLs, or inline text as task sources, requires any issue
-or external origin to be recorded inside the task's description/objective, `links.issueUrl`, or brief,
-and fails closed without creating or delegating anything when the chat has no active tasks. The
+reads only the current chat's active stored `ready` tasks (excluding `draft` and `resolved`),
+optionally filtered by `dir=`, never ingests issues, files, URLs, or inline text as task sources,
+requires any issue or external origin to be recorded inside the task's description/objective,
+`links.issueUrl`, or brief, and fails closed without creating or delegating anything when the chat
+has no ready tasks. `draft` tasks do not enter the loop: before starting a loop adjustment block,
+define the block's tasks and transition them to `ready`; draft tasks created as Follow-ups during a
+block do not join that block and are reviewed/readied afterwards. The
 task store is not a retention category — retention never counts or touches `tasks/`, and deleting a
 chat removes `tasks/<chatId>/`. Backups include `tasks/` because the whole `PI_KIT_HOME` is staged,
 and `pi-kit doctor` adds an optional read-only `task-store` check that validates tasks-root

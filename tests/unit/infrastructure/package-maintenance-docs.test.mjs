@@ -4,9 +4,12 @@ import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import {
   assertBatchRepeatedClassBrakeContract,
+  assertBlockTaskFlowContract,
+  assertClassCheckContract,
   assertCronSchedulingContract,
   assertCurrentRuntimeGuidance,
   assertDraftPrFirstContract,
+  assertFollowupPolicyContract,
   assertNoNineReviewCap,
   assertNoRetiredWorkflowWording,
   assertRepeatedClassBrakeContract,
@@ -598,6 +601,48 @@ test("docs align task-brief wording, feature coverage, and engine restart/refres
     assert.match(flatContent, /task brief or request/i, `${label} must use the task brief or request wording`);
     assert.doesNotMatch(flatContent, /issue or request/i, `${label} must not keep issue-centric reviewer input wording`);
   }
+  const fullFollowupPolicySurfaces = [
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+    ["roles/reviewer.md", readFileSync(resolve("roles/reviewer.md"), "utf8")],
+    ["skills/create-pr/SKILL.md", readFileSync(resolve("skills/create-pr/SKILL.md"), "utf8")],
+    ["skills/code-review/SKILL.md", readFileSync(resolve("skills/code-review/SKILL.md"), "utf8")],
+    ["skills/ci-cd/SKILL.md", readFileSync(resolve("skills/ci-cd/SKILL.md"), "utf8")],
+    ["prompts/task-loop.md", readFileSync(resolve("prompts/task-loop.md"), "utf8")],
+    ["doc/workflow-contract.md", workflowContract],
+    ["doc/architecture.md", architecture],
+  ];
+  for (const [label, content] of fullFollowupPolicySurfaces) {
+    assertFollowupPolicyContract(content, { label });
+  }
+  for (const [label, content] of [
+    ...fullFollowupPolicySurfaces,
+    ["roles/developer.md", readFileSync(resolve("roles/developer.md"), "utf8")],
+    ["doc/runbook.md", runbook],
+    ["doc/commands.md", commandsAudit],
+    ["README.md", readme],
+  ]) {
+    const flat = content.replace(/\s+/g, " ");
+    assertClassCheckContract(content, { label });
+    assert.match(flat, /nearby variants and pre-existing defects/i, `${label} must require nearby-variant and pre-existing-defect checks on touched surfaces`);
+    assert.match(flat, /small same-surface follow-ups/i, `${label} must cover small same-surface Follow-ups`);
+    assert.match(flat, /same-surface\/foldable/i, `${label} must require the same-surface/foldable marker`);
+    assert.match(flat, /task_create/i, `${label} must register deferred Follow-ups with task_create`);
+    assert.match(flat, /`draft` tasks/i, `${label} must register deferred Follow-ups as draft tasks`);
+    assert.doesNotMatch(flat, /open a follow-up issue when the project uses issues/i, `${label} must not keep the open-a-follow-up-issue rule`);
+    assert.doesNotMatch(flat, /gh issue create`? when useful/i, `${label} must not create issues for splits or Follow-ups`);
+  }
+  for (const [label, content] of [
+    ["roles/AGENTS.md", readFileSync(resolve("roles/AGENTS.md"), "utf8")],
+    ["skills/create-pr/SKILL.md", readFileSync(resolve("skills/create-pr/SKILL.md"), "utf8")],
+    ["prompts/task-loop.md", readFileSync(resolve("prompts/task-loop.md"), "utf8")],
+    ["doc/workflow-contract.md", workflowContract],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+    ["doc/commands.md", commandsAudit],
+    ["README.md", readme],
+  ]) {
+    assertBlockTaskFlowContract(content, { label });
+  }
   const flatCommands = commandsAudit.replace(/\s+/g, " ");
   assert.match(flatCommands, /Engine task routes.*404 chat_not_found/i, "doc/commands.md must document 404 chat_not_found on the engine task routes row");
   assert.match(flatCommands, /4-column desktop grid/i, "doc/commands.md must document the 4-column desktop layout");
@@ -762,6 +807,18 @@ test("runtime guidance fails closed when the contract pointer or fallback is reg
     [
       "shared contract pointer loses the lease push",
       extension.replace("force-with-lease push", "branch update"),
+    ],
+    [
+      "shared contract pointer loses same-surface folding",
+      extension.replace("same-surface foldable Follow-ups", "follow-up notes"),
+    ],
+    [
+      "shared contract pointer loses draft-task registration",
+      extension.replace("deferred Follow-ups registered as draft tasks with task_create", "follow-up cleanup"),
+    ],
+    [
+      "shared contract pointer loses the class check",
+      extension.replace("class/root-cause checks on touched surfaces", "root-cause notes"),
     ],
   ];
   for (const [label, mutated] of sharedRegressions) {

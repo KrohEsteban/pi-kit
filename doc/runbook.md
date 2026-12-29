@@ -813,9 +813,23 @@ since the task's base commit with the task brief or request and acceptance crite
 implementer narrative, and let the reviewer run its single clean-context pass, resumed within the
 same task. Follow the review contract in
 [Orchestrator delegation](architecture.md#orchestrator-delegation) for review actions,
-Findings/Follow-ups/Notes handling, escalation, and the round cap. On rework, relay reviewer output
-as a PR comment, send Findings and their evidence to `developer` with the same `task` text and
-deltas in `feedback`, update the PR branch with `git commit --amend` and a lease push
+Findings/Follow-ups/Notes handling, escalation, and the round cap. Require the class/root-cause
+check on touched surfaces: developer and reviewer search for nearby variants and pre-existing
+defects in the same subsystem or files the change touches, not only the brief's witness or test
+case; concrete variants are treated as Findings or foldable same-surface Follow-ups in the same PR,
+and the fix covers the class/pattern rather than a single instance. Small same-surface Follow-ups (same subsystem or file the PR already touches and
+bounded: a few lines, no new dependencies, no schema or API changes) are folded into the same PR by
+default: the reviewer marks them `same-surface/foldable`, you pass them to `developer` as feedback,
+the root cause is fixed, the single commit is amended, and the PR is re-reviewed before ready or
+merge. Only Follow-ups outside the PR's surface or too large to stay bounded are deferred;
+register deferred Follow-ups as `draft` tasks in the current chat's task store with `task_create`
+(the repository `directory`, `objective`, `acceptanceCriteria`, `scope`, and `verification` taken
+from the Follow-up), not as GitHub issues (`gh issue create` is not used for Follow-ups; issues only
+when the operator explicitly asks or an external origin already exists, and `links.issueUrl`
+remains an optional reference). On rework, relay reviewer output
+as a PR comment, send Findings, their evidence, and any foldable same-surface Follow-ups to
+`developer` with the same `task` text and deltas in `feedback`, update the PR branch with
+`git commit --amend` and a lease push
 (`git push --force-with-lease=<branch>:<sha> --force-if-includes origin <branch>` on the PR's own
 branch only, never a shared or base branch and never a plain `--force`), and call `reviewer` again.
 Mark the PR ready with `gh pr ready` only after the architecture contract's ready gate passes;
@@ -1047,11 +1061,16 @@ private, link-local, and cloud-metadata addresses on every hop.
 
 Quality-build loop tasks are stored durably per chat under `PI_KIT_HOME/tasks/<chatId>/<taskId>/`
 (`~/.pi-kit/tasks/<chatId>/<taskId>/` by default), never inside the target repository. `/task-loop`
-takes its work only from the current chat's active stored tasks (`draft` or `ready`, excluding
+takes its work only from the current chat's active stored `ready` tasks (excluding `draft` and
 `resolved`), optionally filtered by `dir=`, and fails closed when none exist by telling the operator
-to create or describe the tasks first and stopping without creating or delegating anything; it never
+to define the block's tasks and transition them to `ready` first and stopping without creating or
+delegating anything; `draft` tasks do not enter the loop. Before starting a loop adjustment block,
+define the block's tasks and transition them to `ready`; draft tasks created as Follow-ups during a
+block do not join that block and are reviewed/readied afterwards. It never
 ingests issues, files, URLs, or inline text as task sources, so any issue or external origin must be
-recorded explicitly inside the task's description/objective, `links.issueUrl`, or brief. Each mode
+recorded explicitly inside the task's description/objective, `links.issueUrl`, or brief. Task PRs
+use `Closes #N` only when the task's `links.issueUrl` is an explicit operator-supplied reference;
+never derive issue closing references otherwise. Each mode
 0700 chat and task directory contains atomic mode 600 `task.json` (schema version 2 with exactly
 `version`, `id`, `title`, absolute `directory`, `status`, `objective`, `acceptanceCriteria`,
 `scope`, `decisions`, `threatModel`, `verification`, `deliverable`, `links`,
@@ -1116,8 +1135,15 @@ Deleting any task in any status removes its task directory; deleting a chat remo
    `{"id":"<taskId>","links":{"pr":"https://example.test/pr/1","issueUrl":"https://example.test/issues/1"}}`,
    keep the task `ready` during review, and transition to `resolved` after merge. Skipped tasks
    stay `ready` (there is no blocked status) and are recorded in the skipped list, PR comment, and
-   final report. Tasks are individual: splits create independent tasks, Follow-ups are issues or
-   PR comments, and adjustments mean delete and recreate with `task_delete`/`task_create`.
+   final report. Tasks are individual: splits create independent tasks, small same-surface
+   Follow-ups are folded into the same PR, and deferred Follow-ups are registered as `draft` tasks
+   in the current chat's task store with `task_create` (the repository `directory`, `objective`,
+   `acceptanceCriteria`, `scope`, and `verification` taken from the Follow-up), not as GitHub
+   issues (`gh issue create` is not used for Follow-ups; issues only when the operator explicitly
+   asks or an external origin already exists). Before starting a loop adjustment block, define the
+   block's tasks and transition them to `ready`: `draft` tasks do not enter the loop, and draft
+   tasks created as Follow-ups during a block do not join that block and are reviewed/readied
+   afterwards. Adjustments mean delete and recreate with `task_delete`/`task_create`.
 4. Delete unwanted tasks in any status with `task_delete`, the chat Tasks panel's confirmed Delete
    action, or `DELETE /v1/tasks/<chatId>/<taskId>`, which removes the task directory.
 

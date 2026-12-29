@@ -350,10 +350,15 @@ test("AC-3: create-pr documents the quality-build published PR delivery, finding
   assert.match(content, /Follow-ups/i);
   assert.match(content, /Notes/i);
   assert.match(content, /Findings are looped to zero/i);
-  assert.match(content, /Follow-ups are recorded by the orchestrator before\s+ready and never looped/i);
+  assert.match(content, /small same-surface Follow-ups are folded into the\s+same PR/i);
+  assert.match(content, /deferred Follow-ups are registered as draft tasks by the orchestrator\s+before ready and are never looped/i);
   assert.match(content, /Notes are explicitly not\s+looped/i);
   assert.match(content, /unrecorded Follow-ups block ready/i);
-  assert.match(content, /open a follow-up issue when the project uses issues/i);
+  assert.match(content, /same-surface\/foldable/i);
+  assert.match(content, /task_create/);
+  assert.doesNotMatch(content, /open a follow-up issue when the project uses issues/i);
+  assert.match(content, /Before starting a loop adjustment block, define the block's tasks and\s+transition them to `ready`/i);
+  assert.match(content, /Task PRs use `Closes #N` only when the task's\s+`links\.issueUrl` is an explicit operator-supplied reference/i);
   assert.match(content, /tasks are individual with no parent\/child links/i);
   assert.match(content, /stored task exists in the chat-scoped durable loop-task store/i);
   assert.match(content, /Create it in `draft`[\s\S]*?transition it to\s+`ready` before the first delegation/i);
@@ -401,7 +406,9 @@ test("issue #253 and #285: code-review and create-pr pin the Findings/Notes bar 
   assert.match(flatCodeReview, /hardening with a concrete failure mechanism/i);
   assert.match(flatCodeReview, /Notes\*{0,2} are style\/taste\/speculation/i);
   assert.match(flatCodeReview, /unrecorded Follow-ups block ready/i);
-  assert.match(flatCodeReview, /open a follow-up issue when the project uses issues/i);
+  assert.doesNotMatch(flatCodeReview, /open a follow-up issue when the project uses issues/i);
+  assert.match(flatCodeReview, /same-surface\/foldable/i);
+  assert.match(flatCodeReview, /registered as `draft` tasks in the current chat's task store with `task_create`/i);
   assert.match(flatCodeReview, /independent tasks/i);
   assert.doesNotMatch(flatCodeReview, /parentTaskId|followups|chatIds|in-progress/i);
   assert.doesNotMatch(flatCodeReview, /zero-comment review/i);
@@ -477,7 +484,8 @@ test("ci-cd and quality-gates align on create-pr and the required QA and Guard c
   assert.match(ciCd, /project\/operator-configured\s+soft\s+review[-\s]round\s+cap/i);
   assert.match(ciCd, /same commit SHA/i);
   assert.match(ciCd, /Findings are looped to zero/i);
-  assert.match(ciCd, /Follow-ups are registered before ready and\s+never looped/i);
+  assert.match(ciCd, /deferred Follow-ups are registered as `draft` tasks in\s+the current chat's task store with `task_create`/i);
+  assert.match(ciCd, /deferred Follow-ups do not block this PR and are never looped/i);
   assert.match(ciCd, /Notes are never looped/i);
   assert.match(ciCd, /any concrete failure\s+mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a\s+Note/i);
   assertRepeatedClassBrakeContract(ciCd, { label: "ci-cd" });
@@ -500,7 +508,8 @@ test("AC-3: code-review is read-only and matches the reviewer verdict and sectio
   assert.match(content, /Follow-ups/i);
   assert.match(content, /Notes/i);
   assert.match(content, /Findings are looped to zero/i);
-  assert.match(content, /Follow-ups are recorded by the orchestrator\s+before ready and never looped/i);
+  assert.match(content, /small same-surface Follow-ups are folded into the\s+same PR/i);
+  assert.match(content, /deferred Follow-ups are registered as draft tasks by the orchestrator\s+before ready and are never looped/i);
   assert.match(content, /Notes are explicitly not\s+looped/i);
   assert.match(content, /project\/operator-configured\s+soft\s+review[-\s]round\s+cap/i);
   assert.match(content, /revise\s+scope\s+or\s+task/i);

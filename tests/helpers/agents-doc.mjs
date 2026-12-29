@@ -118,7 +118,7 @@ export function assertDraftPrFirstContract(content, { label = "document" } = {})
   assert.match(flat, /follow-ups/i, `${label} must name Follow-ups`);
   assert.match(flat, /notes/i, `${label} must name Notes`);
   assert.match(flat, /findings are looped to zero/i, `${label} must loop Findings to zero`);
-  assert.match(flat, /follow-ups[^.]{0,120}never looped/i, `${label} must never loop Follow-ups`);
+  assert.match(flat, /deferred follow-ups[^.]{0,120}never looped/i, `${label} must never loop deferred Follow-ups`);
   assert.match(flat, /notes are (?:explicitly )?(?:not|never) looped|never loops notes/i, `${label} must never loop Notes`);
   assert.match(flat, /any concrete failure mechanism must be a finding \(in-scope\) or a follow-up \(out-of-scope\), never a note/i, `${label} must keep concrete failure mechanisms out of Notes`);
   assert.match(flat, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
@@ -255,6 +255,9 @@ export function assertCurrentRuntimeGuidance(
   assert.match(flat, /repeated-class loop brake/i, `${label} shared contract pointer must name the repeated-class loop brake`);
   assert.match(flat, /guard\/parser threat-model boundary/i, `${label} shared contract pointer must name the threat-model boundary`);
   assert.match(flat, /Findings\/Follow-ups\/Notes relay/i, `${label} shared contract pointer must name the Findings/Follow-ups/Notes relay`);
+  assert.match(flat, /same-surface foldable Follow-ups/i, `${label} shared contract pointer must name same-surface Follow-up folding`);
+  assert.match(flat, /deferred Follow-ups registered as draft tasks with task_create/i, `${label} shared contract pointer must name deferred Follow-up draft-task registration`);
+  assert.match(flat, /class\/root-cause checks on touched surfaces/i, `${label} shared contract pointer must name the class/root-cause check`);
   assert.match(flat, /merge authority/i, `${label} shared contract pointer must name merge authority`);
   assert.match(flat, /force-with-lease/i, `${label} shared contract pointer must name the lease push`);
   assert.match(flat, /before_agent_start/, `${label} must register the before_agent_start missing-contract fallback handler`);
@@ -504,17 +507,18 @@ export function assertReviewerBlockingBarContract(content, { label = "document" 
   assert.match(flat, /mechanism\/expected-vs-actual\/violated criterion\/evidence/i, `${label} must document the Follow-up bullet format`);
   assert.match(flat, /follow-ups do not block this pr and are never looped/i, `${label} must keep Follow-ups non-blocking and never looped`);
   assert.match(flat, /registers? every follow-up before marking the pr ready/i, `${label} must register Follow-ups before ready`);
-  assert.match(flat, /follow-up issue when the project uses issues/i, `${label} must record Follow-ups as issues when the project uses issues`);
-  assert.match(flat, /open a follow-up issue when the project uses issues/i, `${label} must record Follow-ups as issues when the project uses issues`);
-  assert.match(flat, /record it in the pull request comment/i, `${label} must allow recording Follow-ups in the pull request comment`);
+  assert.doesNotMatch(flat, /follow-up issue when the project uses issues/i, `${label} must not record Follow-ups as GitHub issues`);
+  assert.doesNotMatch(flat, /open a follow-up issue when the project uses issues/i, `${label} must not open follow-up issues`);
+  assert.doesNotMatch(flat, /record it in the pull request comment/i, `${label} must not use the PR comment as Follow-up registration`);
   assert.doesNotMatch(flat, /child task in the loop-task store/i, `${label} must not register Follow-ups as child tasks`);
-  assert.match(flat, /fold a small same-surface follow-up into the same pr when it stays small/i, `${label} must allow folding a small same-surface Follow-up`);
+  assertFollowupPolicyContract(content, { label });
+  assertClassCheckContract(content, { label });
   assert.match(flat, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
   assert.match(flat, /notes\*{0,2} are style\/taste\/speculation/i, `${label} must define Notes as style/taste/speculation only`);
   assert.match(flat, /speculative future risk/i, `${label} must list speculative future risk as a Note`);
   assert.match(flat, /notes never trigger rework, never block ready or merge, and never escalate/i, `${label} must keep Notes non-blocking and non-escalating`);
   assert.match(flat, /findings are looped to zero/i, `${label} must loop Findings to zero`);
-  assert.match(flat, /follow-ups[^.]{0,120}never looped/i, `${label} must never loop Follow-ups`);
+  assert.match(flat, /deferred follow-ups[^.]{0,120}never looped/i, `${label} must never loop deferred Follow-ups`);
   assert.match(flat, /notes are (?:explicitly )?(?:not|never) looped|never loops notes/i, `${label} must never loop Notes`);
   assert.match(flat, /SCOPE: SPLIT/i, `${label} must document the SCOPE: SPLIT contract`);
   assert.match(flat, /orchestrator decides the split/i, `${label} must leave scope splits to the orchestrator`);
@@ -534,6 +538,49 @@ export function assertReviewerBlockingBarContract(content, { label = "document" 
   ]) {
     assert.doesNotMatch(flat, retired, `${label} must not keep retired review wording: ${retired}`);
   }
+}
+
+export function assertFollowupPolicyContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /small same-surface follow-ups/i, `${label} must cover small same-surface Follow-ups`);
+  assert.match(flat, /same subsystem or file the pr already touches/i, `${label} must define the same-surface Follow-up boundary`);
+  assert.match(flat, /bounded[^.]{0,20}a few lines, no new dependencies, no schema or api changes/i, `${label} must bound same-surface Follow-ups`);
+  assert.match(flat, /folded into the same pr by default/i, `${label} must fold same-surface Follow-ups into the same PR by default`);
+  assert.match(flat, /same-surface\/foldable/i, `${label} must require the same-surface/foldable marker`);
+  assert.match(flat, /to `developer` as feedback/i, `${label} must route foldable Follow-ups to developer as feedback`);
+  assert.match(flat, /root cause is fixed/i, `${label} must require fixing the root cause`);
+  assert.match(flat, /(?:single pr commit|single commit) is amended/i, `${label} must amend the single commit for foldable Follow-ups`);
+  assert.match(flat, /re-reviewed before ready or merge/i, `${label} must re-review foldable Follow-ups before ready or merge`);
+  assert.match(flat, /only follow-ups outside the pr's surface or too large[^.]{0,40}deferred/i, `${label} must defer only off-surface or too-large Follow-ups`);
+  assert.match(flat, /deferred follow-ups do not block this pr and are never looped/i, `${label} must keep deferred Follow-ups non-blocking and never looped`);
+  assert.match(flat, /registered as `draft` tasks in the current chat's task store with `task_create`/i, `${label} must register deferred Follow-ups as draft tasks with task_create`);
+  assert.match(flat, /repository `directory`, `objective`, `acceptanceCriteria`, `scope`, and `verification` taken from the follow-up/i, `${label} must map Follow-up fields into task_create`);
+  assert.match(flat, /not as github issues/i, `${label} must forbid GitHub issues for Follow-ups`);
+  assert.match(flat, /`gh issue create` is not used for follow-ups/i, `${label} must forbid gh issue create for Follow-ups`);
+  assert.match(flat, /issues only when the operator explicitly asks or an external origin/i, `${label} must keep issues for explicit operator requests or external origins`);
+  assert.match(flat, /`links\.issueUrl` remains an optional reference/i, `${label} must keep links.issueUrl optional`);
+  assert.match(flat, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
+}
+
+export function assertClassCheckContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /class\/root-cause check on touched surfaces/i, `${label} must require the class/root-cause check on touched surfaces`);
+  assert.match(flat, /developer and reviewer/i, `${label} must apply the class check to developer and reviewer`);
+  assert.match(flat, /nearby variants and pre-existing defects in the same subsystem or files the change touches/i, `${label} must search nearby variants and pre-existing defects on the touched surface`);
+  assert.match(flat, /not only the brief's witness/i, `${label} must go beyond the brief witness`);
+  assert.match(flat, /findings or foldable same-surface follow-ups in the same pr/i, `${label} must treat variants as Findings or foldable same-surface Follow-ups`);
+  assert.match(flat, /(?:fix covers|fixes) the class\/pattern rather than a single instance/i, `${label} must fix the class/pattern rather than one instance`);
+}
+
+export function assertBlockTaskFlowContract(content, { label = "document" } = {}) {
+  const flat = content.replace(/\s+/g, " ");
+  assert.match(flat, /before starting a loop adjustment block, define the block's tasks and transition them to `ready`/i, `${label} must define and ready block tasks before the loop block`);
+  assert.match(flat, /`draft` tasks do not enter the loop/i, `${label} must exclude draft tasks from the loop`);
+  assert.match(flat, /draft tasks created as follow-ups during a block do not join that block and are reviewed\/readied afterwards/i, `${label} must keep block-created Follow-up drafts out of the current block`);
+  assert.match(flat, /task prs use `closes #n` only when the task's `links\.issueUrl` is an explicit operator-supplied reference/i, `${label} must restrict Closes #N to explicit operator issue references`);
+  assert.match(flat, /never derive issue closing references otherwise/i, `${label} must forbid derived issue closing references`);
+  assert.doesNotMatch(flat, /open a follow-up issue when the project uses issues/i, `${label} must not open follow-up issues`);
+  assert.doesNotMatch(flat, /gh issue create`? when useful/i, `${label} must not create issues for splits or Follow-ups`);
 }
 
 export function assertTaskBriefTemplateContract(content, { label = "roles/AGENTS.md" } = {}) {
@@ -853,7 +900,8 @@ export function assertSharedAgentsInstructions(instructions) {
   assert.match(flat, /follow-ups/i);
   assert.match(flat, /notes/i);
   assert.match(flat, /findings are looped to zero/i);
-  assert.match(flat, /Follow-ups are never looped/i);
+  assert.match(flat, /Deferred Follow-ups are never looped/i);
+  assert.doesNotMatch(flat, /(?<!Deferred )Follow-ups are never looped/i, "roles/AGENTS.md must qualify Follow-up loop exclusion as deferred");
   assert.match(flat, /Notes are never looped|Notes are explicitly not looped/i);
   assert.match(flat, /any concrete failure mechanism must be a Finding \(in-scope\) or a Follow-up \(out-of-scope\), never a Note/i);
   assert.match(flat, /SCOPE: SPLIT/i);
@@ -921,7 +969,7 @@ export function assertGenericSkillPolicyWording(content, { label = "skill" } = {
   assert.match(flat, /follow-ups/i, `${label} must name Follow-ups`);
   assert.match(flat, /notes/i, `${label} must name Notes`);
   assert.match(flat, /findings are looped to zero/i, `${label} must loop Findings to zero`);
-  assert.match(flat, /follow-ups[^.]{0,100}never looped/i, `${label} must never loop Follow-ups`);
+  assert.match(flat, /deferred follow-ups[^.]{0,100}never looped/i, `${label} must never loop deferred Follow-ups`);
   assert.match(flat, /any concrete failure mechanism must be a finding \(in-scope\) or a follow-up \(out-of-scope\), never a note/i, `${label} must keep concrete failure mechanisms out of Notes`);
   assert.match(flat, /notes are style\/taste\/speculation/i, `${label} must define Notes as style/taste/speculation only`);
   assert.match(
@@ -946,6 +994,8 @@ export function assertGenericSkillPolicyWording(content, { label = "skill" } = {
     /never automatically marks?[^.]{0,80}ready or merges?/i,
     `${label} must never automatically mark ready or merge`,
   );
+  assertFollowupPolicyContract(content, { label });
+  assertClassCheckContract(content, { label });
   assert.doesNotMatch(
     flat,
     /until zero comments|zero comments remain|zero-comment review|do not chase zero comments/i,
@@ -1086,7 +1136,7 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /notes\*{0,2} are style\/taste\/speculation/i, `${label} must define Notes`);
   assert.match(flat, /notes never trigger rework, never block ready or merge, and never escalate/i, `${label} must keep Notes non-blocking and non-escalating`);
   assert.match(flat, /findings are looped to zero before merge/i, `${label} must loop Findings to zero`);
-  assert.match(flat, /follow-ups[^.]{0,120}never looped/i, `${label} must never loop Follow-ups`);
+  assert.match(flat, /deferred follow-ups[^.]{0,120}never looped/i, `${label} must never loop deferred Follow-ups`);
   assert.match(flat, /notes are (?:explicitly )?(?:not|never) looped|never loops notes/i, `${label} must never loop Notes`);
   assert.match(flat, /unrecorded follow-ups block ready/i, `${label} must block ready on unrecorded Follow-ups`);
   assert.match(flat, /APPROVE` with no Findings is `approved` even when Follow-ups or Notes are present/i, `${label} must keep approval driven only by Findings`);

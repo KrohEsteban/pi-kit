@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import {
+  assertBlockTaskFlowContract,
+  assertClassCheckContract,
   assertDeveloperReplyTemplateContract,
+  assertFollowupPolicyContract,
   assertTaskBriefTemplateContract,
 } from "../../helpers/agents-doc.mjs";
 
@@ -111,14 +114,15 @@ test("docs document the chat-scoped three-state task store, routes, UI, retentio
   ]) {
     assert.match(
       flat(content),
-      /active.*`draft`.*`ready`.*(?:excluding|excludes?|without) `resolved`/i,
-      `${label} must document /task-loop intake of chat draft/ready tasks only`,
+      /active.*`ready`.*(?:excluding|excludes?|without) `draft`.*`resolved`/i,
+      `${label} must document /task-loop intake of chat ready tasks only`,
     );
     assert.match(
       flat(content),
       /never ingests? (?:issues|GitHub issues)|not ingest (?:issues|GitHub issues)/i,
       `${label} must document that /task-loop does not ingest external task sources`,
     );
+    assertBlockTaskFlowContract(content, { label });
   }
 
   const unreleased = changelog.slice(
@@ -160,13 +164,23 @@ test("contract: canonical task brief template and developer reply template cover
   for (const [label, content] of [
     ["roles/AGENTS.md", agents],
     ["roles/reviewer.md", reviewer],
+    ["roles/developer.md", developer],
     ["skills/create-pr/SKILL.md", createPr],
     ["skills/code-review/SKILL.md", codeReview],
     ["prompts/task-loop.md", taskLoop],
   ]) {
     const normalized = flat(content);
-    assert.match(normalized, /independent tasks/i, `${label} must describe splits as independent tasks`);
-    assert.match(normalized, /follow-up issue when the project uses issues/i, `${label} must record Follow-ups as issues/PR comments`);
+    if (label !== "roles/developer.md") {
+      assert.match(normalized, /independent tasks/i, `${label} must describe splits as independent tasks`);
+    }
+    assert.doesNotMatch(normalized, /follow-up issue when the project uses issues/i, `${label} must not record Follow-ups as GitHub issues`);
+    assertClassCheckContract(content, { label });
+    if (label !== "roles/developer.md") {
+      assertFollowupPolicyContract(content, { label });
+    }
+    if (["roles/AGENTS.md", "skills/create-pr/SKILL.md", "prompts/task-loop.md"].includes(label)) {
+      assertBlockTaskFlowContract(content, { label });
+    }
     assert.doesNotMatch(normalized, /parentTaskId|followups|chatIds|in-progress|child tasks|split sub-task|with `origin`|or origin|`origin` field/i, `${label} must not keep stale v1 task fields/statuses/wording`);
     assert.doesNotMatch(normalized, /child task in the loop-task store/i, `${label} must not create child tasks`);
   }
@@ -176,11 +190,11 @@ test("contract: canonical task brief template and developer reply template cover
   assert.match(flat(agents), /task_delete/);
   assert.match(flat(taskLoop), /current chat's loop-task store/i);
   assert.match(flat(taskLoop), /only task source is the current chat's loop-task store/i);
-  assert.match(flat(taskLoop), /`draft` or `ready`/);
-  assert.match(flat(taskLoop), /exclude `resolved`/i);
+  assert.match(flat(taskLoop), /active tasks already in status `ready`/i);
+  assert.match(flat(taskLoop), /exclude `draft` and `resolved`/i);
   assert.match(flat(taskLoop), /optional `dir=<path>` argument/i);
   assert.match(flat(taskLoop), /never ingest GitHub issues, files, file paths, http\(s\) URLs, inline task ids, or free-form inline text as task sources/i);
-  assert.match(flat(taskLoop), /no active tasks.*fail closed.*stop without creating or delegating anything/i);
+  assert.match(flat(taskLoop), /no ready tasks.*fail closed.*stop without creating or delegating anything/i);
   assert.match(flat(taskLoop), /description\/objective, `links\.issueUrl`, or brief/i);
   assert.match(flat(taskLoop), /each task keeps its own recorded `directory`/i);
   assert.match(flat(taskLoop), /`draft` -> `ready` -> `resolved`/);
