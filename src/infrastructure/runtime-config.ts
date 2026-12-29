@@ -4,12 +4,6 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
-  DEFAULT_DELEGATION_DRIFT_GRACE_SECONDS,
-  DEFAULT_DELEGATION_DRIFT_HARD_MAX_CHANGED_FILES,
-  DEFAULT_DELEGATION_MAX_CHANGED_FILES,
-  DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS,
-  DEFAULT_DELEGATION_STALL_ABORT_MULTIPLIER,
-  DEFAULT_DELEGATION_STALL_TIMEOUT_SECONDS,
   DEFAULT_AGENT_RUN_RETENTION_DAYS,
   DEFAULT_ARTIFACT_RETENTION_DAYS,
   DEFAULT_JOB_RUN_TIMEOUT_SECONDS,
@@ -35,7 +29,7 @@ import {
   DEFAULT_MEMORY_CONTEXT_CHARS,
   MIN_MEMORY_CONTEXT_CHARS,
 } from "../application/memory-service.js";
-import { resolveSupervisionConfig } from "../application/pi-child.js";
+import { resolveProgressIntervalMs, resolveSupervisionConfig } from "../application/pi-child.js";
 import { parseEnvValues, updateEnvFileAtomic, writeEnvFileAtomic } from "./env-file.js";
 import { migrateDatabaseLocation } from "./database-migration.js";
 import { MemoryStore } from "./memory-store.js";
@@ -232,12 +226,6 @@ export function ensureRuntimeConfig(paths: RuntimePaths): void {
         memory_context_section_chars: DEFAULT_MEMORY_CONTEXT_SECTION_CHARS,
         chat_idle_timeout_seconds: DEFAULT_CHAT_IDLE_TIMEOUT_SECONDS,
         max_resident_chats: DEFAULT_MAX_RESIDENT_CHATS,
-        delegation_progress_interval_seconds: DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS,
-        delegation_stall_timeout_seconds: DEFAULT_DELEGATION_STALL_TIMEOUT_SECONDS,
-        delegation_stall_abort_multiplier: DEFAULT_DELEGATION_STALL_ABORT_MULTIPLIER,
-        delegation_max_changed_files: DEFAULT_DELEGATION_MAX_CHANGED_FILES,
-        delegation_drift_grace_seconds: DEFAULT_DELEGATION_DRIFT_GRACE_SECONDS,
-        delegation_drift_hard_max_changed_files: DEFAULT_DELEGATION_DRIFT_HARD_MAX_CHANGED_FILES,
         job_run_timeout_seconds: DEFAULT_JOB_RUN_TIMEOUT_SECONDS,
         session_retention_days: DEFAULT_SESSION_RETENTION_DAYS,
         agent_run_retention_days: DEFAULT_AGENT_RUN_RETENTION_DAYS,
@@ -421,126 +409,21 @@ export function readJobRunTimeoutMs(paths: RuntimePaths): number {
   return ms;
 }
 
-function secondsToMilliseconds(
-  raw: unknown,
-  code: string,
-  key: string,
-): number {
-  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
-    throw new AppError(code, `${key} must be a finite non-negative number`, 500);
-  }
-  if (raw === 0) return 0;
-  const ms = Math.round(raw * 1000);
-  if (!Number.isFinite(ms)) {
-    throw new AppError(code, `${key} must be a finite non-negative number`, 500);
-  }
-  return Math.max(1, ms);
-}
-
-function fileCountOption(raw: unknown, code: string, key: string): number {
-  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0) {
-    throw new AppError(code, `${key} must be a non-negative integer`, 500);
-  }
-  return raw;
-}
-
 export function readDelegationRuntimeConfig(paths: RuntimePaths): DelegationRuntimeConfig {
-  const defaultProgressMs = Math.round(DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS * 1000);
-  const defaults = {
-    progressIntervalMs: defaultProgressMs,
-    stallTimeoutMs: DEFAULT_DELEGATION_STALL_TIMEOUT_SECONDS * 1000,
-    stallAbortMultiplier: DEFAULT_DELEGATION_STALL_ABORT_MULTIPLIER,
-    maxChangedFiles: DEFAULT_DELEGATION_MAX_CHANGED_FILES,
-    driftGraceMs: DEFAULT_DELEGATION_DRIFT_GRACE_SECONDS * 1000,
-    driftHardMaxChangedFiles: DEFAULT_DELEGATION_DRIFT_HARD_MAX_CHANGED_FILES,
-  };
-  if (!existsSync(paths.configFile)) return defaults;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
-  } catch {
-    throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+  if (existsSync(paths.configFile)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(paths.configFile, "utf8"));
+    } catch {
+      throw new AppError("invalid_config", "config.json is not valid JSON", 500);
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new AppError("invalid_config", "config.json must contain an object", 500);
+    }
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new AppError("invalid_config", "config.json must contain an object", 500);
-  }
-  const record = parsed as Record<string, unknown>;
-  const has = (key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
-
-  const rawProgress = has("delegation_progress_interval_seconds")
-    ? record.delegation_progress_interval_seconds
-    : DEFAULT_DELEGATION_PROGRESS_INTERVAL_SECONDS;
-  const progressIntervalMs = typeof rawProgress === "number" ? Math.round(rawProgress * 1000) : Number.NaN;
-  if (
-    typeof rawProgress !== "number"
-    || !Number.isFinite(rawProgress)
-    || rawProgress <= 0
-    || !Number.isFinite(progressIntervalMs)
-    || progressIntervalMs > MAX_PROGRESS_INTERVAL_MS
-  ) {
-    throw new AppError(
-      "invalid_delegation_progress_interval",
-      "delegation_progress_interval_seconds must be a positive number",
-      500,
-    );
-  }
-
-  const rawStall = has("delegation_stall_timeout_seconds")
-    ? record.delegation_stall_timeout_seconds
-    : DEFAULT_DELEGATION_STALL_TIMEOUT_SECONDS;
-  const stallTimeoutMs = secondsToMilliseconds(
-    rawStall,
-    "invalid_delegation_stall_timeout",
-    "delegation_stall_timeout_seconds",
-  );
-  const rawMultiplier = has("delegation_stall_abort_multiplier")
-    ? record.delegation_stall_abort_multiplier
-    : DEFAULT_DELEGATION_STALL_ABORT_MULTIPLIER;
-  if (
-    typeof rawMultiplier !== "number"
-    || !Number.isFinite(rawMultiplier)
-    || rawMultiplier < 1
-  ) {
-    throw new AppError(
-      "invalid_delegation_stall_abort_multiplier",
-      "delegation_stall_abort_multiplier must be a finite number >= 1",
-      500,
-    );
-  }
-  const rawMaxChanged = has("delegation_max_changed_files")
-    ? record.delegation_max_changed_files
-    : DEFAULT_DELEGATION_MAX_CHANGED_FILES;
-  const maxChangedFiles = fileCountOption(
-    rawMaxChanged,
-    "invalid_delegation_max_changed_files",
-    "delegation_max_changed_files",
-  );
-  const rawDriftGrace = has("delegation_drift_grace_seconds")
-    ? record.delegation_drift_grace_seconds
-    : DEFAULT_DELEGATION_DRIFT_GRACE_SECONDS;
-  const driftGraceMs = secondsToMilliseconds(
-    rawDriftGrace,
-    "invalid_delegation_drift_grace",
-    "delegation_drift_grace_seconds",
-  );
-  const rawHardMax = has("delegation_drift_hard_max_changed_files")
-    ? record.delegation_drift_hard_max_changed_files
-    : DEFAULT_DELEGATION_DRIFT_HARD_MAX_CHANGED_FILES;
-  const driftHardMaxChangedFiles = fileCountOption(
-    rawHardMax,
-    "invalid_delegation_drift_hard_max_changed_files",
-    "delegation_drift_hard_max_changed_files",
-  );
-
-  const resolved = resolveSupervisionConfig({
-    stallTimeoutMs,
-    stallAbortMultiplier: rawMultiplier,
-    maxChangedFiles,
-    driftGraceMs,
-    driftHardMaxChangedFiles,
-  });
+  const resolved = resolveSupervisionConfig();
   return {
-    progressIntervalMs: Math.max(1, progressIntervalMs),
+    progressIntervalMs: resolveProgressIntervalMs(undefined),
     stallTimeoutMs: resolved.stallTimeoutMs,
     stallAbortMultiplier: resolved.stallAbortMultiplier,
     maxChangedFiles: resolved.maxChangedFiles,

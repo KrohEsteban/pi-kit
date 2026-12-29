@@ -760,19 +760,18 @@ reported `completed` when required output is present (empty required output stil
 `empty_output`), recording the exit status as-is (`exitCode: null` when signal-terminated, otherwise
 the numeric exit code); non-escalated genuine non-zero exits or unexpected signal terminations stay
 failed and never reuse assistant output as the error text. It streams concise
-progress as chat tool updates at start/end milestones and every
-`delegation_progress_interval_seconds` (default 180; fractional seconds are accepted) without
+progress as chat tool updates at start/end milestones and every 180 s without
 writing progress to `memory/history.jsonl`; enforces timeouts and cancellation; rejects concurrent
 delegated runs on the same directory; and stores atomic mode-600 lightweight run artifacts under
 a mode-700 `PI_KIT_HOME/agent-runs/<id>/` directory (`prompt.md`, `output.md`, `meta.json`). Idle
 chat reaping and engine shutdown terminate active delegated children. Deterministic supervision
 warns and aborts stalled children for all roles (activity from valid child RPC records only; long
-in-flight `bash` calls or compaction emit no events, so raise or disable
-`delegation_stall_timeout_seconds` for those workloads). Drift supervision is disabled by default
-and opt-in per host through a positive `delegation_max_changed_files`; when enabled, developer git
-runs warn at the soft changed-file limit, send one bounded wrap-up `steer`, abort after grace, and
-abort immediately past the hard max, while reviewer, Dream, and non-git runs skip drift. Small
-scoped tasks remain the preferred workflow even with drift supervision off. Supervision
+in-flight `bash` calls or compaction emit no events, so they can reach the fixed 600 s warning and
+1200 s abort). Drift supervision is disabled and not configurable in runtime configuration; its
+developer-only capability remains internally available for harness and role support, where
+developer git runs warn at the soft changed-file limit, send one bounded wrap-up `steer`, abort
+after the 120 s grace, and abort immediately past the hard max, while reviewer, Dream, and non-git
+runs skip drift. Small scoped tasks remain the preferred workflow. Supervision
 events are recorded in `meta.json` and surfaced as optional delegation `supervision` results or
 typed `delegation_stalled`/`delegation_drift`/`dream_stalled`/`dream_timeout` errors. The old task subsystem (its pre-delegation `/tasks` page,
 `task_*` tools, task/project CLI commands, and `projects.json` allowlist) is removed; the separate
@@ -791,12 +790,11 @@ inspect the Dream run artifacts (`~/.pi-kit/agent-runs/<runId>/meta.json`, `outp
 error/exit details, Dream notifications, and the Dream lock lease; Dream has no `feedback`
 parameter and no git worktree, so re-run Dream or let the next scheduled run continue instead of
 passing `feedback` or inspecting a git worktree. Never treat a timeout as success or silently
-discard partial work. `config.json` supervision defaults are
-`delegation_stall_timeout_seconds` 600 (`0` disables; the default abort is 20 minutes with the
-multiplier below), `delegation_stall_abort_multiplier` 2, `delegation_max_changed_files` 0 (`0`
-disables drift supervision; set a positive soft limit to opt in), `delegation_drift_grace_seconds`
-120 (fractional), and `delegation_drift_hard_max_changed_files` 0 (`0` disables the hard max; when
-both enabled hard must exceed soft). Invalid values fail loudly with typed config errors. The extension's delegation client uses
+discard partial work. Delegation supervision values are fixed constants rather than
+configuration: 180 s progress interval, 600 s stall warning timeout, abort multiplier 2
+(20 minutes total), drift disabled (soft and hard changed-file limits 0), and 120 s drift grace.
+Existing `config.json` files that still contain retired supervision keys keep loading and those
+keys are ignored; invalid unrelated config still fails loudly with typed errors. The extension's delegation client uses
 Node's `http`/`https` modules instead of Pi's global `fetch` dispatcher, so Pi's
 `httpIdleTimeoutMs` setting (default `300000` ms in `~/.pi/agent/settings.json` or project
 `.pi/settings.json`) does not abort long delegation streams. Intentional aborts still destroy the
@@ -829,7 +827,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `delegation/bases.json` | Durable per-task base commit records under `PI_KIT_HOME/delegation/bases.json`: schema version 1 `{version, entries}`, bounded to 256 entries and 262144 bytes, mode 600 in a mode 700 directory; stores hashed `contextKey`/`taskFingerprint` values and no raw task, directory, or chat id |
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
 | `run/memory-health.json` | Memory-health monitor's last observed cause-class state (`healthy` or `unhealthy:<cause-class signature>`) with random epoch, transition counter, last notified state, and last-notified timestamp; rewritten atomically with mode 600 as state version 2 (legacy version 1 `unhealthy:<signature>` is migrated in place without an extra post-upgrade warning), and treated as unknown fail-safe (publishing unhealthy state and rewriting) when missing, corrupt, or unreadable |
-| `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `memory_context_section_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `delegation_progress_interval_seconds`, `delegation_stall_timeout_seconds`, `delegation_stall_abort_multiplier`, `delegation_max_changed_files`, `delegation_drift_grace_seconds`, `delegation_drift_hard_max_changed_files`, `job_run_timeout_seconds`, and opt-in `session_retention_days`/`agent_run_retention_days`/`memory_history_retention_days`/`artifact_retention_days` defaulting to `0` = never touch) |
+| `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `memory_context_section_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `job_run_timeout_seconds`, and opt-in `session_retention_days`/`agent_run_retention_days`/`memory_history_retention_days`/`artifact_retention_days` defaulting to `0` = never touch) |
 | `sessions/` | Pi session JSONL files; delegated per-task role sessions live under `sessions/delegated/<role>/` |
 | `state/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v9) with chat metadata, durable notifications (including `dedupe_key` unique-when-present idempotency and newest-first keyset index), scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations` with `kind` restart/update and previous/current revisions, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`); v9 drops the retired legacy `tasks` table after migration archives its rows |
 | `SOUL.md`, `USER.md`, `AGENTS.md` | Seeded identity, profile, and operating rules; never overwritten |

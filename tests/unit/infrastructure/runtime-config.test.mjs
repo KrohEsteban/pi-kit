@@ -62,12 +62,16 @@ test("creates only runtime state and owner-only secrets", (t) => {
     memory: 3800,
     wiki: 160,
   });
-  assert.equal(config.delegation_progress_interval_seconds, 180);
-  assert.equal(config.delegation_stall_timeout_seconds, 600);
-  assert.equal(config.delegation_stall_abort_multiplier, 2);
-  assert.equal(config.delegation_max_changed_files, 0);
-  assert.equal(config.delegation_drift_grace_seconds, 120);
-  assert.equal(config.delegation_drift_hard_max_changed_files, 0);
+  for (const key of [
+    "delegation_progress_interval_seconds",
+    "delegation_stall_timeout_seconds",
+    "delegation_stall_abort_multiplier",
+    "delegation_max_changed_files",
+    "delegation_drift_grace_seconds",
+    "delegation_drift_hard_max_changed_files",
+  ]) {
+    assert.equal(key in config, false, `retired ${key} is not seeded`);
+  }
   assert.equal(config.job_run_timeout_seconds, 600);
   assert.equal(config.session_retention_days, 0);
   assert.equal(config.agent_run_retention_days, 0);
@@ -320,7 +324,7 @@ test("reads the configured locale and falls back to es", (t) => {
   );
 });
 
-test("reads and validates the delegation progress interval in fractional seconds", (t) => {
+test("ignores retired delegation supervision keys and returns fixed defaults", (t) => {
   const paths = temporaryHome(t);
   ensureRuntimeConfig(paths);
   assert.deepEqual(readDelegationRuntimeConfig(paths), DEFAULT_DELEGATION_CONFIG);
@@ -328,97 +332,42 @@ test("reads and validates the delegation progress interval in fractional seconds
   writeFileSync(paths.configFile, JSON.stringify({ locale: "es" }));
   assert.deepEqual(readDelegationRuntimeConfig(paths), DEFAULT_DELEGATION_CONFIG);
 
-  writeFileSync(paths.configFile, JSON.stringify({ delegation_progress_interval_seconds: 0.05 }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, progressIntervalMs: 50 });
-
-  writeFileSync(paths.configFile, JSON.stringify({ delegation_progress_interval_seconds: 2.5 }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, progressIntervalMs: 2_500 });
-
-  for (const invalid of [0, -1, "180", null, true, 1e308, 1e15, 2_147_483.648]) {
-    writeFileSync(paths.configFile, JSON.stringify({ delegation_progress_interval_seconds: invalid }));
-    assert.throws(
-      () => readDelegationRuntimeConfig(paths),
-      (error) => error.code === "invalid_delegation_progress_interval"
-        && /delegation_progress_interval_seconds must be a positive number/.test(error.message),
-    );
-  }
-  writeFileSync(paths.configFile, JSON.stringify({ delegation_progress_interval_seconds: 2_147_483.647 }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, progressIntervalMs: 2_147_483_647 });
-  writeFileSync(paths.configFile, "{ not json");
-  assert.throws(() => readDelegationRuntimeConfig(paths), /config\.json is not valid JSON/);
-});
-
-test("reads and validates delegation supervision configuration", (t) => {
-  const paths = temporaryHome(t);
-  ensureRuntimeConfig(paths);
-
   writeFileSync(paths.configFile, JSON.stringify({
+    delegation_progress_interval_seconds: 0.05,
     delegation_stall_timeout_seconds: 0.2,
     delegation_stall_abort_multiplier: 1.5,
-    delegation_max_changed_files: 0,
+    delegation_max_changed_files: 30,
     delegation_drift_grace_seconds: 0.25,
-    delegation_drift_hard_max_changed_files: 0,
+    delegation_drift_hard_max_changed_files: 60,
   }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), {
-    progressIntervalMs: 180_000,
-    stallTimeoutMs: 200,
-    stallAbortMultiplier: 1.5,
-    maxChangedFiles: 0,
-    driftGraceMs: 250,
-    driftHardMaxChangedFiles: 0,
-  });
+  assert.deepEqual(readDelegationRuntimeConfig(paths), DEFAULT_DELEGATION_CONFIG);
 
-  writeFileSync(paths.configFile, JSON.stringify({ delegation_stall_timeout_seconds: 0 }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, stallTimeoutMs: 0 });
-
-  writeFileSync(paths.configFile, JSON.stringify({ delegation_max_changed_files: 30 }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, maxChangedFiles: 30 });
-
-  writeFileSync(paths.configFile, JSON.stringify({ delegation_drift_hard_max_changed_files: 60 }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), { ...DEFAULT_DELEGATION_CONFIG, driftHardMaxChangedFiles: 60 });
-
-  writeFileSync(paths.configFile, JSON.stringify({ delegation_max_changed_files: 30, delegation_drift_hard_max_changed_files: 60 }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), {
-    ...DEFAULT_DELEGATION_CONFIG,
-    maxChangedFiles: 30,
-    driftHardMaxChangedFiles: 60,
-  });
-
-  writeFileSync(paths.configFile, JSON.stringify({ delegation_max_changed_files: 0, delegation_drift_hard_max_changed_files: 20 }));
-  assert.deepEqual(readDelegationRuntimeConfig(paths), {
-    ...DEFAULT_DELEGATION_CONFIG,
-    maxChangedFiles: 0,
-    driftHardMaxChangedFiles: 20,
-  });
-
-  const invalidCases = [
-    ["delegation_stall_timeout_seconds", ["1", null, true, -1, 1e308], "invalid_delegation_stall_timeout"],
-    ["delegation_stall_abort_multiplier", ["2", null, true, 0, 0.5, 1e308], "invalid_delegation_stall_abort_multiplier"],
-    ["delegation_max_changed_files", ["30", null, true, -1, 1.5, 1e308], "invalid_delegation_max_changed_files"],
-    ["delegation_drift_grace_seconds", ["120", null, true, -1, 1e308], "invalid_delegation_drift_grace"],
-    ["delegation_drift_hard_max_changed_files", ["60", null, true, -1, 1.5, 1e308], "invalid_delegation_drift_hard_max_changed_files"],
-  ];
-  for (const [key, values, code] of invalidCases) {
-    for (const value of values) {
-      writeFileSync(paths.configFile, JSON.stringify({ [key]: value }));
-      assert.throws(
-        () => readDelegationRuntimeConfig(paths),
-        (error) => error.code === code,
-        `${key}=${JSON.stringify(value)} must fail with ${code}`,
-      );
-    }
-  }
-
-  for (const [soft, hard] of [[30, 30], [30, 20], [1, 1]]) {
+  for (const invalid of [0, -1, "180", null, true, 1e308, 1e15, 2_147_483.648]) {
     writeFileSync(paths.configFile, JSON.stringify({
-      delegation_max_changed_files: soft,
-      delegation_drift_hard_max_changed_files: hard,
+      delegation_progress_interval_seconds: invalid,
+      delegation_stall_timeout_seconds: invalid,
+      delegation_stall_abort_multiplier: invalid,
+      delegation_max_changed_files: invalid,
+      delegation_drift_grace_seconds: invalid,
+      delegation_drift_hard_max_changed_files: invalid,
     }));
-    assert.throws(
-      () => readDelegationRuntimeConfig(paths),
-      (error) => error.code === "invalid_delegation_drift_limits",
+    assert.deepEqual(
+      readDelegationRuntimeConfig(paths),
+      DEFAULT_DELEGATION_CONFIG,
+      `retired keys must be ignored for value ${JSON.stringify(invalid)}`,
     );
   }
+
+  writeFileSync(paths.configFile, JSON.stringify({
+    delegation_max_changed_files: 30,
+    delegation_drift_hard_max_changed_files: 30,
+  }));
+  assert.deepEqual(readDelegationRuntimeConfig(paths), DEFAULT_DELEGATION_CONFIG);
+
+  writeFileSync(paths.configFile, "{ not json");
+  assert.throws(() => readDelegationRuntimeConfig(paths), /config\.json is not valid JSON/);
+  writeFileSync(paths.configFile, "[]");
+  assert.throws(() => readDelegationRuntimeConfig(paths), /config\.json must contain an object/);
 });
 
 test("rotates and reads the local delegation credential with owner-only permissions", (t) => {
