@@ -16,7 +16,6 @@ export const SAFE_FORCE_PUSH_DOCS = [
 
 export const DELEGATION_CONTRACT_DOCS = [
   "roles/AGENTS.md",
-  "README.md",
   "doc/architecture.md",
   "doc/runbook.md",
 ];

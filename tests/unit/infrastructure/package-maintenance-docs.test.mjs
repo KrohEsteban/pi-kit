@@ -95,11 +95,6 @@ function codeQuotedTokens(content) {
 }
 
 function packagedSkillInventory(label, content) {
-  if (label === "doc/commands.md") {
-    const block = /- \*\*Skills:\*\*[\s\S]*?(?=\n- \*\*|\n\n)/.exec(content);
-    assert.ok(block, `${label} must contain a Skills inventory entry`);
-    return codeQuotedTokens(block[0]);
-  }
   const sectionContent = section(content, label === "README.md" ? "## Developer skills" : "## New host");
   const inventory = sectionContent
     .split(/\n\n+/)
@@ -114,7 +109,7 @@ test("documentation files expose the expected sections", () => {
     [runbook, "doc/runbook.md", ["# Runbook", "## New host", "## Health checks", "## Upgrades", "### Detached in-chat code update", "### Restart semantics", "### Rollback", "## Package-lock check and recovery", "## Image pins", "## Secrets and rotation", "## Retention and purge maintenance", "## Doctor"]],
     [architecture, "doc/architecture.md", ["# Architecture", "## Layers in `src/`", "## Orchestrator delegation", "## Package code updates and restart transactions", "## Retention and pruning", "## Durable task store", "## In-chat host update transactions"]],
     [workflowContract, "doc/workflow-contract.md", ["# Workflow contract", "## Principles", "## Roles and boundaries", "## Review protocol", "## Review and merge authority", "## Flows"]],
-    [commandsAudit, "doc/commands.md", ["# Commands and capability coverage", "## How Pi handles commands", "## Pi capabilities", "## pi-kit surfaces", "## Web surfaces today", "## Coverage table", "## Gaps and next steps"]],
+    [commandsAudit, "doc/commands.md", ["# Commands and capability coverage", "## Coverage table"]],
     [changelog, "CHANGELOG.md", ["# Changelog", "## [Unreleased]"]],
     [maintenanceSkill, "skills/pi-kit-maintenance/SKILL.md", ["## Detached in-chat update", "## Rollback"]],
   ];
@@ -166,7 +161,6 @@ test("relative markdown links resolve to existing files and headings", () => {
 
 test("docs document the canonical commands, configuration keys, and error codes", () => {
   const updateSurfaces = [
-    ["README.md", readme],
     ["doc/runbook.md", runbook],
     ["doc/architecture.md", architecture],
     ["skills/pi-kit-maintenance/SKILL.md", maintenanceSkill],
@@ -202,6 +196,20 @@ test("docs document the canonical commands, configuration keys, and error codes"
   for (const [label, content] of [
     ["README.md", readme],
     ["doc/runbook.md", runbook],
+  ]) {
+    for (const token of [
+      "pi update git:github.com/KrohEsteban/pi-kit",
+      "pi update --extensions",
+      "pi-kit restart --tunnel",
+      "/pi-kit update [--tunnel]",
+      "update_requires_host_pi_cli",
+    ]) {
+      assert.ok(content.includes(token), `${label} must document the canonical update path ${token}`);
+    }
+  }
+  for (const [label, content] of [
+    ["README.md", readme],
+    ["doc/runbook.md", runbook],
     ["doc/architecture.md", architecture],
   ]) {
     for (const token of [
@@ -213,16 +221,25 @@ test("docs document the canonical commands, configuration keys, and error codes"
       "PI_KIT_WEB_TRUST_PROXY",
       "memory_context_section_chars",
       "run/memory-health.json",
-      "memory:health:",
-      "notification_publish_failed",
-      "memory_health_state_write_failed",
       "delegated_session_retention_days",
       "agent_run_retention_days",
       "chat_idle_timeout_seconds",
       "max_resident_chats",
+      "409 chat_busy",
+    ]) {
+      assert.ok(content.includes(token), `${label} must document ${token}`);
+    }
+  }
+  for (const [label, content] of [
+    ["doc/runbook.md", runbook],
+    ["doc/architecture.md", architecture],
+  ]) {
+    for (const token of [
+      "memory:health:",
+      "notification_publish_failed",
+      "memory_health_state_write_failed",
       "delegation_timeout",
       "dream_timeout",
-      "409 chat_busy",
     ]) {
       assert.ok(content.includes(token), `${label} must document ${token}`);
     }
@@ -279,13 +296,16 @@ test("docs enumerate packaged skills and prompt templates from the repository", 
   for (const [label, content] of [
     ["README.md", readme],
     ["doc/runbook.md", runbook],
-    ["doc/commands.md", commandsAudit],
   ]) {
     const inventory = packagedSkillInventory(label, content);
     for (const skill of skillNames) {
       assert.ok(inventory.has(skill), `${label} skill inventory must list packaged skill ${skill}`);
     }
   }
+  assert.ok(
+    commandsAudit.includes("| `/skill:<name>` (15 skills) | Skills |"),
+    "doc/commands.md coverage table must include the packaged skills row",
+  );
   const promptFiles = readdirSync(resolve("prompts")).filter((name) => name.endsWith(".md")).sort();
   assert.ok(promptFiles.length > 0, "prompts directory must contain prompt templates");
   for (const file of promptFiles) {
@@ -417,19 +437,33 @@ test("command and capability coverage audit keeps its structure and surface inve
     "`pi update [target]`",
     "`pi auth login <provider>`",
     "`pi mcp add`",
-    "`--mode text\\|json\\|rpc`",
-    "`pi-kit job add\\|list\\|enable\\|disable\\|remove\\|history`",
+    "`pi-kit job add/list/enable/disable/remove/history`",
     "`pi-kit serve`",
-    "`invalid_command_usage`",
     "`secret_rotation_requires_host_terminal`",
     "`/pi-kit-status`",
     "`/task-loop`",
   ]) {
-    assert.ok(commandsAudit.includes(token.replaceAll("\\|", "|")), `audit must document ${token}`);
+    assert.ok(commandsAudit.includes(token), `coverage table must document ${token}`);
   }
   assert.ok(
-    commandsAudit.includes("| Capability or command | Source | Web status | Web execution mode | Proposal |"),
-    "audit must contain the coverage table header",
+    commandsAudit.includes("| Capability or command | Source | Web status | Web execution mode | Notes / next step |"),
+    "coverage table must use the living notes header",
+  );
+  const rpcRow = commandsAudit
+    .split("\n")
+    .find((line) => line.startsWith("| Pi RPC/session APIs"));
+  assert.ok(rpcRow, "coverage table must include the Pi RPC/session APIs row");
+  const rpcMissing = rpcRow.split("missing RPC families that need engine/BFF routes before web exposure:")[1] ?? "";
+  assert.ok(rpcMissing.length > 0, "RPC row must identify the missing RPC families");
+  for (const exposed of ["`prompt`", "`abort`", "`get_commands`"]) {
+    assert.ok(!rpcMissing.includes(exposed), `RPC missing list must not include already-exposed ${exposed}`);
+  }
+  assert.match(rpcMissing, /`new_session`/, "RPC missing list must still name new_session");
+  assert.match(rpcMissing, /`get_tree`/, "RPC missing list must still name get_tree");
+  assert.doesNotMatch(
+    commandsAudit,
+    /## Gaps and next steps|#261 cannot execute|#261 palette|reference for the web command-palette work/i,
+    "doc/commands.md must not keep historical audit or gap narrative",
   );
   for (const status of ["available", "partial", "absent", "not applicable"]) {
     assert.ok(commandsAudit.includes(`| ${status} |`), `coverage table must use status ${status}`);

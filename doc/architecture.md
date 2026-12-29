@@ -939,13 +939,11 @@ build stage already copies `web` (including `public`), so the manifest and icons
 
 ## Command and capability coverage
 
-[Commands and capability coverage](commands.md) is the authoritative audit of Pi
-and pi-kit commands, flags, tools, prompt templates, skills, jobs,
-notifications, and the web surfaces that exist today. It maps each capability
-to its source, web status, execution mode, and follow-up or web command-palette
-(#261) proposal, and explains Pi's command sources, precedence, argument
-completion, prompt-executed commands, and tools-versus-commands boundary. The
-extension `/pi-kit` command uses the exported `getPiKitArgumentCompletions`
+[Commands and capability coverage](commands.md) is the living coverage table of Pi
+and pi-kit capabilities, commands, tools, prompt templates, skills, jobs,
+notifications, and web surfaces that exist today. It maps each capability to
+its source, web status, execution mode, and notes. The extension `/pi-kit`
+command uses the exported `getPiKitArgumentCompletions`
 helper from `src/presentation/command-args.ts` so terminal completion shares
 the strict parser's command specs.
 
