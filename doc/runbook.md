@@ -820,7 +820,7 @@ commit the built working-tree changes, push, and open a draft PR with `gh pr cre
 before requesting review. A PR requested from a fast build has no review loop. `developer` and
 `reviewer` never commit, push, post comments, or call `gh`.
 After the draft PR is open, the orchestrator calls `reviewer` read-only on the full change since
-the task's base commit with the issue or request and its acceptance criteria, without implementer
+the task's base commit with the task brief or request and its acceptance criteria, without implementer
 narrative. The reviewer prompt always shows `Base commit: <sha>` and reviews committed changes with
 `git diff <base>..HEAD` plus uncommitted changes with `git diff <base>` and `git status`; it never
 infers the base from HEAD. Every Finding must demonstrate a concrete failure mechanism or
@@ -1058,6 +1058,13 @@ failing loudly with typed `AppError` codes (`invalid_role_manifest`,
 tools, profiles, duplicate/missing role IDs, unsafe paths, or guard-profile mismatches. Adding a
 new role is not supported by the validator alone.
 
+A merged change to parser code, the review/output contract, or role manifests and prompts requires
+restarting the engine (`pi-kit restart` from an external host terminal or `/pi-kit restart` from
+chat) before the change is used in the next review; a running engine keeps the previously loaded
+code and role resources. After any update or restart, resources already loaded in a live chat Pi
+child (extensions, prompt templates, and skills) may still be the old ones, so open a new chat or
+reload to pick them up.
+
 ### Supervision
 
 Every delegated child and Dream run has mechanical supervision with fixed constants:
@@ -1119,7 +1126,7 @@ stage and commit the built working-tree changes, push, and open a draft PR with
 The repository must be a git repository with an `origin` remote and `gh` authenticated. The
 orchestrator restores the original branch if PR creation fails. A fast-build PR requested by the
 operator uses only these delivery steps and has no review loop. For a quality-build PR, the
-reviewer is called read-only on the draft PR diff with the issue or request and acceptance
+reviewer is called read-only on the draft PR diff with the task brief or request and acceptance
 criteria, without implementer narrative; each call performs one read-only review pass and
 returns a structured result without calling developer or auto-reworking. The reviewer's own
 session resumes within the same task while a new task starts fresh, and reviewer and developer
@@ -2232,7 +2239,8 @@ Maintenance checklist for a detached update:
 - Run `/pi-kit update [--tunnel]` and keep the chat available for the durable notice.
 - After: inspect `pi-kit doctor` (`update-operation` kind/status/revisions and `package-lock`),
   confirm the `reload-cli` summary marker/version/root/revision, and verify `pi-kit status`,
-  `/healthz`, and `/readyz`.
+  `/healthz`, and `/readyz`. Open a new chat or reload when resources already loaded in a live chat
+  Pi child must pick up the updated extensions, prompt templates, and skills.
 - On failure: read the failed step/code, remember the engine may be stopped and no automatic
   rollback occurred, preserve mixed lockfile changes, then recover or roll back manually from the
   host terminal.
@@ -2254,10 +2262,10 @@ services from the current package with `up -d --build`, including the tunnel pro
 requested. When only the legacy `tasks/pi-kit.sqlite` database exists, the restart stops the
 active engine first, migrates the database while it is stopped, refreshes runtime links, and then
 starts the engine instead of issuing a direct restart, so migration never moves files under a
-live engine. Open web clients reconnect and reconnect resync invalidates every cached chat's
-command list so palettes refetch `get_commands`; resources already loaded in a live Pi child are
-not proactively recycled, so a new chat or a reload may be required to pick up updated
-extensions, prompt templates, and skills. When the unit is inactive or missing, the returned `warning` and warning notification
+live engine. After an update or restart, open web clients reconnect and reconnect resync
+invalidates every cached chat's command list so palettes refetch `get_commands`; resources already
+loaded in a live Pi child are not proactively recycled, so a new chat or a reload may be required
+to pick up updated extensions, prompt templates, and skills. When the unit is inactive or missing, the returned `warning` and warning notification
 tell the operator to run `pi-kit service install`, `systemctl --user start pi-kit-engine.service`,
 or `pi-kit start`. If the optional `package-lock` check in `pi-kit doctor` reports a modified lockfile
 after a Pi update, follow [Package-lock check and recovery](#package-lock-check-and-recovery).

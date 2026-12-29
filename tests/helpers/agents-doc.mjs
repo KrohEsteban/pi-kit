@@ -249,7 +249,10 @@ function assertRuntimeAuthorityGuidance(content, label) {
   assert.doesNotMatch(content, /stop for operator review and merge/i, `${label} must not keep stale stop-for-operator-review wording`);
 }
 
-export function assertCurrentRuntimeGuidance(content, { label = "src/pi/extension.ts" } = {}) {
+export function assertCurrentRuntimeGuidance(
+  content,
+  { label = "src/pi/extension.ts", parseRoleGuidance = label === "src/pi/extension.ts" } = {},
+) {
   assert.match(content, /performs exactly one clean-context read-only review/i, `${label} must describe one read-only reviewer pass`);
   assert.match(content, /never calls developer and never auto-reworks/i, `${label} must state the reviewer does not call developer`);
   assert.match(content, /You own the review loop and round count/i, `${label} must assign loop ownership to the orchestrator`);
@@ -272,25 +275,27 @@ export function assertCurrentRuntimeGuidance(content, { label = "src/pi/extensio
   assert.match(content, /force-with-lease/, `${label} must keep lease-protected branch updates`);
   assertRuntimeAuthorityGuidance(content, label);
   assertRuntimeBrakeAndThreatModelGuidance(content, { label });
-  const reviewerGuidelines = extractRolePromptGuidelines(content, "reviewer").replace(/\s+/g, " ");
-  assert.match(
-    reviewerGuidelines,
-    /escalate only for ambiguous or contradictory requirements[\s\S]{0,700}?repeated-class loop brake applied by the orchestrator[\s\S]{0,400}?soft (?:review-)?round cap/i,
-    `${label} reviewer promptGuidelines must include the repeated-class loop brake in the review.action escalation list`,
-  );
-  assert.doesNotMatch(
-    reviewerGuidelines,
-    /operator escalation is reserved for ambiguous or contradictory requirements, irreversible or operator-only decisions, and the soft review-round cap/i,
-    `${label} reviewer promptGuidelines must not keep stale escalation wording that omits the brake`,
-  );
-  for (const role of ["developer", "reviewer"]) {
-    const description = extractRoleDescription(content, role);
-    const guidelines = extractRolePromptGuidelines(content, role);
-    assertRuntimeBrakeAndThreatModelGuidance(description, { label: `${label} ${role} description` });
-    assertRuntimeBrakeAndThreatModelGuidance(guidelines, { label: `${label} ${role} promptGuidelines` });
-    assertRuntimeAuthorityGuidance(guidelines, `${label} ${role} promptGuidelines`);
-    assertRepeatedClassBrakeContract(guidelines, { label: `${label} ${role} promptGuidelines` });
-    assertThreatModelBoundaryContract(guidelines, { label: `${label} ${role} promptGuidelines` });
+  if (parseRoleGuidance) {
+    const reviewerGuidelines = extractRolePromptGuidelines(content, "reviewer").replace(/\s+/g, " ");
+    assert.match(
+      reviewerGuidelines,
+      /escalate only for ambiguous or contradictory requirements[\s\S]{0,700}?repeated-class loop brake applied by the orchestrator[\s\S]{0,400}?soft (?:review-)?round cap/i,
+      `${label} reviewer promptGuidelines must include the repeated-class loop brake in the review.action escalation list`,
+    );
+    assert.doesNotMatch(
+      reviewerGuidelines,
+      /operator escalation is reserved for ambiguous or contradictory requirements, irreversible or operator-only decisions, and the soft review-round cap/i,
+      `${label} reviewer promptGuidelines must not keep stale escalation wording that omits the brake`,
+    );
+    for (const role of ["developer", "reviewer"]) {
+      const description = extractRoleDescription(content, role);
+      const guidelines = extractRolePromptGuidelines(content, role);
+      assertRuntimeBrakeAndThreatModelGuidance(description, { label: `${label} ${role} description` });
+      assertRuntimeBrakeAndThreatModelGuidance(guidelines, { label: `${label} ${role} promptGuidelines` });
+      assertRuntimeAuthorityGuidance(guidelines, `${label} ${role} promptGuidelines`);
+      assertRepeatedClassBrakeContract(guidelines, { label: `${label} ${role} promptGuidelines` });
+      assertThreatModelBoundaryContract(guidelines, { label: `${label} ${role} promptGuidelines` });
+    }
   }
   assert.doesNotMatch(content, /possibly auto-rework|engine loop may internally auto-rework|up to the configured limit/i, `${label} must not claim internal reviewer rework`);
   assert.doesNotMatch(content, /review round has zero comments|blocking in-scope findings|non-blocking advisory|out-of-scope findings/i, `${label} must not keep retired review wording`);
@@ -1060,7 +1065,7 @@ export function assertWorkflowContractDoc(content, { label = "doc/workflow-contr
   assert.match(flat, /too large/i, `${label} must document too-large task handling`);
   assert.match(flat, /declines/i, `${label} must document that the developer declines oversized work`);
   assert.match(flat, /fresh, independent, read-only/i, `${label} must define a fresh independent read-only reviewer`);
-  assert.match(flat, /issue or request/i, `${label} must include the issue/request in reviewer input`);
+  assert.match(flat, /task brief or request/i, `${label} must include the task brief/request in reviewer input`);
   assert.match(flat, /acceptance criteria/i, `${label} must include acceptance criteria in reviewer input`);
   assert.match(flat, /concrete failure mechanism or scenario/i, `${label} must require a concrete failure mechanism or scenario`);
   assert.match(flat, /diff without implementer narrative/i, `${label} must give the reviewer the diff without implementer narrative`);

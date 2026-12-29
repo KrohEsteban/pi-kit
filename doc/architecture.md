@@ -1066,7 +1066,7 @@ The **quality build** delegates coding work synchronously within the same chat t
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its session is separate from the developer
    session even for the same task, so it sees only its own prior rounds and never developer
    history or implementer narrative; its `bash` guard allows only read-only git
-   commands and rejects write redirections and `<>`. It receives the issue or request, its acceptance criteria, and the full change since
+   commands and rejects write redirections and `<>`. It receives the task brief or request, its acceptance criteria, and the full change since
    the task base commit supplied by explicit `baseSha` or the durable per-task store (committed
    changes with `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and
    `git status`), without implementer narrative, never assumes `HEAD`, and its prompt always shows

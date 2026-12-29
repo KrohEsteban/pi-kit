@@ -84,7 +84,7 @@ before ready, and Notes are style/taste/speculation only.
   with the reason. There is no separate plan mode or plan approval; the operator
   defines the task and confirms delivery.
 - **Reviewer**: fresh, independent, read-only context per task. It receives the
-  issue or request, its acceptance criteria, and the diff without implementer
+  task brief or request, its acceptance criteria, and the diff without implementer
   narrative, and returns findings to the orchestrator. The reviewer's own
   session resumes within the same task across re-review rounds (keeping only its
   own prior rounds, never developer history or implementer narrative); a new

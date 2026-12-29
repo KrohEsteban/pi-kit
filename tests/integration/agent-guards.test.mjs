@@ -1055,7 +1055,7 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(reviewer, /predicate, decision log, and final stop reason/i);
   assert.match(reviewer, /weakening the goal or checks is a Finding/i);
   assert.match(reviewer, /fresh, independent, and read-only/i);
-  assert.match(reviewer, /issue or request/i);
+  assert.match(reviewer, /task brief or request/i);
   assert.match(reviewer, /acceptance criteria/i);
   assert.doesNotMatch(reviewer, /approved plan/i);
   assert.match(reviewer, /without implementer narrative/i);
