@@ -1658,13 +1658,18 @@ handling for command dispositions, backend cancel on abort/timeout), so the turn
 target chat, streams over SSE, appends to `memory/history.jsonl`, and uses the orchestrator
 `cron` tool. Recursion is documented as a known limitation rather than mechanically blocked in
 issue #54. `JobRunNotificationProducer` maps each executed/interrupted run to one notification with
-source `job`, level `info`/`error`, English title `Job succeeded/failed: <name>`, run/job/chat
-metadata plus summary or error and catch-up line, and safe `ref: /?chat=<chatId>`. Publish
-failures log `notification_publish_failed` without altering the run record. The CLI exposes
+source `job`, level `info`/`error`, English title `Job succeeded/failed: <name>`, job name/id and
+chat metadata plus summary or error and catch-up line, and safe `ref: /?chat=<chatId>` so the
+operator can open the session and review it; `notifications_list` exposes those rows to the agent.
+Publish failures log `notification_publish_failed` without altering the run record. The CLI exposes
 `pi-kit job add|list|enable|disable|remove|history`; the extension registers one orchestrator-only
-`cron` tool whose validation errors return structured tool results, while `roles/roles.json` keeps
-delegated roles without `cron`. `pi-kit-dream.timer` is untouched and coexists with the engine's
-job poller.
+`cron` tool whose `action=add` defaults `chatId` to the current chat (`harness.chatId` from
+`PI_KIT_CHAT_ID`) when omitted, rejects an omitted `chatId` in a terminal session without a current
+chat with a clear error, and validates explicit chat ids (including target chat existence) while
+returning structured tool errors. Its prompt guidance tells the orchestrator to create a durable
+job in the current chat for later, reminder, or periodic requests instead of replying in text only,
+confirming id, name, schedule, chat, and next run; `roles/roles.json` keeps delegated roles without
+`cron`. `pi-kit-dream.timer` is untouched and coexists with the engine's job poller.
 
 ## Notifications
 
