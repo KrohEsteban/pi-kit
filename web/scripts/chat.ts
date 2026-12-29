@@ -684,6 +684,7 @@ let artifactsPreviewSequence = 0;
 let artifactsPollTimer: ReturnType<typeof setInterval> | null = null;
 let artifactsUploadInFlight = false;
 let artifactsUploadSequence = 0;
+let artifactsErrorSource: "load" | "delete" | "upload" | null = null;
 let activeChatPanel: ChatPanelKind | null = null;
 let tasksOpen = false;
 let tasksChatId: string | null = null;
@@ -1333,9 +1334,13 @@ function setArtifactsStatus(message: string | null): void {
   artifactsStatus.textContent = message ?? "";
 }
 
-function setArtifactsError(message: string | null): void {
+function setArtifactsError(
+  message: string | null,
+  source: "load" | "delete" | "upload" | null = null,
+): void {
   artifactsError.hidden = message === null || message.length === 0;
   artifactsError.textContent = message ?? "";
+  artifactsErrorSource = artifactsError.hidden ? null : source;
 }
 
 function updateChatPanelToggles(): void {
@@ -1919,10 +1924,15 @@ async function refreshArtifacts(options: { selectName?: string; quiet?: boolean 
       : artifactsEntries.find((entry) => entry.name === artifactsSelectedName);
     if (selected === undefined) clearArtifactPreview();
     else renderArtifactPreview(selected);
-    if (artifactsOpen && !artifactsUploadInFlight) setArtifactsError(null);
+    if (artifactsOpen && !artifactsUploadInFlight && artifactsErrorSource !== "upload") setArtifactsError(null);
   } catch (error) {
-    if (sequence === artifactsListingSequence && artifactsChatId === chatId && artifactsOpen) {
-      setArtifactsError(localizedErrorMessage(locale, error, "chat.files_load_error"));
+    if (
+      sequence === artifactsListingSequence
+      && artifactsChatId === chatId
+      && artifactsOpen
+      && artifactsErrorSource !== "upload"
+    ) {
+      setArtifactsError(localizedErrorMessage(locale, error, "chat.files_load_error"), "load");
     }
   }
 }
@@ -2041,7 +2051,7 @@ async function uploadArtifactFiles(files: ArtifactUploadFile[]): Promise<void> {
         if (artifactsChatId !== chatId) break;
         uploadFailed = true;
         uploadError = error;
-        setArtifactsError(localizedErrorMessage(locale, error, "chat.files_upload_error"));
+        setArtifactsError(localizedErrorMessage(locale, error, "chat.files_upload_error"), "upload");
       }
     }
   } finally {
@@ -2056,7 +2066,7 @@ async function uploadArtifactFiles(files: ArtifactUploadFile[]): Promise<void> {
       : { selectName: lastUploadedName, quiet: true },
   );
   if (artifactsChatId !== chatId || uploadSequence !== artifactsUploadSequence) return;
-  if (uploadFailed) setArtifactsError(localizedErrorMessage(locale, uploadError, "chat.files_upload_error"));
+  if (uploadFailed) setArtifactsError(localizedErrorMessage(locale, uploadError, "chat.files_upload_error"), "upload");
 }
 
 function requestDeleteArtifact(entry: ArtifactEntry, trigger: HTMLElement): void {
@@ -2092,7 +2102,7 @@ async function deleteArtifactConfirmed(
     await refreshArtifacts({ quiet: true });
   } catch (error) {
     if (artifactsChatId === chatId) {
-      setArtifactsError(localizedErrorMessage(locale, error, "chat.files_delete_error"));
+      setArtifactsError(localizedErrorMessage(locale, error, "chat.files_delete_error"), "delete");
       dropInlineConfirm(state, { render: true, resolveReplace: false });
     }
   } finally {

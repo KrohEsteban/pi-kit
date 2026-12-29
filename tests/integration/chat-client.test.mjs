@@ -11587,6 +11587,90 @@ test("chat artifacts uploads multiple files sequentially with per-file conflicts
   assert.equal(preview.querySelector("h1").textContent, "Last");
 });
 
+test("failed artifact upload error persists across artifact polling until the next user action", { timeout: 20_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const snapshot = {
+    summary: { id: "chat-a", title: "Chat A", busy: false },
+    messages: [],
+  };
+  let entries = [];
+  let failList = false;
+  let failDelete = false;
+  const chat = await mountChat(t, {
+    sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+    locale: "en",
+    fetch: async (path, init = {}) => {
+      const method = init.method ?? "GET";
+      if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+      if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+      if (path === "/api/artifacts/chat-a" && method === "GET") {
+        if (failList) return jsonResponse({ code: "server_error", message: "boom" }, false, 500);
+        return jsonResponse({ artifacts: entries });
+      }
+      if (path === "/api/artifacts/chat-a" && method === "POST") {
+        const body = JSON.parse(init.body);
+        if (body.name === "reject.txt") {
+          return jsonResponse({ code: "artifact_too_large", message: "too large" }, false, 413);
+        }
+        const content = Buffer.from(body.data, "base64");
+        entries = [{ name: body.name, size: content.byteLength, mtimeMs: 2000, kind: "text" }];
+        return jsonResponse({ artifact: entries[0], url: `/artifacts/chat-a/${body.name}` });
+      }
+      if (path.startsWith("/api/artifacts/chat-a/") && method === "DELETE") {
+        if (failDelete) return jsonResponse({ code: "server_error", message: "boom" }, false, 500);
+        entries = entries.filter((entry) => entry.name !== "good.txt");
+        return jsonResponse({ deleted: true, name: "good.txt" });
+      }
+      if (path.startsWith("/artifacts/chat-a/")) return textResponse("ok", true, 200);
+      return undefined;
+    },
+  });
+  chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+  await flush(20);
+  chat.elements["artifacts-toggle"].click();
+  await flush(20);
+  const uploadInput = chat.elements["artifact-upload-input"];
+  const error = chat.elements["artifacts-error"];
+  uploadInput.files = [makeAttachmentFile("reject.txt", { text: "rejected" })];
+  uploadInput.dispatchEvent("change");
+  await flush(40);
+  assert.equal(error.hidden, false);
+  assert.equal(error.textContent, "The file is too large. Choose a smaller file.");
+
+  t.mock.timers.tick(2500);
+  await flush(40);
+  assert.equal(error.hidden, false, "polling keeps the actionable upload error visible");
+  assert.equal(error.textContent, "The file is too large. Choose a smaller file.");
+
+  uploadInput.files = [makeAttachmentFile("good.txt", { text: "good" })];
+  uploadInput.dispatchEvent("change");
+  await flush(40);
+  assert.equal(error.hidden, true, "the next successful upload clears the stale upload error");
+  assert.equal(chat.elements["artifacts-toggle"].textContent, "Files (1)");
+
+  failList = true;
+  t.mock.timers.tick(2500);
+  await flush(40);
+  assert.equal(error.hidden, false);
+  assert.equal(error.textContent, "Could not load files. Try again.");
+  failList = false;
+  t.mock.timers.tick(2500);
+  await flush(40);
+  assert.equal(error.hidden, true, "a successful refresh still clears stale list errors");
+
+  failDelete = true;
+  const item = chat.elements["artifacts-list"].querySelectorAll(".artifact-item")
+    .find((entry) => entry.dataset.name === "good.txt");
+  item.querySelector(".artifact-delete").click();
+  await flush(20);
+  assert.equal(error.hidden, false);
+  assert.equal(error.textContent, "Could not delete the file. Try again.");
+  failDelete = false;
+  t.mock.timers.tick(2500);
+  await flush(40);
+  assert.equal(error.hidden, true, "a successful refresh still clears stale action errors");
+});
+
 test("chat artifacts batch upload guards overlapping selections until the whole batch finishes", { timeout: 20_000 }, async (t) => {
   const snapshot = {
     summary: { id: "chat-a", title: "Chat A", busy: false },
