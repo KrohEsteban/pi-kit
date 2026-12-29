@@ -480,7 +480,7 @@ If another Dream already holds the lease, a new trigger fails fast (under about 
 queue or wait) with a typed error and makes no changes: no slice or run artifacts, cursor
 advance, staging archive, operation snapshot, notification, or memory update.
 
-| Trigger | `dream_running` (active/conflicting/unverifiable) | `dream_lock_unavailable` (lock DB busy/unavailable) |
+| Trigger | `dream_running` (live, unreadable, or corrupt) | `dream_lock_unavailable` (lock DB busy/unavailable) |
 | --- | --- | --- |
 | Engine `POST /v1/memory/dream` | HTTP `409` JSON error | HTTP `503` with `Retry-After: 1` |
 | `pi-kit dream` CLI / chat bash | JSON `{"code":"dream_running",...}` on stderr, exit 1 | JSON `{"code":"dream_lock_unavailable",...}` on stderr, exit 1 |
@@ -495,33 +495,36 @@ so a rejected trigger creates no operation. The timer schedule is unchanged:
 
 ### Automatic recovery
 
-On each trigger the lease is classified from host, PID, starttime, boot id, `/proc` liveness, and
-any recorded child:
+On each trigger the lease is classified from host, PID, boot id, starttime, `/proc` liveness,
+and any recorded child. There are only two states, `active` and `stale`, plus a `live` flag that
+is true only for a proven-live owner or orphan child:
 
-- A same-host live owner (matching boot id, live non-zombie PID, matching starttime) is active; a
-  recorded live orphan child is active before `expires_at` and stale at or after expiry.
-- A same-host dead owner, zombie, starttime mismatch with no live child, a different boot id, or
-  an expired orphan is stale and is reclaimed automatically by the next Dream.
-- A different-host owner, missing ownership identity, or unverifiable `/proc` state is
-  unverifiable and fails closed; it is never automatically stolen.
+- A same-host live owner (matching boot id, live non-zombie PID, matching starttime) is
+  `active`/`live`; a recorded live orphan child is `active`/`live` before `expires_at` and
+  `stale` at or after expiry.
+- A same-host dead owner, zombie, starttime mismatch, a different boot id, or a dead/expired
+  orphan is `stale` and is reclaimed automatically by the next Dream.
+- A different-host owner, incomplete/malformed identity, or unreadable `/proc` state is
+  `active` with `live: false`: automatic triggers fail closed and never steal it, while
+  `--recover-lock` may clear it manually.
 
 A successful trigger checks the single lease row (`id=1`) and replaces it with its own `run_id`,
-owner identity, child identity (recorded when the child spawns), `acquired_at`, and `expires_at`
-(acquired time plus the Dream timeout plus a 60-second post-run grace). The lease is released
-idempotently in `finally` on success, no-op, failure, timeout, stall, cancel, and post-run
-errors; release is scoped by `run_id` so a stale owner cannot delete a newer lease and retries
-transient failures with bounded exponential backoff (3 attempts by default, 25 ms then 50 ms).
-If all attempts fail, the lease remains tracked and `DreamLockManager.close()` retries releasing
-it before closing the store, preventing a live owner's leftover lease from wedging later Dream
-runs. CLI `pi-kit dream`/`pi-kit dream --recover-lock` and extension `/pi-kit dream`/
-`/pi-kit dream --recover-lock` close their per-invocation `Operations` (including the lazily
-opened lock connection) after each command via `DreamService.close()`; the engine owns its
-long-lived `DreamService` and closes it in `disposeRuntime` during shutdown, not per command.
+minimal owner identity, child identity (recorded when the child spawns), `acquired_at`, and
+`expires_at` (acquired time plus the Dream timeout plus a 60-second post-run grace). The lease is
+released idempotently in `finally` on success, no-op, failure, timeout, stall, cancel, and
+post-run errors; release is scoped by `run_id` so a stale owner cannot delete a newer lease and
+makes one attempt. If release fails, the process logs `dream_lock_release_failed` with the run id
+without masking the run outcome, leaves the lease tracked, and `DreamLockManager.close()` retries
+releasing it once before closing the store. CLI `pi-kit dream`/`pi-kit dream --recover-lock` and
+extension `/pi-kit dream`/`/pi-kit dream --recover-lock` close their per-invocation `Operations`
+(including the lazily opened lock connection) after each command via `DreamService.close()`; the
+engine owns its long-lived `DreamService` and closes it in `disposeRuntime` during shutdown, not
+per command.
 
 ### Explicit lock recovery
 
 Use the explicit recovery command only as a last resort when automatic reclaim cannot decide
-(such as a different host or unverifiable process state):
+(such as a different host or unreadable process state):
 
 ```bash
 pi-kit dream --recover-lock
@@ -530,11 +533,13 @@ pi-kit dream --recover-lock
 or inside Pi with `/pi-kit dream --recover-lock`.
 
 - No lease exists: prints `{"recovered":false,"owner":null}` and exits 0.
-- An active same-host lease: refused with `dream_running`, leaving the lease intact.
-- A stale lease: deletes it and returns `{recovered:true,owner}` with the removed owner.
-- An unverifiable lease: deletes it and returns `{recovered:true,owner}` with the removed owner.
-  Confirm first that no Dream is active on another host or process; do not run this while a Dream
-  may still be running, because deleting its lease allows a second concurrent Dream.
+- A proven-live lease: refused with `dream_running`, leaving the lease intact.
+- A stale lease or a corrupt row: deletes it and returns `{recovered:true,owner}` (with `owner:
+  null` for a corrupt row).
+- An unreadable, foreign, or incomplete `active` lease (`live: false`): deletes it and returns
+  `{recovered:true,owner}`. Confirm first that no Dream is active on another host or process; do
+  not run this while a Dream may still be running, because deleting its lease allows a second
+  concurrent Dream.
 
 The recovery command never runs Dream, advances the cursor, archives staging, or writes run
 artifacts. After recovery, run `pi-kit memory status` and start a normal Dream when ready.
@@ -554,12 +559,11 @@ Engine, CLI, and Dream log structured JSON lines on stderr with `level`, `code`/
 and a bounded `stack` for unexpected non-`AppError` failures (expected typed errors keep code/message
 without stack); `uncaughtException`/`unhandledRejection` are logged with stack and exit 1 instead of
 being swallowed, and `notification_publish_failed` keeps its existing `code`/`event` key.
-Unverifiable-owner errors include the owner identity and an explicit `--recover-lock` hint.
+Unreadable-owner errors include the owner identity and an explicit `--recover-lock` hint.
 Successful runs and no-ops keep the existing output and exit 0. If recording the child identity or
-releasing the lease fails after acquisition, the process logs `dream_lock_child_record_failed` or,
-after the bounded release retries are exhausted, `dream_lock_release_failed` (with run id and
-attempt count) without masking the Dream outcome; manager close retries any still-tracked
-unreleased lease. Timer rejections are visible with
+releasing the lease fails after acquisition, the process logs `dream_lock_child_record_failed` or
+`dream_lock_release_failed` (with run id) without masking the Dream outcome; manager close makes
+one cleanup release attempt for any still-tracked lease. Timer rejections are visible with
 `systemctl --user status pi-kit-dream.service` and `journalctl --user -u pi-kit-dream.service`;
 the timer remains enabled and fires again at its normal two-hour cadence.
 
@@ -1389,7 +1393,7 @@ bounded `notifications_purged` count. Delegated session files are selected by mt
 when their `(role, sessionId)` is active in the delegation runtime or their session id is an active
 run. Agent-run directories are selected when their newest nested mtime is older than
 `agent_run_retention_days` and skipped when active in the delegation runtime, Dream, or an
-active/unverifiable/corrupt shared Dream lease. Symlinks, invalid role/session names, and agent-run
+active/unreadable/corrupt shared Dream lease. Symlinks, invalid role/session names, and agent-run
 directories whose names are not canonical UUIDs are skipped.
 
 Chat sessions (`sessions/*.jsonl`), tasks (`tasks/`), artifacts (`artifacts/`), uploads

@@ -997,7 +997,7 @@ test("closes the owned lazy Dream lock repository on close/dispose but leaves an
   assert.equal(closes.length, 1, "closing an injected-manager service never closes a repository it did not create");
 });
 
-test("retries transient lease release failures during run and cleans up an unreleased lease on close", async (t) => {
+test("logs a release failure once during run and cleans up the leftover lease on close", async (t) => {
   const originalRelease = DreamLockRepository.prototype.release;
   let releaseFailures = 0;
   let releaseCalls = 0;
@@ -1022,20 +1022,13 @@ test("retries transient lease release failures during run and cleans up an unrel
   releaseFailures = 1;
   const result = await dream.run();
   assert.equal(result.ran, true);
-  assert.equal(releaseCalls, 2, "a transient delete failure is retried during run release");
-  assert.equal(readDreamLock(paths), null, "transient release failure does not wedge the lease");
-
-  releaseFailures = 3;
-  releaseCalls = 0;
-  const noop = await dream.run();
-  assert.deepEqual(noop, { ran: false, processed: 0, cursor: 1 });
-  assert.equal(releaseCalls, 3, "run release retries are bounded");
-  assert.ok(readDreamLock(paths) !== null, "exhausted release leaves the lease for close cleanup");
+  assert.equal(releaseCalls, 1, "run release makes a single attempt without fixed retry delays");
+  assert.ok(readDreamLock(paths) !== null, "failed release leaves the lease for close cleanup");
   assert.ok(logs.some((line) => line.includes("dream_lock_release_failed")));
 
   releaseCalls = 0;
   dream.close();
-  assert.equal(releaseCalls, 1, "service close retries the manager's unreleased lease");
+  assert.equal(releaseCalls, 1, "service close retries the manager's leftover lease once");
   assert.equal(readDreamLock(paths), null, "service close removes the owner's lease");
   dream.close();
   assert.equal(releaseCalls, 1, "service close stays idempotent");

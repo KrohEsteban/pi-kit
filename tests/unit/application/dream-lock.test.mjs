@@ -120,13 +120,8 @@ function baseRecord(overrides = {}) {
 function probe(liveness, clockState, overrides = {}) {
   return {
     localHost: "host-a",
-    currentBootId: liveness.currentBootId(),
-    procAvailable: liveness.currentBootId() !== null && liveness.selfStarttime() !== null,
     nowMs: clockState.now().getTime(),
-    isAlive: (pid, starttime, bootId) => {
-      const status = liveness.processStatus(pid, starttime, bootId);
-      return status === "alive" ? true : status === "dead" ? false : null;
-    },
+    processStatus: (pid, starttime, bootId) => liveness.processStatus(pid, starttime, bootId),
     ...overrides,
   };
 }
@@ -157,20 +152,38 @@ test("validates lock records and computes expiry with the 60 second post-run gra
   }
 });
 
-test("classifies active, stale, and unverifiable leases with fail-closed identity checks", () => {
+test("classifies active, stale, and unreadable leases with fail-closed identity checks", () => {
   const liveness = new FakeLiveness();
   const state = clock();
   liveness.processes.set(100, { starttime: "owner-start", alive: true });
   liveness.processes.set(200, { starttime: "child-start", alive: true });
   const classify = (record, overrides) => classifyDreamLock(record, probe(liveness, state, overrides));
 
-  assert.deepEqual(classify(baseRecord()).status, "active");
-  assert.equal(classify(baseRecord(), { localHost: "host-b" }).status, "unverifiable");
-  assert.equal(classify(baseRecord({ ownerBootId: null })).status, "unverifiable");
-  assert.equal(classify(baseRecord({ ownerStarttime: null })).status, "unverifiable");
-  assert.equal(classify(baseRecord(), { currentBootId: null }).status, "unverifiable");
-  assert.equal(classify(baseRecord(), { procAvailable: false }).status, "unverifiable");
-  assert.equal(classify(baseRecord({ ownerBootId: "boot-old" })).status, "stale");
+  assert.deepEqual(classify(baseRecord()), {
+    status: "active",
+    live: true,
+    reason: "owner process is alive",
+  });
+  for (const overrides of [{ localHost: "host-b" }]) {
+    assert.deepEqual(classify(baseRecord(), overrides), {
+      status: "active",
+      live: false,
+      reason: "owner host host-a differs from local host host-b",
+    });
+  }
+  for (const record of [
+    baseRecord({ ownerBootId: null }),
+    baseRecord({ ownerStarttime: null }),
+  ]) {
+    const result = classify(record);
+    assert.equal(result.status, "active");
+    assert.equal(result.live, false);
+  }
+  assert.deepEqual(classify(baseRecord({ ownerBootId: "boot-old" })), {
+    status: "stale",
+    live: false,
+    reason: "owner process is not running and no child is recorded",
+  });
 
   liveness.processes.set(100, { starttime: "owner-start", alive: true });
   assert.equal(
@@ -179,16 +192,17 @@ test("classifies active, stale, and unverifiable leases with fail-closed identit
     "a live owner is never stolen by age",
   );
 
-  assert.equal(
-    classify(baseRecord({ ownerPid: 100 }), {
-      isAlive: () => null,
-    }).status,
-    "unverifiable",
-    "unavailable liveness fails closed",
-  );
+  const unknownProbe = classify(baseRecord({ ownerPid: 100 }), {
+    processStatus: () => "unknown",
+  });
+  assert.equal(unknownProbe.status, "active", "unreadable liveness fails closed");
+  assert.equal(unknownProbe.live, false);
+  assert.equal(unknownProbe.reason, "owner liveness could not be verified");
 
   liveness.unreadable.add(100);
-  assert.equal(classify(baseRecord()).status, "unverifiable", "unreadable owner stat fails closed");
+  const unreadable = classify(baseRecord());
+  assert.equal(unreadable.status, "active", "unreadable owner stat fails closed");
+  assert.equal(unreadable.live, false);
   liveness.unreadable.delete(100);
 
   liveness.processes.set(100, { starttime: "owner-start", alive: false });
@@ -207,29 +221,26 @@ test("classifies active, stale, and unverifiable leases with fail-closed identit
     childBootId: "boot-a",
   });
   assert.equal(classify(orphan).status, "active", "live orphan child inside expiry is active");
+  assert.equal(classify(orphan).live, true);
   state.set(NOW_MS + TIMEOUT_MS + DREAM_LOCK_POST_RUN_GRACE_MS);
   assert.equal(classify(orphan).status, "stale", "live orphan child after expiry is stale");
+  assert.equal(classify(orphan).live, false);
   state.set(NOW_MS);
 
-  assert.equal(
-    classify({ ...orphan, childStarttime: null }).status,
-    "unverifiable",
-    "missing child start identity fails closed",
-  );
-  assert.equal(
-    classify({ ...orphan, childBootId: null }).status,
-    "unverifiable",
-    "missing child boot identity fails closed",
-  );
-  assert.equal(
-    classify({ ...orphan, childBootId: "boot-old" }).status,
-    "stale",
-  );
+  for (const record of [
+    { ...orphan, childStarttime: null },
+    { ...orphan, childBootId: null },
+  ]) {
+    const result = classify(record);
+    assert.equal(result.status, "active", "missing child identity fails closed");
+    assert.equal(result.live, false);
+  }
+  assert.equal(classify({ ...orphan, childBootId: "boot-old" }).status, "stale");
   liveness.processes.set(200, { starttime: "child-start", alive: false });
   assert.equal(classify(orphan).status, "stale", "dead orphan child is stale");
 });
 
-test("shared classifier treats a missing processStatus probe as unverifiable", () => {
+test("shared classifier treats a missing or throwing processStatus probe as unknown, not stale", () => {
   const state = clock();
   const baseLiveness = {
     currentBootId: () => "boot-a",
@@ -241,7 +252,8 @@ test("shared classifier treats a missing processStatus probe as unverifiable", (
   const record = baseRecord({ ownerHost: "host-a" });
   const options = { now: state.now, hostname: "host-a" };
   const missingProbe = classifyDreamLockWithLiveness(record, baseLiveness, options);
-  assert.equal(missingProbe.status, "unverifiable");
+  assert.equal(missingProbe.status, "active");
+  assert.equal(missingProbe.live, false);
   assert.match(missingProbe.reason, /owner liveness could not be verified/);
 
   const throwingProbe = classifyDreamLockWithLiveness(
@@ -254,7 +266,8 @@ test("shared classifier treats a missing processStatus probe as unverifiable", (
     },
     options,
   );
-  assert.equal(throwingProbe.status, "unverifiable");
+  assert.equal(throwingProbe.status, "active");
+  assert.equal(throwingProbe.live, false);
 
   const provenDead = classifyDreamLockWithLiveness(
     record,
@@ -309,7 +322,7 @@ test("acquires one row, records child identity scoped by runId, and releases ide
   assert.equal(lease.released, true);
 });
 
-test("retries transient lease release failures and retries an unreleased lease on manager close", (t) => {
+test("logs a release failure once and retries the leftover lease on manager close", (t) => {
   const path = tempDatabase(t);
   const liveness = new FakeLiveness();
   const state = clock();
@@ -338,42 +351,30 @@ test("retries transient lease release failures and retries an unreleased lease o
     now: state.now,
     hostname: "host-a",
     timeoutMs: TIMEOUT_MS,
-    releaseAttempts: 3,
-    releaseRetryDelayMs: 0,
   });
 
-  releaseFailures = 2;
-  const transient = manager.acquire("run-transient");
-  transient.release();
-  assert.equal(transient.released, true);
-  assert.equal(releaseCalls, 3, "two transient failures are retried before success");
-  assert.equal(readLock(path), null, "transient delete failure does not wedge the lock");
-  transient.release();
-  assert.equal(releaseCalls, 3, "successful release stays idempotent");
-
-  releaseFailures = 3;
-  releaseCalls = 0;
   const logs = [];
   const originalError = console.error;
   console.error = (...args) => { logs.push(args.map(String).join(" ")); };
   t.after(() => { console.error = originalError; });
-  const unreleased = manager.acquire("run-close-cleanup");
-  unreleased.release();
-  assert.equal(releaseCalls, 3, "release retries are bounded");
-  assert.equal(unreleased.released, false, "an exhausted release remains retryable");
-  assert.equal(readLock(path).run_id, "run-close-cleanup");
+
+  releaseFailures = 1;
+  const lease = manager.acquire("run-transient");
+  lease.release();
+  assert.equal(releaseCalls, 1, "release makes a single attempt without fixed retry delays");
+  assert.equal(lease.released, false, "a failed release remains tracked for close cleanup");
+  assert.equal(readLock(path).run_id, "run-transient");
   assert.ok(logs.some((line) => line.includes("dream_lock_release_failed")));
 
-  releaseCalls = 0;
   manager.close();
-  assert.equal(unreleased.released, true, "manager close cleans up its owned unreleased lease");
+  assert.equal(releaseCalls, 2, "manager close retries the leftover lease once");
+  assert.equal(lease.released, true);
   assert.equal(readLock(path), null);
-  assert.equal(releaseCalls, 1, "close cleanup releases the tracked lease before closing the store");
   manager.close();
-  assert.equal(releaseCalls, 1, "manager close stays idempotent");
+  assert.equal(releaseCalls, 2, "manager close stays idempotent");
 });
 
-test("refuses active and unverifiable owners and reclaims stale owners or dead children", (t) => {
+test("refuses live and unknown owners and reclaims stale owners or dead children", (t) => {
   const path = tempDatabase(t);
   const liveness = new FakeLiveness();
   const state = clock();
@@ -395,13 +396,13 @@ test("refuses active and unverifiable owners and reclaims stale owners or dead c
   );
   assert.equal(readLock(path).run_id, "owner-run");
 
-  // Unreadable owner process metadata is unverifiable, never auto-stolen.
+  // Unreadable owner process metadata is unknown (active, not live), never auto-stolen.
   liveness.unreadable.add(100);
   assert.throws(
     () => manager.acquire("new-run"),
     (error) => error.code === "dream_running"
       && error.httpStatus === 409
-      && /unverifiable/i.test(error.message)
+      && /cannot be verified/i.test(error.message)
       && error.message.includes("--recover-lock"),
   );
   assert.equal(readLock(path).run_id, "owner-run");
@@ -464,7 +465,7 @@ test("refuses active and unverifiable owners and reclaims stale owners or dead c
   deadChild.release();
 });
 
-test("recovery reports no lock, clears stale and unverifiable rows, and refuses active owners", (t) => {
+test("recovery reports no lock, clears stale and unknown rows, and refuses live owners", (t) => {
   const path = tempDatabase(t);
   const liveness = new FakeLiveness();
   const state = clock();
@@ -506,7 +507,7 @@ test("recovery reports no lock, clears stale and unverifiable rows, and refuses 
   assert.equal(readLock(path), null);
 });
 
-test("treats malformed persisted lock rows as unverifiable and clears them only through explicit recovery", (t) => {
+test("treats malformed persisted lock rows as unknown and clears them only through explicit recovery", (t) => {
   const path = tempDatabase(t);
   const liveness = new FakeLiveness();
   const state = clock();
@@ -532,7 +533,7 @@ test("treats malformed persisted lock rows as unverifiable and clears them only 
       () => manager.acquire("new-run"),
       (error) => error.code === "dream_running"
         && error.httpStatus === 409
-        && /unverifiable/i.test(error.message)
+        && /cannot be verified/i.test(error.message)
         && error.message.includes("--recover-lock"),
     );
     assert.notEqual(readLock(path), null, "malformed lock must fail closed and never be auto-stolen");
@@ -554,7 +555,7 @@ function fakeProcStat(state, ppid, starttime) {
   return `100 (dream) ${fields.join(" ")}\n`;
 }
 
-test("treats an unreadable owner stat as unverifiable and missing pid as stale", (t) => {
+test("treats an unreadable owner stat as unknown and missing pid as stale", (t) => {
   const path = tempDatabase(t);
   const procRoot = mkdtempSync(join(tmpdir(), "pi-kit-dream-lock-proc-"));
   t.after(() => rmSync(procRoot, { recursive: true, force: true }));
@@ -581,7 +582,7 @@ test("treats an unreadable owner stat as unverifiable and missing pid as stale",
     () => manager.acquire("new-run"),
     (error) => error.code === "dream_running"
       && error.httpStatus === 409
-      && /unverifiable/i.test(error.message)
+      && /cannot be verified/i.test(error.message)
       && error.message.includes("--recover-lock"),
   );
   assert.equal(readLock(path).run_id, "owner-run", "unreadable stat must not auto-steal the lock");

@@ -239,12 +239,12 @@ test("completes /pi-kit top-level subcommands, nested arguments, and flags by pr
   assert.deepEqual(getPiKitArgumentCompletions("dream "), [{
     value: "dream --recover-lock",
     label: "--recover-lock",
-    description: "Clear a stale or unverifiable Dream lock without running Dream",
+    description: "Clear a stale or unreadable Dream lock without running Dream",
   }]);
   assert.deepEqual(getPiKitArgumentCompletions("dream --r"), [{
     value: "dream --recover-lock",
     label: "--recover-lock",
-    description: "Clear a stale or unverifiable Dream lock without running Dream",
+    description: "Clear a stale or unreadable Dream lock without running Dream",
   }]);
   for (const command of ["start", "restart", "update"]) {
     assert.deepEqual(getPiKitArgumentCompletions(`${command} `), [{

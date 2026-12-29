@@ -420,7 +420,7 @@ test("an orphan Dream child keeps the lease active until the bounded expiry wind
   assert.equal(readLock(context.home), null, "expired orphan lease is reclaimed and released");
 });
 
-test("unverifiable leases fail closed with the recovery hint and --recover-lock clears unverifiable and stale rows", { timeout: 40_000 }, async (t) => {
+test("unreadable leases fail closed with the recovery hint and --recover-lock clears unreadable and stale rows", { timeout: 40_000 }, async (t) => {
   const context = createContext(t);
   writeHistory(context.home, [ENTRY("user", "foreign owner")]);
   const now = Date.now();
@@ -446,7 +446,7 @@ test("unverifiable leases fail closed with the recovery hint and --recover-lock 
   assert.equal(refused.status, 1, refused.stderr || refused.stdout);
   const error = JSON.parse(refused.stderr);
   assert.equal(error.code, "dream_running");
-  assert.match(error.message, /unverifiable/i);
+  assert.match(error.message, /cannot be verified/i);
   assert.match(error.message, /--recover-lock/);
   assert.equal(readLock(context.home).run_id, "foreign-run", "refused writer must not clear the lease");
   assert.deepEqual(snapshotDreamFiles(context.home), before);
@@ -475,7 +475,7 @@ test("unverifiable leases fail closed with the recovery hint and --recover-lock 
   assert.equal(readLock(context.home), null);
 });
 
-test("malformed persisted lock rows fail closed as unverifiable and --recover-lock clears them for the next Dream", { timeout: 40_000 }, async (t) => {
+test("malformed persisted lock rows fail closed as unknown and --recover-lock clears them for the next Dream", { timeout: 40_000 }, async (t) => {
   const context = createContext(t);
   writeHistory(context.home, [ENTRY("user", "malformed lock recovery")]);
   const now = Date.now();
@@ -497,7 +497,7 @@ test("malformed persisted lock rows fail closed as unverifiable and --recover-lo
   assert.equal(refused.status, 1, refused.stderr || refused.stdout);
   const error = JSON.parse(refused.stderr);
   assert.equal(error.code, "dream_running");
-  assert.match(error.message, /unverifiable/i);
+  assert.match(error.message, /cannot be verified/i);
   assert.match(error.message, /--recover-lock/);
   assert.equal(readLock(context.home).run_id, "", "malformed row must not be auto-stolen");
   assert.deepEqual(snapshotDreamFiles(context.home), before);

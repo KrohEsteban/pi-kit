@@ -136,7 +136,8 @@ export class DreamLockRepository implements DreamLockStore {
             acquired: false,
             record: null,
             classification: {
-              status: "unverifiable",
+              status: "active",
+              live: false,
               reason: DREAM_LOCK_CORRUPT_REASON,
             },
           };

@@ -14,11 +14,9 @@ import {
 } from "../domain/dream-lock.js";
 import type { DreamLockChildIdentity, DreamLockStore, ProcessLiveness, ProcessStatus } from "./ports.js";
 
-
 /**
- * Reads process liveness through the fail-closed ProcessLiveness contract. A missing or throwing
- * `processStatus` probe is unknown and never falls back to the boolean `isAlive` helper, which
- * cannot distinguish a proven-dead process from unverifiable metadata.
+ * Reads process liveness through the ProcessLiveness contract. Missing, throwing, or
+ * unrecognized probes report `unknown` so callers fail closed instead of assuming death.
  */
 export function probeProcessStatus(
   liveness: ProcessLiveness,
@@ -36,8 +34,6 @@ export function probeProcessStatus(
 }
 
 export const DEFAULT_DREAM_LOCK_TIMEOUT_MS = 15 * 60_000;
-export const DEFAULT_DREAM_LOCK_RELEASE_ATTEMPTS = 3;
-export const DEFAULT_DREAM_LOCK_RELEASE_RETRY_DELAY_MS = 25;
 
 export interface DreamLockManagerOptions {
   now?: () => Date;
@@ -45,13 +41,9 @@ export interface DreamLockManagerOptions {
   timeoutMs?: number;
   postRunGraceMs?: number;
   runIdFactory?: () => string;
-  releaseAttempts?: number;
-  releaseRetryDelayMs?: number;
 }
 
 export interface DreamLeaseOptions {
-  releaseAttempts?: number;
-  releaseRetryDelayMs?: number;
   onReleased?: (lease: DreamLease) => void;
 }
 
@@ -60,46 +52,17 @@ export interface DreamLockClassificationOptions {
   hostname?: string;
 }
 
-/**
- * Classifies a persisted lease using the shared liveness probe contract. Missing or failed
- * probes classify as unverifiable so callers fail closed instead of assuming the lease is stale.
- */
 export function classifyDreamLockWithLiveness(
   record: DreamLockRecord,
   liveness: ProcessLiveness,
   options: DreamLockClassificationOptions = {},
 ): DreamLockClassification {
-  const nowMs = (options.now ?? (() => new Date()))().getTime();
-  let currentBootId: string | null = null;
-  let selfStarttime: string | null = null;
-  try {
-    currentBootId = liveness.currentBootId();
-  } catch {
-    currentBootId = null;
-  }
-  try {
-    selfStarttime = liveness.selfStarttime();
-  } catch {
-    selfStarttime = null;
-  }
   const probe: DreamLockProbe = {
     localHost: options.hostname ?? systemHostname(),
-    currentBootId,
-    procAvailable: currentBootId !== null && selfStarttime !== null,
-    nowMs,
-    isAlive: (pid, starttime, bootId) => {
-      const status = probeProcessStatus(liveness, pid, starttime, bootId);
-      if (status === "alive") return true;
-      if (status === "dead") return false;
-      return null;
-    },
+    nowMs: (options.now ?? (() => new Date()))().getTime(),
+    processStatus: (pid, starttime, bootId) => probeProcessStatus(liveness, pid, starttime, bootId),
   };
   return classifyDreamLock(record, probe);
-}
-
-function sleepSync(ms: number): void {
-  if (ms <= 0) return;
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 export interface DreamLockRecoveryResult {
@@ -126,10 +89,10 @@ export function dreamRunningError(
   classification: DreamLockClassification,
   record: DreamLockRecord | null,
 ): AppError {
-  if (classification.status === "unverifiable") {
+  if (!classification.live) {
     return new AppError(
       "dream_running",
-      `Dream lock owner is unverifiable (${ownerLabel(record)}): ${classification.reason}. ${DREAM_LOCK_RECOVERY_HINT}`,
+      `Dream lock state cannot be verified automatically (${ownerLabel(record)}): ${classification.reason}. ${DREAM_LOCK_RECOVERY_HINT}`,
       409,
     );
   }
@@ -150,8 +113,6 @@ export class DreamLockManager {
   readonly #timeoutMs: number;
   readonly #postRunGraceMs: number;
   readonly #runIdFactory: () => string;
-  readonly #releaseAttempts: number;
-  readonly #releaseRetryDelayMs: number;
   readonly #leases = new Set<DreamLease>();
   #closed = false;
 
@@ -171,14 +132,6 @@ export class DreamLockManager {
       throw new AppError("invalid_dream_lock_grace", "Dream lock post-run grace must be non-negative", 500);
     }
     this.#runIdFactory = options.runIdFactory ?? (() => randomUUID());
-    this.#releaseAttempts = options.releaseAttempts ?? DEFAULT_DREAM_LOCK_RELEASE_ATTEMPTS;
-    if (!Number.isSafeInteger(this.#releaseAttempts) || this.#releaseAttempts <= 0) {
-      throw new AppError("invalid_dream_lock_release_attempts", "Dream lock release attempts must be a positive integer", 500);
-    }
-    this.#releaseRetryDelayMs = options.releaseRetryDelayMs ?? DEFAULT_DREAM_LOCK_RELEASE_RETRY_DELAY_MS;
-    if (!Number.isFinite(this.#releaseRetryDelayMs) || this.#releaseRetryDelayMs < 0) {
-      throw new AppError("invalid_dream_lock_release_delay", "Dream lock release retry delay must be non-negative", 500);
-    }
   }
 
   public acquire(runId?: string): DreamLease {
@@ -189,7 +142,7 @@ export class DreamLockManager {
     try {
       const snapshot = this.store.read();
       if (snapshot.status === "corrupt") {
-        throw dreamRunningError({ status: "unverifiable", reason: snapshot.reason }, null);
+        throw dreamRunningError({ status: "active", live: false, reason: snapshot.reason }, null);
       }
       if (snapshot.status === "record") {
         const existing = snapshot.record;
@@ -199,26 +152,23 @@ export class DreamLockManager {
         }
       }
       const acquiredDate = this.#now();
-      const acquiredAtMs = acquiredDate.getTime();
       const acquiredAt = acquiredDate.toISOString();
-      const ownerStarttime = this.#readSelfStarttime();
-      const ownerBootId = this.#readCurrentBootId();
       const record: DreamLockRecord = {
         runId: resolvedRunId,
         ownerHost: this.#hostname,
         ownerPid: process.pid,
-        ownerStarttime,
-        ownerBootId,
+        ownerStarttime: this.#readSelfStarttime(),
+        ownerBootId: this.#readCurrentBootId(),
         childPid: null,
         childStarttime: null,
         childBootId: null,
         acquiredAt,
-        expiresAt: dreamLockExpiresAt(acquiredAtMs, this.#timeoutMs, this.#postRunGraceMs),
+        expiresAt: dreamLockExpiresAt(acquiredDate.getTime(), this.#timeoutMs, this.#postRunGraceMs),
       };
       const outcome = this.store.tryClaim(record, (candidate) => this.#classify(candidate));
       if (!outcome.acquired) {
         const classification = outcome.classification
-          ?? { status: "active", reason: "another Dream run claimed the lock first" };
+          ?? { status: "active", live: false, reason: "another Dream run claimed the lock first" };
         throw dreamRunningError(classification, outcome.record);
       }
       const lease = new DreamLease(
@@ -226,8 +176,6 @@ export class DreamLockManager {
         this.store,
         this.liveness,
         {
-          releaseAttempts: this.#releaseAttempts,
-          releaseRetryDelayMs: this.#releaseRetryDelayMs,
           onReleased: (released) => {
             this.#leases.delete(released);
           },
@@ -243,37 +191,23 @@ export class DreamLockManager {
 
   public recover(): DreamLockRecoveryResult {
     try {
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const snapshot = this.store.read();
-        if (snapshot.status === "empty") return { recovered: false, owner: null };
-        if (snapshot.status === "corrupt") {
-          const cleared = this.store.clearCorrupt();
-          if (cleared.status === "cleared") {
-            return { recovered: true, owner: cleared.record };
-          }
-          continue;
-        }
-        const existing = snapshot.record;
-        const classification = this.#classify(existing);
-        if (classification.status === "active") {
-          throw dreamRunningError(classification, existing);
-        }
-        const cleared = this.store.clear(existing.runId);
-        if (cleared.status === "cleared") {
-          return {
-            recovered: true,
-            owner: cloneDreamLockRecord(cleared.record ?? existing),
-          };
-        }
+      const snapshot = this.store.read();
+      if (snapshot.status === "empty") return { recovered: false, owner: null };
+      if (snapshot.status === "corrupt") {
+        const cleared = this.store.clearCorrupt();
+        if (cleared.status === "cleared") return { recovered: true, owner: null };
+        if (cleared.status === "missing") return { recovered: false, owner: null };
+        throw new Error("Dream lock changed during recovery; retry");
       }
-      const latest = this.store.read();
-      if (latest.status === "empty") return { recovered: false, owner: null };
-      if (latest.status === "corrupt") {
-        throw dreamLockUnavailableError(new Error("Dream lock changed during recovery; retry"));
+      const existing = snapshot.record;
+      const classification = this.#classify(existing);
+      if (classification.live) throw dreamRunningError(classification, existing);
+      const cleared = this.store.clear(existing.runId);
+      if (cleared.status === "cleared") {
+        return { recovered: true, owner: cloneDreamLockRecord(cleared.record ?? existing) };
       }
-      const classification = this.#classify(latest.record);
-      if (classification.status === "active") throw dreamRunningError(classification, latest.record);
-      throw dreamLockUnavailableError(new Error("Dream lock changed during recovery; retry"));
+      if (cleared.status === "missing") return { recovered: false, owner: null };
+      throw new Error("Dream lock changed during recovery; retry");
     } catch (error) {
       if (error instanceof AppError) throw error;
       throw dreamLockUnavailableError(error);
@@ -320,11 +254,8 @@ export class DreamLockManager {
 
 export class DreamLease {
   readonly runId: string;
-  readonly #record: DreamLockRecord;
   readonly #store: DreamLockStore;
   readonly #liveness: ProcessLiveness;
-  readonly #releaseAttempts: number;
-  readonly #releaseRetryDelayMs: number;
   readonly #onReleased: ((lease: DreamLease) => void) | undefined;
   #released = false;
 
@@ -334,12 +265,9 @@ export class DreamLease {
     liveness: ProcessLiveness,
     options: DreamLeaseOptions = {},
   ) {
-    this.#record = cloneDreamLockRecord(record);
     this.runId = record.runId;
     this.#store = store;
     this.#liveness = liveness;
-    this.#releaseAttempts = options.releaseAttempts ?? DEFAULT_DREAM_LOCK_RELEASE_ATTEMPTS;
-    this.#releaseRetryDelayMs = options.releaseRetryDelayMs ?? DEFAULT_DREAM_LOCK_RELEASE_RETRY_DELAY_MS;
     this.#onReleased = options.onReleased;
   }
 
@@ -366,13 +294,7 @@ export class DreamLease {
     }
     const child: DreamLockChildIdentity = { pid, starttime, bootId };
     try {
-      const updated = this.#store.recordChild(this.runId, child);
-      if (updated) {
-        this.#record.childPid = pid;
-        this.#record.childStarttime = starttime;
-        this.#record.childBootId = bootId;
-      }
-      return updated;
+      return this.#store.recordChild(this.runId, child);
     } catch (error) {
       throw dreamLockUnavailableError(error);
     }
@@ -380,25 +302,16 @@ export class DreamLease {
 
   public release(): void {
     if (this.#released) return;
-    let lastError: unknown = null;
-    for (let attempt = 0; attempt < this.#releaseAttempts; attempt += 1) {
-      try {
-        this.#store.release(this.runId);
-        this.#released = true;
-        this.#onReleased?.(this);
-        return;
-      } catch (error) {
-        lastError = error;
-        if (attempt + 1 < this.#releaseAttempts) {
-          sleepSync(this.#releaseRetryDelayMs * 2 ** attempt);
-        }
-      }
+    try {
+      this.#store.release(this.runId);
+      this.#released = true;
+      this.#onReleased?.(this);
+    } catch (error) {
+      logError(defaultLogger, error, {
+        code: "dream_lock_release_failed",
+        runId: this.runId,
+      });
     }
-    logError(defaultLogger, lastError, {
-      code: "dream_lock_release_failed",
-      runId: this.runId,
-      attempts: this.#releaseAttempts,
-    });
   }
 
   public close(): void {

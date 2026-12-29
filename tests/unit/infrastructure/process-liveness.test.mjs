@@ -68,7 +68,7 @@ test("processStatus distinguishes dead pids from unreadable or malformed stat me
   assert.equal(
     liveness.processStatus(125, "987654", "boot-a"),
     "unknown",
-    "non-ENOENT stat read failure is unverifiable",
+    "non-ENOENT stat read failure is unknown",
   );
   assert.equal(
     liveness.isAlive(125, "987654", "boot-a"),
@@ -78,13 +78,13 @@ test("processStatus distinguishes dead pids from unreadable or malformed stat me
 
   mkdirSync(join(root, "126"), { recursive: true });
   writeFileSync(join(root, "126", "stat"), "malformed stat content\n");
-  assert.equal(liveness.processStatus(126, "987654", "boot-a"), "unknown", "malformed stat is unverifiable");
+  assert.equal(liveness.processStatus(126, "987654", "boot-a"), "unknown", "malformed stat is unknown");
 
   rmSync(join(root, "sys", "kernel", "random", "boot_id"), { force: true });
   assert.equal(
     liveness.processStatus(123, "987654", "boot-a"),
     "unknown",
-    "unavailable current boot id makes liveness unverifiable",
+    "unavailable current boot id makes liveness unknown",
   );
 });
 
