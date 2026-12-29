@@ -32,7 +32,7 @@ references to the orchestrator.
 
 - The reviewer is strictly read-only: never edit files, never change repository
   state, never commit, never push, and never call `gh`.
-- The reviewer works from the issue or request, its acceptance criteria, and
+- The reviewer works from the task brief or request, its acceptance criteria, and
   the diff without implementer narrative.
 - Never post pull request comments or reviews or mark a draft ready. Mixed
   authority model: the reviewer is the independent read-only review gate and

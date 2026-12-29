@@ -39,7 +39,7 @@ requested explicitly and has no review loop.
   comments, and marks the pull request ready. `developer` and `reviewer` never
   commit, push, post comments, or call `gh`.
 - The reviewer is strictly read-only and independent: it never edits files and
-  never runs git write commands or `gh`. Its inputs are the issue or request, its
+  never runs git write commands or `gh`. Its inputs are the task brief or request, its
   acceptance criteria, and the diff without implementer narrative; its Findings,
   Follow-ups, and Notes are returned to the orchestrator, which posts them.
 - If the operator asks for `commit` or `push` only, stop at that step.
@@ -194,7 +194,7 @@ requested explicitly and has no review loop.
    operator review: no reviewer, no review loop, and it is never marked ready
    automatically.
 6. For a quality-build pull request, the reviewer reviews the change read-only
-   from the supplied base ref, issue or request, acceptance criteria, and
+   from the supplied base ref, task brief or request, acceptance criteria, and
    working-tree diff without implementer narrative, and returns Findings,
    Follow-ups, and Notes to the orchestrator. The orchestrator posts the
    reviewer's Findings, Follow-ups, and Notes as one atomic pull request comment.

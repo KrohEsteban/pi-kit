@@ -500,6 +500,51 @@ test("review and role contract helpers reject stale wording and keep contract su
   assertCurrentRuntimeGuidance(readFileSync(resolve("src/pi/extension.ts"), "utf8"));
 });
 
+test("docs align task-brief wording, feature coverage, and engine restart/refresh guidance", () => {
+  const reviewerWordingDocs = [
+    ["roles/reviewer.md", readFileSync(resolve("roles/reviewer.md"), "utf8")],
+    ["skills/create-pr/SKILL.md", readFileSync(resolve("skills/create-pr/SKILL.md"), "utf8")],
+    ["skills/code-review/SKILL.md", readFileSync(resolve("skills/code-review/SKILL.md"), "utf8")],
+    ["doc/workflow-contract.md", workflowContract],
+    ["doc/architecture.md", architecture],
+    ["doc/runbook.md", runbook],
+    ["README.md", readme],
+  ];
+  for (const [label, content] of reviewerWordingDocs) {
+    const flatContent = content.replace(/\s+/g, " ");
+    assert.match(flatContent, /task brief or request/i, `${label} must use the task brief or request wording`);
+    assert.doesNotMatch(flatContent, /issue or request/i, `${label} must not keep issue-centric reviewer input wording`);
+  }
+  const flatCommands = commandsAudit.replace(/\s+/g, " ");
+  assert.match(flatCommands, /Engine task routes.*404 chat_not_found/i, "doc/commands.md must document 404 chat_not_found on the engine task routes row");
+  assert.match(flatCommands, /4-column desktop grid/i, "doc/commands.md must document the 4-column desktop layout");
+  assert.match(flatCommands, /#chat-panel-resizer/, "doc/commands.md must document the resizable panel divider");
+  assert.match(flatCommands, /pi_kit_chat_panel_width_v1/, "doc/commands.md must document the persisted panel width");
+  assert.doesNotMatch(commandsAudit, /third desktop\s+grid column|desktop third column/i, "doc/commands.md must not keep the retired third-column wording");
+  const flatRunbook = runbook.replace(/\s+/g, " ");
+  assert.match(
+    flatRunbook,
+    /merged change to parser code, the review\/output contract, or role manifests and prompts requires restarting the engine[^;]*next review/i,
+    "doc/runbook.md must require an engine restart after merged parser/contract/roles changes before the next review",
+  );
+  assert.match(
+    flatRunbook,
+    /after (?:any )?update or restart[^.]*(?:new chat or (?:a )?reload|new chat or reload)/i,
+    "doc/runbook.md must document the post-update refresh rule for already loaded resources",
+  );
+});
+
+test("runtime guidance helper skips role block parsing for prose documents", () => {
+  const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
+  const proseLike = extension.replace("const delegationTools", "const proseGuidance");
+  assert.doesNotThrow(() => assertCurrentRuntimeGuidance(proseLike, { label: "doc/example.md" }));
+  assert.throws(
+    () => assertCurrentRuntimeGuidance(proseLike, { label: "doc/example.md", parseRoleGuidance: true }),
+    /delegationTools/,
+    "explicit role-guidance parsing must still require delegationTools",
+  );
+});
+
 test("scheduling guidance and docs cover cron default chat and job notification inspection", () => {
   const agents = readFileSync(resolve("roles/AGENTS.md"), "utf8");
   assertCronSchedulingContract(agents, { label: "roles/AGENTS.md" });
@@ -562,7 +607,11 @@ test("runtime promptGuidelines pin review authority in developer and reviewer bl
     ];
     for (const [label, mutated] of regressions) {
       assert.throws(
-        () => assertCurrentRuntimeGuidance(mutated, { label: `regressed ${role} promptGuidelines` }),
+        () =>
+          assertCurrentRuntimeGuidance(mutated, {
+            label: `regressed ${role} promptGuidelines`,
+            parseRoleGuidance: true,
+          }),
         new RegExp(`${role} promptGuidelines`),
         `${label} in ${role} guidelines must fail`,
       );
@@ -595,7 +644,11 @@ test("runtime promptGuidelines and descriptions pin the repeated-class brake and
       ["threat-model boundary removed from description", extension.replace(description, withoutDescriptionBoundary)],
     ]) {
       assert.throws(
-        () => assertCurrentRuntimeGuidance(mutated, { label: `regressed ${role} guidance` }),
+        () =>
+          assertCurrentRuntimeGuidance(mutated, {
+            label: `regressed ${role} guidance`,
+            parseRoleGuidance: true,
+          }),
         new RegExp(`${role} (?:description|promptGuidelines)`),
         `${label} in ${role} must fail`,
       );

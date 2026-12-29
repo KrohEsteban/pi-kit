@@ -596,7 +596,7 @@ management remain follow-ups that are not yet implemented.
   is restricted mechanically to read-only git commands and rejects write redirections and `<>`.
   Its session is separate from the
   developer session even for the same task, so it sees only its own prior rounds and never
-  developer history or implementer narrative. It receives the issue or request, its
+  developer history or implementer narrative. It receives the task brief or request, its
   acceptance criteria, and the full change since the task's base commit (committed changes with
   `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and `git status`), without
   implementer narrative; its prompt always shows `Base commit: <sha>`, and its first non-empty line
