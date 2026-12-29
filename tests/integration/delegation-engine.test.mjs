@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -153,6 +154,48 @@ async function chatDelegationChannel(context) {
 
 function ndjson(text) {
   return text.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
+async function slowJsonDelegationRequest(url, body, token, between) {
+  const payload = JSON.stringify(body);
+  const target = new URL(url);
+  return new Promise((resolvePromise, rejectPromise) => {
+    const request = httpRequest({
+      host: target.hostname,
+      port: target.port,
+      method: "POST",
+      path: `${target.pathname}${target.search}`,
+      agent: false,
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(payload),
+        expect: "100-continue",
+        connection: "close",
+      },
+    }, (response) => {
+      let raw = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { raw += chunk; });
+      response.once("end", () => {
+        resolvePromise({
+          status: response.statusCode,
+          body: raw.length === 0 ? null : JSON.parse(raw),
+        });
+      });
+      response.once("error", rejectPromise);
+    });
+    request.once("error", rejectPromise);
+    request.once("continue", () => {
+      Promise.resolve()
+        .then(between)
+        .then(() => { request.end(payload); }, (error) => {
+          request.destroy();
+          rejectPromise(error);
+        });
+    });
+    request.flushHeaders();
+  });
 }
 
 test("engine backs authenticated streaming delegation and artifacts", { timeout: 60_000 }, async (t) => {
@@ -309,6 +352,90 @@ test("deleting a chat revokes its delegation token while live chats keep delegat
   assert.ok(result);
   assert.equal(result.role, "developer");
   assert.match(result.output, /implemented delegated feature/);
+});
+
+test("deleting a chat during a slow delegation body rejects without starting work and live chats keep delegating", { timeout: 45_000 }, async (t) => {
+  const context = setupContext(t);
+  await context.start();
+  const deleted = await chatDelegationChannel(context);
+  const live = await chatDelegationChannel(context);
+  const argsBefore = readFileSync(context.argsLog, "utf8").trim().split("\n").filter(Boolean).length;
+
+  const late = await slowJsonDelegationRequest(`${context.baseUrl}/v1/delegations`, {
+    role: "developer",
+    directory: context.project,
+    task: "A slow body must not start after its chat is deleted.",
+  }, deleted.token, async () => {
+    const response = await fetch(`${context.baseUrl}/v1/sessions/${deleted.chatId}`, {
+      method: "DELETE",
+      headers: deleted.headers,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { deleted: true, id: deleted.chatId });
+  });
+  assert.equal(late.status, 404);
+  assert.equal(late.body.code, "chat_not_found");
+
+  const argsAfter = readFileSync(context.argsLog, "utf8").trim().split("\n").filter(Boolean).length;
+  assert.equal(argsAfter, argsBefore, "deleted chat must not spawn a delegated child");
+  assert.equal(
+    existsSync(context.paths.agentRunsDirectory) ? readdirSync(context.paths.agentRunsDirectory).length : 0,
+    0,
+    "deleted chat must not create delegation artifacts",
+  );
+
+  const accepted = await fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${live.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      role: "developer",
+      directory: context.project,
+      task: "Live chat keeps delegating after another chat is deleted during a slow body.",
+    }),
+  });
+  assert.equal(accepted.status, 200);
+  const result = ndjson(await accepted.text()).find((record) => record.type === "result")?.result;
+  assert.ok(result);
+  assert.equal(result.role, "developer");
+  assert.match(result.output, /implemented delegated feature/);
+});
+
+test("deleting a chat cancels its active delegated child", { timeout: 45_000 }, async (t) => {
+  const pidFile = join(tmpdir(), `pi-kit-delegate-delete-${Date.now()}-${Math.random()}.pid`);
+  const context = setupContext(t, {
+    FAKE_DELEGATE_HANG: "1",
+    FAKE_DELEGATE_PID_FILE: pidFile,
+  });
+  await context.start();
+  const channel = await chatDelegationChannel(context);
+
+  const pending = fetch(`${context.baseUrl}/v1/delegations`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${channel.token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      role: "developer",
+      directory: context.project,
+      task: "Hang until the chat is deleted.",
+    }),
+  });
+  await waitFor(() => existsSync(pidFile), "delegated child pid file");
+  const delegatedPid = Number(readFileSync(pidFile, "utf8"));
+  assert.equal(isAlive(delegatedPid), true);
+
+  const deleted = await fetch(`${context.baseUrl}/v1/sessions/${channel.chatId}`, {
+    method: "DELETE",
+    headers: channel.headers,
+  });
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(await deleted.json(), { deleted: true, id: channel.chatId });
+  const response = await pending;
+  assert.equal(response.status, 200);
+  const records = ndjson(await response.text());
+  const errorRecord = records.find((record) => record.type === "error");
+  assert.ok(errorRecord);
+  assert.equal(errorRecord.code, "delegation_cancelled");
+  await waitFor(() => !isAlive(delegatedPid), "delegated child exited after chat deletion");
+  rmSync(pidFile, { force: true });
 });
 
 test("aborting the extension delegation transport cancels its child and releases the directory", { timeout: 45_000 }, async (t) => {
