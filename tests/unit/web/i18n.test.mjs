@@ -28,6 +28,9 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
 
   for (const key of [
     "chat.avatar_user",
+    "chat.role_user",
+    "chat.role_assistant",
+    "chat.role_tool",
     "chat.tool_output",
     "chat.tool_label",
     "chat.tool_args",
@@ -110,6 +113,12 @@ test("ES/EN catalogs keep key, value, and placeholder parity", async () => {
   assert.equal(translate("en", "chat.remove_label"), "Remove attachment {name}");
   assert.equal(translate("es", "chat.avatar_user"), "TÚ");
   assert.equal(translate("en", "chat.avatar_user"), "YOU");
+  assert.equal(translate("es", "chat.role_user"), "Vos");
+  assert.equal(translate("en", "chat.role_user"), "You");
+  assert.equal(translate("es", "chat.role_assistant"), "Pi");
+  assert.equal(translate("en", "chat.role_assistant"), "Pi");
+  assert.equal(translate("es", "chat.role_tool"), "Herramienta");
+  assert.equal(translate("en", "chat.role_tool"), "Tool");
   assert.equal(translate("es", "chat.tool_output"), "Resultado");
   assert.equal(translate("en", "chat.tool_output"), "Output");
   assert.equal(translate("es", "chat.tool_label"), "Herramienta");
@@ -215,6 +224,8 @@ test("web UI scripts and pages avoid hardcoded user-facing strings", () => {
 
   const chat = read("web/scripts/chat.ts");
   assert.match(chat, /t\("chat\.avatar_user"\)/);
+  assert.match(chat, /t\(`chat\.role_\$\{message\.role\}` as TranslationKey\)/);
+  assert.match(chat, /role\.className = "message-role sr-only"/);
   assert.match(chat, /t\("chat\.tool_output"\)/);
   assert.match(chat, /t\("chat\.tool_label"\)/);
   assert.match(chat, /t\("chat\.tool_args"\)/);

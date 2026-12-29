@@ -338,6 +338,11 @@ function requiredElement<ElementType extends Element>(selector: string): Element
 }
 
 const locale: Locale = document.documentElement.lang === "en" ? "en" : "es";
+const fixedDecimalFormat = new Intl.NumberFormat(locale, {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+  useGrouping: false,
+});
 const sessionList = requiredElement<HTMLElement>("#session-list");
 const sessionFilter = requiredElement<HTMLInputElement>("#session-filter");
 const sessionLoadMore = requiredElement<HTMLButtonElement>("#session-load-more");
@@ -1317,9 +1322,9 @@ function formatArtifactSize(bytes: number): string {
   const safe = Number.isFinite(bytes) && bytes >= 0 ? bytes : 0;
   if (safe < 1024) return `${Math.round(safe)} B`;
   const kib = safe / 1024;
-  if (kib < 1024) return `${kib >= 10 ? kib.toFixed(0) : kib.toFixed(1)} KiB`;
+  if (kib < 1024) return `${kib >= 10 ? kib.toFixed(0) : fixedDecimalFormat.format(kib)} KiB`;
   const mib = kib / 1024;
-  return `${mib >= 10 ? mib.toFixed(0) : mib.toFixed(1)} MiB`;
+  return `${mib >= 10 ? mib.toFixed(0) : fixedDecimalFormat.format(mib)} MiB`;
 }
 
 function setArtifactsStatus(message: string | null): void {
@@ -2648,11 +2653,11 @@ function formatContextTokens(value: number): string {
   const tokens = Math.max(0, Math.round(value));
   if (tokens >= 1_000_000) {
     const millions = tokens / 1_000_000;
-    return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`;
+    return `${Number.isInteger(millions) ? millions : fixedDecimalFormat.format(millions)}M`;
   }
   if (tokens >= 1_000) {
     const thousands = tokens / 1_000;
-    return `${Number.isInteger(thousands) ? thousands : thousands.toFixed(1)}k`;
+    return `${Number.isInteger(thousands) ? thousands : fixedDecimalFormat.format(thousands)}k`;
   }
   return String(tokens);
 }
@@ -2751,7 +2756,7 @@ function renderMessage(message: ChatMessage): HTMLElement {
   const body = document.createElement("div");
   body.className = "message-body";
   const role = document.createElement("p");
-  role.className = "message-role";
+  role.className = "message-role sr-only";
   role.textContent = t(`chat.role_${message.role}` as TranslationKey);
   const text = document.createElement("div");
   if (message.role === "assistant") {
@@ -2790,7 +2795,7 @@ function toolStatusText(status: ToolStatus, durationMs?: number | undefined): st
     ? t("chat.tool_running")
     : status === "done" ? t("chat.tool_done") : t("chat.tool_error");
   if (typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0) {
-    return `${label} · ${(durationMs / 1000).toFixed(1)}s`;
+    return `${label} · ${fixedDecimalFormat.format(durationMs / 1000)}s`;
   }
   return label;
 }
@@ -3015,10 +3020,6 @@ function applyNewContent(stickToBottom: boolean): void {
 function prependHistoryEntries(entries: ChatHistoryEntry[]): void {
   const previousHeight = messages.scrollHeight;
   const previousTop = messages.scrollTop;
-  const anchor = (messages.children[0] as HTMLElement | undefined) ?? null;
-  const anchorTopBefore = anchor !== null && typeof anchor.getBoundingClientRect === "function"
-    ? anchor.getBoundingClientRect().top
-    : null;
   const nodes: HTMLElement[] = [];
   for (const entry of entries) {
     if (!reserveHistoryEntryRender(entry)) continue;
@@ -3031,12 +3032,8 @@ function prependHistoryEntries(entries: ChatHistoryEntry[]): void {
     const node = nodes[index];
     if (node !== undefined) messages.prepend(node);
   }
-  let targetTop = messages.scrollHeight - previousHeight + previousTop;
-  if (anchor !== null && anchorTopBefore !== null && typeof anchor.getBoundingClientRect === "function") {
-    const anchorTopAfter = anchor.getBoundingClientRect().top;
-    const delta = anchorTopAfter - anchorTopBefore;
-    if (Number.isFinite(delta) && delta > 0) targetTop = previousTop + delta;
-  }
+  const addedHeight = Math.max(0, messages.scrollHeight - previousHeight);
+  const targetTop = previousTop + addedHeight;
   if (typeof messages.scrollTo === "function") {
     messages.scrollTo({ top: targetTop, behavior: "instant" });
   } else {

@@ -1094,6 +1094,9 @@ test("English chat client localizes avatars and tool output", { timeout: 20_000 
   assert.ok(!avatars.includes("TÚ"));
   assert.ok(avatars.includes("π"));
   assert.ok(avatars.includes("⚙"));
+  const roles = collectElements(chat.elements.messages, (element) => element.classList.contains("message-role"));
+  assert.deepEqual(roles.map((element) => element.textContent), ["You", "Pi", "Tool"]);
+  assert.ok(roles.every((element) => element.classList.contains("sr-only")), "role labels stay accessible but visually hidden");
 
   const [events] = chat.eventSources;
   events.emit({
@@ -1142,6 +1145,9 @@ test("Spanish chat client localizes avatars and tool output", { timeout: 20_000 
   assert.ok(!avatars.includes("YOU"));
   assert.ok(avatars.includes("π"));
   assert.ok(avatars.includes("⚙"));
+  const roles = collectElements(chat.elements.messages, (element) => element.classList.contains("message-role"));
+  assert.deepEqual(roles.map((element) => element.textContent), ["Vos", "Pi", "Herramienta"]);
+  assert.ok(roles.every((element) => element.classList.contains("sr-only")), "role labels stay accessible but visually hidden");
 
   const [events] = chat.eventSources;
   events.emit({
@@ -1163,6 +1169,67 @@ test("Spanish chat client localizes avatars and tool output", { timeout: 20_000 
   assert.equal(card.open, false, "live tool cards start closed");
   assert.equal(card.querySelector(".tool-label").textContent, "Herramienta");
 });
+
+for (const locale of ["es", "en"]) {
+  test(`chat client formats decimals with the ${locale} locale for context tokens, tool durations, and artifact sizes`, { timeout: 20_000 }, async (t) => {
+    const snapshot = {
+      summary: { id: "chat-a", title: "Chat A", busy: false },
+      messages: [],
+      context: { tokens: 1_500_000, contextWindow: 2_000_000, percent: 75 },
+    };
+    const chat = await mountChat(t, {
+      sessions: [{ id: "chat-a", title: "Chat A", busy: false }],
+      locale,
+      fetch: async (path) => {
+        if (path === "/api/sessions/chat-a?limit=30") return jsonResponse(snapshot);
+        if (path === "/api/sessions/chat-a/commands") return jsonResponse({ commands: [] });
+        if (path === "/api/artifacts/chat-a") {
+          return jsonResponse({
+            artifacts: [
+              { name: "small.md", size: 1536, mtimeMs: 1000, kind: "markdown" },
+              { name: "large.txt", size: 1_572_864, mtimeMs: 1001, kind: "text" },
+              { name: "tiny.txt", size: 17, mtimeMs: 1002, kind: "text" },
+            ],
+          });
+        }
+        return undefined;
+      },
+    });
+    chat.elements["session-list"].querySelectorAll(".session-item")[0].click();
+    await flush(20);
+    assert.equal(
+      chat.elements["context-usage"].textContent,
+      locale === "es" ? "Contexto 75% · 1,5M/2M" : "Context 75% · 1.5M/2M",
+    );
+
+    const [events] = chat.eventSources;
+    events.emit({
+      type: "tool",
+      chatId: "chat-a",
+      toolCallId: "tool-decimal",
+      name: "bash",
+      status: "done",
+      args: "ls",
+      output: "ok",
+      durationMs: 1200,
+    });
+    await flush();
+    const card = chat.elements.messages.querySelector(".tool-card");
+    assert.equal(
+      card.querySelector(".tool-status")?.textContent,
+      locale === "es" ? "Listo · 1,2s" : "Done · 1.2s",
+    );
+
+    chat.elements["artifacts-toggle"].click();
+    await flush(20);
+    const artifactLabels = chat.elements["artifacts-list"].querySelectorAll(".artifact-meta")
+      .map((element) => element.textContent);
+    const decimal = locale === "es" ? "," : ".";
+    assert.ok(artifactLabels.some((text) => text.startsWith(`1${decimal}5 KiB`)), `localized KiB for ${locale}`);
+    assert.ok(artifactLabels.some((text) => text.startsWith(`1${decimal}5 MiB`)), `localized MiB for ${locale}`);
+    assert.ok(artifactLabels.some((text) => text.startsWith("17 B")), "small byte sizes stay integers");
+  });
+}
 
 test("attachment validation errors render near the composer, not in messages", { timeout: 20_000 }, async (t) => {
   const chat = await mountChat(t, { sessions: [] });
