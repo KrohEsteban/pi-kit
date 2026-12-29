@@ -329,8 +329,9 @@ categories are 0. Each pass logs one bounded `notifications_purged` count and de
 success notification, or CLI prune command. Janitor failures (`retention_failed` and
 `notifications_purge_failed`) log with a bounded stack and publish one daily deduplicated `warning`
 with source `retention`, `ref: /operations`, and dedupe key
-`background:<failureClass>:<YYYY-MM-DD>` (UTC), not one notification per retry or tick. Retention
-never touches chat sessions, durable tasks (`tasks/`), artifacts, uploads, or memory history;
+`background:<failureClass>:<YYYY-MM-DD>` (UTC), not one notification per retry or tick.
+Retention never touches chat sessions, durable tasks (`tasks/`), artifacts, uploads, or memory
+history;
 `pi-kit doctor` adds optional read-only `retention` and `task-store` checks. See
 [Retention and purge maintenance](doc/runbook.md#retention-and-purge-maintenance) and
 [Retention and pruning](doc/architecture.md#retention-and-pruning).
