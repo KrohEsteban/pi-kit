@@ -5,9 +5,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { JobScheduler } from "../../../dist/application/job-scheduler.js";
 import { JobService } from "../../../dist/application/job-service.js";
+import { NotificationService } from "../../../dist/application/notification-service.js";
 import { AppError } from "../../../dist/domain/errors.js";
 import { ChatRepository } from "../../../dist/infrastructure/chat-repository.js";
 import { JobRepository } from "../../../dist/infrastructure/job-repository.js";
+import { NotificationRepository } from "../../../dist/infrastructure/notification-repository.js";
 
 function local(year, month, day, hour = 0, minute = 0, second = 0) {
   return new Date(year, month - 1, day, hour, minute, second, 0);
@@ -593,6 +595,51 @@ test("logs notification publish failures without altering the run record", async
     && entry.run_id === run.id));
   const updated = f.jobs.findJob(job.id);
   assert.equal(updated.nextRunAt, new Date(f.base.getTime() + 120_000).toISOString());
+});
+
+test("logs stack and publishes one daily warning when a tick claim fails", async (t) => {
+  const f = fixture(t, { base: new Date("2026-12-14T12:00:00.000Z") });
+  const repository = new NotificationRepository(f.path);
+  const notifications = new NotificationService(repository, f.nowFn);
+  t.after(() => notifications.close());
+  const logs = [];
+  const scheduler = new JobScheduler(f.jobs, f.runner, notifications, {
+    now: f.nowFn,
+    logger: (entry) => { logs.push(entry); },
+  });
+  const job = addJob(f, { name: "Failing claim" });
+  f.jobs.claimDueJob = () => {
+    throw new Error("claim exploded");
+  };
+  f.setNow(new Date("2026-12-14T12:01:00.000Z"));
+
+  await scheduler.tick();
+  assert.equal(f.runner.calls.length, 0);
+  const failures = logs.filter((entry) => entry.event === "job_claim_failed");
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].job_id, job.id);
+  assert.match(failures[0].stack, /Error: claim exploded/);
+  let page = notifications.list();
+  assert.equal(page.notifications.length, 1);
+  assert.equal(page.notifications[0].level, "warning");
+  assert.equal(page.notifications[0].source, "job");
+  assert.equal(page.notifications[0].title, "Job claim failed");
+  assert.match(page.notifications[0].body, /claim exploded/);
+  assert.equal(
+    repository.findByDedupeKey("background:job_claim_failed:2026-12-14")?.id,
+    page.notifications[0].id,
+  );
+
+  f.setNow(new Date("2026-12-14T23:59:00.000Z"));
+  await scheduler.tick();
+  assert.equal(logs.filter((entry) => entry.event === "job_claim_failed").length, 2);
+  assert.equal(notifications.list().notifications.length, 1);
+
+  f.setNow(new Date("2026-12-15T00:00:00.000Z"));
+  await scheduler.tick();
+  page = notifications.list();
+  assert.equal(page.notifications.length, 2);
+  assert.ok(repository.findByDedupeKey("background:job_claim_failed:2026-12-15"));
 });
 
 test("does not run disabled or removed jobs", async (t) => {

@@ -629,7 +629,10 @@ Runtime error logging uses `src/application/logger.ts` on stderr as JSON lines
 (`{ level, code|event, message, stack? }`): expected `AppError` failures keep their `code` or
 `event` and message without a stack, unexpected non-`AppError` failures include a bounded stack,
 and all `notification_publish_failed` sites use the shared helper while preserving their existing
-`code` or `event` key. The engine, CLI, and Dream entry points install
+`code` or `event` key. Background job/update ticks, the retention/notification-purge janitor, and
+best-effort history appends log through `logFailureWithStack`, which always includes a bounded
+stack; background failures also publish the deduplicated warning notification described below. The
+engine, CLI, and Dream entry points install
 `uncaughtException`/`unhandledRejection` handlers that log the failure with its stack and terminate
 with exit code 1 instead of swallowing it. `service/pi-kit-engine.service` keeps
 `Restart=on-failure` with `RestartSec=3` and sets `StartLimitIntervalSec=60`/`StartLimitBurst=5`,
@@ -1685,7 +1688,10 @@ issue #54. `JobRunNotificationProducer` maps each executed/interrupted run to on
 source `job`, level `info`/`error`, English title `Job succeeded/failed: <name>`, job name/id and
 chat metadata plus summary or error and catch-up line, and safe `ref: /?chat=<chatId>` so the
 operator can open the session and review it; `notifications_list` exposes those rows to the agent.
-Publish failures log `notification_publish_failed` without altering the run record. The CLI exposes
+Publish failures log `notification_publish_failed` without altering the run record. A failed job
+tick (top-level tick rejection or per-candidate claim failure) logs `job_tick_failed` or
+`job_claim_failed` with stack and publishes at most one warning per failure class and UTC day with
+source `job` and `ref: /operations`; the normal poll path publishes nothing extra. The CLI exposes
 `pi-kit job add|list|enable|disable|remove|history`; the extension registers one orchestrator-only
 `cron` tool whose `action=add` defaults `chatId` to the current chat (`harness.chatId` from
 `PI_KIT_CHAT_ID`) when omitted, rejects an omitted `chatId` in a terminal session without a current
@@ -1763,7 +1769,8 @@ Notification retention is fixed at 30 days (`NOTIFICATION_RETENTION_DAYS = 30` i
 `src/domain/notification.ts`) and applies to read and unread rows alike. The engine startup and
 24-hour janitor cycle calls `purgeOlderThan()` even when both opt-in purge categories are 0, logs one
 bounded structured `notifications_purged` line with the deleted count and `retention_days`, and
-logs `notifications_purge_failed` on failure. It deletes only rows from `notifications` (never
+logs `notifications_purge_failed` on failure and publishes a daily deduplicated `retention`
+warning. It deletes only rows from `notifications` (never
 `chat_notices`, `jobs`, or `chats`); recent rows, unread counts, `notifications_list`,
 `/v1/notifications`, and the web inbox keep their existing contracts.
 
@@ -1861,6 +1868,17 @@ event delivery idempotent without creating extra notification rows:
   runs with `/?chat=<chatId>` references, info/error levels, summary or error and catch-up policy
   lines, key `job:<runId>:outcome`, and the same non-altering publish-failure logging (see
   Scheduled jobs).
+- Background failures use `reportBackgroundFailure` in `src/application/background-failure.ts`:
+  job scheduler ticks/claims map to source `job`, update delivery poll ticks to source `update`, and
+  the retention janitor plus notification purge to source `retention`. Each failure logs the
+  existing structured event with a bounded stack and publishes one `warning` with
+  `ref: /operations`, `background:<failureClass>:<YYYY-MM-DD>` (UTC) dedupe key, and a bounded body
+  naming the source, class, day, and error; repeated failures of the same class on the same UTC day
+  dedupe to one row and the same class publishes again the next UTC day. Expected benign failures
+  (`chat_not_found` and missing-file cleanup errors) are logged without a notification, publish failures log
+  `notification_publish_failed` without breaking the background loop, and `appendHistory` failures
+  remain log-only with `history_append_failed` plus stack. No cooldown table, schema change, or
+  per-retry notification is added.
 - `MemoryHealthNotificationProducer` records source `memory` warning notifications for unhealthy
   memory context with title `Memory context unhealthy`, a bounded body naming truncated/omitted
   section keys (included/raw/budget chars) and over-cap paths (raw/max chars), and `ref:
@@ -2041,14 +2059,15 @@ recursively, skipping active run directories tracked by the delegation runtime a
 failing closed by skipping the whole agent-run category while the shared Dream lease is active,
 unreadable, or corrupt. Delegated role/session names and canonical UUID agent-run ids are
 validated and symlinks are skipped. There is no
-archive copy, gzip step, pre-archive, retention lock, retention notification, dry-run plan, or CLI
-prune command.
+archive copy, gzip step, pre-archive, retention lock, per-run success notification, dry-run plan, or
+CLI prune command; only background failure warnings are published.
 
 The janitor runs synchronously at engine startup and on a 24-hour `RETENTION_INTERVAL_MS` interval
 (unref'd and cleared on shutdown), and each purge category is skipped when its configured days are
 0. The same startup/24-hour cycle always purges notifications older than the fixed 30-day
 `NOTIFICATION_RETENTION_DAYS` constant independently of purge config, logging one bounded
-`notifications_purged` count line (and `notifications_purge_failed` on failure) while leaving
+`notifications_purged` count line (and `notifications_purge_failed` plus a daily `retention` warning
+on failure), and `retention_failed` failures likewise publish that daily warning, while leaving
 `chat_notices`, `jobs`, and other tables untouched. Chat sessions (`sessions/*.jsonl`), durable tasks
 under `tasks/<chatId>/<taskId>/`, artifacts under `artifacts/`, uploads, and memory history are not
 retention categories: the purge never scans, counts, or deletes them, and they are removed manually

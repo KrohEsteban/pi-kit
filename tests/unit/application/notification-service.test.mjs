@@ -4,6 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { NotificationService } from "../../../dist/application/notification-service.js";
+import {
+  backgroundFailureDedupeKey,
+  isBenignBackgroundFailure,
+  reportBackgroundFailure,
+} from "../../../dist/application/background-failure.js";
 import { AppError } from "../../../dist/domain/errors.js";
 import { classifyNotificationRef } from "../../../dist/domain/notification-ref.js";
 import { NotificationRepository } from "../../../dist/infrastructure/notification-repository.js";
@@ -244,6 +249,125 @@ test("dedupe keys are idempotent within a service and across repository reopens"
   });
   assert.equal(duplicateAfterReopen.id, first.id);
   assert.equal(reopened.list().notifications.length, 2);
+});
+
+test("background failures log stack, dedupe warnings per day and UTC class, and skip benign errors", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-background-failure-test-"));
+  const path = join(root, "state", "pi-kit.sqlite");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let now = new Date("2026-12-14T23:30:00.000Z");
+  const repository = new NotificationRepository(path);
+  const service = new NotificationService(repository, () => now);
+  t.after(() => service.close());
+  const logs = [];
+  const logger = (entry) => logs.push(entry);
+
+  const first = reportBackgroundFailure({
+    source: "job",
+    failureClass: "job_tick_failed",
+    error: new Error("scheduler exploded"),
+    logger,
+    notifications: service,
+    now: () => now,
+  });
+  assert.ok(first);
+  assert.equal(first.level, "warning");
+  assert.equal(first.source, "job");
+  assert.equal(first.title, "Job scheduler tick failed");
+  assert.equal(first.ref, "/operations");
+  assert.match(first.body, /Source: job/);
+  assert.match(first.body, /Error: scheduler exploded/);
+  assert.equal(backgroundFailureDedupeKey("job_tick_failed", now), "background:job_tick_failed:2026-12-14");
+  assert.equal(repository.findByDedupeKey("background:job_tick_failed:2026-12-14")?.id, first.id);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].event, "job_tick_failed");
+  assert.match(logs[0].stack, /Error: scheduler exploded/);
+
+  now = new Date("2026-12-14T23:59:59.000Z");
+  const duplicate = reportBackgroundFailure({
+    source: "job",
+    failureClass: "job_tick_failed",
+    error: new Error("scheduler exploded again"),
+    logger,
+    notifications: service,
+    now: () => now,
+  });
+  assert.equal(duplicate.id, first.id);
+  assert.equal(service.list().notifications.length, 1);
+  assert.equal(logs.length, 2);
+  assert.match(logs[1].stack, /Error: scheduler exploded again/);
+
+  now = new Date("2026-12-15T00:00:00.000Z");
+  const nextDay = reportBackgroundFailure({
+    source: "job",
+    failureClass: "job_tick_failed",
+    error: new Error("next day failure"),
+    logger,
+    notifications: service,
+    now: () => now,
+  });
+  assert.notEqual(nextDay.id, first.id);
+  assert.ok(repository.findByDedupeKey("background:job_tick_failed:2026-12-15"));
+  assert.equal(service.list().notifications.length, 2);
+
+  const updateFailure = reportBackgroundFailure({
+    source: "update",
+    failureClass: "update_tick_failed",
+    error: new Error("update poll exploded"),
+    logger,
+    notifications: service,
+    now: () => now,
+  });
+  assert.equal(updateFailure.source, "update");
+  const retentionFailure = reportBackgroundFailure({
+    source: "retention",
+    failureClass: "retention_failed",
+    error: new Error("janitor exploded"),
+    logger,
+    notifications: service,
+    now: () => now,
+  });
+  assert.equal(retentionFailure.source, "retention");
+  assert.equal(service.list().notifications.length, 4);
+
+  const benignPublished = [];
+  const benignPublisher = {
+    publish(draft) {
+      benignPublished.push(draft);
+      return {
+        ...draft,
+        id: "benign",
+        createdAt: now.toISOString(),
+        ref: draft.ref ?? null,
+        readAt: null,
+      };
+    },
+  };
+  const missingChat = new AppError("chat_not_found", "Chat not found", 404);
+  const missingFile = Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" });
+  assert.equal(isBenignBackgroundFailure(missingChat), true);
+  assert.equal(isBenignBackgroundFailure(missingFile), true);
+  const benignLogs = [];
+  assert.equal(reportBackgroundFailure({
+    source: "job",
+    failureClass: "job_tick_failed",
+    error: missingChat,
+    logger: (entry) => benignLogs.push(entry),
+    notifications: benignPublisher,
+    now: () => now,
+  }), null);
+  assert.equal(reportBackgroundFailure({
+    source: "retention",
+    failureClass: "retention_failed",
+    error: missingFile,
+    logger: (entry) => benignLogs.push(entry),
+    notifications: benignPublisher,
+    now: () => now,
+  }), null);
+  assert.equal(benignPublished.length, 0);
+  assert.equal(benignLogs.length, 2);
+  assert.match(benignLogs[0].stack, /chat_not_found|Chat not found/);
+  assert.match(benignLogs[1].stack, /ENOENT: no such file/);
 });
 
 test("validates dedupe keys and never exposes them on records", (t) => {
