@@ -321,15 +321,16 @@ test("standalone CSS uses safe-area insets without regressing the mobile shell",
   assert.match(blocks.get(".sidebar"), /max\(0rem, var\(--safe-bottom\)\)/);
   assert.match(blocks.get(".chat-header"), /max\(\.65rem, var\(--safe-top\)\)/);
   assert.match(blocks.get(".composer-wrap"), /padding:[^;]*max\(\.75rem, var\(--safe-bottom\)\)/s);
-  for (const side of ["top", "right", "left"]) {
-    assert.match(blocks.get(".composer-wrap"), new RegExp(`var\\(--safe-${side}\\)`), `composer ${side}`);
-  }
+  assert.match(blocks.get(".composer-wrap"), /padding:[^;]*var\(--chat-gutter-left\)/s);
+  assert.match(blocks.get(".composer-wrap"), /padding:[^;]*var\(--chat-gutter-right\)/s);
+  assert.match(blocks.get(".composer-wrap"), /var\(--safe-top\)/);
   const header = blocks.get(".chat-header");
-  for (const side of ["top", "right", "left"]) {
-    assert.match(header, new RegExp(`var\\(--safe-${side}\\)`), `header ${side}`);
-  }
+  assert.match(header, /max\(\.65rem, var\(--safe-top\)\)/);
+  assert.match(header, /var\(--chat-gutter-left\)/);
+  assert.match(header, /var\(--chat-gutter-right\)/);
   assert.doesNotMatch(header, /safe-area-inset-bottom|--safe-bottom/);
-  assert.match(header, /\.65rem max\(var\(--chat-gutter\), var\(--safe-left\)\)/);
+  assert.match(css, /--chat-gutter-left:\s*max\(var\(--chat-gutter\), var\(--safe-left\)\)/);
+  assert.match(css, /--chat-gutter-right:\s*max\(var\(--chat-gutter\), var\(--safe-right\)\)/);
   for (const selector of [".login-shell", ".notifications-shell", ".operations-shell"]) {
     const block = blocks.get(selector);
     for (const side of ["top", "right", "bottom", "left"]) {
