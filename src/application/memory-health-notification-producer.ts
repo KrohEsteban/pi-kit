@@ -8,7 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
-import { AppError, errorMessage, errorStack } from "../domain/errors.js";
+import { AppError, errorMessage } from "../domain/errors.js";
+import { defaultLogger, logError } from "./logger.js";
 import {
   MAX_NOTIFICATION_BODY_CHARS,
   MAX_NOTIFICATION_TITLE_CHARS,
@@ -352,7 +353,7 @@ export class MemoryHealthMonitor {
     this.#refreshIntervalMs = interval;
     this.#cooldownMs = cooldown;
     this.#now = options.now ?? (() => Date.now());
-    this.#log = options.log ?? ((entry) => { console.error(JSON.stringify(entry)); });
+    this.#log = options.log ?? defaultLogger;
     try {
       const persisted = readMemoryHealthState(this.#stateFile);
       if (persisted !== null) {
@@ -369,12 +370,7 @@ export class MemoryHealthMonitor {
         }
       }
     } catch (error) {
-      this.#log({
-        level: "error",
-        event: "memory_health_state_read_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      });
+      logError(this.#log, error, { event: "memory_health_state_read_failed" });
     }
   }
 
@@ -413,12 +409,7 @@ export class MemoryHealthMonitor {
       }
     } catch (error) {
       compactionFailure = errorMessage(error);
-      this.#log({
-        level: "error",
-        event: "memory_compaction_failed",
-        message: compactionFailure,
-        stack: errorStack(error),
-      });
+      logError(this.#log, error, { event: "memory_compaction_failed" });
     }
     if (compaction?.status === "locked") return null;
     if (compaction !== null && compaction.changed) {
@@ -427,12 +418,7 @@ export class MemoryHealthMonitor {
         try {
           refresh.call(this.#memory);
         } catch (error) {
-          this.#log({
-            level: "error",
-            event: "memory_context_refresh_failed",
-            message: errorMessage(error),
-            stack: errorStack(error),
-          });
+          logError(this.#log, error, { event: "memory_context_refresh_failed" });
         }
       }
     }
@@ -440,12 +426,7 @@ export class MemoryHealthMonitor {
     try {
       summary = this.#memory.healthSummary();
     } catch (error) {
-      this.#log({
-        level: "error",
-        event: "memory_health_check_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      });
+      logError(this.#log, error, { event: "memory_health_check_failed" });
       return null;
     }
     const { causes: compactionCauses, details } = this.#compactionIssues(compaction);
@@ -472,12 +453,7 @@ export class MemoryHealthMonitor {
         try {
           record = this.#producer.publishResolution({ dedupeKey }, this.#publisher);
         } catch (error) {
-          this.#log({
-            level: "error",
-            code: "notification_publish_failed",
-            message: errorMessage(error),
-            stack: errorStack(error),
-          });
+          logError(this.#log, error, { code: "notification_publish_failed" });
           return null;
         }
         this.#commitState("healthy", epoch, transition, "healthy", this.#lastNotifiedAt);
@@ -529,12 +505,7 @@ export class MemoryHealthMonitor {
         operatorOverBudget,
       }, this.#publisher);
     } catch (error) {
-      this.#log({
-        level: "error",
-        code: "notification_publish_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      });
+      logError(this.#log, error, { code: "notification_publish_failed" });
       return null;
     }
     this.#commitState(state, epoch, transition, state, now);
@@ -563,12 +534,7 @@ export class MemoryHealthMonitor {
         lastNotifiedAt,
       );
     } catch (error) {
-      this.#log({
-        level: "error",
-        code: "memory_health_state_write_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      });
+      logError(this.#log, error, { code: "memory_health_state_write_failed" });
     }
   }
 

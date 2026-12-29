@@ -7,7 +7,8 @@ import { gzipSync } from "node:zlib";
 import type { ChatSummary } from "../domain/chat.js";
 import type { RuntimePaths } from "../domain/config.js";
 import type { DreamLockReadResult } from "../domain/dream-lock.js";
-import { AppError, errorMessage, errorStack } from "../domain/errors.js";
+import { AppError, errorMessage } from "../domain/errors.js";
+import { defaultLogger, logError } from "./logger.js";
 import {
   MAX_NOTIFICATION_BODY_CHARS,
   type NotificationPublisher,
@@ -1104,12 +1105,7 @@ export class RetentionService {
         ref: "/operations",
       });
     } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        code: "notification_publish_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      }));
+      logError(defaultLogger, error, { code: "notification_publish_failed" });
       return null;
     }
   }

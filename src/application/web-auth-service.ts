@@ -6,6 +6,7 @@ import {
   WEB_SESSION_TTL_MS,
   isValidSessionId,
 } from "../domain/web-auth.js";
+import { defaultLogger, logError } from "./logger.js";
 import { AppError } from "../domain/errors.js";
 
 export interface WebSessionStore {
@@ -149,11 +150,7 @@ export class WebAuthService {
       try {
         this.cleanup();
       } catch (error) {
-        console.error(JSON.stringify({
-          level: "error",
-          event: "web_session_cleanup_failed",
-          message: error instanceof Error ? error.message : String(error),
-        }));
+        logError(defaultLogger, error, { event: "web_session_cleanup_failed" });
       }
     }, Math.max(1_000, intervalMs));
     this.#cleanupTimer.unref?.();

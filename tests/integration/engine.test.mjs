@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { resolveRuntimePaths } from "../../dist/infrastructure/runtime-config.js";
 import { openSqliteDatabase } from "../../dist/infrastructure/sqlite-database.js";
+import { catalogs } from "../../dist/i18n/catalogs.js";
 
 async function waitFor(check, description) {
   const deadline = Date.now() + 15_000;
@@ -39,6 +40,8 @@ async function startEngine(context) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   context.children.push(child);
+  context.stderr = "";
+  child.stderr.on("data", (chunk) => { context.stderr += chunk.toString("utf8"); });
   await waitFor(async () => {
     const response = await fetch(`${context.baseUrl}/healthz`);
     return response.ok;
@@ -347,4 +350,166 @@ test("streams context usage and compaction events and persists compaction histor
 
   await reader.cancel();
   await reading;
+});
+
+test("disconnected SSE clients are cleaned up without crashing the engine", { timeout: 45_000 }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "pi-kit-sse-disconnect-"));
+  const uiScript = join(directory, "ui-script.json");
+  const responseLog = join(directory, "ui-responses.jsonl");
+  writeFileSync(uiScript, JSON.stringify([
+    { id: "sse-cut", method: "editor", title: "Write", prefill: "x" },
+  ]));
+  const context = {
+    directory,
+    home: join(directory, "home"),
+    history: join(directory, "history.json"),
+    args: join(directory, "args.json"),
+    port: 19_000 + Math.floor(Math.random() * 1_000),
+    token: "b".repeat(64),
+    children: [],
+    env: {
+      FAKE_PI_UI_SCRIPT: uiScript,
+      FAKE_PI_UI_RESPONSE_LOG: responseLog,
+      FAKE_PI_UI_WAIT_MS: "20000",
+    },
+  };
+  context.baseUrl = `http://127.0.0.1:${context.port}`;
+  const fakePi = join(directory, "pi");
+  copyFileSync(resolve("tests/integration/fake-pi.mjs"), fakePi);
+  chmodSync(fakePi, 0o755);
+  t.after(async () => {
+    for (const child of context.children) await stopEngine(child);
+    rmSync(directory, { recursive: true, force: true });
+  });
+  await startEngine(context);
+  const headers = { authorization: `Bearer ${context.token}`, "content-type": "application/json" };
+  const created = await (await fetch(`${context.baseUrl}/v1/sessions`, {
+    method: "POST",
+    headers,
+    body: "{}",
+  })).json();
+
+  const openEventStream = async (path) => {
+    const controller = new AbortController();
+    const response = await fetch(`${context.baseUrl}${path}`, { headers, signal: controller.signal });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const events = [];
+    const waiters = [];
+    let buffer = "";
+    const done = (async () => {
+      try {
+        while (true) {
+          const { done: finished, value } = await reader.read();
+          if (finished) return;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary;
+          while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const data = block
+              .split("\n")
+              .filter((line) => line.startsWith("data: "))
+              .map((line) => line.slice(6))
+              .join("\n");
+            if (data.length === 0) continue;
+            const event = JSON.parse(data);
+            events.push(event);
+            for (const waiter of [...waiters]) {
+              if (waiter.predicate(event)) {
+                waiters.splice(waiters.indexOf(waiter), 1);
+                waiter.resolve(event);
+              }
+            }
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
+      }
+    })();
+    done.catch(() => undefined);
+    return {
+      events,
+      waitFor(predicate, description) {
+        const existing = events.find(predicate);
+        if (existing !== undefined) return Promise.resolve(existing);
+        return new Promise((resolvePromise, rejectPromise) => {
+          const waiter = {
+            predicate,
+            resolve: (event) => {
+              clearTimeout(timer);
+              resolvePromise(event);
+            },
+          };
+          const timer = setTimeout(() => {
+            const index = waiters.indexOf(waiter);
+            if (index >= 0) waiters.splice(index, 1);
+            rejectPromise(new Error(`Timed out waiting for ${description}; events=${JSON.stringify(events)}`));
+          }, 15_000);
+          waiters.push(waiter);
+        });
+      },
+      async close() {
+        controller.abort();
+        await done;
+      },
+    };
+  };
+
+  const globalStream = await openEventStream("/v1/events");
+  const uiStream = await openEventStream(`/v1/sessions/${created.session.id}/ui-events`);
+  await Promise.all([
+    globalStream.waitFor((event) => event.type === "ready", "global SSE ready"),
+    uiStream.waitFor((event) => event.type === "ready", "UI SSE ready"),
+  ]);
+
+  const prompt = await fetch(`${context.baseUrl}/v1/sessions/${created.session.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "stream after disconnect" }),
+  });
+  assert.equal(prompt.status, 202);
+  await uiStream.waitFor(
+    (event) => event.type === "ui_request" && event.request?.id === "sse-cut",
+    "pending UI request",
+  );
+  await uiStream.close();
+  const notice = await globalStream.waitFor(
+    (event) => event.type === "notice" && event.message === catalogs.es["chat.extension_ui_disconnected"],
+    "UI disconnect cleanup warning",
+  );
+  assert.equal(notice.level, "warning");
+  await waitFor(() => {
+    if (!existsSync(responseLog)) return false;
+    const lines = readFileSync(responseLog, "utf8").trim().split("\n").filter(Boolean);
+    return lines.length === 1;
+  }, "cancelled UI response logged after disconnect");
+  assert.deepEqual(JSON.parse(readFileSync(responseLog, "utf8").trim()), {
+    type: "extension_ui_response",
+    id: "sse-cut",
+    cancelled: true,
+  });
+  await waitFor(async () => {
+    const snapshot = await (await fetch(`${context.baseUrl}/v1/sessions/${created.session.id}`, { headers })).json();
+    return snapshot.messages.some((message) => message.role === "assistant");
+  }, "assistant reply after UI SSE disconnect");
+
+  await globalStream.close();
+  const secondPrompt = await fetch(`${context.baseUrl}/v1/sessions/${created.session.id}/prompt`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text: "stream after global disconnect" }),
+  });
+  assert.equal(secondPrompt.status, 202);
+  await waitFor(async () => {
+    const snapshot = await (await fetch(`${context.baseUrl}/v1/sessions/${created.session.id}`, { headers })).json();
+    return snapshot.messages.filter((message) => message.role === "assistant").length >= 2;
+  }, "assistant reply after global SSE disconnect");
+  assert.equal(context.children[0].exitCode, null, "engine must stay alive after SSE clients disconnect");
+  assert.equal((await fetch(`${context.baseUrl}/healthz`)).status, 200);
+  assert.doesNotMatch(context.stderr, /uncaught_exception|unhandled_rejection/);
+  const healthyStream = await fetch(`${context.baseUrl}/v1/events`, { headers });
+  assert.equal(healthyStream.status, 200);
+  await healthyStream.body.cancel();
 });

@@ -12,7 +12,8 @@ import { PRUNE_USAGE, parsePruneArgs } from "./presentation/prune-args.js";
 import { startEngine } from "./presentation/engine.js";
 import { migrateDatabaseLocation } from "./infrastructure/database-migration.js";
 import { resolveRuntimePaths } from "./infrastructure/runtime-config.js";
-import { AppError, errorCode, errorMessage } from "./domain/errors.js";
+import { AppError, errorCode } from "./domain/errors.js";
+import { defaultLogger, installProcessErrorHandlers, logError } from "./application/logger.js";
 
 function runJobCommand(argv: string[]): unknown {
   const invocation = parseJobArgs(argv);
@@ -175,10 +176,14 @@ async function main(): Promise<void> {
   console.log(JSON.stringify(result, null, 2));
 }
 
+installProcessErrorHandlers();
+
 main().catch((error: unknown) => {
-  console.error(JSON.stringify({
-    code: errorCode(error) ?? "operation_failed",
-    message: errorMessage(error),
-  }));
-  process.exitCode = 1;
+  try {
+    logError(defaultLogger, error, {
+      code: errorCode(error) ?? "operation_failed",
+    });
+  } finally {
+    process.exitCode = 1;
+  }
 });

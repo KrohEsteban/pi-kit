@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import { AppError, errorMessage } from "../domain/errors.js";
+import { defaultLogger, logError } from "./logger.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import { snapshotSqliteDatabase } from "../infrastructure/sqlite-database.js";
 import { BackupNotificationProducer } from "./backup-notification-producer.js";
@@ -84,11 +85,7 @@ export class BackupService {
     try {
       this.#producer.publish(event, this.notifications);
     } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        code: "notification_publish_failed",
-        message: errorMessage(error),
-      }));
+      logError(defaultLogger, error, { code: "notification_publish_failed" });
     }
   }
 
@@ -213,11 +210,7 @@ export class BackupService {
           try {
             this.cleanupStaging(stagingRoot);
           } catch (error) {
-            console.error(JSON.stringify({
-              level: "error",
-              code: "backup_staging_cleanup_failed",
-              message: errorMessage(error),
-            }));
+            logError(defaultLogger, error, { code: "backup_staging_cleanup_failed" });
           }
         }
       } catch (error) {
@@ -243,11 +236,7 @@ export class BackupService {
         try {
           rmSync(temp, { force: true });
         } catch (error) {
-          console.error(JSON.stringify({
-            level: "error",
-            code: "backup_temp_cleanup_failed",
-            message: errorMessage(error),
-          }));
+          logError(defaultLogger, error, { code: "backup_temp_cleanup_failed" });
         }
       }
     }

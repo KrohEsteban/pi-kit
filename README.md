@@ -346,7 +346,9 @@ pi-kit service install
 ```
 
 This installs `pi-kit-engine.service`, `pi-kit-dream.service`, and `pi-kit-dream.timer`
-(Dream every two hours).
+(Dream every two hours). The engine unit uses `Restart=on-failure` with
+`StartLimitIntervalSec=60`/`StartLimitBurst=5`, so a deterministic crash stops restarting after five
+failed starts in 60 seconds; unexpected errors are logged as JSON on stderr with stack and exit 1.
 
 Or through the Pi command:
 

@@ -73,7 +73,8 @@ import { SystemProcessLiveness, removeEngineRecord, writeEngineRecord } from "..
 import { SystemdManager } from "../infrastructure/systemd-manager.js";
 import { UpdateRepository } from "../infrastructure/update-repository.js";
 import { translate } from "../i18n/catalogs.js";
-import { AppError, errorMessage, errorStack } from "../domain/errors.js";
+import { AppError, errorMessage } from "../domain/errors.js";
+import { defaultLogger, installProcessErrorHandlers, logError } from "../application/logger.js";
 import { RpcPiChildRunner } from "../infrastructure/pi-child-runner.js";
 import { PiDelegationRuntime } from "../infrastructure/pi-delegation-runtime.js";
 import { supervisionInputFromDelegationConfig } from "../application/pi-child.js";
@@ -139,6 +140,20 @@ function decodeNotificationId(raw: string): string {
   }
 }
 
+function streamWritable(response: ServerResponse): boolean {
+  return !response.writableEnded && !response.destroyed;
+}
+
+export function writeSseStream(response: ServerResponse, payload: string): boolean {
+  if (!streamWritable(response)) return false;
+  try {
+    response.write(payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function json(
   response: ServerResponse,
   status: number,
@@ -201,6 +216,7 @@ async function body(request: IncomingMessage, limit = 1_000_000): Promise<Record
 }
 
 export async function startEngine(): Promise<void> {
+  installProcessErrorHandlers();
   const paths = resolveRuntimePaths();
   const processLiveness = new SystemProcessLiveness();
   process.env.PI_KIT_ENGINE_PID = String(process.pid);
@@ -294,13 +310,10 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     onChatDeleted: (chatId) => {
       delegations.revokeChat(chatId);
       retentionRemovals.push(backend.removeChat(chatId).catch((error: unknown) => {
-        console.error(JSON.stringify({
-          level: "error",
+        logError(defaultLogger, error, {
           event: "retention_chat_cleanup_failed",
           chat_id: chatId,
-          message: errorMessage(error),
-          stack: errorStack(error),
-        }));
+        });
       }));
     },
   });
@@ -314,22 +327,12 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
         retention_days: NOTIFICATION_RETENTION_DAYS,
       }));
     } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        event: "notifications_purge_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      }));
+      logError(defaultLogger, error, { event: "notifications_purge_failed" });
     }
     try {
       retentionService.run({ isBusy: (chatId) => backend.isBusy(chatId) });
     } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        event: "retention_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      }));
+      logError(defaultLogger, error, { event: "retention_failed" });
     }
     memoryHealth.check();
     const removals = retentionRemovals.splice(0);
@@ -343,7 +346,9 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   const uiStreams = new Map<string, Set<ServerResponse>>();
   const broadcast = (event: ChatEvent | OperationEvent): void => {
     const payload = `data: ${JSON.stringify(event)}\n\n`;
-    for (const stream of streams) stream.write(payload);
+    for (const stream of streams) {
+      if (!writeSseStream(stream, payload)) streams.delete(stream);
+    }
   };
   const hostUpdate = new HostUpdateService({
     packageRoot,
@@ -352,7 +357,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     dispatcher: systemdManager,
     liveness: processLiveness,
     broadcast,
-    log: (record) => { console.error(JSON.stringify(record)); },
+    log: defaultLogger,
     notifications,
   });
   const closeUiStreams = (chatId: string): void => {
@@ -360,7 +365,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     if (subscribers === undefined) return;
     uiStreams.delete(chatId);
     for (const stream of subscribers) {
-      if (!stream.writableEnded) stream.end();
+      if (streamWritable(stream)) stream.end();
     }
   };
   const closeAllUiStreams = (): void => {
@@ -370,12 +375,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     onEvent: (event) => broadcast(event),
   });
   const logDisposeFailure = (error: unknown): void => {
-    console.error(JSON.stringify({
-      level: "error",
-      event: "runtime_dispose_failed",
-      message: errorMessage(error),
-      stack: errorStack(error),
-    }));
+    logError(defaultLogger, error, { event: "runtime_dispose_failed" });
   };
   const disposeRuntime = async (): Promise<void> => {
     for (const result of await Promise.allSettled([
@@ -402,17 +402,17 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       try {
         memory.appendHistory(event.chatId, event.message.role, event.message.text);
       } catch (error) {
-        console.error(JSON.stringify({
-          level: "error",
-          code: "history_append_failed",
-          message: errorMessage(error),
-          stack: errorStack(error),
-        }));
+        logError(defaultLogger, error, { code: "history_append_failed" });
       }
     }
     if (event.type === "ui_request" || event.type === "ui_resolved") {
       const payload = `data: ${JSON.stringify(event)}\n\n`;
-      for (const stream of uiStreams.get(event.chatId) ?? []) stream.write(payload);
+      const subscribers = uiStreams.get(event.chatId);
+      if (subscribers !== undefined) {
+        for (const stream of subscribers) {
+          if (!writeSseStream(stream, payload)) subscribers.delete(stream);
+        }
+      }
       return;
     }
     broadcast(event);
@@ -678,13 +678,25 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
           connection: "keep-alive",
           "x-accel-buffering": "no",
         });
-        response.write(`data: ${JSON.stringify({ type: "ready" })}\n\n`);
         streams.add(response);
-        const heartbeat = setInterval(() => { response.write(": ping\n\n"); }, 15_000);
-        request.on("close", () => {
-          clearInterval(heartbeat);
+        let closed = false;
+        let heartbeat: ReturnType<typeof setInterval> | null = null;
+        const cleanup = (): void => {
+          if (closed) return;
+          closed = true;
+          if (heartbeat !== null) clearInterval(heartbeat);
           streams.delete(response);
-        });
+        };
+        heartbeat = setInterval(() => {
+          if (!writeSseStream(response, ": ping\n\n")) cleanup();
+        }, 15_000);
+        response.on("error", cleanup);
+        response.on("close", cleanup);
+        request.on("close", cleanup);
+        if (!writeSseStream(response, `data: ${JSON.stringify({ type: "ready" })}\n\n`)) {
+          cleanup();
+          return;
+        }
         return;
       }
       if (url.pathname === "/v1/notifications" && request.method === "GET") {
@@ -790,19 +802,18 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
             connection: "keep-alive",
             "x-accel-buffering": "no",
           });
-          response.write(`data: ${JSON.stringify({ type: "ready" })}\n\n`);
           let subscribers = uiStreams.get(chatId);
           if (subscribers === undefined) {
             subscribers = new Set();
             uiStreams.set(chatId, subscribers);
           }
           subscribers.add(response);
-          for (const pendingRequest of pending) {
-            response.write(`data: ${JSON.stringify({ type: "ui_request", chatId, request: pendingRequest })}\n\n`);
-          }
-          const heartbeat = setInterval(() => { response.write(": ping\n\n"); }, 15_000);
-          request.on("close", () => {
-            clearInterval(heartbeat);
+          let closed = false;
+          let heartbeat: ReturnType<typeof setInterval> | null = null;
+          const cleanup = (): void => {
+            if (closed) return;
+            closed = true;
+            if (heartbeat !== null) clearInterval(heartbeat);
             const current = uiStreams.get(chatId);
             if (current === undefined) return;
             current.delete(response);
@@ -814,16 +825,27 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
                 // Deleting a chat can remove its session while the last UI
                 // stream is still closing; ignore that delete/close race.
                 if (!(error instanceof AppError && error.code === "chat_not_found")) {
-                  console.error(JSON.stringify({
-                    level: "error",
-                    code: "chat_ui_disconnect_failed",
-                    message: errorMessage(error),
-                    stack: errorStack(error),
-                  }));
+                  logError(defaultLogger, error, { code: "chat_ui_disconnect_failed" });
                 }
               }
             }
-          });
+          };
+          heartbeat = setInterval(() => {
+            if (!writeSseStream(response, ": ping\n\n")) cleanup();
+          }, 15_000);
+          response.on("error", cleanup);
+          response.on("close", cleanup);
+          request.on("close", cleanup);
+          if (!writeSseStream(response, `data: ${JSON.stringify({ type: "ready" })}\n\n`)) {
+            cleanup();
+            return;
+          }
+          for (const pendingRequest of pending) {
+            if (!writeSseStream(response, `data: ${JSON.stringify({ type: "ui_request", chatId, request: pendingRequest })}\n\n`)) {
+              cleanup();
+              return;
+            }
+          }
           return;
         }
         if (action === "ui-response" && request.method === "POST") {
@@ -855,7 +877,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       return json(response, 404, { code: "not_found", message: "Not found", request_id: requestId });
     } catch (error) {
       const appError = error instanceof AppError ? error : new AppError("internal_error", errorMessage(error), 500);
-      console.error(JSON.stringify({ level: "error", request_id: requestId, code: appError.code, message: appError.message }));
+      logError(defaultLogger, error, { code: appError.code, request_id: requestId });
       if (!response.headersSent) {
         const extraHeaders: Record<string, string> = appError.retryAfterSeconds === undefined
           ? {}
@@ -891,12 +913,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   } catch (error) {
     await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
     jobScheduler.stop().catch((error: unknown) => {
-      console.error(JSON.stringify({
-        level: "error",
-        event: "job_shutdown_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      }));
+      logError(defaultLogger, error, { event: "job_shutdown_failed" });
     });
     await disposeRuntime();
     throw error;
@@ -916,12 +933,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
   let updateTick: Promise<void> | null = null;
   const jobPoll = setInterval(() => {
     void jobScheduler.tick().catch((error: unknown) => {
-      console.error(JSON.stringify({
-        level: "error",
-        event: "job_tick_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      }));
+      logError(defaultLogger, error, { event: "job_tick_failed" });
     });
   }, JOB_POLL_INTERVAL_MS);
   jobPoll.unref?.();
@@ -934,12 +946,7 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
       await hostUpdate.deliverOutcomes();
     })().catch((error: unknown) => {
       if (shuttingDown) return;
-      console.error(JSON.stringify({
-        level: "error",
-        event: "update_tick_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      }));
+      logError(defaultLogger, error, { event: "update_tick_failed" });
     }).finally(() => {
       updateTick = null;
     });
@@ -954,19 +961,16 @@ async function runEngine(paths: RuntimePaths, processLiveness: SystemProcessLive
     clearInterval(retentionPoll);
     clearInterval(updatePoll);
     const pendingUpdateTick = updateTick;
-    for (const stream of streams) stream.end();
+    for (const stream of streams) {
+      if (streamWritable(stream)) stream.end();
+    }
     streams.clear();
     closeAllUiStreams();
     void (async () => {
       try {
         await jobScheduler.stop();
       } catch (error) {
-        console.error(JSON.stringify({
-          level: "error",
-          event: "job_shutdown_failed",
-          message: errorMessage(error),
-          stack: errorStack(error),
-        }));
+        logError(defaultLogger, error, { event: "job_shutdown_failed" });
       }
       if (pendingUpdateTick !== null) await pendingUpdateTick;
       await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));

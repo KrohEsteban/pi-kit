@@ -1,7 +1,8 @@
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
-import { AppError, errorMessage, errorStack } from "../domain/errors.js";
+import { AppError, errorMessage } from "../domain/errors.js";
+import { defaultLogger, logError } from "./logger.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import type { RoleDefinition } from "../domain/role.js";
 import { DreamLockRepository } from "../infrastructure/dream-lock-repository.js";
@@ -172,18 +173,14 @@ export class DreamService {
   #publishOutcome(
     guard: { published: boolean },
     publish: (publisher: NonNullable<DreamServiceOptions["notifications"]>) => void,
+    context: Record<string, unknown> = {},
   ): void {
     if (guard.published || this.#notifications === undefined) return;
     guard.published = true;
     try {
       publish(this.#notifications);
-    } catch (notifyError) {
-      console.error(JSON.stringify({
-        level: "error",
-        code: "notification_publish_failed",
-        message: errorMessage(notifyError),
-        stack: errorStack(notifyError),
-      }));
+    } catch (error) {
+      logError(defaultLogger, error, { code: "notification_publish_failed", ...context });
     }
   }
 
@@ -193,7 +190,7 @@ export class DreamService {
   ): void {
     this.#publishOutcome(guard, (publisher) => {
       this.#failureProducer.publish(event, publisher);
-    });
+    }, { runId: event.runId });
   }
 
   #publishCompletionOutcome(
@@ -202,7 +199,7 @@ export class DreamService {
   ): void {
     this.#publishOutcome(guard, (publisher) => {
       this.#completionProducer.publish(event, publisher);
-    });
+    }, { runId: event.runId });
   }
 
   public isRunActive(runId: string): boolean {
@@ -215,12 +212,7 @@ export class DreamService {
     try {
       return readHealth.call(this.memory);
     } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        code: "memory_health_check_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      }));
+      logError(defaultLogger, error, { code: "memory_health_check_failed" });
       return null;
     }
   }
@@ -284,12 +276,7 @@ export class DreamService {
         runId,
       }, this.#notifications);
     } catch (error) {
-      console.error(JSON.stringify({
-        level: "error",
-        code: "notification_publish_failed",
-        message: errorMessage(error),
-        stack: errorStack(error),
-      }));
+      logError(defaultLogger, error, { code: "notification_publish_failed", runId });
     }
   }
 
@@ -429,12 +416,7 @@ export class DreamService {
           try {
             lease.recordChild(pid);
           } catch (error) {
-            console.error(JSON.stringify({
-              level: "error",
-              code: "dream_lock_child_record_failed",
-              message: errorMessage(error),
-              stack: errorStack(error),
-            }));
+            logError(defaultLogger, error, { code: "dream_lock_child_record_failed" });
           }
         },
         now: this.#now,
@@ -445,13 +427,7 @@ export class DreamService {
             try {
               compaction = compactMemory.call(this.memory, { respectLease: false });
             } catch (error) {
-              console.error(JSON.stringify({
-                level: "error",
-                code: "memory_compaction_failed",
-                message: errorMessage(error),
-                stack: errorStack(error),
-                runId,
-              }));
+              logError(defaultLogger, error, { code: "memory_compaction_failed", runId });
             }
           }
           this.memory.refreshContext();

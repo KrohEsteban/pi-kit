@@ -576,6 +576,8 @@ test("Dream timer installation keeps the shared launcher and two-hour cadence un
   const dreamUnit = readFileSync(join(unitDirectory, "pi-kit-dream.service"), "utf8");
   const timerUnit = readFileSync(join(unitDirectory, "pi-kit-dream.timer"), "utf8");
   assert.ok(engineUnit.includes(`ExecStart=${launcher} serve`), engineUnit);
+  assert.match(engineUnit, /^StartLimitIntervalSec=60$/m);
+  assert.match(engineUnit, /^StartLimitBurst=5$/m);
   assert.ok(dreamUnit.includes(`ExecStart=${launcher} dream`), dreamUnit);
   assert.equal(timerUnit, templateTimer);
   assert.ok((statSync(launcher).mode & 0o111) !== 0);

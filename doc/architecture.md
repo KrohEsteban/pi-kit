@@ -625,6 +625,23 @@ fails with `chat_capacity` (HTTP 503). Lifecycle events are logged as JSON
 id and reason only, never secrets. Cancelling a chat also cancels its active delegated child.
 Cancelling an idle chat does not spawn a Pi process.
 
+Runtime error logging uses `src/application/logger.ts` on stderr as JSON lines
+(`{ level, code|event, message, stack? }`): expected `AppError` failures keep their `code` or
+`event` and message without a stack, unexpected non-`AppError` failures include a bounded stack,
+and all `notification_publish_failed` sites use the shared helper while preserving their existing
+`code` or `event` key. The engine, CLI, and Dream entry points install
+`uncaughtException`/`unhandledRejection` handlers that log the failure with its stack and terminate
+with exit code 1 instead of swallowing it. `service/pi-kit-engine.service` keeps
+`Restart=on-failure` with `RestartSec=3` and sets `StartLimitIntervalSec=60`/`StartLimitBurst=5`,
+so a deterministic crash stops after five failed starts within 60 seconds instead of restarting
+forever.
+
+Both SSE endpoints (`GET /v1/events` and `GET /v1/sessions/:id/ui-events`) attach an `error`
+listener to the response, skip writes when the response is `writableEnded`/`destroyed` for
+broadcasts and the 15-second heartbeat, and remove the stream from its set and clear the heartbeat
+interval when the request/response closes or errors, so a disconnected client cannot crash the
+engine or leave an active interval behind.
+
 Context usage is a live, non-persisted chat attribute. `PiRpcProcess.sessionStats()` issues
 `get_session_stats` and normalizes `contextUsage` to `{ tokens, contextWindow, percent }`
 (`tokens`/`percent` nullable after compaction); `PiRpcProcess` forwards
