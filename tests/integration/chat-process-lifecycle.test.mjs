@@ -723,6 +723,13 @@ test("cold-start cancel rejects prompt_cancelled without prompt RPC, cleans the 
   await backend.dispose();
 });
 
+const STDERR_CRASH_PI = `
+process.stderr.write("first stderr line\\n" + "x".repeat(5000) + "\\nlast stderr marker\\n", () => {
+  process.exit(9);
+});
+process.stdin.resume();
+`;
+
 const CRASH_ONCE_START_PI = `
 import { existsSync, writeFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
@@ -784,6 +791,36 @@ test("process exit during cold startup rejects pi_process_exited, clears busy, a
   assert.equal(await backend.prompt("chat-crash", "second"), "started");
   await waitFor(() => !backend.isBusy("chat-crash"), "retry settles");
   assert.equal(readLines(context.pidLog).length, 2);
+  await backend.dispose();
+});
+
+test("process exit includes bounded stderr tail in pi_process_exited and output log", { timeout: 30_000 }, async (t) => {
+  const context = makePi(t, { scriptSource: STDERR_CRASH_PI });
+  const { backend, logs } = backendFor(context, { idleTimeoutMs: 5_000 });
+  const events = [];
+  backend.subscribe((event) => events.push(event));
+
+  await assert.rejects(
+    () => backend.prompt("chat-stderr", "first"),
+    (error) => {
+      assert.equal(error.code, "pi_process_exited");
+      assert.equal(error.httpStatus, 502);
+      assert.match(error.message, /Pi exited with code 9/);
+      assert.match(error.message, /last stderr marker/);
+      assert.doesNotMatch(error.message, /first stderr line/);
+      assert.ok(error.message.length < 3_000, "stderr tail must be bounded");
+      return true;
+    },
+  );
+  await waitFor(
+    () => logs.some((entry) => entry.event === "chat_process_exited"),
+    "chat process exit log",
+  );
+  const exitLog = logs.find((entry) => entry.event === "chat_process_exited");
+  assert.equal(exitLog.chat_id, "chat-stderr");
+  assert.match(exitLog.stderr, /last stderr marker/);
+  assert.doesNotMatch(exitLog.stderr, /first stderr line/);
+  assert.ok(events.some((event) => event.type === "error" && /last stderr marker/.test(event.message)));
   await backend.dispose();
 });
 

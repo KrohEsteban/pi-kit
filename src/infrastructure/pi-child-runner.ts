@@ -42,7 +42,7 @@ import {
 import { isEngineCgroupPath, parseCgroupPaths } from "../application/engine-scope.js";
 import { piChildEnvironment } from "../application/pi-environment.js";
 import type { ProcessRunner } from "../application/ports.js";
-import { AppError, errorMessage } from "../domain/errors.js";
+import { AppError, errorMessage, errorStack } from "../domain/errors.js";
 import { SystemProcessRunner } from "./process-runner.js";
 import { appendCaptured, TERMINATE_GRACE_MS } from "./subprocess.js";
 
@@ -353,8 +353,21 @@ export class RpcPiChildRunner implements PiChildRunner {
       terminateGraceMs?: number;
       supervisionTickMs?: number;
       isolation?: PiChildIsolationProbes;
+      log?: (entry: Record<string, unknown>) => void;
     } = {},
   ) {}
+
+  #log(entry: Record<string, unknown>): void {
+    if (this.options.log !== undefined) {
+      try {
+        this.options.log(entry);
+      } catch {
+        // Logging must never disturb the child lifecycle.
+      }
+      return;
+    }
+    console.error(JSON.stringify(entry));
+  }
 
   public async run(request: PiChildRunRequest): Promise<PiChildOutcome> {
     const progressIntervalMs = resolveProgressIntervalMs(request.progressIntervalMs);
@@ -543,7 +556,18 @@ export class RpcPiChildRunner implements PiChildRunner {
         parse: (raw: string) => string[],
       ): Promise<string[]> => this.processRunner.run("git", args, GIT_PROBE_TIMEOUT_MS, { cwd: request.cwd })
         .then((result) => (result.code === 0 ? parse(result.stdout) : []))
-        .catch(() => []);
+        .catch((error: unknown) => {
+          this.#log({
+            level: "error",
+            event: "pi_child_git_probe_failed",
+            run_id: request.runId,
+            role: request.role,
+            probe: args.join(" "),
+            message: errorMessage(error),
+            stack: errorStack(error),
+          });
+          return [];
+        });
 
       const refreshGitFiles = (): Promise<void> => {
         if (request.workspace?.git !== true) return Promise.resolve();
@@ -688,8 +712,15 @@ export class RpcPiChildRunner implements PiChildRunner {
         supervisionProbeInFlight = true;
         try {
           await refreshGitFilesBounded();
-        } catch {
-          // Git probes are non-fatal for supervision.
+        } catch (error) {
+          this.#log({
+            level: "error",
+            event: "pi_child_supervision_tick_failed",
+            run_id: request.runId,
+            role: request.role,
+            message: errorMessage(error),
+            stack: errorStack(error),
+          });
         } finally {
           supervisionProbeInFlight = false;
         }
@@ -871,7 +902,19 @@ export class RpcPiChildRunner implements PiChildRunner {
           await startProbe;
           emitStartProgress();
         }
-        await refreshGitFilesBounded();
+        try {
+          await refreshGitFilesBounded();
+        } catch (error) {
+          this.#log({
+            level: "error",
+            event: "pi_child_git_probe_failed",
+            run_id: request.runId,
+            role: request.role,
+            probe: "final",
+            message: errorMessage(error),
+            stack: errorStack(error),
+          });
+        }
         if (failureReason === "spawn" && createdSessionFile !== null) {
           const orphan = createdSessionFile;
           createdSessionFile = null;
@@ -1039,11 +1082,13 @@ export class RpcPiChildRunner implements PiChildRunner {
           try {
             request.onSpawn?.(spawnedChild.pid);
           } catch (spawnCallbackError) {
-            console.error(JSON.stringify({
+            this.#log({
               level: "error",
+              event: "child_on_spawn_failed",
               code: "child_on_spawn_failed",
               message: errorMessage(spawnCallbackError),
-            }));
+              stack: errorStack(spawnCallbackError),
+            });
           }
         }
         spawnedChild.stdout.on("data", (chunk: Buffer) => {
@@ -1093,21 +1138,52 @@ export class RpcPiChildRunner implements PiChildRunner {
 
       progressTimer = setInterval(() => {
         if (done || !startEmitted) return;
-        void refreshGitFilesBounded().then(() => {
-          if (done || !startEmitted) return;
-          emitProgress("periodic");
-        });
+        void refreshGitFilesBounded()
+          .then(() => {
+            if (done || !startEmitted) return;
+            emitProgress("periodic");
+          })
+          .catch((error: unknown) => {
+            this.#log({
+              level: "error",
+              event: "pi_child_git_probe_failed",
+              run_id: request.runId,
+              role: request.role,
+              probe: "periodic",
+              message: errorMessage(error),
+              stack: errorStack(error),
+            });
+          });
       }, progressIntervalMs);
       progressTimer.unref?.();
 
       supervisionTimer = setInterval(() => {
-        void runSupervisionTick().catch(() => {});
+        void runSupervisionTick().catch((error: unknown) => {
+          this.#log({
+            level: "error",
+            event: "pi_child_supervision_tick_failed",
+            run_id: request.runId,
+            role: request.role,
+            message: errorMessage(error),
+            stack: errorStack(error),
+          });
+        });
       }, supervisionTickMs);
       supervisionTimer.unref?.();
 
       promptAttempted = true;
       writeCommand(promptCommand);
-      startProbe = refreshGitFilesBounded();
+      startProbe = refreshGitFilesBounded().catch((error: unknown) => {
+        this.#log({
+          level: "error",
+          event: "pi_child_git_probe_failed",
+          run_id: request.runId,
+          role: request.role,
+          probe: "startup",
+          message: errorMessage(error),
+          stack: errorStack(error),
+        });
+      });
       void startProbe.then(() => {
         if (!done) emitStartProgress();
       });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AppError, errorMessage } from "../domain/errors.js";
+import { AppError, errorMessage, errorStack } from "../domain/errors.js";
 import {
   JOB_LATE_GRACE_MS,
   JOB_NO_TEXT_SUMMARY,
@@ -124,6 +124,7 @@ export class JobScheduler {
         job_id: event.jobId,
         run_id: event.runId,
         message: errorMessage(error),
+        stack: errorStack(error),
       });
     }
   }
@@ -187,6 +188,7 @@ export class JobScheduler {
           event: "job_claim_failed",
           job_id: candidate.id,
           message: errorMessage(error),
+          stack: errorStack(error),
         });
       }
     }
@@ -203,6 +205,7 @@ export class JobScheduler {
           job_id: claimed.job.id,
           run_id: claimed.runId,
           message: errorMessage(error),
+          stack: errorStack(error),
         });
       })
       .finally(() => {
@@ -230,6 +233,7 @@ export class JobScheduler {
     let failed = false;
     let resultSummary = "";
     let errorText: string | null = null;
+    let failureStack: string | undefined;
     try {
       const actionPromise = this.actionRunner.run({
         chatId: claimed.job.chatId,
@@ -239,6 +243,7 @@ export class JobScheduler {
       resultSummary = await this.#raceAbort(actionPromise, controller.signal);
     } catch (error) {
       failed = true;
+      failureStack = errorStack(error);
       errorText = truncateText(this.#formatError(error, timedOut, timeoutMs), MAX_JOB_ERROR_CHARS);
     } finally {
       clearTimeout(timer);
@@ -264,6 +269,7 @@ export class JobScheduler {
         job_id: claimed.job.id,
         run_id: claimed.runId,
         error: errorText,
+        stack: failureStack,
       });
     } else {
       this.#log({
@@ -296,6 +302,7 @@ export class JobScheduler {
         event: "job_run_skipped",
         job_id: claimed.job.id,
         message: errorMessage(error),
+        stack: errorStack(error),
       });
     }
   }

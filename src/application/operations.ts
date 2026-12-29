@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AppError, errorMessage } from "../domain/errors.js";
+import { AppError, errorMessage, errorStack } from "../domain/errors.js";
 import type { NotificationPublisher } from "../domain/notification.js";
 import { PI_KIT_PACKAGE_SOURCE, boundDiagnostic } from "../domain/update.js";
 import type { ComposeManager } from "../infrastructure/compose-manager.js";
@@ -151,6 +151,7 @@ export class Operations {
         level: "error",
         code: "notification_publish_failed",
         message: boundDiagnostic(errorMessage(error), 500),
+        stack: errorStack(error),
       }));
     }
   }

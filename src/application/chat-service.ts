@@ -24,7 +24,7 @@ import {
   type ChatHistorySnapshot,
 } from "../domain/chat-history.js";
 import type { ExtensionUiReply, ExtensionUiRequest } from "../domain/extension-ui.js";
-import { AppError, errorMessage } from "../domain/errors.js";
+import { AppError, errorMessage, errorStack } from "../domain/errors.js";
 import {
   DEFAULT_CHAT_TITLE,
   deriveChatTitle,
@@ -415,7 +415,9 @@ export class ChatService {
 
       const abortWith = (error: AppError): void => {
         finish(() => reject(error));
-        void this.backend.cancel(chatId).catch(() => undefined);
+        void this.backend.cancel(chatId).catch((cancelError: unknown) => {
+          this.#logCancelFailure(chatId, cancelError);
+        });
       };
 
       const onAbort = (): void => {
@@ -560,6 +562,20 @@ export class ChatService {
     }
   }
 
+  #logCancelFailure(chatId: string, error: unknown): void {
+    try {
+      this.#logger({
+        level: "error",
+        event: "chat_cancel_failed",
+        chat_id: chatId,
+        message: errorMessage(error),
+        stack: errorStack(error),
+      });
+    } catch {
+      // Logging must never mask the turn rejection or stop cancellation.
+    }
+  }
+
   #logCleanupFailure(chatId: string, error: unknown): void {
     try {
       this.#logger({
@@ -567,6 +583,7 @@ export class ChatService {
         code: "prompt_attachment_cleanup_failed",
         chat_id: chatId,
         message: errorMessage(error),
+        stack: errorStack(error),
       });
     } catch {
       // Logging must never mask the primary prompt rejection.

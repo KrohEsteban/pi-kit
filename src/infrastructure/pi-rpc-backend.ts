@@ -7,7 +7,7 @@ import {
   DEFAULT_MAX_RESIDENT_CHATS,
   type RuntimePaths,
 } from "../domain/config.js";
-import { AppError, errorMessage, promptCancelledError } from "../domain/errors.js";
+import { AppError, errorMessage, errorStack, promptCancelledError } from "../domain/errors.js";
 import { boundDiagnostic } from "../domain/update.js";
 import type { ExtensionUiCancelReason, ExtensionUiReply, ExtensionUiRequest } from "../domain/extension-ui.js";
 import type {
@@ -31,7 +31,7 @@ export interface PiRpcBackendOptions {
 
 const MAX_CONTEXT_USAGE_ERROR_CHARS = 300;
 
-type ProcessStopReason = "idle" | "capacity" | "context" | "deleted" | "cancelled";
+type ProcessStopReason = "idle" | "capacity" | "context" | "deleted" | "cancelled" | "shutdown";
 
 interface PromptAttempt {
   readonly id: number;
@@ -230,7 +230,9 @@ export class PiRpcBackend implements ChatBackend {
     this.#clearIdleTimer(chatId);
     this.#busy.delete(chatId);
     if (process !== undefined) {
-      const stopping = process.stop().catch(() => undefined);
+      const stopping = process.stop().catch((error: unknown) => {
+        this.#logStopFailure(chatId, "deleted", error);
+      });
       this.#pendingStops.add(stopping);
       void stopping.finally(() => { this.#pendingStops.delete(stopping); });
       await stopping;
@@ -264,10 +266,27 @@ export class PiRpcBackend implements ChatBackend {
       this.#processes.delete(chatId);
       this.#logger({ event: "chat_process_stop", chat_id: chatId, reason: "shutdown" });
     }
-    await Promise.all(entries.map(([, process]) => process.stop().catch(() => undefined)));
+    await Promise.all(entries.map(([chatId, process]) => process.stop().catch((error: unknown) => {
+      this.#logStopFailure(chatId, "shutdown", error);
+    })));
     if (this.#pendingStops.size > 0) await Promise.allSettled([...this.#pendingStops]);
     this.#busy.clear();
     this.#listeners.clear();
+  }
+
+  #logStopFailure(chatId: string, reason: ProcessStopReason, error: unknown): void {
+    try {
+      this.#logger({
+        level: "error",
+        event: "chat_process_stop_failed",
+        chat_id: chatId,
+        reason,
+        message: errorMessage(error),
+        stack: errorStack(error),
+      });
+    } catch {
+      // Logging must never block process cleanup.
+    }
   }
 
   #syncContext(): string {
@@ -399,7 +418,9 @@ export class PiRpcBackend implements ChatBackend {
       this.#logger({ event: "chat_process_reap", chat_id: chatId, reason });
     }
     const stopping = process.stop()
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        this.#logStopFailure(chatId, reason, error);
+      })
       .then(() => {
         this.#logger({ event: "chat_process_stop", chat_id: chatId, reason });
       });
