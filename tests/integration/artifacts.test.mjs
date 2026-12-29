@@ -54,6 +54,48 @@ function rawJson(text) {
   return JSON.parse(text);
 }
 
+async function slowJsonArtifactRequest(url, method, body, token, between) {
+  const payload = JSON.stringify(body);
+  const target = new URL(url);
+  return new Promise((resolvePromise, rejectPromise) => {
+    const request = httpRequest({
+      host: target.hostname,
+      port: target.port,
+      method,
+      path: `${target.pathname}${target.search}`,
+      agent: false,
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(payload),
+        expect: "100-continue",
+        connection: "close",
+      },
+    }, (response) => {
+      let raw = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { raw += chunk; });
+      response.once("end", () => {
+        resolvePromise({
+          status: response.statusCode,
+          body: raw.length === 0 ? null : JSON.parse(raw),
+        });
+      });
+      response.once("error", rejectPromise);
+    });
+    request.once("error", rejectPromise);
+    request.once("continue", () => {
+      Promise.resolve()
+        .then(between)
+        .then(() => { request.end(payload); }, (error) => {
+          request.destroy();
+          rejectPromise(error);
+        });
+    });
+    request.flushHeaders();
+  });
+}
+
 function assertArtifactHeaders(response) {
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   assert.equal(response.headers.get("cache-control"), "no-store");
@@ -263,6 +305,25 @@ test("artifact endpoints enforce auth, limits, conflicts, serving headers, and d
   assert.equal(absoluteForm.headers["x-content-type-options"], "nosniff");
   assert.equal(absoluteForm.headers["cache-control"], "no-store");
   assert.equal(absoluteForm.headers["content-security-policy"], ARTIFACT_CSP);
+
+  const raceChat = await createChat("Chat race upload");
+  const lateUpload = await slowJsonArtifactRequest(
+    artifactUrl(raceChat),
+    "POST",
+    { name: "late.txt", mimeType: "text/plain", data: base64("late") },
+    token,
+    async () => {
+      const deleted = await fetch(`${baseUrl}/v1/sessions/${raceChat}`, {
+        method: "DELETE",
+        headers: engineHeaders,
+      });
+      assert.equal(deleted.status, 200);
+      assert.equal(existsSync(join(home, "artifacts", raceChat)), false);
+    },
+  );
+  assert.equal(lateUpload.status, 404);
+  assert.equal(lateUpload.body.code, "chat_not_found");
+  assert.equal(existsSync(join(home, "artifacts", raceChat)), false);
 
   const deleted = await fetch(artifactUrl(chatA, "payload.bin"), {
     method: "DELETE",
