@@ -1417,20 +1417,16 @@ advisory if over budget), and serializes memory mutations with Dream through the
 cross-process `dream_locks` lease or skips while a Dream run is active; it also runs after a
 successful Dream run. An unhealthy summary publishes a bounded `warning` notification (`Memory
 context unhealthy`, source `memory`, `ref: /operations`) naming truncated/omitted section keys with
-included/raw/budget chars and over-cap paths with raw/max chars. Causes are deduped by cause class
-(path plus truncated/omitted/over-cap, no exact char counts) so size drift while already over cap
-does not re-notify, with a 60-second cooldown across edit transitions; recovery publishes a
-`Memory context healthy` info resolution notification in `/notifications`. The monitor
-persists version 2 state (`healthy` or `unhealthy:<cause-class signature>`, random epoch, monotonic
-transition, last notified state, last-notified timestamp) atomically with mode 600 in
-`PI_KIT_HOME/run/memory-health.json`, reading it on construction. Repeated checks and restarts
-with the same cause publish nothing; new and recurring incidents use
-`memory:health:<24-hex cause-class hash>:r<epoch>-<transition>` so old rows with the same cause
-class do not suppress recurrence and the SQLite unique dedupe key only guards concurrent duplicate
-transition attempts. Legacy version 1 `unhealthy:` state is migrated in place and suppresses the
-first post-upgrade evaluation so no unintended extra warning is emitted. Missing, corrupt, or
-unreadable state is treated as unknown fail-safe (an unhealthy check publishes and rewrites it);
-publish, evaluation, compaction, and state read/write failures log
+included/raw/budget chars and over-cap paths with raw/max chars. Notifications dedupe by health
+state only: one warning on the transition to unhealthy, no repeats while memory stays unhealthy
+regardless of size or cause drift, and a `Memory context healthy` info resolution notification on
+recovery with no cooldown or cause-class hash. The monitor persists a single simplified state
+(`healthy` or `unhealthy`) atomically with mode 600 as `{version: 2, state}` in
+`PI_KIT_HOME/run/memory-health.json`, reading it on construction. Legacy version 1 files carrying
+cause signatures, epoch, and transition are read tolerantly and rewritten in the simplified format
+without deleting memory; repeated checks and restarts with the same state publish nothing. A
+missing, corrupt, or unreadable state file is treated as unknown fail-safe (an unhealthy check
+publishes and rewrites it); publish, evaluation, compaction, and state read/write failures log
 `notification_publish_failed`/`memory_health_check_failed`/`memory_compaction_failed`/
 `memory_health_state_read_failed`/`memory_health_state_write_failed` without blocking startup or
 refresh, and a failed state write after publish still advances in-memory state so the running
@@ -1856,19 +1852,17 @@ event delivery idempotent without creating extra notification rows:
   Scheduled jobs).
 - `MemoryHealthNotificationProducer` records source `memory` warning notifications for unhealthy
   memory context with title `Memory context unhealthy`, a bounded body naming truncated/omitted
-  section keys (included/raw/budget chars) and over-cap paths (raw/max chars), `ref: /operations`,
-  and cause-class transition dedupe keys described above; recovery publishes a `Memory context
-  healthy` info resolution notification. The monitor persists version 2 state in
-  `PI_KIT_HOME/run/memory-health.json` (mode 600, atomic rewrite); dedupe is by cause class (path
-  plus truncated/omitted/over-cap, no exact char counts) with a 60-second cooldown across edit
-  transitions, so size drift while already over cap does not re-notify. Repeated checks with the
-  same cause publish nothing; new and recurring incidents use
-  `memory:health:<24-hex cause-class hash>:r<epoch>-<transition>`. Legacy version 1 `unhealthy:`
-  state migrates in place without an extra post-upgrade warning. Missing, corrupt, or unreadable
-  state is treated as unknown fail-safe and rewritten; failures log
+  section keys (included/raw/budget chars) and over-cap paths (raw/max chars), and `ref:
+  /operations`; recovery publishes a `Memory context healthy` info resolution notification. Dedupe
+  is by health state: one warning on transition to unhealthy and one resolution on recovery, with
+  no repeat while the state is unchanged and no cooldown or cause-class hash. The monitor persists
+  the simplified `{version: 2, state}` state (`healthy` or `unhealthy`) in
+  `PI_KIT_HOME/run/memory-health.json` (mode 600, atomic rewrite), reading legacy version 1 state
+  tolerantly and rewriting it in the new format. Missing, corrupt, or unreadable state is treated
+  as unknown fail-safe and rewritten; failures log
   `notification_publish_failed`/`memory_health_check_failed`/`memory_compaction_failed`/
   `memory_health_state_read_failed`/`memory_health_state_write_failed` and never break startup or
-  refresh.
+  refresh. Dream maintenance escalations keep the `memory:health:dream-<runId>` dedupe key.
 
 Explicit non-goals for this notification contract: no supervisor progress or warning notifications,
 no external delivery channels, no notification groups/threads or user-facing edit/delete (automatic

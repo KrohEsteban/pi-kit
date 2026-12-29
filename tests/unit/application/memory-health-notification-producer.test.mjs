@@ -203,15 +203,12 @@ test("memory health monitor logs compaction failures and still publishes health"
   assert.equal(publisher.published.length, 1);
 });
 
-test("memory health monitor dedupes cause class across size drift and applies cooldown across edits", (t) => {
+test("memory health monitor dedupes by health state across size and cause drift", (t) => {
   const { paths, memory } = fixture(t);
   const memoryFile = join(paths.home, "memory", "MEMORY.md");
-  let nowMs = 1_000_000;
   const publisher = fakePublisher();
   const monitor = new MemoryHealthMonitor(memory, publisher, {
     stateFile: paths.memoryHealthStateFile,
-    now: () => nowMs,
-    cooldownMs: 60_000,
   });
   t.after(() => monitor.dispose());
 
@@ -220,37 +217,33 @@ test("memory health monitor dedupes cause class across size drift and applies co
   assert.equal(publisher.published.length, 1);
   assert.equal(first.level, "warning");
   assert.match(first.body, /Compaction skipped for memory\/MEMORY\.md/);
-  assert.match(publisher.published[0].dedupeKey, /^memory:health:[0-9a-f]{24}:r[0-9a-f]{12}-1$/);
+  assert.equal(publisher.published[0].dedupeKey, undefined);
 
   writeFileSync(memoryFile, "m".repeat(4_100));
-  assert.equal(monitor.check(), null, "size drift in the same cause class does not re-notify");
+  assert.equal(monitor.check(), null, "size drift while unhealthy does not re-notify");
   assert.equal(publisher.published.length, 1);
 
   writeFileSync(join(paths.home, "SOUL.md"), "s".repeat(1_500));
-  assert.equal(monitor.check(), null, "changed cause inside cooldown is suppressed");
+  assert.equal(monitor.check(), null, "changed cause while unhealthy does not re-notify");
   assert.equal(publisher.published.length, 1);
-  nowMs += 60_000;
-  const changed = monitor.check();
-  assert.equal(publisher.published.length, 2);
-  assert.match(changed.body, /Section identity: truncated/);
-  assert.match(changed.dedupeKey, /-2$/);
+
+  const state = JSON.parse(readFileSync(paths.memoryHealthStateFile, "utf8"));
+  assert.deepEqual(state, { version: 2, state: "unhealthy" });
 });
 
 test("memory health monitor publishes a resolution notice on recovery", (t) => {
   const { paths, memory } = fixture(t);
   const memoryFile = join(paths.home, "memory", "MEMORY.md");
-  let nowMs = 2_000_000;
   const publisher = fakePublisher();
   const monitor = new MemoryHealthMonitor(memory, publisher, {
     stateFile: paths.memoryHealthStateFile,
-    now: () => nowMs,
   });
   t.after(() => monitor.dispose());
 
   writeFileSync(memoryFile, "m".repeat(4_000));
   monitor.check();
   assert.equal(publisher.published.length, 1);
-  const initialKey = publisher.published[0].dedupeKey;
+  assert.equal(publisher.published[0].dedupeKey, undefined);
 
   writeFileSync(memoryFile, "# Long-term memory\n\nshort core\n");
   const resolution = monitor.check();
@@ -259,16 +252,15 @@ test("memory health monitor publishes a resolution notice on recovery", (t) => {
   assert.equal(resolution.source, "memory");
   assert.equal(resolution.title, "Memory context healthy");
   assert.match(resolution.body, /Resolution:/);
+  assert.equal(resolution.dedupeKey, undefined);
   assert.equal(monitor.check(), null, "repeated healthy checks stay quiet");
   assert.equal(publisher.published.length, 2);
 
   writeFileSync(memoryFile, "m".repeat(4_000));
-  assert.equal(monitor.check(), null, "recurrence inside cooldown is suppressed");
-  nowMs += 60_000;
   const recurring = monitor.check();
-  assert.equal(publisher.published.length, 3);
-  assert.notEqual(recurring.dedupeKey, initialKey);
-  assert.match(recurring.dedupeKey, /-3$/);
+  assert.equal(publisher.published.length, 3, "recurrence publishes immediately after healthy");
+  assert.equal(recurring.level, "warning");
+  assert.equal(recurring.dedupeKey, undefined);
 });
 
 test("memory health monitor escalates without blind truncation when Preferences alone exceed cap", (t) => {
@@ -400,84 +392,57 @@ test("memory health monitor throttles refresh-triggered checks and coalesces bur
     }),
     /memory health refresh interval/,
   );
-  assert.throws(
-    () => new MemoryHealthMonitor(stubMemory, fakePublisher(), {
-      stateFile,
-      cooldownMs: -1,
-      log: () => {},
-    }),
-    /memory health cooldown/,
-  );
 });
 
-test("memory health monitor persists version 2 cause state across restarts", (t) => {
+test("memory health monitor persists simplified state across restarts", (t) => {
   const { paths, memory } = fixture(t);
   const memoryFile = join(paths.home, "memory", "MEMORY.md");
   const stateFile = paths.memoryHealthStateFile;
-  let nowMs = 5_000_000;
   writeFileSync(memoryFile, "m".repeat(4_000));
 
   const firstPublisher = fakePublisher();
-  const firstMonitor = new MemoryHealthMonitor(memory, firstPublisher, {
-    stateFile,
-    now: () => nowMs,
-  });
+  const firstMonitor = new MemoryHealthMonitor(memory, firstPublisher, { stateFile });
   const first = firstMonitor.check();
+  assert.equal(first.level, "warning");
   firstMonitor.dispose();
   assert.equal(firstPublisher.published.length, 1);
   assert.equal(statSync(stateFile).mode & 0o777, 0o600);
   assert.deepEqual(readdirSync(paths.runDirectory), ["memory-health.json"]);
   const persisted = JSON.parse(readFileSync(stateFile, "utf8"));
-  assert.equal(persisted.version, 2);
-  assert.equal(persisted.state, "unhealthy:section:memory/MEMORY.md:truncated|index:memory/MEMORY.md:over-cap|structure:memory/MEMORY.md");
-  assert.equal(persisted.lastNotifiedState, persisted.state);
-  assert.equal(persisted.lastNotifiedAt, nowMs);
-  assert.match(persisted.epoch, /^[0-9a-f]{12}$/);
-  assert.equal(persisted.transition, 1);
+  assert.deepEqual(persisted, { version: 2, state: "unhealthy" });
 
   const secondPublisher = fakePublisher();
-  const secondMonitor = new MemoryHealthMonitor(memory, secondPublisher, {
-    stateFile,
-    now: () => nowMs,
-  });
-  assert.equal(secondMonitor.check(), null, "persisted cause suppresses restart duplicate");
+  const secondMonitor = new MemoryHealthMonitor(memory, secondPublisher, { stateFile });
+  assert.equal(secondMonitor.check(), null, "persisted state suppresses restart duplicate");
   assert.equal(secondPublisher.published.length, 0);
   writeFileSync(memoryFile, "# Long-term memory\n\nshort core\n");
   const resolution = secondMonitor.check();
   assert.equal(resolution.level, "info");
   secondMonitor.dispose();
   const healthy = JSON.parse(readFileSync(stateFile, "utf8"));
-  assert.equal(healthy.state, "healthy");
-  assert.equal(healthy.lastNotifiedState, "healthy");
-  assert.equal(healthy.epoch, persisted.epoch);
-  assert.equal(healthy.transition, 2);
+  assert.deepEqual(healthy, { version: 2, state: "healthy" });
 
   writeFileSync(memoryFile, "m".repeat(4_000));
-  nowMs = (persisted.lastNotifiedAt ?? 0) + 60_000;
   const thirdPublisher = fakePublisher();
-  const thirdMonitor = new MemoryHealthMonitor(memory, thirdPublisher, {
-    stateFile,
-    now: () => nowMs,
-  });
+  const thirdMonitor = new MemoryHealthMonitor(memory, thirdPublisher, { stateFile });
   const recurring = thirdMonitor.check();
   thirdMonitor.dispose();
   assert.equal(thirdPublisher.published.length, 1);
-  assert.notEqual(recurring.dedupeKey, first.dedupeKey);
-  assert.match(recurring.dedupeKey, new RegExp(`^memory:health:[0-9a-f]{24}:r${persisted.epoch}-3$`));
+  assert.equal(recurring.level, "warning");
+  assert.equal(recurring.dedupeKey, undefined);
 });
 
-test("memory health monitor migrates legacy v1 unhealthy state without an extra warning", (t) => {
+test("memory health monitor migrates legacy v1 state to the simplified format without extra warnings", (t) => {
   const { paths, memory } = fixture(t);
   const memoryFile = join(paths.home, "memory", "MEMORY.md");
   writeFileSync(memoryFile, "m".repeat(4_000));
   mkdirSync(paths.runDirectory, { recursive: true, mode: 0o700 });
-  const epoch = "abcdef123456";
   writeFileSync(
     paths.memoryHealthStateFile,
     `${JSON.stringify({
       version: 1,
       state: "unhealthy:section:memory:truncated:3800:4000:3800|index:memory/MEMORY.md:4000:3800",
-      epoch,
+      epoch: "abcdef123456",
       transition: 3,
     }, null, 2)}\n`,
     { mode: 0o600 },
@@ -491,13 +456,34 @@ test("memory health monitor migrates legacy v1 unhealthy state without an extra 
 
   assert.equal(monitor.check(), null, "legacy unhealthy state suppresses first post-upgrade warning");
   assert.equal(publisher.published.length, 0);
-  const migrated = JSON.parse(readFileSync(paths.memoryHealthStateFile, "utf8"));
-  assert.equal(migrated.version, 2);
-  assert.equal(migrated.epoch, epoch);
-  assert.equal(migrated.transition, 3);
-  assert.match(migrated.state, /^unhealthy:section:memory\/MEMORY\.md:truncated/);
-  assert.equal(monitor.check(), null);
-  assert.equal(publisher.published.length, 0);
+  assert.deepEqual(JSON.parse(readFileSync(paths.memoryHealthStateFile, "utf8")), {
+    version: 2,
+    state: "unhealthy",
+  });
+  writeFileSync(memoryFile, "# Long-term memory\n\nshort core\n");
+  const resolution = monitor.check();
+  assert.equal(resolution.level, "info");
+  assert.equal(publisher.published.length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(paths.memoryHealthStateFile, "utf8")), {
+    version: 2,
+    state: "healthy",
+  });
+
+  writeFileSync(
+    paths.memoryHealthStateFile,
+    `${JSON.stringify({ version: 1, state: "healthy", epoch: "abcdef123456", transition: 11 }, null, 2)}\n`,
+    { mode: 0o600 },
+  );
+  const healthyMonitor = new MemoryHealthMonitor(memory, fakePublisher(), {
+    stateFile: paths.memoryHealthStateFile,
+    log: () => {},
+  });
+  t.after(() => healthyMonitor.dispose());
+  assert.equal(healthyMonitor.check(), null);
+  assert.deepEqual(JSON.parse(readFileSync(paths.memoryHealthStateFile, "utf8")), {
+    version: 2,
+    state: "healthy",
+  });
 });
 
 test("memory health monitor treats corrupt, missing, and unreadable state as unknown and fails safe", (t) => {
@@ -517,9 +503,9 @@ test("memory health monitor treats corrupt, missing, and unreadable state as unk
   assert.ok(corruptMonitor.check(), "corrupt state fails safe and publishes unhealthy memory");
   corruptMonitor.dispose();
   assert.equal(publisher.published.length, 1);
+  assert.equal(publisher.published[0].dedupeKey, undefined);
   const rewritten = JSON.parse(readFileSync(stateFile, "utf8"));
-  assert.equal(rewritten.version, 2);
-  assert.match(rewritten.state, /^unhealthy:/);
+  assert.deepEqual(rewritten, { version: 2, state: "unhealthy" });
 
   rmSync(stateFile);
   const missingMonitor = new MemoryHealthMonitor(memory, publisher, {
@@ -529,7 +515,7 @@ test("memory health monitor treats corrupt, missing, and unreadable state as unk
   assert.ok(missingMonitor.check(), "missing state fails safe and publishes unhealthy memory");
   missingMonitor.dispose();
   assert.equal(publisher.published.length, 2);
-  assert.notEqual(publisher.published[0].dedupeKey, publisher.published[1].dedupeKey);
+  assert.equal(publisher.published[1].dedupeKey, undefined);
 
   rmSync(stateFile, { force: true });
   mkdirSync(stateFile, { recursive: true, mode: 0o700 });

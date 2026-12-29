@@ -832,7 +832,7 @@ Runtime state lives in `PI_KIT_HOME`, `~/.pi-kit` by default:
 | `run/delegation.json` | Local operator delegation credential and engine URL for terminal `pi` sessions; written and rotated when the engine starts, mode 600 in a mode 700 directory |
 | `delegation/bases.json` | Durable per-task base commit records under `PI_KIT_HOME/delegation/bases.json`: schema version 1 `{version, entries}`, bounded to 256 entries and 262144 bytes, mode 600 in a mode 700 directory; stores hashed `contextKey`/`taskFingerprint` values and no raw task, directory, or chat id |
 | `run/engine.json` | Engine process marker (`pid`, boot id, start time) used for in-tree update origin detection; written after the listener binds and removed on shutdown or failed start, mode 600 in a mode 700 directory |
-| `run/memory-health.json` | Memory-health monitor's last observed cause-class state (`healthy` or `unhealthy:<cause-class signature>`) with random epoch, transition counter, last notified state, and last-notified timestamp; rewritten atomically with mode 600 as state version 2 (legacy version 1 `unhealthy:<signature>` is migrated in place without an extra post-upgrade warning), and treated as unknown fail-safe (publishing unhealthy state and rewriting) when missing, corrupt, or unreadable |
+| `run/memory-health.json` | Memory-health monitor's last observed health state (`healthy` or `unhealthy`); rewritten atomically with mode 600 as `{version: 2, state}` (legacy version 1 files carrying cause signatures, epoch, and transition are read tolerantly and rewritten in the simplified format), and treated as unknown fail-safe (publishing unhealthy state and rewriting) when missing, corrupt, or unreadable |
 | `config.json` | Local preferences (`locale` sets the default web UI language, `es` or `en`; also `memory_context_max_chars`, `memory_context_section_chars`, `chat_idle_timeout_seconds`, `max_resident_chats`, `job_run_timeout_seconds`, and opt-in `delegated_session_retention_days`/`agent_run_retention_days` defaulting to `0` = never delete; retired `session_retention_days`/`memory_history_retention_days`/`artifact_retention_days` keys are ignored) |
 | `sessions/` | Pi session JSONL files; delegated per-task role sessions live under `sessions/delegated/<role>/` |
 | `state/pi-kit.sqlite` | Engine SQLite database (WAL, `busy_timeout`, versioned additive migrations v1-v9) with chat metadata, durable notifications (including `dedupe_key` unique-when-present idempotency and newest-first keyset index), scheduled jobs with run history, hashed web sessions, login-throttle attempts, host update transaction state (`update_operations` with `kind` restart/update and previous/current revisions, `update_steps`, `chat_notices`), and the cross-process Dream lock lease (`dream_locks`); v9 drops the retired legacy `tasks` table after migration archives its rows |
@@ -966,27 +966,23 @@ the compactor also runs after a successful Dream run. Operator-owned `SOUL.md`, 
 `AGENTS.md` are never rewritten; if over budget they only produce one advisory.
 Unhealthy context publishes a bounded `warning` notification (`Memory context unhealthy`) with
 source `memory` and `ref: /operations` naming unhealthy items with included/raw/budget chars and
-over-cap paths with raw/max chars. The monitor dedupes by cause class (path plus
-truncated/omitted/over-cap, never exact char counts), so size drift while already over cap does not
-re-notify, and applies a 60-second cooldown across edit transitions. When memory becomes healthy
-again it publishes a `Memory context healthy` resolution notification (`info`) in `/notifications`;
-repeated healthy checks stay quiet. The monitor persists its state
-(version 2) to `PI_KIT_HOME/run/memory-health.json` with mode 600 via an atomic same-directory
-rename, carrying a random epoch, monotonic transition counter, last notified state, and last
-notified timestamp. Repeated checks and engine restarts with the same cause class publish nothing;
-new incidents and recurring incidents use the cause-class hash key
-`memory:health:<24-hex cause-class hash>:r<epoch>-<transition>`, so old rows with the same cause
-class do not suppress recurrence and the SQLite unique dedupe key only guards concurrent duplicate
-transition attempts. A legacy version 1 state is migrated in place: an existing `unhealthy:` state
-suppresses the first post-upgrade evaluation so the upgrade does not emit an unintended extra
-warning. A missing, corrupt, or unreadable state file is treated as unknown fail-safe (an unhealthy
-check publishes and rewrites it); state read/write, publish, evaluation, and compaction failures are
-logged (`memory_health_state_read_failed`, `memory_health_state_write_failed`,
-`notification_publish_failed`, `memory_health_check_failed`, `memory_compaction_failed`) and never
-block engine startup or memory refresh. If a state write fails after a publish, the running monitor
-still advances its in-memory state so it does not repeat the warning until restart; a later restart
-may publish that transition once from the stale persisted state. The warning and resolution are
-visible in the `/notifications` inbox and link to the `/operations` memory panel.
+over-cap paths with raw/max chars. Notification dedupe is by health state only: one warning on the
+transition to unhealthy, no repeats while memory stays unhealthy (size or cause changes do not
+re-notify), and one `Memory context healthy` resolution (`info`) notification when it recovers;
+repeated healthy checks stay quiet and there is no cooldown or cause-class hash. The monitor
+persists a single simplified state (`healthy` or `unhealthy`) to
+`PI_KIT_HOME/run/memory-health.json` with mode 600 via an atomic same-directory rename, reading
+legacy version 1 files (cause signature, epoch, transition) tolerantly and rewriting them in the
+new `{version: 2, state}` format without deleting memory. Repeated checks and engine restarts with
+the same state publish nothing. A missing, corrupt, or unreadable state file is treated as unknown
+fail-safe (an unhealthy check publishes and rewrites it); state read/write, publish, evaluation,
+and compaction failures are logged (`memory_health_state_read_failed`,
+`memory_health_state_write_failed`, `notification_publish_failed`, `memory_health_check_failed`,
+`memory_compaction_failed`) and never block engine startup or memory refresh. If a state write
+fails after a publish, the running monitor still advances its in-memory state so it does not repeat
+the warning until restart; a later restart may publish that transition once from the stale
+persisted state. The warning and resolution are visible in the `/notifications` inbox and link to
+the `/operations` memory panel.
 `memory/MEMORY.md` is a short curated core (at most 3,800 characters) and
 `memory/wiki/index.md` is a one-line-per-page index (at most 160 characters) with detail in
 wiki topic pages; move or trim overflow and mark superseded content instead of deleting it. The
@@ -1047,18 +1043,18 @@ notifications:
   body naming the job name and id, chat, and summary or error, and `ref: /?chat=<chatId>` so the
   operator can open the session and review it; key `job:<runId>:outcome`. Inspect job notifications
   with `notifications_list`.
-- Memory health checks record one warning per cause class with source `memory`, a bounded body
-  naming truncated/omitted sections (included/raw/budget chars) and over-cap paths (raw/max
-  chars), and `ref: /operations`. Causes are path plus truncated/omitted/over-cap status, never exact
-  char counts, so size drift while already over cap does not re-notify; a 60-second cooldown spans
-  edit transitions. Recovery publishes a `Memory context healthy` resolution info notification in
-  `/notifications`. The monitor persists version 2 state in
-  `PI_KIT_HOME/run/memory-health.json` (mode 600) and keys transitions
-  `memory:health:<24-hex cause-class hash>:r<epoch>-<transition>`; legacy version 1 `unhealthy:`
-  state is migrated without an extra post-upgrade warning. Missing, corrupt, or unreadable state is
-  treated as unknown fail-safe and rewritten; publish, evaluation, compaction, and state failures
-  log `notification_publish_failed` / `memory_health_check_failed` / `memory_compaction_failed` /
-  `memory_health_state_read_failed` / `memory_health_state_write_failed`.
+- Memory health checks record one warning on the transition to unhealthy with source `memory`, a
+  bounded body naming truncated/omitted sections (included/raw/budget chars) and over-cap paths
+  (raw/max chars), and `ref: /operations`. Dedupe is by health state: size or cause drift while
+  already unhealthy does not re-notify and there is no cooldown. Recovery publishes a `Memory
+  context healthy` resolution info notification in `/notifications`. The monitor persists the
+  simplified `{version: 2, state}` state (`healthy` or `unhealthy`) in
+  `PI_KIT_HOME/run/memory-health.json` (mode 600), reading legacy version 1 state tolerantly and
+  rewriting it in the new format. Missing, corrupt, or unreadable state is treated as unknown
+  fail-safe and rewritten; publish, evaluation, compaction, and state failures log
+  `notification_publish_failed` / `memory_health_check_failed` / `memory_compaction_failed` /
+  `memory_health_state_read_failed` / `memory_health_state_write_failed`. Dream maintenance
+  escalations keep the `memory:health:dream-<runId>` dedupe key.
 
 Notification retention is fixed at 30 days (`NOTIFICATION_RETENTION_DAYS = 30`, applying to read
 and unread rows): the engine startup/24-hour janitor calls `NotificationService.purgeOlderThan()`

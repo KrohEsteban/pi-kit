@@ -137,7 +137,7 @@ test("engine auto-compacts valid over-cap MEMORY.md at startup without warning",
   assert.equal((await notifications()).length, 0, "successful compaction publishes no warning");
 });
 
-test("engine dedupes cause-class drift across restarts and publishes resolution on recovery", { timeout: 60_000 }, async (t) => {
+test("engine dedupes by health state across restarts and publishes resolution on recovery", { timeout: 60_000 }, async (t) => {
   const { context, paths, headers, notifications, memoryFile, memoryRows } = setup(t);
   writeFileSync(memoryFile, "m".repeat(4_000));
 
@@ -197,12 +197,10 @@ test("engine dedupes cause-class drift across restarts and publishes resolution 
   assert.equal(rows.length, 2);
   assert.equal(rows[0].level, "warning");
   assert.equal(rows[1].level, "info");
-  assert.match(rows[0].dedupe_key, /^memory:health:[0-9a-f]{24}:r[0-9a-f]{12}-\d+$/);
-  assert.match(rows[1].dedupe_key, /^memory:health:[0-9a-f]{24}:r[0-9a-f]{12}-\d+$/);
-  assert.notEqual(rows[0].dedupe_key, rows[1].dedupe_key);
+  assert.equal(rows[0].dedupe_key, null);
+  assert.equal(rows[1].dedupe_key, null);
   const state = JSON.parse(readFileSync(paths.memoryHealthStateFile, "utf8"));
-  assert.equal(state.version, 2);
-  assert.equal(state.state, "healthy");
+  assert.deepEqual(state, { version: 2, state: "healthy" });
   await stopEngine(secondChild);
 });
 
@@ -215,8 +213,7 @@ test("engine fails safe and rewrites missing or corrupt persisted memory-health 
   assert.ok(existsSync(paths.memoryHealthStateFile), "state file is written after a check");
   assert.equal(statSync(paths.memoryHealthStateFile).mode & 0o777, 0o600);
   const initialState = JSON.parse(readFileSync(paths.memoryHealthStateFile, "utf8"));
-  assert.equal(initialState.version, 2);
-  assert.match(initialState.state, /^unhealthy:/);
+  assert.deepEqual(initialState, { version: 2, state: "unhealthy" });
   await stopEngine(firstChild);
 
   writeFileSync(paths.memoryHealthStateFile, "{corrupt", { mode: 0o600 });
@@ -224,9 +221,7 @@ test("engine fails safe and rewrites missing or corrupt persisted memory-health 
   await waitFor(async () => (await notifications()).length === 2, "corrupt state fail-safe notification");
   assert.equal(statSync(paths.memoryHealthStateFile).mode & 0o777, 0o600);
   const rewritten = JSON.parse(readFileSync(paths.memoryHealthStateFile, "utf8"));
-  assert.equal(rewritten.version, 2);
-  assert.match(rewritten.state, /^unhealthy:/);
-  assert.notEqual(rewritten.epoch, initialState.epoch);
+  assert.deepEqual(rewritten, { version: 2, state: "unhealthy" });
   await stopEngine(secondChild);
 
   rmSync(paths.memoryHealthStateFile);
@@ -234,13 +229,11 @@ test("engine fails safe and rewrites missing or corrupt persisted memory-health 
   await waitFor(async () => (await notifications()).length === 3, "missing state fail-safe notification");
   assert.equal(statSync(paths.memoryHealthStateFile).mode & 0o777, 0o600);
   const recreated = JSON.parse(readFileSync(paths.memoryHealthStateFile, "utf8"));
-  assert.equal(recreated.version, 2);
-  assert.match(recreated.state, /^unhealthy:/);
+  assert.deepEqual(recreated, { version: 2, state: "unhealthy" });
 
   const rows = memoryRows();
   assert.equal(rows.length, 3);
-  assert.equal(new Set(rows.map((row) => row.dedupe_key)).size, 3);
   for (const row of rows) {
-    assert.match(row.dedupe_key, /^memory:health:[0-9a-f]{24}:r[0-9a-f]{12}-\d+$/);
+    assert.equal(row.dedupe_key, null);
   }
 });

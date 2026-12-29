@@ -25,8 +25,6 @@ import type { MemoryService, MemoryCompactionResult, MemoryHealthSummary } from 
 import { MEMORY_FILE_MAX_CHARS, WIKI_INDEX_MAX_CHARS } from "./memory-service.js";
 import {
   MemoryHealthNotificationProducer,
-  memoryHealthDedupeKey,
-  memoryHealthSignature,
 } from "./memory-health-notification-producer.js";
 import type { ProcessLiveness } from "./ports.js";
 import {
@@ -242,11 +240,6 @@ export class DreamService {
     const advisoryIndexes = summary.indexes.filter(
       (index) => index.key === "wiki" && !index.withinCap,
     );
-    const signature = memoryHealthSignature({
-      unhealthySections: summary.unhealthySections,
-      overCapIndexes,
-    });
-    const baseKey = memoryHealthDedupeKey(signature.length > 0 ? signature : "dream-escalation");
     const details: string[] = advisoryIndexes.map((index) => (
       `Index ${index.path}: ${index.rawChars}/${index.maxChars} chars over cap (hygiene advisory).`
     ));
@@ -267,7 +260,7 @@ export class DreamService {
         contextBudget: summary.context.budget,
         sections: summary.unhealthySections,
         overCapIndexes,
-        dedupeKey: `${baseKey}:dream-${runId}`,
+        dedupeKey: `memory:health:dream-${runId}`,
         details,
         operatorOverBudget: compaction?.operatorOverBudget ?? [],
         runId,
