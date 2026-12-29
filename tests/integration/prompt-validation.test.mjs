@@ -176,6 +176,7 @@ test("rejected prompt validation leaves zero new upload files and preserves pre-
   const uploads = uploadDirectory(engine.home, chatId);
   mkdirSync(uploads, { recursive: true, mode: 0o700 });
   writeFileSync(join(uploads, "existing.txt"), "existing upload\n", { mode: 0o640 });
+  chmodSync(join(uploads, "existing.txt"), 0o640);
   const beforeEntries = readdirSync(uploads).sort();
 
   const tooLong = await engine.prompt(
@@ -207,6 +208,7 @@ test("accepts max trimmed prompt text with max attachments, full canonical lines
   const uploads = uploadDirectory(engine.home, chatId);
   mkdirSync(uploads, { recursive: true, mode: 0o700 });
   writeFileSync(join(uploads, "keep.txt"), "keep bytes\n", { mode: 0o640 });
+  chmodSync(join(uploads, "keep.txt"), 0o640);
 
   const text = "x".repeat(MAX_PROMPT_CHARS);
   const attachments = Array.from({ length: 9 }, (_, index) => (
