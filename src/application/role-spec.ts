@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { AppError } from "../domain/errors.js";
 import { guardProfileEnv, type RoleDefinition } from "../domain/role.js";
 import {
@@ -43,7 +43,18 @@ export function buildRoleRunRequest(
   const workspace = definition.workspace === "git" && isValidGitRevision(input.baseSha)
     ? { git: true, baseSha: input.baseSha }
     : undefined;
-  const extraEnv = guardProfileEnv(definition.guardProfile, resolve(input.cwd));
+  const extraEnv = {
+    ...guardProfileEnv(definition.guardProfile, resolve(input.cwd)),
+    ...(definition.guardProfile === "developer"
+      ? {
+        GIT_SSH_COMMAND: "/bin/false",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GH_CONFIG_DIR: join(input.artifactDirectory, "gh-config"),
+      }
+      : {}),
+  };
   const hasSessionDir = input.sessionDir !== undefined;
   const hasSessionId = input.sessionId !== undefined;
   let session: { sessionDir?: string; sessionId?: string } = {};

@@ -189,7 +189,25 @@ without generic `gh api`), and `run_checks` (declared project verification recip
 and no shell) are available to the orchestrator, developer, and reviewer; the reviewer tool list
 has no `bash`, `write`, or `edit`, and delegate `read`/`grep`/`find`/`ls` calls deny runtime
 secrets and operator credentials (`PI_KIT_HOME/.env`, `PI_KIT_HOME/run/`, `PI_KIT_HOME/state/`,
-`~/.ssh`, `~/.pi/agent/auth.json`) with symlink resolution. `review.action` is `escalate` only for
+`~/.ssh`, `~/.pi/agent/auth.json`) with symlink resolution. Developer bash uses
+`src/application/command-guard.ts`, a small cooperative guardrail (not an OS sandbox) that
+guarantees the closed modeled subset: direct commands, modeled wrappers/prefixes,
+compound/reserved-word forms, static literal `-c` shell strings, static substitutions, static
+`find -exec`/`xargs`/`watch`. Within that subset it blocks
+`gh` and git write/delivery/non-allowlisted commands (including dangerous options/flags, absolute
+paths, quotes/escapes, command-position glob/brace/ANSI-C/dynamic tokens failing closed) while
+allowing read-only git-allowlisted commands, glob arguments, and all other bash. Container commands
+and scripts (`docker`/`podman`/`nerdctl`/`compose` arguments and anything running inside
+containers) are outside the modeled subset: the guard performs no container argument inspection
+and passes container invocations as ordinary bash. Any other unmodeled or
+obfuscated construct (unquoted glob/brace/escape/dynamic tokens in command positions, xargs
+placeholders in nested shell/wrapper/indirect commands, `eval`, scripts, `source`, `python -c`/
+`node -e`, aliases or functions, startup/trace environment injection, container commands/scripts,
+and bash writes to `~/.pi-kit`/memory caps) is outside the closed guarantee. The structural boundary
+for remote push/gh is the neutralized developer child environment (`GIT_SSH_COMMAND=/bin/false`,
+`GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, empty
+`GH_CONFIG_DIR`, stripped `GH_TOKEN`/`GITHUB_TOKEN`/`GIT_ASKPASS`/`SSH_ASKPASS`); the orchestrator
+keeps free bash and the reviewer has no bash; see [Isolation](doc/architecture.md#isolation). `review.action` is `escalate` only for
 ambiguous or contradictory requirements, a missing or invalid verdict after one format re-prompt,
 the repeated-class loop brake applied by the orchestrator, or the soft round cap. Developer and
 reviewer run the class/root-cause check on touched surfaces: developer and reviewer search for

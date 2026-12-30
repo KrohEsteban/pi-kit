@@ -1061,12 +1061,24 @@ The **quality build** delegates coding work synchronously within the same chat t
    approval. It either implements and verifies a short bounded task, or declines work that is too
    large, spans independent changes, needs a broad refactor/migration, is ambiguous, or cannot be
    verified in one short cycle: on decline it does not edit files, explains why, and proposes how
-   to split or clarify the task for the orchestrator to take back to the operator. The guard blocks
-   writes outside that directory or inside `PI_KIT_HOME` and blocks delivery commands
-   (`git commit/push/merge/rebase/reset/checkout/switch/clean`, aliases/unknown git subcommands),
-   `gh`, and shell indirection (including `-c` options before `-c` and startup/trace environment
-   injection through `BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4`, `env`
-   assignments, `export`/`declare`/`typeset`, and startup shell options).
+   to split or clarify the task for the orchestrator to take back to the operator. The write/edit
+   guard blocks writes outside that directory or inside `PI_KIT_HOME`, and the cooperative
+   `command-guard` guarantees the modeled subset: direct commands, modeled prefixes/wrappers,
+   compound/reserved-word forms, static literal `bash`/`sh`/`zsh`/`dash`/`ksh -c` shell strings,
+   static `$()`/backtick substitutions, static `find -exec`, static `xargs` (with placeholder
+   tracking), and static `watch`. Within that subset it blocks `gh` and git
+   write/delivery/non-allowlisted subcommands (including dangerous options/flags) while allowing
+   read-only allowlisted git and other bash; dynamic, unparseable, unquoted glob/brace/ANSI-C
+   command positions fail closed. Container commands and scripts — `docker`/`podman`/`nerdctl`/
+   `compose` arguments and anything running inside containers — are outside the modeled subset:
+   the guard performs no container argument inspection and passes container invocations as
+   ordinary bash. Any unmodeled or obfuscated construct — those command-position constructs, xargs
+   placeholders in nested shell/wrapper/indirect commands, startup/trace environment injection
+   (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4` and shell startup options), `eval`,
+   `source`/scripts, `python -c`/`node -e`, aliases/functions, container commands/scripts, and bash
+   writes to `~/.pi-kit`/memory caps — is outside the closed command-guard guarantee; the
+   structural boundary for remote push/gh is the neutralized developer child environment
+   (documented under Isolation).
    It finishes with the mandatory developer reply template from
    `roles/developer.md` (`## Changes`, `## Verification`, `## Out of scope`, `## Risks`), listing
    exact verification commands and observed results or artifacts, or `inconclusive` with the reason
@@ -1261,15 +1273,16 @@ with its own explicit guard/capability support. `src/application/role-spec.ts`
 turns a definition plus run inputs into the `PiChildRunRequest` consumed by the shared runner, so
 prompts, tool allowlists, guard env flags, timeouts, artifact policy, workspace, and drift
 supervision stay in one place. Guard profiles select the existing extension handlers without new
-environment variables: `none` registers no guard and relies on the tool allowlist, `developer`
-confines writes to the project and blocks delivery/`gh`/shell indirection and startup/trace
-environment injection (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4`), `reviewer`
-blocks write/edit and has no bash tool in its allowlist (its legacy bash guard remains as a
-defense-in-depth read-only git check), applies the delegate read guard to `PI_KIT_HOME/.env`,
-`PI_KIT_HOME/run/`, `PI_KIT_HOME/state/`, `~/.ssh`, and `~/.pi/agent/auth.json` through the same
-symlink-resolving path walker, and `dream` allows writes only under
-`memory/MEMORY.md` and `memory/wiki/`, resolving symlinks through the same path walker as the
-developer guard so symlink escapes and over-budget symlink chains fail closed.
+environment variables: `none` (orchestrator) keeps bash free and registers only the write/edit
+memory-cap guard, `developer` confines write/edit to the project, blocks `gh` and git
+write/delivery/non-allowlisted commands through `src/application/command-guard.ts`, and runs with
+neutralized git/gh credentials (`GIT_SSH_COMMAND=/bin/false`, `GIT_TERMINAL_PROMPT=0`,
+`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, an empty `GH_CONFIG_DIR`, and stripped
+`GH_TOKEN`/`GITHUB_TOKEN`/`GIT_ASKPASS`/`SSH_ASKPASS`), `reviewer` blocks write/edit and has no
+bash tool in its allowlist (its guard rejects direct bash calls and no command guard registers),
+applies the delegate read guard to
+`PI_KIT_HOME/.env`, `PI_KIT_HOME/run/`, `PI_KIT_HOME/state/`, `~/.ssh`, and
+`~/.pi/agent/auth.json` through the same symlink-resolving path walker, and `dream` allows writes only under
 
 Delegation tools in the extension post to `/v1/delegations` on the engine. A web chat's Pi RPC
 child authenticates with its per-chat token injected through `PI_KIT_DELEGATION_URL` and
@@ -1436,10 +1449,11 @@ wiki pages and marks superseded content instead of deleting it. Both
 Dream and the orchestrator enforce these caps at write time through the extension `tool_call`
 guard: `write` checks resulting content length, `edit` projects `current + sum(newText - oldText)`
 for Pi's `edits` array (and the legacy single `oldText`/`newText` form) and blocks only growth past
-the cap so shrinking edits stay allowed, and orchestrator `bash` commands that write guarded paths
-through output/`<>` redirections, `tee`, `sed -i`, or `cp`/`mv` destinations are blocked; relative paths resolve
-through `resolveGuardedPath`, `memory_propose` staging and `memory/wiki/*.md` topic pages stay
-unrestricted, and the memory health monitor/compactor remains the backstop for out-of-band writers.
+the cap so shrinking edits stay allowed, while writes through bash (output/`<>` redirections,
+`tee`, `sed -i`, `cp`/`mv`) are outside the cooperative command-guard threat model (accepted risk,
+reported by the memory-health monitor); relative paths resolve through `resolveGuardedPath`,
+`memory_propose` staging and `memory/wiki/*.md` topic pages stay unrestricted, and the memory
+health monitor/compactor remains the backstop for out-of-band writers.
 The context is refreshed at engine startup, after a successful Dream run before the cursor
 advances, and before each chat prompt when a source file changed; in that case the idle chat Pi
 process is restarted so the model receives the new context without an engine restart. `MemoryStatus`
@@ -2538,33 +2552,46 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
   accidental inheritance by child tools, scripts, plugins, telemetry, or crash handlers. They are
   not an OS sandbox: agents and host commands still run as the same OS user and can read
   `~/.pi-kit/.env` and `run/delegation.json` from disk.
-- Bash guard threat model: `src/application/bash-guard.ts` is a guardrail over cooperative Pi
-  `bash` tool calls, not an OS sandbox. Its guaranteed property is: orchestrator blocks writes to
-  guarded memory paths through output/`<>` redirections, `tee`, `sed -i`, `cp`/`mv`, and `find`
-  write actions `-fprint`, `-fprint0`, `-fls`, and `-fprintf`; developer and orchestrator block git
-  delivery, `gh`, and startup/trace environment injection, including the `mv --exchange`/`--exch`,
-  `find -exec` shell script/`eval`, unquoted glob/brace destination, and `BASH_FUNC_%%=` `env`
-  witnesses; the reviewer tool allowlist has no `bash` (its legacy bash-guard profile remains a
-  read-only git defense-in-depth check that permits fd duplication (`2>&1`, `>&2`) and `/dev/null`
-  output redirection and rejects write redirections to real files (`>`, `>>`, `>|`, `&>`,
-  `&>>`, `>&` with a real-file target) and `<>`). Guarded-memory path enforcement inside bash
-  is scoped to the orchestrator profile; the developer bash guard does not itself enforce memory
-  caps. The supported subset is the current tokenizer (quotes, escapes, line continuations, heredoc
-  syntax with quoted bodies not tokenized as shell, assignment/wrapper prefixes, modeled
-  substitutions), `find -exec`/`-execdir`/`-ok`/`-okdir`, a closed `find` predicate/action allowlist
-  with predicate arities (`-fprint`, `-fprint0`, `-fls`, `-fprintf`, ...), and unquoted glob/brace
-  tokens treated as expansion. Any construct or token outside that subset that could write files,
-  change command resolution, or inject environment fails closed (blocks): unquoted glob/brace write
-  destinations and command positions are rejected in all modes, unclassified `find` predicates or
-  token/argument positions and unsupported actions such as `find -delete` fail closed,
-  unclassified `env` tokens (including non-standard `BASH_FUNC_*%%` assignments and unknown
-  options) fail closed, `mv --exchange` is rejected in all modes, and malformed `cp`/`mv`/`sed`/
-  `find` options fail closed. Orchestrator `find -exec` shell script/`eval` follows the
-  developer/reviewer policy. Developer and orchestrator block the exact variables `BASH_ENV`,
-  `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, and `PS4` before executing supported shells (`bash`,
-  `sh`, `zsh`, `dash`, `ksh`) through assignment prefixes, `env` assignments, and
-  `export`/`declare`/`typeset`. Unknown shell startup options and other unsupported constructs fail
-  closed.
+- Closed command-guard threat model: `src/application/command-guard.ts` is a cooperative guardrail
+  over developer Pi `bash` tool calls, not an OS sandbox (the orchestrator keeps free bash, the
+  reviewer has no `bash` tool and its guard rejects direct bash calls, and `write`/`edit` keep the
+  memory-cap and path guards). The guard guarantees only the modeled subset: direct commands,
+  modeled assignment/wrapper prefixes (`FOO=bar`, `env`, `env -S`, `env --`, `command`, `exec`,
+  `time`, `nice`, `nohup`, `timeout`, `stdbuf`, `setsid`, `ionice`), compound and reserved-word
+  commands (`;`, `&&`, `||`, `|`, `|&`, `&`, newline, subshells, groups, `!`,
+  `if`/`then`/`for`/`while`/`do`/`case`), static literal `bash`/`sh`/`zsh`/`dash`/`ksh -c` shell
+  strings with combined flags, static `$()`/backtick substitutions, static
+  `find -exec`/`-execdir`/`-ok`/`-okdir`, static `xargs` with exact GNU option arity and replacement
+  placeholder tracking into modeled shell/wrapper/indirect commands, and static `watch`. Container
+  commands and scripts — `docker`/`podman`/`nerdctl`/`compose` arguments and anything running inside
+  containers — are outside the modeled subset: the guard does not inspect container arguments and
+  passes container invocations as ordinary bash. Within that modeled subset it blocks `gh` in any
+  form and git write/delivery or non-allowlisted subcommands
+  (including `add`, `commit`, `push`, `pull`, `fetch`, `reset`, `checkout`, `switch`, `restore`,
+  `rebase`, `merge`, `cherry-pick`, `apply`, `am`, `stash`, `clean`, `rm`, `mv`, `init`, `clone`,
+  `worktree`, `submodule`, and `config` writes), dangerous git global options (`-c`, `--config-env`,
+  `--exec-path`, `--git-dir`, `--work-tree`, `--bare`, `--namespace`) and flags (`--output`,
+  `--ext-diff`, `--textconv`, `--open-files-in-pager`, `--filters`), absolute paths, quotes/escapes,
+  and unquoted command-position glob/brace/ANSI-C/dynamic tokens (fail closed). Git is allowed only
+  for the read-only allowlist (`status`, `diff`, `log`, `show`, `blame`, `rev-parse`, `ls-files`,
+  `ls-tree`, `cat-file`, `merge-base`, `describe`, `grep`, `shortlog`, `for-each-ref`, `show-ref`,
+  `branch` listing, `tag` listing, and `remote -v`/`get-url`) with flag validation; all other
+  developer bash (npm, make, python, docker, mv/rm over the project, globs in arguments) stays
+  allowed. The closed threat model explicitly does not guarantee any unmodeled or obfuscated
+  construct: unquoted glob/brace/escape/dynamic tokens in command positions, xargs placeholders in
+  nested shell/wrapper/indirect commands, scripts that invoke git/gh internally, `eval`,
+  `source`, `python -c`/`node -e`, aliases/functions defined by the repository, startup/trace
+  environment injection (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4` and startup
+  shell options), container commands and scripts (no container argument inspection), and bash
+  writes to `~/.pi-kit` or guarded-memory caps (`write`/`edit` keep the memory-cap guard).
+  Here-documents (heredocs) are not modeled: their
+  bodies are parsed as ordinary shell text and fail closed, so `cat <<EOF` with `git push` inside
+  is rejected. The structural boundary for remote push/gh is the
+  neutralized developer child environment (`GIT_SSH_COMMAND=/bin/false`, `GIT_TERMINAL_PROMPT=0`,
+  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, empty `GH_CONFIG_DIR`, and stripped
+  `GH_TOKEN`/`GITHUB_TOKEN`/`GIT_ASKPASS`/`SSH_ASKPASS`), a parser-free second layer so git/gh
+  invocations from scripts cannot authenticate. Future exotic counterexamples outside the declared
+  modeled subset are Follow-ups or Notes, not Findings.
 - The engine is the only process with access to Pi credentials and the projects.
 - The web container runs read-only, without Linux capabilities, as the `node` user.
 - SearXNG publishes only loopback by default.

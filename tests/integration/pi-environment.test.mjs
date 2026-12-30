@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -46,6 +46,8 @@ function setup(t) {
   setEnv(t, "PI_KIT_HOME", home);
   setEnv(t, "FAKE_PI_ENV_LOG", envLog);
   setEnv(t, "OPENAI_API_KEY", PROVIDER_KEY);
+  setEnv(t, "GH_TOKEN", "host-gh-token");
+  setEnv(t, "GITHUB_TOKEN", "host-github-token");
   setEnv(t, "PI_KIT_SEARXNG_PORT", "8899");
   setEnv(t, "PI_KIT_DEVELOPER_MODE", "1");
   setEnv(t, "PI_KIT_DELEGATION_CWD", "/inherited/workspace");
@@ -183,6 +185,44 @@ test("developer delegation strips engine secrets and sets developer mode flags",
   assertKept(entry, context);
   assert.equal(entry.PI_KIT_DEVELOPER_MODE, "1");
   assert.equal(entry.PI_KIT_DELEGATION_CWD, project);
+  assert.equal(entry.GIT_SSH_COMMAND, "/bin/false");
+  assert.equal(entry.GIT_TERMINAL_PROMPT, "0");
+  assert.equal(entry.GIT_CONFIG_GLOBAL, "/dev/null");
+  assert.equal(entry.GIT_CONFIG_NOSYSTEM, "1");
+  assert.equal(typeof entry.GH_CONFIG_DIR, "string");
+  assert.equal(existsSync(entry.GH_CONFIG_DIR), true, "GH_CONFIG_DIR must exist for the developer child");
+  assert.deepEqual(readdirSync(entry.GH_CONFIG_DIR), [], "GH_CONFIG_DIR must be an empty directory");
+  for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "GIT_ASKPASS", "SSH_ASKPASS"]) {
+    assert.ok(!(key in entry), `${key} must not reach the developer child`);
+  }
+  const repo = join(context.root, "push-repo");
+  mkdirSync(repo, { recursive: true });
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "test",
+    GIT_AUTHOR_EMAIL: "test@example.invalid",
+    GIT_COMMITTER_NAME: "test",
+    GIT_COMMITTER_EMAIL: "test@example.invalid",
+  };
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: repo, env: gitEnv }).status, 0);
+  assert.equal(spawnSync("git", ["remote", "add", "origin", "ssh://git@example.invalid/repo.git"], { cwd: repo, env: gitEnv }).status, 0);
+  assert.equal(spawnSync("git", ["commit", "--allow-empty", "-qm", "init"], { cwd: repo, env: gitEnv }).status, 0);
+  const fakeBin = join(context.root, "fake-bin");
+  mkdirSync(fakeBin, { recursive: true });
+  const fakeGh = join(fakeBin, "gh");
+  writeFileSync(fakeGh, "#!/bin/sh\nif [ -n \"$GH_TOKEN\" ] || [ -f \"$GH_CONFIG_DIR/hosts.yml\" ]; then exit 0; fi\nexit 1\n");
+  chmodSync(fakeGh, 0o755);
+  const authScript = join(context.root, "auth-check.sh");
+  writeFileSync(authScript, "#!/bin/sh\ncd \"$1\"\ngit push origin HEAD >/dev/null 2>&1\necho git=$?\ngh auth status >/dev/null 2>&1\necho gh=$?\n");
+  const scripted = spawnSync("/bin/sh", [authScript, repo], {
+    env: { ...entry, PATH: `${fakeBin}:${entry.PATH}` },
+    encoding: "utf8",
+  });
+  assert.equal(scripted.status, 0, scripted.stderr);
+  assert.match(scripted.stdout, /git=(?!0\b)\d+/);
+  assert.match(scripted.stdout, /gh=1\b/);
   assert.ok(!("PI_KIT_ENGINE_PID" in entry));
   assert.ok(!("PI_KIT_CHAT_ID" in entry));
   assert.ok(!("PI_KIT_DELEGATION_URL" in entry));

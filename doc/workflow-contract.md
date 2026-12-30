@@ -197,7 +197,26 @@ sessions never cross chats or directories. Dream runs without a session
 (`--no-session`). Guard profiles, tools, role prompts, `--no-context-files`, and
 resource isolation (`--no-extensions --extension extensions/index.ts` plus
 `--no-prompt-templates` for every role, keeping package skills for developer and
-reviewer; `--no-skills` for Dream) are unchanged on first run and resume.
+reviewer; `--no-skills` for Dream) are unchanged on first run and resume. Runtime guards remain
+cooperative guardrails, not an OS sandbox: the developer `write`/`edit` guard confines paths, and
+`src/application/command-guard.ts` guarantees the closed modeled subset (direct commands, modeled
+wrappers, compound/reserved-word forms, static literal `-c` shell strings, static substitutions,
+static `find -exec`/`xargs`/`watch`), blocking `gh` and
+git write/delivery/non-allowlisted commands plus dangerous options/flags, absolute paths,
+quotes/escapes, and failing closed on command-position glob/brace/ANSI-C/dynamic tokens while
+allowing read-only allowlisted git and other bash. Container commands and scripts — `docker`/
+`podman`/`nerdctl`/`compose` arguments and anything running inside containers — are outside the
+modeled subset: the guard performs no container argument inspection and passes container
+invocations as ordinary bash. Any unmodeled or obfuscated construct —
+unquoted glob/brace/escape/dynamic tokens in command positions, xargs placeholders in nested
+shell/wrapper/indirect commands, `eval`, `source`/scripts, `python -c`/`node -e`, aliases/functions,
+startup/trace environment injection, container commands/scripts (no container argument
+inspection), and bash writes to `~/.pi-kit`/memory caps — is outside the closed guarantee
+(`doc/architecture.md`). The structural
+boundary for remote push/gh is the neutralized developer child environment
+(`GIT_SSH_COMMAND=/bin/false`, `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1`, empty `GH_CONFIG_DIR`); the orchestrator keeps free bash and the reviewer
+has no `bash`.
 Delegated session files live under
 `PI_KIT_HOME/sessions/delegated/<role>/` and are purged by the
 `delegated_session_retention_days` window (including the active-session and

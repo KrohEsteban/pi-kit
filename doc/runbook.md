@@ -377,9 +377,10 @@ default or override combination is incoherent with the default 8000 and must be 
 `memory_context_section_chars` overrides (the aligned defaults total 7500 and fit within 8000).
 Each injected file cap equals its section budget (`SOUL.md`, `USER.md`, `AGENTS.md`,
 `memory/MEMORY.md`, and the 160-character `memory/wiki/index.md`), and the Dream/orchestrator
-`write`/`edit` guards plus the orchestrator bash guard enforce the configured caps at write time
-(blocking output and `<>` redirections, dynamic write targets, `tee`, `sed -i`, and `cp`/`mv` destinations to guarded paths) while
-`memory_propose` staging and `memory/wiki/*.md` topic pages stay unrestricted. The legacy `wiki`
+`write`/`edit` guards enforce the configured caps at write time while `memory_propose` staging and
+`memory/wiki/*.md` topic pages stay unrestricted; writes through bash (output/`<>` redirections,
+`tee`, `sed -i`, `cp`/`mv`) are outside the cooperative command-guard threat model (accepted risk,
+reported by the memory-health monitor). The legacy `wiki`
 key stays accepted and validated but
 is ignored because the retired wiki index is no longer resident; the pointer section stays within
 its small fixed budget. Each section carries its own `[truncated]` or `[omitted]` marker instead of
@@ -428,8 +429,8 @@ into wiki pages and mark superseded content instead of deleting it. Preserve the
 a `# Wiki index` header and one `- [slug-YYYY-MM-DD](page.md)` line per page (oldest last), with at
 most one archive history pointer line per index. Dream keeps both indexes within the configured
 caps, finishes with every index within cap, and over-cap `write`/`edit` changes to guarded files are
-blocked at tool-call time by the engine (with orchestrator bash writes to guarded paths blocked as
-well). `memory_search` ranks case-insensitive tokenized matches over profile files and
+blocked at tool-call time by the engine (bash writes to guarded paths are outside the cooperative
+command-guard threat model and remain an accepted risk covered by the memory-health monitor). `memory_search` ranks case-insensitive tokenized matches over profile files and
 `memory/wiki/*.md`: all query tokens rank before any-token fallback, heading/title/path matches
 score higher, ties break deterministically by path and line, and snippets stay bounded.
 Delegated `developer` and `reviewer` runs receive no memory or identity context by
@@ -1037,23 +1038,33 @@ you previously raised or disabled `httpIdleTimeoutMs` as a workaround, you can r
 that setting still affects other Pi-managed HTTP requests.
 
 Guards are mechanical guardrails for cooperative agents over Pi tool calls, not an OS sandbox:
-developer blocks writes outside the target directory or inside `PI_KIT_HOME`, git delivery
-commands, `gh`, shell `-c` commands containing them (including options before `-c`), and
-startup/trace environment injection (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4`
-through assignment prefixes, `env` assignments, `export`/`declare`/`typeset`, and startup shell
-options); the reviewer tool allowlist has no `bash` (its legacy reviewer bash guard remains a
-read-only git check that permits fd duplication (`2>&1`, `>&2`) and `/dev/null` output
-redirection, rejects write redirections to real files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a
-real-file target) and `<>`, and rejects write/edit), and the delegate read guard denies
+developer `write`/`edit` are confined to the target directory and outside `PI_KIT_HOME`, and the
+developer bash tool uses `src/application/command-guard.ts` for the closed modeled subset: direct
+commands, modeled assignment/wrapper prefixes, compound/reserved-word commands, static literal
+`bash`/`sh`/`zsh`/`dash`/`ksh -c` shells, static substitutions, static `find -exec`, static `xargs`
+with exact GNU option arity and placeholder tracking, and static `watch`. Container commands and
+scripts — `docker`/`podman`/`nerdctl`/`compose` arguments and anything running inside containers —
+are outside the modeled subset: the guard performs no container argument inspection and passes
+container invocations as ordinary bash. Within that subset it blocks
+`gh` in any form and git write/delivery or non-allowlisted subcommands (plus dangerous global
+options and `--output`/`--ext-diff`/`--textconv`), absolute paths, quotes/escapes, and unquoted
+command-position glob/brace/ANSI-C/dynamic tokens (fail closed); the read-only git allowlist
+includes `status`, `diff`, `log`, `show`, `blame`, `rev-parse`, `ls-files`, `ls-tree`, `cat-file`,
+`merge-base`, `describe`, `grep`, `shortlog`, `for-each-ref`, `show-ref`, `branch`/`tag` listing,
+and `remote -v`/`get-url`, while other bash and glob arguments stay allowed. Outside the closed
+threat model (cooperative, not guaranteed): unquoted glob/brace/escape/dynamic tokens in command
+positions, xargs placeholders in nested shell/wrapper/indirect commands, scripts that invoke
+git/gh internally, `eval`, `source`, `python -c`/`node -e`, repository alias/functions, startup/trace
+environment injection, container commands/scripts (no container argument inspection), and bash
+writes to `~/.pi-kit` or guarded-memory caps (`write`/`edit` keep the memory-cap and path guards).
+The structural boundary
+for remote push/gh is the neutralized developer child environment (`GIT_SSH_COMMAND=/bin/false`,
+`GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, empty
+`GH_CONFIG_DIR`, and stripped `GH_TOKEN`/`GITHUB_TOKEN`/`GIT_ASKPASS`/`SSH_ASKPASS`), a parser-free
+second layer. The orchestrator keeps free bash; the reviewer tool allowlist has no `bash` (its
+guard blocks direct bash calls and write/edit, and the delegate read guard denies
 `PI_KIT_HOME/.env`, `PI_KIT_HOME/run/`, `PI_KIT_HOME/state/`, `~/.ssh`, and
-`~/.pi/agent/auth.json` through the symlink-resolving path walker; the orchestrator bash guard blocks writes to guarded
-memory paths through output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`, and blocks the same
-startup/trace environment injection before executing supported shells. The exact startup/trace
-variable subset is those six variables matched by exact name (`bash`, `sh`, `zsh`, `dash`, `ksh`).
-The bash guard's guaranteed property covers only its supported tokenizer subset (quotes, escapes,
-line continuations, heredoc syntax with quoted bodies not tokenized as shell,
-assignment/wrapper prefixes, and modeled substitutions); unsupported constructs that redirect output
-to files, change startup or command resolution, or write dynamic targets fail closed. `web_search` uses the local
+`~/.pi/agent/auth.json` through the symlink-resolving path walker). `web_search` uses the local
 SearXNG service; `PI_KIT_SEARXNG_URL` overrides the `PI_KIT_SEARXNG_BIND`/`PI_KIT_SEARXNG_PORT`
 values from `PI_KIT_HOME/.env` (default `http://127.0.0.1:8888`), and rejects whitespace-only
 queries. `web_fetch` reads an `http`/`https` page into readable text with a configurable character
