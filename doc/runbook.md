@@ -1182,11 +1182,15 @@ outcome or leaving the previous target replaced.
 
 ### Database location migration
 
-The runtime SQLite database lives at `PI_KIT_HOME/state/pi-kit.sqlite`. On first startup after
-upgrading from a release that stored it at `PI_KIT_HOME/tasks/pi-kit.sqlite`, migration runs
-while the engine is stopped: it checkpoints the legacy WAL, verifies/removes empty legacy
-sidecars, atomically renames the main file into `state/` (mode 0600 in a mode 0700 directory),
-and removes leftover legacy `-wal`/`-shm`/`-journal` sidecars. It archives legacy `tasks/`
+The runtime SQLite database lives at `PI_KIT_HOME/state/pi-kit.sqlite`. On a fresh host,
+`openSqliteDatabase` creates the missing main database file with mode 0600 regardless of umask in
+a `state/` directory created with mode 0700 (subject to umask), and SQLite derives its
+`-wal`/`-shm` sidecar permissions from the main file subject to umask (0600 under umask 022).
+On first startup after upgrading from a release that stored it at
+`PI_KIT_HOME/tasks/pi-kit.sqlite`, migration runs while the engine is stopped: it checkpoints the
+legacy WAL, verifies/removes empty legacy sidecars, atomically renames the main file into `state/`
+(mode 0600 in a mode 0700 directory), and removes leftover legacy `-wal`/`-shm`/`-journal`
+sidecars. It archives legacy `tasks/`
 subdirectories that contain `issue.json` and no `task.json`, plus rows from the retired legacy
 `tasks` table, under `PI_KIT_HOME/archive/legacy-tasks/` before schema v9 drops that table;
 unknown subdirectories are left untouched.
@@ -1348,6 +1352,23 @@ interrupted, or cancelled). It exits non-zero when a
 required check fails; optional failures do not change the exit status. Extension `/pi-kit doctor`
 prints the same JSON checks. Model credentials are not checked by doctor; use `pi auth check
 --provider <provider>` or `pi auth check --model <model>`.
+
+New main database files are created with mode 0600 regardless of umask, and SQLite derives
+WAL/SHM sidecar permissions from the main file subject to umask, so a fresh installation under
+umask 022 passes `home-permissions`. Opening an existing database in place never changes its mode
+automatically. If `home-permissions` reports a loose `state/pi-kit.sqlite` or `state/` directory,
+stop the engine, tighten the permissions manually, restart it, and rerun doctor:
+
+```bash
+systemctl --user stop pi-kit-engine.service
+chmod 700 ~/.pi-kit/state
+find ~/.pi-kit/state -maxdepth 1 -name 'pi-kit.sqlite*' -exec chmod 600 {} +
+systemctl --user start pi-kit-engine.service
+pi-kit doctor
+```
+
+The next engine start recreates any WAL/SHM sidecars from the tightened main file subject to
+umask (0600 under umask 022).
 
 ## Package-lock check and recovery
 
