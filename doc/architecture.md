@@ -22,7 +22,7 @@ pi --mode rpc (host, orchestrator chat) + terminal `pi` sessions
    ├── ~/.pi-kit/agent-runs/   unified prompt/output/meta and Dream slice/report artifacts
    ├── ~/.pi-kit/artifacts/    per-chat outbound artifacts directory (live files, directory-scan listing)
    ├── ~/.pi-kit/tasks/        chat-scoped durable loop-task store (tasks/<chatId>/<taskId>/task.json + brief.md; schema v2; draft/ready/resolved)
-   ├── ~/.pi-kit/state/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history + hashed web sessions/login attempts + Dream lock lease (WAL)
+   ├── ~/.pi-kit/state/pi-kit.sqlite  chat metadata + durable notifications + scheduled jobs/run history + hashed web sessions/login attempts + Dream lock lease (WAL, mode 0600 in mode 0700 dir)
    └── configured project directories
 
 pi-kit-engine ──► SearXNG (Docker container)
@@ -1741,11 +1741,15 @@ confirming id, name, schedule, chat, and next run; `roles/roles.json` keeps dele
 
 The notification centre shares the existing `PI_KIT_HOME/state/pi-kit.sqlite` database. All SQLite
 access goes through `src/infrastructure/sqlite-database.ts`: it creates the parent directory with
-mode 700, opens the database, sets `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, and
+mode 0700 (subject to umask), pre-creates a missing database file exclusively and enforces mode
+0600 through the open descriptor before SQLite opens it (independent of umask for the main
+file), sets `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, and
 `PRAGMA synchronous = NORMAL`, then applies hard-coded additive migrations tracked by
-`PRAGMA user_version` inside `BEGIN IMMEDIATE` transactions. The same helper exports
-`snapshotSqliteDatabase(source, destination)`, which opens the source read-only and uses `VACUUM INTO`
-for a consistent standalone online snapshot. The main database file is never modified and SQLite
+`PRAGMA user_version` inside `BEGIN IMMEDIATE` transactions. SQLite derives any `-wal`/`-shm`
+sidecar permissions from the main file subject to umask, so they are 0600 under umask 022 and
+never gain group/other bits. The same helper exports `snapshotSqliteDatabase(source, destination)`,
+which opens the source read-only, pre-creates the destination exclusively with mode 0600 before
+writing, and uses `VACUUM INTO` for a consistent standalone online snapshot. The main database file is never modified and SQLite
 does not checkpoint or delete existing WAL sidecars (it may create empty sidecars when reading a
 database without them). v1 creates the existing `chats` table
 so legacy version-0 databases migrate without losing rows, v2 creates `notifications`
@@ -1761,7 +1765,9 @@ lease (see Dream locking and recovery), v7 adds nullable `notifications.dedupe_k
 `notifications_created_id_idx` keyset index on `(created_at DESC, id DESC)`, v8 additively
 adds `kind` (`restart` default for legacy rows, or `update`), `previous_revision`, and
 `current_revision` to `update_operations`, and v9 drops the retired legacy `tasks` table after its
-rows are archived. Reopening and multiple process connections are idempotent and WAL-safe.
+rows are archived. Reopening and multiple process connections are idempotent and WAL-safe. Opening never changes the
+mode of an existing database: a pre-existing file keeps its mode, `home-permissions` reports loose
+modes, and the operator tightens them manually as described in the runbook.
 
 Database location migration runs while the engine is stopped: engine startup (`pi-kit serve` keeps
 self-start detection), direct CLI dispatch and operations/service factories (which refuse with an
@@ -2217,7 +2223,10 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   paths. The optional read-only `home-permissions` check reports existing `PI_KIT_HOME` state
   directories with modes looser than 0700 and `.env`, `state/pi-kit.sqlite`, and
   `run/delegation.json` with modes looser than 0600, including the path and observed mode, while
-  skipping paths not yet created and never mutating files or reading secret contents. Optional
+  skipping paths not yet created and never mutating files or reading secret contents. A new main
+  database file is created mode 0600 independent of umask, with SQLite-derived WAL/SHM sidecars
+  at 0600 under umask 022, so a fresh install passes; an existing loose database is reported,
+  never modified automatically, and tightened manually with the runbook procedure. Optional
   failure does not change required-only overall `ok` or CLI exit status.
 - `BackupService` (`pi-kit backup [path]`) resolves the default destination under the runtime
   `paths.userHome` (`join(paths.userHome, "pi-kit-backups", "pi-kit-<timestamp>.tar.gz")`) rather
@@ -2475,6 +2484,11 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
   values; `make setup` copies it to `.docker/.env` with mode 600, and production must replace those
   placeholders after copying before starting services. Runtime secrets live only in generated
   `~/.pi-kit/.env` (mode 600, never committed) and rotate through `pi-kit rotate-secrets`.
+- The runtime SQLite database main file is created with mode 0600 regardless of the host umask
+  in a `state/` directory created with mode 0700 (subject to umask), and SQLite derives
+  `-wal`/`-shm` sidecar permissions from the main file subject to umask (0600 under umask 022).
+  Existing database files keep their mode; `pi-kit doctor` (`home-permissions`) reports loose
+  modes and the runbook documents the manual remediation.
 - Threat model: the Pi-child and host-command environment boundaries are defense-in-depth against
   accidental inheritance by child tools, scripts, plugins, telemetry, or crash handlers. They are
   not an OS sandbox: agents and host commands still run as the same OS user and can read

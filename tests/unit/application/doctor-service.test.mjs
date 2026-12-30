@@ -577,7 +577,6 @@ test("doctor sqlite-integrity is optional and passes for a missing or healthy da
   database.exec("CREATE TABLE doctor_demo (id INTEGER PRIMARY KEY, value TEXT)");
   database.exec("INSERT INTO doctor_demo (value) VALUES ('ok')");
   database.close();
-  chmodSync(paths.databaseFile, 0o600);
   const before = readdirSync(paths.stateDirectory).sort();
   const healthy = (await doctor.check()).find((check) => check.name === "sqlite-integrity");
   assert.equal(healthy.required, false);
@@ -611,7 +610,7 @@ test("doctor home-permissions accepts missing state and private runtime permissi
   ensureRuntimeConfig(paths);
   const database = openSqliteDatabase(paths.databaseFile);
   database.close();
-  chmodSync(paths.databaseFile, 0o600);
+  assert.equal(statSync(paths.databaseFile).mode & 0o777, 0o600);
   mkdirSync(paths.runDirectory, { recursive: true, mode: 0o700 });
   writeFileSync(
     paths.delegationCredentialFile,

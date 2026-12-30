@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -164,6 +164,58 @@ test("fresh databases enable WAL, busy timeout, and the versioned additive schem
   );
 });
 
+test("fresh databases and WAL sidecars are created with mode 0600 under umask 022", (t) => {
+  const root = tempRoot(t);
+  const path = join(root, "state", "pi-kit.sqlite");
+  const previousUmask = process.umask(0o022);
+  t.after(() => process.umask(previousUmask));
+  const database = openSqliteDatabase(path);
+  t.after(() => database.close());
+
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  for (const suffix of ["-wal", "-shm"]) {
+    const sidecar = `${path}${suffix}`;
+    assert.ok(existsSync(sidecar), `expected ${suffix} sidecar while the database is open`);
+    assert.equal(statSync(sidecar).mode & 0o777, 0o600, `${suffix} sidecar mode`);
+  }
+});
+
+test("opening an existing lax database preserves its mode", (t) => {
+  const root = tempRoot(t);
+  const path = join(root, "state", "pi-kit.sqlite");
+  const initial = openSqliteDatabase(path);
+  initial.close();
+  chmodSync(path, 0o644);
+
+  const reopened = openSqliteDatabase(path);
+  t.after(() => reopened.close());
+  assert.equal(statSync(path).mode & 0o777, 0o644);
+  assert.equal(reopened.prepare("PRAGMA user_version").get().user_version, 9);
+});
+
+test("openSqliteDatabase rejects dangling symlinks and non-regular database paths", (t) => {
+  const root = tempRoot(t);
+  const stateDirectory = join(root, "state");
+  const path = join(stateDirectory, "pi-kit.sqlite");
+  mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
+
+  const danglingTarget = join(root, "target.sqlite");
+  symlinkSync(danglingTarget, path);
+  assert.throws(() => openSqliteDatabase(path), /not a regular file/);
+  assert.equal(existsSync(danglingTarget), false);
+  rmSync(path);
+
+  const existing = join(root, "existing.sqlite");
+  const database = openSqliteDatabase(existing);
+  database.close();
+  symlinkSync(existing, path);
+  assert.throws(() => openSqliteDatabase(path), /not a regular file/);
+  rmSync(path);
+
+  mkdirSync(path);
+  assert.throws(() => openSqliteDatabase(path), /not a regular file/);
+});
+
 test("legacy chat databases migrate without losing rows and reopening is idempotent", (t) => {
   const root = tempRoot(t);
   const path = join(root, "legacy.sqlite");
@@ -277,6 +329,8 @@ test("two connections write sequentially under WAL without losing rows", (t) => 
 test("snapshotSqliteDatabase captures committed WAL rows as a standalone mode-600 copy", (t) => {
   const root = tempRoot(t);
   const source = join(root, "state", "pi-kit.sqlite");
+  const previousUmask = process.umask(0o022);
+  t.after(() => process.umask(previousUmask));
   const live = openSqliteDatabase(source);
   t.after(() => live.close());
   live.prepare(
@@ -313,6 +367,33 @@ test("snapshotSqliteDatabase captures committed WAL rows as a standalone mode-60
     reopened.close();
   }
   assert.equal(live.prepare("SELECT COUNT(*) AS count FROM chats").get().count, 2);
+});
+
+test("snapshotSqliteDatabase keeps a failed partial snapshot private under umask 022", (t) => {
+  const root = tempRoot(t);
+  const source = join(root, "state", "pi-kit.sqlite");
+  const previousUmask = process.umask(0o022);
+  t.after(() => process.umask(previousUmask));
+  const database = openSqliteDatabase(source);
+  const insert = database.prepare(
+    "INSERT INTO chats (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+  );
+  for (let index = 0; index < 1000; index += 1) {
+    insert.run(
+      `chat-${index}`,
+      `Title ${index} ${"x".repeat(100)}`,
+      "2026-01-01T00:00:00.000Z",
+      "2026-01-01T00:00:00.000Z",
+    );
+  }
+  database.close();
+  truncateSync(source, Math.floor(statSync(source).size / 2));
+
+  const destination = join(root, "partial", "pi-kit.sqlite");
+  assert.throws(() => snapshotSqliteDatabase(source, destination), /malformed|not a database/);
+  assert.equal(existsSync(destination), true);
+  assert.equal(statSync(destination).mode & 0o777, 0o600);
+  assert.equal(statSync(join(root, "partial")).mode & 0o777, 0o700);
 });
 
 test("snapshotSqliteDatabase preserves existing WAL sidecars when it is the only connection", (t) => {

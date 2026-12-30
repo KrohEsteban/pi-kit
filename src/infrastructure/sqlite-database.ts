@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { errorMessage } from "../domain/errors.js";
+import { errorCode, errorMessage } from "../domain/errors.js";
 
 interface Migration {
   version: number;
@@ -241,6 +241,40 @@ export interface OpenSqliteDatabaseOptions {
 export const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5_000;
 export const DEFAULT_SQLITE_READ_ONLY_BUSY_TIMEOUT_MS = 1_000;
 
+/**
+ * Creates a new regular file exclusively with mode 0600 enforced through the descriptor, or
+ * returns false when the path already exists.
+ */
+function createPrivateFile(path: string): boolean {
+  let descriptor: number;
+  try {
+    descriptor = openSync(path, "wx", 0o600);
+  } catch (error) {
+    if (errorCode(error) === "EEXIST") return false;
+    throw error;
+  }
+  try {
+    fchmodSync(descriptor, 0o600);
+  } finally {
+    closeSync(descriptor);
+  }
+  return true;
+}
+
+/**
+ * Pre-creates a missing database file exclusively with mode 0600 so SQLite opens an
+ * already-private main file and derives its WAL/SHM sidecar permissions from that mode. Existing
+ * regular files are left untouched; symlinks and non-regular paths fail loudly instead of being
+ * followed.
+ */
+function ensureNewDatabaseFile(path: string): void {
+  if (createPrivateFile(path)) return;
+  const stats = lstatSync(path);
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    throw new Error(`SQLite database path is not a regular file: ${path}`);
+  }
+}
+
 export function openSqliteDatabase(path: string, options: OpenSqliteDatabaseOptions = {}): DatabaseSync {
   const busyTimeoutMs = options.busyTimeoutMs ?? DEFAULT_SQLITE_BUSY_TIMEOUT_MS;
   if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs <= 0) {
@@ -255,6 +289,7 @@ export function openSqliteDatabase(path: string, options: OpenSqliteDatabaseOpti
     throw new RangeError(`maxSchemaVersion must be an integer between 0 and ${MIGRATIONS.length}`);
   }
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  ensureNewDatabaseFile(path);
   const database = new DatabaseSync(path);
   try {
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
@@ -330,9 +365,10 @@ export function inspectSqliteIntegrity(path: string): SqliteIntegrityInspection 
 
 /**
  * Writes a consistent standalone SQLite snapshot to a new destination path using
- * VACUUM INTO. The source is opened read-only so closing this connection does not
- * checkpoint or delete an existing -wal/-shm pair when it is the last connection
- * (for example an offline CLI backup). SQLite can still create empty sidecars while
+ * VACUUM INTO. The destination is pre-created exclusively with mode 0600 so it is private from
+ * creation even if VACUUM fails with a partial file. The source is opened read-only so closing
+ * this connection does not checkpoint or delete an existing -wal/-shm pair when it is the last
+ * connection (for example an offline CLI backup). SQLite can still create empty sidecars while
  * reading a database that has none; the main database file and existing WAL content
  * are not modified.
  */
@@ -344,10 +380,12 @@ export function snapshotSqliteDatabase(sourcePath: string, destinationPath: stri
   const database = new DatabaseSync(sourcePath, { readOnly: true });
   try {
     database.exec("PRAGMA busy_timeout = 5000");
+    if (!createPrivateFile(destinationPath)) {
+      throw new Error(`SQLite snapshot destination already exists: ${destinationPath}`);
+    }
     const escapedDestination = destinationPath.replaceAll("'", "''");
     database.exec(`VACUUM INTO '${escapedDestination}'`);
   } finally {
     database.close();
   }
-  chmodSync(destinationPath, 0o600);
 }

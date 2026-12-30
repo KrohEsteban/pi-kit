@@ -120,6 +120,7 @@ test("CLI doctor exits non-zero when a required tool fails", () => {
 
 test("CLI doctor reports sqlite integrity and home permissions checks without failing optional issues", () => {
   const home = mkdtempSync(join(tmpdir(), "pi-kit-cli-doctor-health-"));
+  const previousUmask = process.umask(0o022);
   try {
     const state = join(home, "state");
     const paths = resolveRuntimePaths({ PI_KIT_HOME: state, HOME: home });
@@ -127,7 +128,7 @@ test("CLI doctor reports sqlite integrity and home permissions checks without fa
     const database = openSqliteDatabase(paths.databaseFile);
     database.exec("CREATE TABLE doctor_demo (id INTEGER PRIMARY KEY)");
     database.close();
-    chmodSync(paths.databaseFile, 0o600);
+    assert.equal(statSync(paths.databaseFile).mode & 0o777, 0o600);
     const env = { ...process.env, PI_KIT_HOME: state, HOME: home, PATH: fakeDoctorPath(home) };
     const healthy = spawnSync(process.execPath, [resolve("dist/cli.js"), "doctor"], { env, encoding: "utf8" });
     assert.equal(healthy.status, 0, healthy.stderr);
@@ -149,6 +150,7 @@ test("CLI doctor reports sqlite integrity and home permissions checks without fa
     assert.equal(permissions.ok, false);
     assert.ok(permissions.detail.includes(`${paths.envFile} mode 0640`));
   } finally {
+    process.umask(previousUmask);
     rmSync(home, { recursive: true, force: true });
   }
 });
