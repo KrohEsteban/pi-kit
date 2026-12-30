@@ -2100,17 +2100,24 @@ directories whose newest nested mtime is older than `agent_run_retention_days` a
 recursively, skipping active run directories tracked by the delegation runtime and Dream, and
 failing closed by skipping the whole agent-run category while the shared Dream lease is active,
 unreadable, or corrupt. Delegated role/session names and canonical UUID agent-run ids are
-validated and symlinks are skipped; every directory listing and deletion re-validates each path
-component from `PI_KIT_HOME` with `lstat`/no-follow immediately before use, and an unsafe or
-swapped root or entry is skipped fail-closed without following the symlink. A retention root,
-delegated role directory, or agent-run tree that cannot be read (for example permission denied on
-`sessions/delegated`, a role directory, or `agent-runs/<runId>`) is reported as rejected with the
-path and underlying reason and skipped fail-closed, so nothing under that path is counted or
-deleted while readable roots, roles, and runs keep counting and purging by age; an unreadable
-ancestor path reports the permission/path reason rather than a non-directory reason. Because Node
-exposes no
-`openat`/dirfd binding, a narrow check-then-use window remains between the last re-validation and
-the syscall. There is no
+validated and symlinks are skipped. Because Node exposes no `openat` binding, listing and deletion
+walk every component below `PI_KIT_HOME` by opening each directory with
+`O_DIRECTORY|O_NOFOLLOW` and addressing children through Linux `/proc/self/fd/<dirfd>` as the
+dirfd-relative equivalent: `readdir`, `lstat`, `unlink`, and `rmdir` operate against pinned
+parent descriptors, so swapping a root, role directory, run directory, nested directory, or entry
+to a symlink between validation and the syscall cannot redirect traversal or deletion outside
+`PI_KIT_HOME`; an `O_NOFOLLOW` failure or non-directory/symlink entry is skipped fail-closed. On
+hosts without usable `/proc/self/fd` (non-Linux), traversal fails closed and retention counts and
+deletes nothing instead of falling back to path-based deletion. The residual limit is a directory
+already opened and then renamed out of `PI_KIT_HOME` before a syscall (operations follow the pinned
+inode), and directory removal uses the parent-relative entry name, so the guarantee covers
+symlink traversal and swaps rather than renames requiring write access inside `PI_KIT_HOME`. A
+retention root, delegated role directory, or agent-run tree that cannot be read (for example
+permission denied on `sessions/delegated`, a role directory, or `agent-runs/<runId>`) is reported
+as rejected with the path and underlying reason and skipped fail-closed, so nothing under that
+path is counted or deleted while readable roots, roles, and runs keep counting and purging by
+age; an unreadable ancestor path reports the permission/path reason rather than a non-directory
+reason. There is no
 archive copy, gzip step, pre-archive, retention lock, per-run success notification, dry-run plan, or
 CLI prune command; only background failure warnings are published.
 

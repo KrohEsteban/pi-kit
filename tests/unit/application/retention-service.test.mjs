@@ -445,6 +445,76 @@ test("fails closed when delegated root becomes a symlink before deletion", (t) =
   );
 });
 
+test("fails closed when a delegated role directory becomes a symlink before deletion", (t) => {
+  const { root, paths } = fixture(t);
+  const stamp = "2026-01-01T00-00-00-000Z";
+  const sessionId = "a".repeat(64);
+  const roleDirectory = join(paths.sessionsDirectory, "delegated", "developer");
+  const oldFile = join(roleDirectory, `${stamp}_${sessionId}.jsonl`);
+  writeFile(oldFile, "old delegated\n");
+  const outside = join(root, "outside-delegated-role-race");
+  const externalFile = join(outside, `${stamp}_${sessionId}.jsonl`);
+  writeFile(externalFile, "external delegated\n");
+  const movedRole = join(paths.sessionsDirectory, "delegated", "developer-moved");
+  let swapped = false;
+
+  const service = new RetentionService(paths, {
+    now: () => NOW,
+    isDelegatedSessionActive: () => {
+      if (!swapped) {
+        swapped = true;
+        renameSync(roleDirectory, movedRole);
+        symlinkSync(outside, roleDirectory, "dir");
+      }
+      return false;
+    },
+  });
+  const result = service.run();
+
+  assert.equal(swapped, true);
+  assert.equal(result.delegatedSessions.files, 0);
+  assert.equal(result.delegatedSessions.bytes, 0);
+  assert.deepEqual(result.delegatedSessions.items, []);
+  assert.equal(readFileSync(externalFile, "utf8"), "external delegated\n");
+  assert.equal(
+    readFileSync(join(movedRole, `${stamp}_${sessionId}.jsonl`), "utf8"),
+    "old delegated\n",
+  );
+});
+
+test("fails closed when a delegated session file becomes a symlink before deletion", (t) => {
+  const { root, paths } = fixture(t);
+  const stamp = "2026-01-01T00-00-00-000Z";
+  const sessionId = "a".repeat(64);
+  const roleDirectory = join(paths.sessionsDirectory, "delegated", "developer");
+  const oldFile = join(roleDirectory, `${stamp}_${sessionId}.jsonl`);
+  writeFile(oldFile, "old delegated\n");
+  const outside = join(root, "outside-delegated-file-race.txt");
+  writeFile(outside, "external target\n");
+  const movedFile = join(roleDirectory, `${"b".repeat(64)}.jsonl`);
+  let swapped = false;
+
+  const service = new RetentionService(paths, {
+    now: () => NOW,
+    isDelegatedSessionActive: () => {
+      if (!swapped) {
+        swapped = true;
+        renameSync(oldFile, movedFile);
+        symlinkSync(outside, oldFile);
+      }
+      return false;
+    },
+  });
+  const result = service.run();
+
+  assert.equal(swapped, true);
+  assert.equal(result.delegatedSessions.files, 0);
+  assert.equal(result.delegatedSessions.bytes, 0);
+  assert.deepEqual(result.delegatedSessions.items, []);
+  assert.equal(readFileSync(outside, "utf8"), "external target\n");
+  assert.equal(readFileSync(movedFile, "utf8"), "old delegated\n");
+});
+
 test("fails closed when agent-runs root becomes a symlink before deletion", (t) => {
   const { root, paths } = fixture(t);
   const agentRunsRoot = paths.agentRunsDirectory;
@@ -481,6 +551,40 @@ test("fails closed when agent-runs root becomes a symlink before deletion", (t) 
   assert.equal(readFileSync(join(movedRoot, OLD_RUN, "prompt.md"), "utf8"), "old run\n");
 });
 
+test("fails closed when an agent-run directory becomes a symlink before deletion", (t) => {
+  const { root, paths } = fixture(t);
+  const oldRun = join(paths.agentRunsDirectory, OLD_RUN);
+  writeFile(join(oldRun, "prompt.md"), "old run\n");
+  setTreeOld(oldRun);
+  const outside = join(root, "outside-agent-run-dir-race");
+  const externalFile = join(outside, "prompt.md");
+  writeFile(externalFile, "external run\n");
+  setTreeOld(outside);
+  const movedRun = join(paths.agentRunsDirectory, `moved-${OLD_RUN}`);
+  let swapped = false;
+
+  const service = new RetentionService(paths, {
+    now: () => NOW,
+    isAgentRunActive: (runId) => {
+      if (!swapped && runId === OLD_RUN) {
+        swapped = true;
+        renameSync(oldRun, movedRun);
+        symlinkSync(outside, oldRun, "dir");
+      }
+      return false;
+    },
+  });
+  const result = service.run();
+
+  assert.equal(swapped, true);
+  assert.equal(result.agentRuns.runs, 0);
+  assert.equal(result.agentRuns.files, 0);
+  assert.equal(result.agentRuns.bytes, 0);
+  assert.deepEqual(result.agentRuns.items, []);
+  assert.equal(readFileSync(externalFile, "utf8"), "external run\n");
+  assert.equal(readFileSync(join(movedRun, "prompt.md"), "utf8"), "old run\n");
+});
+
 test("removes old runs with symlink entries without touching external targets", (t) => {
   const { root, paths } = fixture(t);
   const oldRun = join(paths.agentRunsDirectory, OLD_RUN);
@@ -488,12 +592,16 @@ test("removes old runs with symlink entries without touching external targets", 
   const outside = join(root, "outside-target.txt");
   writeFile(outside, "keep\n");
   symlinkSync(outside, join(oldRun, "linked.txt"));
+  const outsideDirectory = join(root, "outside-target-dir");
+  writeFile(join(outsideDirectory, "keep.txt"), "keep dir\n");
+  symlinkSync(outsideDirectory, join(oldRun, "linked-dir"), "dir");
   setTreeOld(oldRun);
 
   const result = new RetentionService(paths, { now: () => NOW }).run();
   assert.equal(result.agentRuns.runs, 1);
   assert.equal(existsSync(oldRun), false);
   assert.equal(readFileSync(outside, "utf8"), "keep\n");
+  assert.equal(readFileSync(join(outsideDirectory, "keep.txt"), "utf8"), "keep dir\n");
 });
 
 test("surfaces unexpected delegated deletion errors instead of silently skipping", (t) => {

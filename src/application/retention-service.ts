@@ -1,6 +1,15 @@
-import { lstatSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  rmdirSync,
+  unlinkSync,
+} from "node:fs";
 import type { Dirent, Stats } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { RuntimePaths } from "../domain/config.js";
 import type { DreamLockReadResult } from "../domain/dream-lock.js";
 import { errorMessage } from "../domain/errors.js";
@@ -20,6 +29,9 @@ const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_AGENT_RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PI_SESSION_FILENAME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}Z_(.+)$/;
 
+// Linux dirfd-relative operations are exposed through /proc/self/fd because Node has no openat.
+const OPEN_DIRECTORY_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+
 export interface RetentionServiceOptions {
   now?: () => Date;
   isAgentRunActive?: (runId: string) => boolean;
@@ -29,7 +41,6 @@ export interface RetentionServiceOptions {
 }
 
 type RetentionRootCategory = "delegated_sessions" | "agent_runs";
-type DirectoryState = "directory" | "missing" | "unsafe" | "unreadable";
 
 const NOT_REGULAR_DIRECTORY_REASON = "not a regular directory";
 
@@ -93,204 +104,279 @@ interface DelegatedSessionFile {
 
 type TreeInspection =
   | { status: "readable"; tree: TreeInfo }
-  | { status: "rejected"; path: string; reason: string };
+  | { status: "rejected"; path: string; reason: string }
+  | { status: "skipped" };
+
+type OpenFailure =
+  | { status: "missing" }
+  | { status: "unsafe"; reason: string }
+  | { status: "unreadable"; reason: string };
+
+type OpenedDirectory =
+  | { status: "directory"; fd: number; stats: Stats }
+  | OpenFailure;
 
 function emptyTree(): TreeInfo {
   return { files: [], bytes: 0, newestMtimeMs: 0 };
 }
 
-function inspectTree(home: string, root: string): TreeInspection {
-  const result = emptyTree();
-  const rootState = rootPathState(home, root);
-  if (rootState.status === "unreadable") {
-    return { status: "rejected", path: root, reason: rootState.reason };
-  }
-  if (rootState.status !== "directory") return { status: "readable", tree: result };
-  let rootStats: Stats;
-  try {
-    rootStats = lstatSync(root);
-  } catch (error) {
-    if (isEnoent(error)) return { status: "readable", tree: result };
-    return { status: "rejected", path: root, reason: `unreadable path: ${errorMessage(error)}` };
-  }
-  if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) {
-    return { status: "readable", tree: result };
-  }
-  result.newestMtimeMs = Number(rootStats.mtimeMs);
-  let rejection: { path: string; reason: string } | undefined;
-  const reject = (path: string, reason: string): void => {
-    if (rejection === undefined) rejection = { path, reason };
-  };
-  const visit = (path: string, stats: Stats): void => {
-    if (rejection !== undefined || stats.isSymbolicLink()) return;
-    if (stats.isDirectory()) {
-      const state = rootPathState(home, path);
-      if (state.status === "unreadable") {
-        reject(path, state.reason);
-        return;
-      }
-      if (state.status !== "directory") return;
-      let currentStats: Stats;
-      try {
-        currentStats = lstatSync(path);
-      } catch (error) {
-        if (!isEnoent(error)) reject(path, `unreadable path: ${errorMessage(error)}`);
-        return;
-      }
-      if (!currentStats.isDirectory() || currentStats.isSymbolicLink()) return;
-      result.newestMtimeMs = Math.max(result.newestMtimeMs, Number(currentStats.mtimeMs));
-      let entries: Dirent[];
-      try {
-        entries = readdirSync(path, { withFileTypes: true });
-      } catch (error) {
-        if (!isEnoent(error)) reject(path, `unreadable directory: ${errorMessage(error)}`);
-        return;
-      }
-      for (const entry of entries) {
-        if (rejection !== undefined) return;
-        const child = join(path, entry.name);
-        let childStats: Stats;
-        try {
-          childStats = lstatSync(child);
-        } catch (error) {
-          if (!isEnoent(error)) reject(child, `unreadable path: ${errorMessage(error)}`);
-          continue;
-        }
-        visit(child, childStats);
-      }
-      return;
-    }
-    if (stats.isFile()) {
-      const parent = dirname(path);
-      const parentState = rootPathState(home, parent);
-      if (parentState.status === "unreadable") {
-        reject(path, parentState.reason);
-        return;
-      }
-      if (parentState.status !== "directory") return;
-      let currentStats: Stats;
-      try {
-        currentStats = lstatSync(path);
-      } catch (error) {
-        if (!isEnoent(error)) reject(path, `unreadable path: ${errorMessage(error)}`);
-        return;
-      }
-      if (!currentStats.isFile() || currentStats.isSymbolicLink()) return;
-      result.files.push(path);
-      result.bytes += Number(currentStats.size);
-      result.newestMtimeMs = Math.max(result.newestMtimeMs, Number(currentStats.mtimeMs));
-    }
-  };
-  visit(root, rootStats);
-  if (rejection !== undefined) return { status: "rejected", path: rejection.path, reason: rejection.reason };
-  return { status: "readable", tree: result };
+function procFdPath(fd: number): string {
+  return `/proc/self/fd/${fd}`;
 }
 
-function safeRegularFileStats(home: string, path: string): Stats | null {
-  const parent = dirname(path);
-  if (rootDirectoryState(home, parent) !== "directory") return null;
-  let stats: Stats;
-  try {
-    stats = lstatSync(path);
-  } catch {
-    return null;
-  }
-  if (!stats.isFile() || stats.isSymbolicLink()) return null;
-  if (rootDirectoryState(home, parent) !== "directory") return null;
-  return stats;
+function dirEntryPath(parentFd: number, name: string): string {
+  return `${procFdPath(parentFd)}/${name}`;
 }
-
-type EntryRemoval =
-  | { status: "removed"; stats: Stats }
-  | { status: "missing" }
-  | { status: "unsafe" };
 
 function isEnoent(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
-function removeEntryNoFollow(
-  home: string,
-  path: string,
-  accept: (stats: Stats) => boolean,
-): EntryRemoval {
-  const parent = dirname(path);
-  const parentState = rootDirectoryState(home, parent);
-  if (parentState === "missing") return { status: "missing" };
-  if (parentState !== "directory") return { status: "unsafe" };
-  let stats: Stats;
-  try {
-    stats = lstatSync(path);
-  } catch (error) {
-    if (isEnoent(error)) return { status: "missing" };
-    throw error;
+function openFailure(error: unknown, kind: "path" | "directory"): OpenFailure {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "ENOENT") return { status: "missing" };
+  if (code === "ELOOP" || code === "ENOTDIR") {
+    return { status: "unsafe", reason: NOT_REGULAR_DIRECTORY_REASON };
   }
-  if (!accept(stats)) return { status: "unsafe" };
-  const beforeDelete = rootDirectoryState(home, parent);
-  if (beforeDelete === "missing") return { status: "missing" };
-  if (beforeDelete !== "directory") return { status: "unsafe" };
-  try {
-    unlinkSync(path);
-  } catch (error) {
-    if (isEnoent(error)) return { status: "missing" };
-    throw error;
+  const label = kind === "directory" ? "unreadable directory" : "unreadable path";
+  return { status: "unreadable", reason: `${label}: ${errorMessage(error)}` };
+}
+
+function openDirectoryFrom(home: string, target: string): OpenedDirectory {
+  const relativePath = relative(home, target);
+  if (
+    relativePath === ""
+    || relativePath === ".."
+    || relativePath.startsWith(`..${sep}`)
+    || isAbsolute(relativePath)
+  ) {
+    return { status: "unsafe", reason: NOT_REGULAR_DIRECTORY_REASON };
   }
-  return { status: "removed", stats };
+  const parts = relativePath.split(sep).filter((part) => part !== "");
+  let currentFd: number;
+  try {
+    currentFd = openSync(home, constants.O_RDONLY | constants.O_DIRECTORY);
+  } catch (error) {
+    return openFailure(error, "path");
+  }
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!;
+    let nextFd: number;
+    try {
+      nextFd = openSync(dirEntryPath(currentFd, part), OPEN_DIRECTORY_FLAGS);
+    } catch (error) {
+      closeSync(currentFd);
+      return openFailure(error, index < parts.length - 1 ? "path" : "directory");
+    }
+    closeSync(currentFd);
+    currentFd = nextFd;
+  }
+  try {
+    return { status: "directory", fd: currentFd, stats: fstatSync(currentFd) };
+  } catch (error) {
+    closeSync(currentFd);
+    return { status: "unreadable", reason: `unreadable path: ${errorMessage(error)}` };
+  }
+}
+
+function openChildDirectory(parentFd: number, name: string): OpenedDirectory {
+  let fd: number;
+  try {
+    fd = openSync(dirEntryPath(parentFd, name), OPEN_DIRECTORY_FLAGS);
+  } catch (error) {
+    return openFailure(error, "directory");
+  }
+  try {
+    return { status: "directory", fd, stats: fstatSync(fd) };
+  } catch (error) {
+    closeSync(fd);
+    return openFailure(error, "directory");
+  }
+}
+
+function inspectTree(home: string, root: string): TreeInspection {
+  const result = emptyTree();
+  const opened = openDirectoryFrom(home, root);
+  if (opened.status === "missing" || opened.status === "unsafe") return { status: "skipped" };
+  if (opened.status === "unreadable") {
+    return { status: "rejected", path: root, reason: opened.reason };
+  }
+  result.newestMtimeMs = Number(opened.stats.mtimeMs);
+  let rejection: { path: string; reason: string } | undefined;
+  const reject = (path: string, reason: string): void => {
+    if (rejection === undefined) rejection = { path, reason };
+  };
+  const visitDirectory = (fd: number, path: string, stats: Stats): void => {
+    if (rejection !== undefined) return;
+    result.newestMtimeMs = Math.max(result.newestMtimeMs, Number(stats.mtimeMs));
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(procFdPath(fd), { withFileTypes: true });
+    } catch (error) {
+      if (!isEnoent(error)) reject(path, `unreadable directory: ${errorMessage(error)}`);
+      return;
+    }
+    for (const entry of entries) {
+      if (rejection !== undefined) return;
+      const childPath = join(path, entry.name);
+      let childStats: Stats;
+      try {
+        childStats = lstatSync(dirEntryPath(fd, entry.name));
+      } catch (error) {
+        if (!isEnoent(error)) reject(childPath, `unreadable path: ${errorMessage(error)}`);
+        continue;
+      }
+      if (childStats.isSymbolicLink()) continue;
+      if (childStats.isDirectory()) {
+        const child = openChildDirectory(fd, entry.name);
+        if (child.status === "missing" || child.status === "unsafe") continue;
+        if (child.status === "unreadable") {
+          reject(childPath, child.reason);
+          continue;
+        }
+        try {
+          visitDirectory(child.fd, childPath, child.stats);
+        } finally {
+          closeSync(child.fd);
+        }
+        continue;
+      }
+      if (childStats.isFile()) {
+        result.files.push(childPath);
+        result.bytes += Number(childStats.size);
+        result.newestMtimeMs = Math.max(result.newestMtimeMs, Number(childStats.mtimeMs));
+      }
+    }
+  };
+  try {
+    visitDirectory(opened.fd, root, opened.stats);
+  } finally {
+    closeSync(opened.fd);
+  }
+  if (rejection !== undefined) return { status: "rejected", path: rejection.path, reason: rejection.reason };
+  return { status: "readable", tree: result };
+}
+
+function safeRegularFileStats(home: string, path: string): Stats | null {
+  const opened = openDirectoryFrom(home, dirname(path));
+  if (opened.status !== "directory") return null;
+  try {
+    let stats: Stats;
+    try {
+      stats = lstatSync(dirEntryPath(opened.fd, basename(path)));
+    } catch {
+      return null;
+    }
+    return stats.isFile() && !stats.isSymbolicLink() ? stats : null;
+  } finally {
+    closeSync(opened.fd);
+  }
 }
 
 function removeRegularFile(home: string, path: string): number | null {
-  const result = removeEntryNoFollow(
-    home,
-    path,
-    (stats) => stats.isFile() && !stats.isSymbolicLink(),
-  );
-  return result.status === "removed" ? Number(result.stats.size) : null;
+  const opened = openDirectoryFrom(home, dirname(path));
+  if (opened.status !== "directory") return null;
+  try {
+    const entryPath = dirEntryPath(opened.fd, basename(path));
+    let stats: Stats;
+    try {
+      stats = lstatSync(entryPath);
+    } catch (error) {
+      if (isEnoent(error)) return null;
+      throw error;
+    }
+    if (!stats.isFile() || stats.isSymbolicLink()) return null;
+    try {
+      unlinkSync(entryPath);
+    } catch (error) {
+      if (isEnoent(error)) return null;
+      throw error;
+    }
+    return Number(stats.size);
+  } finally {
+    closeSync(opened.fd);
+  }
 }
 
-function removeTree(home: string, root: string): boolean {
-  const rootState = rootDirectoryState(home, root);
-  if (rootState === "missing") return true;
-  if (rootState !== "directory") return false;
+function removeDirectoryContents(fd: number): boolean {
   let entries: string[];
   try {
-    entries = readdirSync(root);
+    entries = readdirSync(procFdPath(fd));
   } catch (error) {
     if (isEnoent(error)) return true;
     throw error;
   }
-  for (const entry of entries) {
-    const parentState = rootDirectoryState(home, root);
-    if (parentState === "missing") return true;
-    if (parentState !== "directory") return false;
-    const child = join(root, entry);
+  for (const name of entries) {
+    const entryPath = dirEntryPath(fd, name);
     let stats: Stats;
     try {
-      stats = lstatSync(child);
+      stats = lstatSync(entryPath);
     } catch (error) {
       if (isEnoent(error)) continue;
       throw error;
     }
     if (stats.isDirectory() && !stats.isSymbolicLink()) {
-      if (!removeTree(home, child)) return false;
+      let childFd: number;
+      try {
+        childFd = openSync(entryPath, OPEN_DIRECTORY_FLAGS);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") continue;
+        if (code === "ELOOP" || code === "ENOTDIR") return false;
+        throw error;
+      }
+      let removed: boolean;
+      try {
+        removed = removeDirectoryContents(childFd);
+      } finally {
+        closeSync(childFd);
+      }
+      if (!removed) return false;
+      try {
+        rmdirSync(entryPath);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") continue;
+        if (code === "ELOOP" || code === "ENOTDIR") return false;
+        throw error;
+      }
       continue;
     }
-    const outcome = removeEntryNoFollow(
-      home,
-      child,
-      (current) => !current.isDirectory() || current.isSymbolicLink(),
-    );
-    if (outcome.status === "unsafe") return false;
-  }
-  const finalState = rootDirectoryState(home, root);
-  if (finalState === "missing") return true;
-  if (finalState !== "directory") return false;
-  try {
-    rmdirSync(root);
-  } catch (error) {
-    if (isEnoent(error)) return true;
-    throw error;
+    try {
+      unlinkSync(entryPath);
+    } catch (error) {
+      if (isEnoent(error)) continue;
+      throw error;
+    }
   }
   return true;
+}
+
+function removeTree(home: string, root: string): boolean {
+  const opened = openDirectoryFrom(home, root);
+  if (opened.status === "missing") return true;
+  if (opened.status !== "directory") return false;
+  try {
+    if (!removeDirectoryContents(opened.fd)) return false;
+  } finally {
+    closeSync(opened.fd);
+  }
+  const parent = openDirectoryFrom(home, dirname(root));
+  if (parent.status === "missing") return true;
+  if (parent.status !== "directory") return false;
+  try {
+    try {
+      rmdirSync(dirEntryPath(parent.fd, basename(root)));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return true;
+      if (code === "ELOOP" || code === "ENOTDIR") return false;
+      throw error;
+    }
+    return true;
+  } finally {
+    closeSync(parent.fd);
+  }
 }
 
 function relativePosix(root: string, path: string): string {
@@ -301,62 +387,25 @@ function isValidAgentRunId(name: string): boolean {
   return SAFE_AGENT_RUN_ID.test(name);
 }
 
-type PathState =
-  | { status: "directory" }
-  | { status: "missing" }
-  | { status: "unsafe"; reason: string }
-  | { status: "unreadable"; reason: string };
-
-function pathState(path: string): PathState {
-  try {
-    const stats = lstatSync(path);
-    return stats.isDirectory() && !stats.isSymbolicLink()
-      ? { status: "directory" }
-      : { status: "unsafe", reason: NOT_REGULAR_DIRECTORY_REASON };
-  } catch (error) {
-    if (isEnoent(error)) return { status: "missing" };
-    return { status: "unreadable", reason: `unreadable path: ${errorMessage(error)}` };
-  }
-}
-
-function rootPathState(home: string, root: string): PathState {
-  const relativePath = relative(home, root);
-  if (
-    relativePath === ""
-    || relativePath === ".."
-    || relativePath.startsWith(`..${sep}`)
-    || isAbsolute(relativePath)
-  ) {
-    return { status: "unsafe", reason: NOT_REGULAR_DIRECTORY_REASON };
-  }
-  let current = home;
-  for (const part of relativePath.split(sep)) {
-    if (part === "") continue;
-    current = join(current, part);
-    const state = pathState(current);
-    if (state.status !== "directory") return state;
-  }
-  return { status: "directory" };
-}
-
-function rootDirectoryState(home: string, root: string): DirectoryState {
-  return rootPathState(home, root).status;
-}
-
 type RootListing =
   | { status: "missing" }
   | { status: "rejected"; reason: string }
   | { status: "readable"; entries: Dirent[] };
 
 function listRoot(home: string, root: string): RootListing {
-  const state = rootPathState(home, root);
-  if (state.status === "missing") return { status: "missing" };
-  if (state.status !== "directory") return { status: "rejected", reason: state.reason };
+  const opened = openDirectoryFrom(home, root);
+  if (opened.status === "missing") return { status: "missing" };
+  if (opened.status !== "directory") return { status: "rejected", reason: opened.reason };
   try {
-    return { status: "readable", entries: readdirSync(root, { withFileTypes: true }) };
+    return {
+      status: "readable",
+      entries: readdirSync(procFdPath(opened.fd), { withFileTypes: true }),
+    };
   } catch (error) {
     if (isEnoent(error)) return { status: "missing" };
     return { status: "rejected", reason: `unreadable directory: ${errorMessage(error)}` };
+  } finally {
+    closeSync(opened.fd);
   }
 }
 
@@ -387,15 +436,15 @@ function delegatedSessionFiles(
     if (!SAFE_DELEGATED_ROLE.test(roleEntry.name)) continue;
     const roleDirectory = resolve(root, roleEntry.name);
     if (!roleDirectory.startsWith(`${root}${sep}`)) continue;
-    const roleState = rootPathState(paths.home, roleDirectory);
-    if (roleState.status === "missing") continue;
-    if (roleState.status !== "directory") {
-      onRejectedRoot("delegated_sessions", roleDirectory, roleState.reason);
+    const roleOpened = openDirectoryFrom(paths.home, roleDirectory);
+    if (roleOpened.status === "missing") continue;
+    if (roleOpened.status !== "directory") {
+      onRejectedRoot("delegated_sessions", roleDirectory, roleOpened.reason);
       continue;
     }
     let entries: Dirent[];
     try {
-      entries = readdirSync(roleDirectory, { withFileTypes: true });
+      entries = readdirSync(procFdPath(roleOpened.fd), { withFileTypes: true });
     } catch (error) {
       if (isEnoent(error)) continue;
       onRejectedRoot(
@@ -404,6 +453,8 @@ function delegatedSessionFiles(
         `unreadable directory: ${errorMessage(error)}`,
       );
       continue;
+    } finally {
+      closeSync(roleOpened.fd);
     }
     for (const entry of entries) {
       if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith(".jsonl")) continue;
@@ -488,14 +539,9 @@ export class RetentionService {
         if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
         if (!isValidAgentRunId(entry.name)) continue;
         const runDirectory = join(agentRunsRoot, entry.name);
-        const runState = rootPathState(this.paths.home, runDirectory);
-        if (runState.status === "unreadable") {
-          rejectRoot("agent_runs", runDirectory, runState.reason);
-          continue;
-        }
-        if (runState.status !== "directory") continue;
-        agentRunDirectories += 1;
         const inspection = inspectTree(this.paths.home, runDirectory);
+        if (inspection.status === "skipped") continue;
+        agentRunDirectories += 1;
         if (inspection.status === "rejected") {
           rejectRoot("agent_runs", inspection.path, inspection.reason);
           continue;
@@ -581,13 +627,8 @@ export class RetentionService {
             continue;
           }
           const runDirectory = join(root, entry.name);
-          const runState = rootPathState(this.paths.home, runDirectory);
-          if (runState.status === "unreadable") {
-            this.#warnRejectedRoot("agent_runs", runDirectory, runState.reason);
-            continue;
-          }
-          if (runState.status !== "directory") continue;
           const inspection = inspectTree(this.paths.home, runDirectory);
+          if (inspection.status === "skipped") continue;
           if (inspection.status === "rejected") {
             this.#warnRejectedRoot("agent_runs", inspection.path, inspection.reason);
             continue;

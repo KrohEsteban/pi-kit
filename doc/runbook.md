@@ -1278,10 +1278,16 @@ non-negative numbers, errors `invalid_delegated_session_retention` and
 in existing config files. Retention only deletes delegated session JSONL files under
 `sessions/delegated/<role>/` and `agent-runs/<runId>/` directories older than their configured
 windows; there is no archive/gzip copy, retention lock, per-run success notification, or CLI prune
-command. Listing and deletion re-validate every path component from `PI_KIT_HOME` with no-follow
-checks right before use, and fail closed when a swapped symlinked component is detected; Node exposes
-no `openat`/dirfd binding, so a narrow check-then-use window remains between the last re-validation
-and the syscall. A retention root, delegated role directory, or agent-run tree that cannot be read
+command. Listing and deletion walk each component below `PI_KIT_HOME` through Linux
+`/proc/self/fd/<dirfd>` with `O_DIRECTORY|O_NOFOLLOW` opens and pinned parent descriptors, so a
+root, role directory, run directory, nested directory, or entry swapped to a symlink between
+validation and the syscall cannot redirect traversal or deletion outside `PI_KIT_HOME`; unsafe or
+symlink entries are skipped fail-closed. Hosts without usable `/proc/self/fd` (non-Linux) fail
+closed with no counting or deletion rather than falling back to path-based deletion. A directory
+already opened and then renamed out of `PI_KIT_HOME` before a syscall still follows its pinned
+inode, and directory removal uses the parent-relative entry name; the guarantee covers symlink
+traversal and swaps, not renames requiring write access inside `PI_KIT_HOME`. A retention root,
+delegated role directory, or agent-run tree that cannot be read
 (for example permission denied on `sessions/delegated`, a role directory, or `agent-runs/<runId>`)
 is reported as rejected with its path and underlying reason and skipped fail-closed with a
 `retention_root_rejected` warning, so nothing under that path is counted or deleted while readable
