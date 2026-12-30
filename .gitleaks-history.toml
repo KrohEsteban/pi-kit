@@ -7,5 +7,5 @@ useDefault = true
 description = "History scan: committed placeholders and guard fixtures only."
 paths = [
   '''(^|/)\.env\.dist$''',
-  '''(^|/)\.docker/\.env$'''
+  '''^\.docker/\.env$'''
 ]

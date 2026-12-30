@@ -5,10 +5,11 @@ import { resolve } from "node:path";
 import test from "node:test";
 
 const gitleaks = readFileSync(resolve(".gitleaks.toml"), "utf8");
+const gitleaksHistory = readFileSync(resolve(".gitleaks-history.toml"), "utf8");
 
-function allowlistPatterns(config) {
+function allowlistPatterns(config, file = ".gitleaks.toml") {
   const section = /\[allowlist\][\s\S]*?\bpaths\s*=\s*\[([\s\S]*?)\]/.exec(config);
-  assert.ok(section, ".gitleaks.toml must define allowlist.paths");
+  assert.ok(section, `${file} must define allowlist.paths`);
   return [...section[1].matchAll(/'''([\s\S]*?)'''/g)].map((match) => new RegExp(match[1]));
 }
 
@@ -19,7 +20,9 @@ function isIgnored(path) {
 }
 
 const allowlisted = allowlistPatterns(gitleaks);
+const allowlistedHistory = allowlistPatterns(gitleaksHistory, ".gitleaks-history.toml");
 const isAllowlisted = (path) => allowlisted.some((pattern) => pattern.test(path));
+const isAllowlistedHistory = (path) => allowlistedHistory.some((pattern) => pattern.test(path));
 
 test("generated Playwright outputs are both git-ignored and gitleaks-allowlisted", () => {
   for (const path of [
@@ -45,6 +48,17 @@ test("gitleaks allowlist anchors repo-root outputs and rejects nested copies", (
     "x/.docker/.env",
   ]) {
     assert.equal(isAllowlisted(path), false, `${path} must not be allowlisted outside the repo root`);
+  }
+});
+
+test("gitleaks history allowlist anchors .docker/.env to the repo root", () => {
+  assert.equal(isAllowlistedHistory(".docker/.env"), true, ".docker/.env must be allowlisted at the repo root");
+  for (const path of [
+    "nested/.docker/.env",
+    "other/.docker/.env",
+    ".docker/.env.bak",
+  ]) {
+    assert.equal(isAllowlistedHistory(path), false, `${path} must not be allowlisted in history config`);
   }
 });
 
