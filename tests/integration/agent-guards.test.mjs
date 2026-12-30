@@ -746,6 +746,142 @@ test("bash guard closes exchange, find, glob/brace, and env bypasses fail-closed
   }
 });
 
+test("developer bash guard blocks writes to guarded host runtime paths and allows project and tmp writes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pi-kit-developer-bash-guard-"));
+  const userHome = join(root, "home");
+  const home = join(userHome, ".pi-kit");
+  const workspace = join(root, "workspace");
+  mkdirSync(join(home, "memory", "wiki"), { recursive: true });
+  mkdirSync(join(home, "state"), { recursive: true });
+  mkdirSync(join(home, "run"), { recursive: true });
+  mkdirSync(join(workspace, "sub"), { recursive: true });
+  symlinkSync(join(home, "state"), join(workspace, "out"), "dir");
+  const previousHome = process.env.HOME;
+  process.env.HOME = userHome;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const guardedBlocked = [
+    `echo hi > ${join(home, "memory", "MEMORY.md")}`,
+    `echo hi >> ${join(home, "memory", "wiki", "index.md")}`,
+    `echo hi > ${join(home, ".env")}`,
+    `echo hi > ${join(home, "state", "pi-kit.sqlite")}`,
+    `echo hi > ${join(home, "run", "delegation.json")}`,
+    `echo hi > ${join(home, "SOUL.md")}`,
+    `echo hi > ${join(home, "config.json")}`,
+    "echo hi > ~/.pi-kit/memory/MEMORY.md",
+    "echo hi > ~esteban-rpi/.pi-kit/memory/MEMORY.md",
+    "echo hi > ~root/.pi-kit/memory/MEMORY.md",
+    "echo hi > $PI_KIT_HOME/state/pi-kit.sqlite",
+    "echo hi > $HOME/.pi-kit/run/delegation.json",
+    `cd ${join(home, "state")} && echo hi > pi-kit.sqlite`,
+    `cd ${join(home, "memory", "wiki")} && echo hi > index.md`,
+    `cd ~/.pi-kit/state && echo hi > pi-kit.sqlite`,
+    `env -C ${join(home, "state")} sh -c 'echo hi > db'`,
+    `env --chdir ${join(home, "state")} sh -c 'echo hi > db'`,
+    "env -C ~/.pi-kit/state sh -c 'echo hi > db'",
+    "echo hi > out/db",
+    "cd out && echo hi > db",
+    `sed -n 'w ${join(home, "memory", "MEMORY.md")}' /dev/null`,
+    `sed -n 'W ${join(home, "state", "out")}' /dev/null`,
+    `sed -n 's/a/b/w ${join(home, "state", "out")}' /dev/null`,
+    `sed -f /tmp/script.sed ${join(home, ".env")}`,
+    `cat x | tee ${join(home, "memory", "MEMORY.md")}`,
+    `sed -i 's/a/b/' ${join(home, ".env")}`,
+    `cp /tmp/x ${join(home, "state", "db")}`,
+    `cp /tmp/index.md ${join(home, "memory", "wiki")}/`,
+    `mv /tmp/x ${join(home, "run", "delegation.json")}`,
+    `mv ${join(home, "memory", "MEMORY.md")} /tmp/x`,
+    `find . -maxdepth 0 -fprint ${join(home, "state", "out")}`,
+    `find . -exec tee ${join(home, "memory", "MEMORY.md")} \\;`,
+    `find . -execdir sed -i 's/a/b/' ${join(home, ".env")} \\;`,
+    `find . -exec sh -c 'echo hi > ${join(home, "state", "x")}' \\;`,
+  ];
+  for (const command of guardedBlocked) {
+    const verdict = analyzeBashCommand(command, "developer", { home, workspace });
+    assert.equal(verdict.blocked, true, `developer should block guarded write: ${command}`);
+    assert.match(verdict.reason, /developer guard/);
+  }
+
+  const failClosedBlocked = [
+    "echo hi > $TARGET",
+    "echo hi > \"$TARGET\"",
+    `tee ${join(home, "memory")}/$FILE`,
+    `cp /tmp/x $TARGET`,
+    `mv /tmp/x $TARGET`,
+    `sed -i 's/a/b/' $TARGET`,
+    `find . -exec tee $TARGET \\;`,
+    `cp --dest=memory /tmp/MEMORY.md`,
+    `mv --unknown-option /tmp/a ${join(home, "state", "b")}`,
+    `sed --in-future 's/a/b/' ${join(home, ".env")}`,
+    `find . -maxdepth 0 -fprint ${join(home, "state", "out")}*`,
+    `echo hi > ${join(home, "memory", "MEMORY")}*.md`,
+    "cd $TARGET && echo hi > db",
+    "env -C $TARGET sh -c 'echo hi > db'",
+    "cd - && echo hi > db",
+    `cd -- ${join(home, "state")} && echo hi > db`,
+  ];
+  for (const command of failClosedBlocked) {
+    const verdict = analyzeBashCommand(command, "developer", { home, workspace });
+    assert.equal(verdict.blocked, true, `developer should fail closed: ${command}`);
+    assert.match(verdict.reason, /developer guard/);
+  }
+
+  for (const command of [
+    `echo hi > ${join(workspace, "notes.txt")}`,
+    "echo hi > /tmp/pi-kit-developer-guard.txt",
+    "echo hi > notes.txt",
+    "echo hi > ./src/new-file.ts",
+    "echo hi > .env",
+    "echo hi > config.json",
+    "echo hi > state/data.json",
+    "echo hi > memory/MEMORY.md",
+    "echo hi >> notes.txt",
+    "echo hi | tee notes.txt",
+    "echo hi > /dev/null",
+    "cp /tmp/a notes.txt",
+    "mv /tmp/a notes.txt",
+    "sed -i 's/a/b/' notes.txt",
+    "sed --expression='s/a/b/' notes.txt",
+    "sed -n 's/a/b/p' notes.txt",
+    "find . -maxdepth 0 -fprint /tmp/find-out.txt",
+    "find . -exec echo {} \\;",
+    "find . -exec cp {} /tmp/copy.txt \\;",
+    "cat > /tmp/x.md <<'EOF'\nline\nEOF",
+    "bash -c 'echo hi > /tmp/x'",
+    "cd sub && echo hi > .env",
+    "cd /tmp && echo hi > notes.txt",
+    "env -C /tmp sh -c 'echo hi > db'",
+    `env -C ${join(workspace, "sub")} sh -c 'echo hi > db'`,
+    `cat ${join(home, "memory", "MEMORY.md")}`,
+    `cat ${join(home, ".env")} > /tmp/out`,
+    `cp ${join(home, "memory", "MEMORY.md")} /tmp/copy.md`,
+    "git status",
+    "git diff HEAD~1",
+    "npm test",
+  ]) {
+    const verdict = analyzeBashCommand(command, "developer", { home, workspace });
+    assert.equal(verdict.blocked, false, `developer should allow: ${command} (${verdict.reason})`);
+  }
+
+  for (const command of [
+    `sed -n 'w ${join(home, "memory", "MEMORY.md")}' /dev/null`,
+    `sed -n 'W ${join(home, "state", "out")}' /dev/null`,
+    `sed -n 's/a/b/w ${join(home, "state", "out")}' /dev/null`,
+    `sed -f /tmp/script.sed ${join(home, ".env")}`,
+  ]) {
+    const developerVerdict = analyzeBashCommand(command, "developer", { home, workspace });
+    assert.equal(developerVerdict.blocked, true, `developer should block sed write script: ${command}`);
+    assert.match(developerVerdict.reason, /developer guard/);
+    const orchestratorVerdict = analyzeBashCommand(command, "orchestrator", { home });
+    assert.equal(orchestratorVerdict.blocked, true, `orchestrator should block sed write script: ${command}`);
+    assert.match(orchestratorVerdict.reason, /(?:memory|orchestrator) guard/);
+  }
+});
+
 test("memory write guard follows symlinked guarded files and directories", (t) => {
   const root = mkdtempSync(join(tmpdir(), "pi-kit-memory-write-guard-symlinks-"));
   const home = join(root, "home");
@@ -1158,6 +1294,41 @@ test("extension selects role guards from definition guard profiles", { timeout: 
   }
   for (const command of ["git status", "npm test", "sh -c 'npm test'"]) {
     assert.equal(developerToolCall({ toolName: "bash", input: { command } }), undefined, `developer must allow: ${command}`);
+  }
+  for (const command of [
+    `echo hi > ${join(home, "memory", "MEMORY.md")}`,
+    `echo hi > ${join(home, "memory", "wiki", "index.md")}`,
+    `echo hi > ${join(home, "state", "pi-kit.sqlite")}`,
+    `echo hi > ${join(home, ".env")}`,
+    `echo hi > ${join(home, "run", "delegation.json")}`,
+    `tee ${join(home, "memory", "MEMORY.md")}`,
+    `cp /tmp/x ${join(home, ".env")}`,
+    `find . -exec tee ${join(home, "state", "x")} \\;`,
+    `cd ${join(home, "state")} && echo hi > pi-kit.sqlite`,
+    `env -C ${join(home, "state")} sh -c 'echo hi > db'`,
+    "echo hi > ~esteban-rpi/.pi-kit/memory/MEMORY.md",
+    `sed -n 'w ${join(home, "memory", "MEMORY.md")}' /dev/null`,
+  ]) {
+    const result = developerToolCall({ toolName: "bash", input: { command } });
+    assert.equal(result?.block, true, `developer bash must block guarded write: ${command}`);
+    assert.match(result.reason, /developer guard/);
+  }
+  for (const command of [
+    `echo hi > ${join(workspace, "notes.txt")}`,
+    "echo hi > /tmp/pi-kit-developer-guard.txt",
+    "echo hi > notes.txt",
+    "echo hi > .env",
+    "echo hi > config.json",
+    "echo hi > state/data.json",
+    "cp /tmp/a notes.txt",
+    "sed -i 's/a/b/' notes.txt",
+    "cd sub && echo hi > .env",
+  ]) {
+    assert.equal(
+      developerToolCall({ toolName: "bash", input: { command } }),
+      undefined,
+      `developer bash must allow project or tmp write: ${command}`,
+    );
   }
 
   const reviewer = roleEnv("reviewer");

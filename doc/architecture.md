@@ -1257,7 +1257,15 @@ turns a definition plus run inputs into the `PiChildRunRequest` consumed by the 
 prompts, tool allowlists, guard env flags, timeouts, artifact policy, workspace, and drift
 supervision stay in one place. Guard profiles select the existing extension handlers without new
 environment variables: `none` registers no guard and relies on the tool allowlist, `developer`
-confines writes to the project and blocks delivery/`gh`/shell indirection and startup/trace
+confines `write`/`edit` writes to the project and blocks bash writes to the protected host runtime
+directory (`PI_KIT_HOME`, defaulting to `~/.pi-kit`: memory files and `memory/wiki/`, `state/`,
+`.env`, `run/delegation.json`, config, sessions, and task/artifact directories) through output
+redirections, `tee`, `sed -i` (and writing/execute sed scripts), `cp`/`mv`, and `find` write
+actions/`-exec`; developer bash resolves relative paths and symlinks against the delegated
+workspace (`PI_KIT_DELEGATION_CWD`), allows project files (including `.env`, `config.json`, or
+`state/...` inside the workspace) and `/tmp` writes, and fails closed on cwd changes (`cd`,
+`env -C`/`--chdir`) into protected roots, unsupported cwd commands, dynamic/glob cwd targets, and
+unsupported tilde or dynamic write targets; it also blocks delivery/`gh`/shell indirection and startup/trace
 environment injection (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4`), `reviewer`
 blocks write/edit and allows only read-only git bash commands, permitting fd
 redirection duplication (`2>&1`, `>&2`) and `/dev/null` output redirection while rejecting
@@ -1432,9 +1440,12 @@ Dream and the orchestrator enforce these caps at write time through the extensio
 guard: `write` checks resulting content length, `edit` projects `current + sum(newText - oldText)`
 for Pi's `edits` array (and the legacy single `oldText`/`newText` form) and blocks only growth past
 the cap so shrinking edits stay allowed, and orchestrator `bash` commands that write guarded paths
-through output/`<>` redirections, `tee`, `sed -i`, or `cp`/`mv` destinations are blocked; relative paths resolve
-through `resolveGuardedPath`, `memory_propose` staging and `memory/wiki/*.md` topic pages stay
-unrestricted, and the memory health monitor/compactor remains the backstop for out-of-band writers.
+through output/`<>` redirections, `tee`, `sed -i` or write/execute sed scripts, or `cp`/`mv`
+destinations are blocked (developer bash also blocks writes to guarded host memory/runtime paths
+and fails closed on unsupported dynamic, tilde, cwd, or glob write targets); relative paths
+resolve through `resolveGuardedPath` against the developer workspace, `memory_propose` staging
+and `memory/wiki/*.md` topic pages stay unrestricted for the orchestrator/Dream memory budgets,
+and the memory health monitor/compactor remains the backstop for out-of-band writers.
 The context is refreshed at engine startup, after a successful Dream run before the cursor
 advances, and before each chat prompt when a source file changed; in that case the idle chat Pi
 process is restarted so the model receives the new context without an engine restart. `MemoryStatus`
@@ -2496,29 +2507,46 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
 - Bash guard threat model: `src/application/bash-guard.ts` is a guardrail over cooperative Pi
   `bash` tool calls, not an OS sandbox. Its guaranteed property is: orchestrator blocks writes to
   guarded memory paths through output/`<>` redirections, `tee`, `sed -i`, `cp`/`mv`, and `find`
-  write actions `-fprint`, `-fprint0`, `-fls`, and `-fprintf`; developer and orchestrator block git
-  delivery, `gh`, and startup/trace environment injection, including the `mv --exchange`/`--exch`,
-  `find -exec` shell script/`eval`, unquoted glob/brace destination, and `BASH_FUNC_%%=` `env`
-  witnesses; reviewer allows only read-only git, permits fd duplication (`2>&1`, `>&2`) and
-  `/dev/null` output redirection, and rejects write redirections to real files (`>`, `>>`, `>|`,
-  `&>`, `&>>`, `>&` with a real-file target) and `<>`. Guarded-memory path enforcement inside bash
-  is scoped to the orchestrator profile; the developer bash guard does not itself enforce memory
-  caps. The supported subset is the current tokenizer (quotes, escapes, line continuations, heredoc
+  write actions `-fprint`, `-fprint0`, `-fls`, and `-fprintf`; developer blocks writes to the
+  protected host runtime directory (`PI_KIT_HOME`, defaulting to `~/.pi-kit`: `memory/MEMORY.md`
+  and `memory/wiki/`, `SOUL.md`/`USER.md`/`AGENTS.md`, `state/`, `.env`, `run/delegation.json`,
+  config, and other runtime state entries) through output/`<>` redirections, `tee`, `sed -i` and
+  sed scripts with write/execute commands (`w`, `W`, `e`, including substitution write flags),
+  `cp`/`mv` destinations and `mv` sources, and `find` write actions/`-exec`, including host paths
+  addressed absolutely, through `~` or modeled `$HOME`/`$PI_KIT_HOME`, while project
+  working-tree and `/tmp` writes remain allowed. Developer bash resolves relative paths and
+  symlinks against the delegated workspace (`PI_KIT_DELEGATION_CWD`), so project files named
+  `.env`, `config.json`, or under `state/` remain writable while workspace symlinks or `..`
+  traversal into protected roots are blocked; cwd-changing constructs (`cd`, `env -C`/`--chdir`)
+  into protected roots or with unsupported/dynamic targets fail closed, unsupported `~user` tilde
+  forms fail closed, and `sed -f`/`--file` script files fail closed in both modes. Developer and
+  orchestrator block git delivery, `gh`, and startup/trace environment injection, including the
+  `mv --exchange`/`--exch`, `find -exec` shell script/`eval`, unquoted glob/brace destination,
+  and `BASH_FUNC_%%=` `env` witnesses; reviewer allows only read-only git, permits fd duplication
+  (`2>&1`, `>&2`) and `/dev/null` output redirection, and rejects write redirections to real
+  files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and `<>`. Developer bash
+  does not run the orchestrator/Dream memory-cap calculation; it blocks writes to the protected
+  host paths outright, matching developer `write`/`edit` protected-runtime behavior.
+  The supported subset is the current tokenizer (quotes, escapes, line continuations, heredoc
   syntax with quoted bodies not tokenized as shell, assignment/wrapper prefixes, modeled
   substitutions), `find -exec`/`-execdir`/`-ok`/`-okdir`, a closed `find` predicate/action allowlist
   with predicate arities (`-fprint`, `-fprint0`, `-fls`, `-fprintf`, ...), and unquoted glob/brace
-  tokens treated as expansion. Any construct or token outside that subset that could write files,
-  change command resolution, or inject environment fails closed (blocks): unquoted glob/brace write
-  destinations and command positions are rejected in all modes, unclassified `find` predicates or
+  tokens treated as expansion. Within that subset, tokens or constructs outside the modeled subset
+  that could write a guarded path, change command resolution, change the working directory into a
+  protected root, or inject environment fail closed (block): unquoted glob/brace write destinations
+  and command positions are rejected in all modes, unsupported dynamic expansions in write-target
+  positions and developer command positions are rejected, unclassified `find` predicates or
   token/argument positions and unsupported actions such as `find -delete` fail closed,
   unclassified `env` tokens (including non-standard `BASH_FUNC_*%%` assignments and unknown
-  options) fail closed, `mv --exchange` is rejected in all modes, and malformed `cp`/`mv`/`sed`/
-  `find` options fail closed. Orchestrator `find -exec` shell script/`eval` follows the
-  developer/reviewer policy. Developer and orchestrator block the exact variables `BASH_ENV`,
+  options) fail closed, `mv --exchange` is rejected in all modes, and malformed or unknown
+  `cp`/`mv`/`sed`/`find` options fail closed. Orchestrator `find -exec` shell script/`eval` follows
+  the developer/reviewer policy. Developer and orchestrator block the exact variables `BASH_ENV`,
   `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, and `PS4` before executing supported shells (`bash`,
   `sh`, `zsh`, `dash`, `ksh`) through assignment prefixes, `env` assignments, and
   `export`/`declare`/`typeset`. Unknown shell startup options and other unsupported constructs fail
-  closed.
+  closed. Arbitrary programs invoked by bash (for example `python -c`, `node -e`, `npm test`,
+  `dd`, or `install`) are not parsed by this guard; writes performed directly by such programs
+  are outside the cooperative bash-guardrail guarantee and rely on the same-user OS boundary.
 - The engine is the only process with access to Pi credentials and the projects.
 - The web container runs read-only, without Linux capabilities, as the `node` user.
 - SearXNG publishes only loopback by default.

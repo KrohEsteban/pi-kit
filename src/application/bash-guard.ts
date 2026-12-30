@@ -12,6 +12,8 @@ export type BashGuardMode = "developer" | "reviewer" | "orchestrator";
 
 export interface BashGuardContext {
   home?: string;
+  workspace?: string;
+  cwd?: string;
   sectionBudgets?: Partial<MemoryContextSectionBudgets>;
 }
 
@@ -431,6 +433,7 @@ interface ResolvedPrefix {
   tokens: string[];
   tokenMetadata: TokenMeta[];
   assignments: string[];
+  chdirTargets: PathToken[];
   errors: string[];
 }
 
@@ -1304,6 +1307,7 @@ interface ParsedEnvPrefix {
   commandTokens: string[];
   commandMetadata: TokenMeta[];
   assignments: string[];
+  chdirTargets?: PathToken[];
   errors: string[];
 }
 
@@ -1312,6 +1316,7 @@ function parseEnvPrefix(tokens: string[], tokenMetadata: TokenMeta[], start: num
   let metaStream = tokenMetadata.slice(start);
   let index = 0;
   const assignments: string[] = [];
+  const chdirTargets: PathToken[] = [];
   const errors: string[] = [];
   let expansions = 0;
   const expandSplit = (value: string, sourceMeta: TokenMeta, consumed: number): boolean => {
@@ -1396,6 +1401,13 @@ function parseEnvPrefix(tokens: string[], tokenMetadata: TokenMeta[], start: num
             }
             continue;
           }
+          if (option === "chdir") {
+            const valueStart = 2 + equalsIndex + 1;
+            chdirTargets.push({
+              value: inlineValue ?? "",
+              meta: sliceMeta(tokenMeta, valueStart, token.length),
+            });
+          }
           index += 1;
           continue;
         }
@@ -1410,6 +1422,9 @@ function parseEnvPrefix(tokens: string[], tokenMetadata: TokenMeta[], start: num
             return { commandTokens: [], commandMetadata: [], assignments, errors };
           }
           continue;
+        }
+        if (option === "chdir") {
+          chdirTargets.push({ value, meta: metaStream[index + 1] ?? EMPTY_TOKEN_META });
         }
         index += 2;
         continue;
@@ -1454,6 +1469,9 @@ function parseEnvPrefix(tokens: string[], tokenMetadata: TokenMeta[], start: num
           advanced = true;
           break;
         }
+        if (option === "C") {
+          chdirTargets.push({ value, meta: sourceMeta });
+        }
         index += consumed;
         advanced = true;
         break;
@@ -1470,6 +1488,7 @@ function parseEnvPrefix(tokens: string[], tokenMetadata: TokenMeta[], start: num
     commandTokens: stream.slice(index),
     commandMetadata: metaStream.slice(index),
     assignments,
+    chdirTargets,
     errors,
   };
 }
@@ -1480,7 +1499,15 @@ function resolvePrefixes(
 ): ResolvedPrefix[] {
   const results: ResolvedPrefix[] = [];
   const queue: PrefixState[] = [
-    { tokens: rawTokens, tokenMetadata: rawMetadata, index: 0, assignments: [], errors: [], envRounds: 0 },
+    {
+      tokens: rawTokens,
+      tokenMetadata: rawMetadata,
+      index: 0,
+      assignments: [],
+      chdirTargets: [],
+      errors: [],
+      envRounds: 0,
+    },
   ];
   const seen = new Set<string>();
   let processed = 0;
@@ -1489,13 +1516,20 @@ function resolvePrefixes(
     if (state === undefined) break;
     processed += 1;
     if (processed > MAX_PREFIX_STATES) {
-      return [{ tokens: [], tokenMetadata: [], assignments: [], errors: ["ambiguous prefix options exceed guard limit"] }];
+      return [{
+        tokens: [],
+        tokenMetadata: [],
+        assignments: [],
+        chdirTargets: [],
+        errors: ["ambiguous prefix options exceed guard limit"],
+      }];
     }
     const key = JSON.stringify([
       state.tokens,
       state.tokenMetadata,
       state.index,
       state.assignments,
+      state.chdirTargets,
       state.errors,
       state.envRounds,
     ]);
@@ -1506,6 +1540,7 @@ function resolvePrefixes(
     let index = state.index;
     let envRounds = state.envRounds;
     const assignments = [...state.assignments];
+    const chdirTargets = [...state.chdirTargets];
     const errors = [...state.errors];
     let handled = false;
     while (index < tokens.length) {
@@ -1523,6 +1558,7 @@ function resolvePrefixes(
             tokens: [],
             tokenMetadata: [],
             assignments,
+            chdirTargets,
             errors: [...errors, "env recursion limit exceeded"],
           });
           handled = true;
@@ -1530,9 +1566,10 @@ function resolvePrefixes(
         }
         const envPrefix = parseEnvPrefix(tokens, tokenMetadata, index + 1);
         assignments.push(...envPrefix.assignments);
+        chdirTargets.push(...(envPrefix.chdirTargets ?? []));
         errors.push(...envPrefix.errors);
         if (errors.length > 0) {
-          results.push({ tokens: [], tokenMetadata: [], assignments, errors });
+          results.push({ tokens: [], tokenMetadata: [], assignments, chdirTargets, errors });
           handled = true;
           break;
         }
@@ -1549,6 +1586,7 @@ function resolvePrefixes(
             tokens: [],
             tokenMetadata: [],
             assignments,
+            chdirTargets,
             errors: [...errors, "ambiguous wrapper options exceed guard limit"],
           });
           handled = true;
@@ -1560,6 +1598,7 @@ function resolvePrefixes(
               tokens: tokens.slice(index),
               tokenMetadata: tokenMetadata.slice(index),
               assignments: [...assignments],
+              chdirTargets: [...chdirTargets],
               errors: [...errors],
             });
           } else {
@@ -1568,6 +1607,7 @@ function resolvePrefixes(
               tokenMetadata,
               index: nextIndex,
               assignments: [...assignments],
+              chdirTargets: [...chdirTargets],
               errors: [...errors],
               envRounds,
             });
@@ -1579,11 +1619,17 @@ function resolvePrefixes(
       break;
     }
     if (!handled) {
-      results.push({ tokens: tokens.slice(index), tokenMetadata: tokenMetadata.slice(index), assignments, errors });
+      results.push({
+        tokens: tokens.slice(index),
+        tokenMetadata: tokenMetadata.slice(index),
+        assignments,
+        chdirTargets,
+        errors,
+      });
     }
   }
   if (results.length === 0) {
-    return [{ tokens: rawTokens, tokenMetadata: rawMetadata, assignments: [], errors: [] }];
+    return [{ tokens: rawTokens, tokenMetadata: rawMetadata, assignments: [], chdirTargets: [], errors: [] }];
   }
   return results;
 }
@@ -1625,6 +1671,12 @@ interface PathToken {
   meta: TokenMeta;
 }
 
+interface GuardedWriteContext {
+  home: string;
+  workspace: string;
+  sectionBudgets: MemoryContextSectionBudgets;
+}
+
 interface ExpandedShellPath {
   normalized: string;
   unsupported: boolean;
@@ -1633,6 +1685,9 @@ interface ExpandedShellPath {
 function expandShellPathToken(value: string, meta: TokenMeta, home: string): ExpandedShellPath {
   const userHome = process.env.HOME ?? homedir();
   if (value.includes(COMMAND_SUBSTITUTION_MARKER)) {
+    return { normalized: value, unsupported: true };
+  }
+  if (value.startsWith("~") && value !== "~" && !value.startsWith("~/")) {
     return { normalized: value, unsupported: true };
   }
   if (meta.dynamicSpans.length === 0) {
@@ -1677,9 +1732,198 @@ function writeDestinationExpansionVerdict(
   );
 }
 
+const MAX_DEVELOPER_WORKSPACES = 16;
+const CWD_PUSH_COMMAND = ["push", "d"].join("");
+const CWD_POP_COMMAND = ["pop", "d"].join("");
+
+function resolveProtectedRuntimeRoots(home: string): string[] | null {
+  const roots = new Set<string>();
+  const userHome = process.env.HOME ?? homedir();
+  for (const root of [home, join(userHome, ".pi-kit")]) {
+    const resolved = resolveGuardedPath(".", root);
+    if (resolved === null) return null;
+    roots.add(resolved);
+  }
+  return [...roots];
+}
+
+function pathInsideRoot(target: string, root: string): boolean {
+  return target === root || target.startsWith(`${root}/`);
+}
+
+interface DeveloperPathResolution {
+  target?: string;
+  verdict?: BashGuardVerdict;
+}
+
+function developerPathVerdict(
+  token: PathToken,
+  context: GuardedWriteContext,
+  source: string,
+): DeveloperPathResolution {
+  const expansionVerdict = writeDestinationExpansionVerdict(token, "developer", source);
+  if (expansionVerdict !== null) return { verdict: expansionVerdict };
+  if (token.value.startsWith("~") && token.value !== "~" && !token.value.startsWith("~/")) {
+    return {
+      verdict: blocked(
+        `Blocked by the pi-kit developer guard: ${source} target "${token.value}" uses an unsupported tilde expansion`,
+      ),
+    };
+  }
+  const expanded = expandShellPathToken(token.value, token.meta, context.home);
+  if (expanded.unsupported) {
+    return {
+      verdict: blocked(
+        `Blocked by the pi-kit developer guard: ${source} target "${token.value}" uses an unsupported dynamic expansion`,
+      ),
+    };
+  }
+  const roots = resolveProtectedRuntimeRoots(context.home);
+  if (roots === null) {
+    return {
+      verdict: blocked(
+        `Blocked by the pi-kit developer guard: ${source} target "${token.value}" fails closed because protected runtime directory resolution exceeds the maximum symlink expansion depth`,
+      ),
+    };
+  }
+  const target = resolveGuardedPath(expanded.normalized, context.workspace);
+  if (target === null) {
+    return {
+      verdict: blocked(
+        `Blocked by the pi-kit developer guard: ${source} target "${token.value}" fails closed because path resolution exceeds the maximum symlink expansion depth`,
+      ),
+    };
+  }
+  for (const root of roots) {
+    if (!pathInsideRoot(target, root)) continue;
+    return {
+      verdict: blocked(
+        `Blocked by the pi-kit developer guard: ${source} targets protected runtime path "${target}" under ${root}; cwd changes and writes under the protected runtime directory are not allowed`,
+      ),
+    };
+  }
+  return { target };
+}
+
+function developerGuardedWriteVerdict(
+  token: PathToken,
+  context: GuardedWriteContext,
+  source: string,
+): BashGuardVerdict | null {
+  if (token.value.length === 0 || token.value.startsWith("-")) return null;
+  return developerPathVerdict(token, context, source).verdict ?? null;
+}
+
+interface ParsedCwdTarget {
+  target?: PathToken;
+  error?: string;
+}
+
+function parseCwdTarget(
+  name: string,
+  args: string[],
+  argMetadata: TokenMeta[],
+): ParsedCwdTarget {
+  let optionsEnded = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (!optionsEnded && arg === "--") {
+      optionsEnded = true;
+      continue;
+    }
+    if (!optionsEnded && arg.startsWith("-") && arg !== "-") {
+      if ((name === "cd" || name === CWD_PUSH_COMMAND) && /^-[LPe@]+$/.test(arg)) continue;
+      return { error: `option "${arg}" is not modeled for cwd tracking` };
+    }
+    if (arg === "-") return { error: "the previous-directory operand is not modeled for cwd tracking" };
+    if (index + 1 < args.length) return { error: "multiple directory operands are not modeled for cwd tracking" };
+    return { target: { value: arg, meta: argMetadata[index] ?? EMPTY_TOKEN_META } };
+  }
+  if (name === CWD_PUSH_COMMAND) {
+    return { error: `${name} without a directory operand is not modeled for cwd tracking` };
+  }
+  return {};
+}
+
+interface DeveloperCwdUpdate {
+  workspaces: string[];
+  verdict?: BashGuardVerdict;
+}
+
+function developerCwdUpdate(
+  rawTokens: string[],
+  rawMetadata: TokenMeta[],
+  workspaces: string[],
+  context: GuardedWriteContext,
+): DeveloperCwdUpdate {
+  let nextWorkspaces = [...workspaces];
+  let sawCwdCommand = false;
+  for (const prefix of resolvePrefixes(rawTokens, rawMetadata)) {
+    if (prefix.errors.length > 0) continue;
+    const tokens = prefix.tokens;
+    if (tokens.length === 0) continue;
+    const name = commandName(tokens[0] ?? "");
+    if (name !== "cd" && name !== CWD_PUSH_COMMAND && name !== CWD_POP_COMMAND) continue;
+    sawCwdCommand = true;
+    if (name === CWD_POP_COMMAND) {
+      return {
+        workspaces,
+        verdict: blocked(
+          `Blocked by the pi-kit developer guard: ${name} is not modeled for cwd tracking`,
+        ),
+      };
+    }
+    let cwdWorkspaces = [...workspaces];
+    for (const chdirTarget of prefix.chdirTargets) {
+      const resolvedSet = new Set<string>();
+      for (const workspace of cwdWorkspaces) {
+        const resolved = developerPathVerdict(chdirTarget, { ...context, workspace }, "env --chdir");
+        if (resolved.verdict !== undefined) return { workspaces, verdict: resolved.verdict };
+        if (resolved.target !== undefined) resolvedSet.add(resolved.target);
+      }
+      cwdWorkspaces = [...resolvedSet];
+    }
+    const parsed = parseCwdTarget(name, tokens.slice(1), prefix.tokenMetadata.slice(1));
+    if (parsed.error !== undefined) {
+      return {
+        workspaces,
+        verdict: blocked(`Blocked by the pi-kit developer guard: ${name} ${parsed.error}`),
+      };
+    }
+    const target = parsed.target ?? {
+      value: process.env.HOME ?? homedir(),
+      meta: EMPTY_TOKEN_META,
+    };
+    for (const workspace of cwdWorkspaces) {
+      const resolved = developerPathVerdict(target, { ...context, workspace }, name);
+      if (resolved.verdict !== undefined) return { workspaces, verdict: resolved.verdict };
+      if (resolved.target !== undefined) nextWorkspaces.push(resolved.target);
+    }
+  }
+  if (!sawCwdCommand) return { workspaces };
+  const unique = [...new Set(nextWorkspaces)];
+  if (unique.length > MAX_DEVELOPER_WORKSPACES) {
+    return {
+      workspaces,
+      verdict: blocked("Blocked by the pi-kit developer guard: cwd tracking exceeds the guard limit"),
+    };
+  }
+  return { workspaces: unique };
+}
+
+function guardedWriteVerdictForMode(
+  mode: BashGuardMode,
+  token: PathToken,
+  context: GuardedWriteContext,
+  source: string,
+): BashGuardVerdict | null {
+  if (mode === "developer") return developerGuardedWriteVerdict(token, context, source);
+  return guardedBashWriteVerdict(token, context, source);
+}
+
 function guardedBashWriteVerdict(
   token: PathToken,
-  context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+  context: GuardedWriteContext,
   source: string,
 ): BashGuardVerdict | null {
   if (token.value.length === 0) return null;
@@ -1872,13 +2116,154 @@ function parseCopyMoveOperands(
 interface ParsedSedOptions {
   inPlace: boolean;
   fileIndices: number[];
+  scripts?: string[];
   error?: string;
+}
+
+function sedScriptHasWriteOrExec(script: string): boolean {
+  const safeCommands = new Set([
+    ":", "b", "t", "T", "a", "i", "c", "r", "R", "l", "L", "q", "Q", "d", "D",
+    "p", "P", "n", "N", "h", "H", "g", "G", "x", "=", "v", "z", "F", "#",
+  ]);
+  let index = 0;
+  const length = script.length;
+  const skipCommandArguments = (): void => {
+    while (index < length) {
+      const character = script[index] ?? "";
+      if (character === ";" || character === "\n" || character === "}") return;
+      index += character === "\\" ? 2 : 1;
+    }
+  };
+  while (index < length) {
+    let character = script[index] ?? "";
+    if (character === ";" || character === "\n" || character === "{" || character === "}") {
+      index += 1;
+      continue;
+    }
+    if (character === " " || character === "\t" || character === "\r") {
+      index += 1;
+      continue;
+    }
+    while (index < length) {
+      character = script[index] ?? "";
+      if (character === " " || character === "\t") {
+        index += 1;
+        continue;
+      }
+      if (character === "/") {
+        index += 1;
+        let closed = false;
+        while (index < length) {
+          if (script[index] === "\\") {
+            index += 2;
+            continue;
+          }
+          if (script[index] === "/") {
+            index += 1;
+            closed = true;
+            break;
+          }
+          if (script[index] === "\n") return true;
+          index += 1;
+        }
+        if (!closed) return true;
+        continue;
+      }
+      if (character === "\\") {
+        index += 1;
+        if (index >= length) return true;
+        const delimiter = script[index] ?? "";
+        index += 1;
+        let closed = false;
+        while (index < length) {
+          if (script[index] === "\\") {
+            index += 2;
+            continue;
+          }
+          if (script[index] === delimiter) {
+            index += 1;
+            closed = true;
+            break;
+          }
+          if (script[index] === "\n") return true;
+          index += 1;
+        }
+        if (!closed) return true;
+        continue;
+      }
+      if (/[0-9]/.test(character)) {
+        while (index < length && /[0-9]/.test(script[index] ?? "")) index += 1;
+        if (script[index] === "~") {
+          index += 1;
+          while (index < length && /[0-9]/.test(script[index] ?? "")) index += 1;
+        }
+        continue;
+      }
+      if (character === "$" || character === "+" || character === "~") {
+        index += 1;
+        if (character === "+" || character === "~") {
+          while (index < length && /[0-9]/.test(script[index] ?? "")) index += 1;
+        }
+        continue;
+      }
+      if (character === "," || character === "!") {
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    if (index >= length) break;
+    const command = script[index] ?? "";
+    if (command === "w" || command === "W" || command === "e") return true;
+    if (!safeCommands.has(command) && command !== "s" && command !== "y") return true;
+    index += 1;
+    if (command === "s" || command === "y") {
+      if (index >= length) return true;
+      const delimiter = script[index] ?? "";
+      if (delimiter === "\\" || delimiter === "\n") return true;
+      index += 1;
+      for (let part = 0; part < 2; part += 1) {
+        let closed = false;
+        while (index < length) {
+          if (script[index] === "\\") {
+            index += 2;
+            if (index > length) return true;
+            continue;
+          }
+          if (script[index] === delimiter) {
+            index += 1;
+            closed = true;
+            break;
+          }
+          if (script[index] === "\n") return true;
+          index += 1;
+        }
+        if (!closed) return true;
+      }
+      if (command === "s") {
+        while (index < length) {
+          const flag = script[index] ?? "";
+          if (flag === ";" || flag === "\n" || flag === "}") break;
+          if (flag === " " || flag === "\t" || flag === "\r") {
+            index += 1;
+            continue;
+          }
+          if (flag === "w" || flag === "W" || flag === "e") return true;
+          index += 1;
+        }
+      }
+      continue;
+    }
+    skipCommandArguments();
+  }
+  return false;
 }
 
 function parseSedOptions(args: string[]): ParsedSedOptions {
   let inPlace = false;
   let scriptProvided = false;
   const fileIndices: number[] = [];
+  const scripts: string[] = [];
   let optionsEnded = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
@@ -1890,9 +2275,30 @@ function parseSedOptions(args: string[]): ParsedSedOptions {
       const equalsIndex = arg.indexOf("=");
       const name = equalsIndex === -1 ? arg.slice(2) : arg.slice(2, equalsIndex);
       const resolved = resolveGuardedLongOption(name, SED_LONG_OPTIONS);
-      if ("error" in resolved) return { inPlace, fileIndices: [], error: resolved.error };
+      if ("error" in resolved) return { inPlace, fileIndices: [], scripts, error: resolved.error };
       if (resolved.option === "in-place") inPlace = true;
-      if (resolved.option === "expression" || resolved.option === "file") scriptProvided = true;
+      if (resolved.option === "file") {
+        return {
+          inPlace,
+          fileIndices: [],
+          scripts,
+          error: "script files are not allowed because sed may write guarded files",
+        };
+      }
+      if (resolved.option === "expression") {
+        scriptProvided = true;
+        if (equalsIndex !== -1) {
+          scripts.push(arg.slice(equalsIndex + 1));
+        } else {
+          const value = args[index + 1];
+          if (value === undefined) {
+            return { inPlace, fileIndices: [], scripts, error: "option --expression requires a value" };
+          }
+          scripts.push(value);
+          index += 1;
+        }
+        continue;
+      }
       if (resolved.kind === "required" && equalsIndex === -1) index += 1;
       continue;
     }
@@ -1905,7 +2311,24 @@ function parseSedOptions(args: string[]): ParsedSedOptions {
         }
         if (flag === "e" || flag === "f") {
           scriptProvided = true;
-          if (cursor + 1 >= arg.length) index += 1;
+          if (flag === "f") {
+            return {
+              inPlace,
+              fileIndices: [],
+              scripts,
+              error: "script files are not allowed because sed may write guarded files",
+            };
+          }
+          if (cursor + 1 < arg.length) {
+            scripts.push(arg.slice(cursor + 1));
+          } else {
+            const value = args[index + 1];
+            if (value === undefined) {
+              return { inPlace, fileIndices: [], scripts, error: "option -e requires a value" };
+            }
+            scripts.push(value);
+            index += 1;
+          }
           break;
         }
         if (flag === "l") {
@@ -1917,21 +2340,22 @@ function parseSedOptions(args: string[]): ParsedSedOptions {
     }
     if (!scriptProvided) {
       scriptProvided = true;
+      scripts.push(arg);
       continue;
     }
     fileIndices.push(index);
   }
-  return { inPlace, fileIndices };
+  return { inPlace, fileIndices, scripts };
 }
 
 function isDirectoryOperand(
   token: PathToken,
-  context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+  context: GuardedWriteContext,
 ): boolean {
   if (token.value.endsWith("/")) return true;
   const expanded = expandShellPathToken(token.value, token.meta, context.home);
   if (expanded.unsupported) return false;
-  const resolved = resolveGuardedPath(expanded.normalized, context.home);
+  const resolved = resolveGuardedPath(expanded.normalized, context.workspace);
   if (resolved === null) return false;
   try {
     return statSync(resolved).isDirectory();
@@ -1996,15 +2420,17 @@ function analyzeGuardedCommandWrite(
   name: string,
   args: string[],
   argMetadata: TokenMeta[],
-  context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+  context: GuardedWriteContext,
+  mode: BashGuardMode = "orchestrator",
 ): BashGuardVerdict | null {
+  const guardName = mode === "orchestrator" ? "memory guard" : `${mode} guard`;
   const tokenAt = (index: number): PathToken => ({
     value: args[index] ?? "",
     meta: argMetadata[index] ?? EMPTY_TOKEN_META,
   });
   if (name === "tee") {
     for (let index = 0; index < args.length; index += 1) {
-      const verdict = guardedBashWriteVerdict(tokenAt(index), context, "tee");
+      const verdict = guardedWriteVerdictForMode(mode, tokenAt(index), context, "tee");
       if (verdict !== null) return verdict;
     }
     return null;
@@ -2012,11 +2438,18 @@ function analyzeGuardedCommandWrite(
   if (name === "sed") {
     const sedOptions = parseSedOptions(args);
     if (sedOptions.error !== undefined) {
-      return blocked(`Blocked by the pi-kit memory guard: sed ${sedOptions.error}; it may change the write target`);
+      return blocked(`Blocked by the pi-kit ${guardName}: sed ${sedOptions.error}; it may change the write target`);
+    }
+    for (const script of sedOptions.scripts ?? []) {
+      if (sedScriptHasWriteOrExec(script)) {
+        return blocked(
+          `Blocked by the pi-kit ${guardName}: sed script uses a write or execute command that may change guarded files`,
+        );
+      }
     }
     if (!sedOptions.inPlace) return null;
     for (const index of sedOptions.fileIndices) {
-      const verdict = guardedBashWriteVerdict(tokenAt(index), context, "sed -i");
+      const verdict = guardedWriteVerdictForMode(mode, tokenAt(index), context, "sed -i");
       if (verdict !== null) return verdict;
     }
     return null;
@@ -2028,17 +2461,23 @@ function analyzeGuardedCommandWrite(
       name === "cp" ? COPY_LONG_OPTIONS : MOVE_LONG_OPTIONS,
     );
     if (parsed.error !== undefined) {
-      return blocked(`Blocked by the pi-kit memory guard: ${name} ${parsed.error}; it may change the write target`);
+      return blocked(`Blocked by the pi-kit ${guardName}: ${name} ${parsed.error}; it may change the write target`);
     }
     const { sources, destination, targetDirectory } = parsed;
+    if (mode === "developer" && name === "mv") {
+      for (const source of sources) {
+        const verdict = developerGuardedWriteVerdict(source, context, "mv source");
+        if (verdict !== null) return verdict;
+      }
+    }
     if (destination === undefined) return null;
-    const direct = guardedBashWriteVerdict(destination, context, name);
+    const direct = guardedWriteVerdictForMode(mode, destination, context, name);
     if (direct !== null) return direct;
     if (!targetDirectory && !isDirectoryOperand(destination, context)) return null;
     for (const source of sources) {
       const base = sourceBasename(source);
       if (base === undefined) continue;
-      const verdict = guardedBashWriteVerdict(joinTokens(destination, base), context, name);
+      const verdict = guardedWriteVerdictForMode(mode, joinTokens(destination, base), context, name);
       if (verdict !== null) return verdict;
     }
     return null;
@@ -2048,7 +2487,7 @@ function analyzeGuardedCommandWrite(
 
 function analyzeOrchestratorSegment(
   segment: TokenizedSegment,
-  context: Required<Pick<BashGuardContext, "home">> & { sectionBudgets: MemoryContextSectionBudgets },
+  context: GuardedWriteContext,
 ): BashGuardVerdict | null {
   const rawTokens = segment.tokens;
   const rawMetadata = segment.tokenMetadata;
@@ -2432,7 +2871,11 @@ function forbiddenStartupEnvironmentCommand(
   return null;
 }
 
-function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): BashGuardVerdict | null {
+function analyzeResolvedPrefix(
+  prefixes: ResolvedPrefix,
+  mode: BashGuardMode,
+  context: GuardedWriteContext,
+): BashGuardVerdict | null {
   if (prefixes.errors.length > 0) {
     return blocked(
       `Blocked by the pi-kit ${mode} guard: ${prefixes.errors[0] ?? "invalid env option"}`,
@@ -2446,6 +2889,17 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
     const startupAssignmentVerdict = forbiddenStartupEnvironmentAssignment(mode, prefixes.assignments);
     if (startupAssignmentVerdict !== null) return startupAssignmentVerdict;
   }
+  let effectiveContext = context;
+  if (mode === "developer" && prefixes.chdirTargets.length > 0) {
+    for (const chdirTarget of prefixes.chdirTargets) {
+      const resolved = developerPathVerdict(chdirTarget, effectiveContext, "env --chdir");
+      if (resolved.verdict !== undefined) return resolved.verdict;
+      if (resolved.target === undefined || resolved.target.length === 0) {
+        return blocked("Blocked by the pi-kit developer guard: env --chdir target is not modeled");
+      }
+      effectiveContext = { ...effectiveContext, workspace: resolved.target };
+    }
+  }
   const tokens = prefixes.tokens;
   if (tokens.length === 0) return null;
   if ((tokens[0] ?? "").includes(COMMAND_SUBSTITUTION_MARKER)) {
@@ -2454,6 +2908,12 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
     );
   }
   const commandMetadata = prefixes.tokenMetadata[0] ?? EMPTY_TOKEN_META;
+  // A single literal token containing whitespace from `env -S "'...'"` is not an executable-name expansion.
+  if (mode === "developer" && commandMetadata.dynamicSpans.length > 0 && !/\s/.test(tokens[0] ?? "")) {
+    return blocked(
+      `Blocked by the pi-kit developer guard: command position "${tokens[0] ?? ""}" uses an unsupported dynamic expansion`,
+    );
+  }
   if (commandMetadata.expansionSpans.length > 0) {
     return blocked(
       `Blocked by the pi-kit ${mode} guard: command position "${tokens[0] ?? ""}" uses an unquoted glob or brace expansion`,
@@ -2478,9 +2938,13 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
     for (const target of parsedFind.writeTargets) {
       const verdict = writeDestinationExpansionVerdict(target.token, mode, `find ${target.action}`);
       if (verdict !== null) return verdict;
+      if (mode === "developer") {
+        const guardedVerdict = developerGuardedWriteVerdict(target.token, effectiveContext, `find ${target.action}`);
+        if (guardedVerdict !== null) return guardedVerdict;
+      }
     }
     for (const exec of parsedFind.execSegments) {
-      const verdict = analyzeSegment(exec.tokens, mode, exec.tokenMetadata);
+      const verdict = analyzeSegment(exec.tokens, mode, exec.tokenMetadata, effectiveContext);
       if (verdict !== null) return verdict;
     }
   }
@@ -2491,7 +2955,7 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
       return blocked(`Blocked by the pi-kit ${mode} guard: ${name} ${shell.error}`);
     }
     if (shell.nestedCommand !== undefined) {
-      const nestedVerdict = analyzeBashCommand(shell.nestedCommand, mode);
+      const nestedVerdict = analyzeBashCommand(shell.nestedCommand, mode, effectiveContext);
       return nestedVerdict.blocked ? nestedVerdict : null;
     }
     if (shell.scriptArgument !== undefined) {
@@ -2511,6 +2975,10 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
   if (mode === "developer" || mode === "orchestrator") {
     const startupVerdict = forbiddenStartupEnvironmentCommand(mode, name, args);
     if (startupVerdict !== null) return startupVerdict;
+  }
+  if (mode === "developer") {
+    const guardedVerdict = analyzeGuardedCommandWrite(name, args, argMetadata, effectiveContext, mode);
+    if (guardedVerdict !== null) return guardedVerdict;
   }
 
   if (name === "git") {
@@ -2558,10 +3026,17 @@ function analyzeResolvedPrefix(prefixes: ResolvedPrefix, mode: BashGuardMode): B
 function analyzeSegment(
   rawTokens: string[],
   mode: BashGuardMode,
-  rawMetadata: TokenMeta[] = rawTokens.map(() => EMPTY_TOKEN_META),
+  rawMetadata: TokenMeta[],
+  context: GuardedWriteContext,
 ): BashGuardVerdict | null {
+  if (mode === "developer") {
+    for (const target of redirectionTargets(rawTokens, rawMetadata)) {
+      const verdict = developerGuardedWriteVerdict(target, context, "output redirection");
+      if (verdict !== null) return verdict;
+    }
+  }
   for (const prefixes of resolvePrefixes(rawTokens, rawMetadata)) {
-    const verdict = analyzeResolvedPrefix(prefixes, mode);
+    const verdict = analyzeResolvedPrefix(prefixes, mode, context);
     if (verdict !== null) return verdict;
   }
   return null;
@@ -2578,17 +3053,19 @@ export function analyzeBashCommand(
       `Blocked by the pi-kit ${mode} guard: invalid shell syntax (${tokenized.error})`,
     );
   }
+  const resolvedContext: GuardedWriteContext = {
+    home: context.home ?? resolve(process.env.PI_KIT_HOME ?? `${homedir()}/.pi-kit`),
+    workspace: resolve(context.workspace ?? context.cwd ?? process.cwd()),
+    sectionBudgets: resolveMemoryContextSectionBudgets(context.sectionBudgets),
+  };
   if (mode === "orchestrator") {
-    const resolvedContext = {
-      home: context.home ?? resolve(process.env.PI_KIT_HOME ?? `${homedir()}/.pi-kit`),
-      sectionBudgets: resolveMemoryContextSectionBudgets(context.sectionBudgets),
-    };
     for (const segment of tokenized.segments) {
       const verdict = analyzeOrchestratorSegment(segment, resolvedContext);
       if (verdict !== null) return verdict;
     }
     return { blocked: false };
   }
+  let developerWorkspaces = [resolvedContext.workspace];
   for (const segment of tokenized.segments) {
     const tokens = segment.tokens;
     for (const target of redirectionTargets(tokens, segment.tokenMetadata)) {
@@ -2609,8 +3086,26 @@ export function analyzeBashCommand(
         );
       }
     }
-    const verdict = analyzeSegment(tokens, mode, segment.tokenMetadata);
-    if (verdict !== null) return verdict;
+    const segmentWorkspaces = mode === "developer" ? developerWorkspaces : [resolvedContext.workspace];
+    for (const workspace of segmentWorkspaces) {
+      const verdict = analyzeSegment(
+        tokens,
+        mode,
+        segment.tokenMetadata,
+        { ...resolvedContext, workspace },
+      );
+      if (verdict !== null) return verdict;
+    }
+    if (mode === "developer") {
+      const cwdUpdate = developerCwdUpdate(
+        tokens,
+        segment.tokenMetadata,
+        developerWorkspaces,
+        resolvedContext,
+      );
+      if (cwdUpdate.verdict !== undefined) return cwdUpdate.verdict;
+      developerWorkspaces = cwdUpdate.workspaces;
+    }
   }
   return { blocked: false };
 }

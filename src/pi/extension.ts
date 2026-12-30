@@ -543,7 +543,9 @@ function registerGuard(
       if (event.toolName === "bash") {
         const input = event.input as { command?: unknown };
         if (typeof input.command !== "string") return undefined;
-        const verdict = analyzeBashCommand(input.command, "developer");
+        const verdict = analyzeBashCommand(input.command, "developer", {
+          ...(delegationCwd === undefined || delegationCwd === "" ? {} : { workspace: delegationCwd }),
+        });
         if (verdict.blocked) {
           return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit developer guard" };
         }
