@@ -2102,7 +2102,13 @@ failing closed by skipping the whole agent-run category while the shared Dream l
 unreadable, or corrupt. Delegated role/session names and canonical UUID agent-run ids are
 validated and symlinks are skipped; every directory listing and deletion re-validates each path
 component from `PI_KIT_HOME` with `lstat`/no-follow immediately before use, and an unsafe or
-swapped root or entry is skipped fail-closed without following the symlink. Because Node exposes no
+swapped root or entry is skipped fail-closed without following the symlink. A retention root,
+delegated role directory, or agent-run tree that cannot be read (for example permission denied on
+`sessions/delegated`, a role directory, or `agent-runs/<runId>`) is reported as rejected with the
+path and underlying reason and skipped fail-closed, so nothing under that path is counted or
+deleted while readable roots, roles, and runs keep counting and purging by age; an unreadable
+ancestor path reports the permission/path reason rather than a non-directory reason. Because Node
+exposes no
 `openat`/dirfd binding, a narrow check-then-use window remains between the last re-validation and
 the syscall. There is no
 archive copy, gzip step, pre-archive, retention lock, per-run success notification, dry-run plan, or
@@ -2119,10 +2125,11 @@ under `tasks/<chatId>/<taskId>/`, artifacts under `artifacts/`, uploads, and mem
 retention categories: the purge never scans, counts, or deletes them, and they are removed manually
 or through the existing explicit chat/task/artifact delete flows. `DoctorService` adds an optional
 read-only `retention` check reporting current delegated-session and agent-run counts/bytes without
-mutating anything; a delegated-session or agent-run root rejected as unsafe (symlink or
-non-directory) makes the check `ok: false` with the rejected root path in its detail, while
-optional failure does not change required-only `ok`. Retention requires no schema change, new
-dependency, or change to the existing chat-delete path.
+mutating anything; a retention root, delegated role directory, or agent-run tree rejected as
+unsafe (symlink or non-directory) or unreadable (for example permission denied when listing,
+including an unreadable ancestor path) makes the check `ok: false` with the rejected path and
+reason in its detail, while optional failure does not change required-only `ok`. Retention requires
+no schema change, new dependency, or change to the existing chat-delete path.
 
 ## Operations web surface
 
@@ -2192,7 +2199,9 @@ honours the optional `AbortSignal` for `tar` with the existing SIGTERM→SIGKILL
   `memory/MEMORY.md` exceeds its cap, so the operator can prune the source; a `memory/wiki/index.md`
   over cap is reported as a hygiene advisory without failing context health. The optional read-only
   `retention` check reports delegated-session and agent-run counts/bytes without mutating files or
-  the database and fails with the rejected root path when a root is not a regular directory. The
+  the database and fails with the rejected path and reason when a retention root, delegated role
+  directory, or agent-run tree is not a regular directory or cannot be read (for example
+  permission denied, including an unreadable ancestor path). The
   optional read-only `task-store` check verifies the tasks directory is
   readable/writable and reports corrupt `task.json` paths. The optional read-only
   `sqlite-integrity` check runs `PRAGMA quick_check` against `state/pi-kit.sqlite` (opening

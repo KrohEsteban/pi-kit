@@ -159,6 +159,7 @@ test("rejects a symlinked delegated sessions root and keeps external files", (t)
   assert.deepEqual(stats.rejectedRoots, [{
     category: "delegated_sessions",
     path: join(paths.sessionsDirectory, "delegated"),
+    reason: "not a regular directory",
   }]);
   const result = service.run();
   assert.equal(result.delegatedSessions.files, 0);
@@ -171,6 +172,204 @@ test("rejects a symlinked delegated sessions root and keeps external files", (t)
     && entry.event === "retention_root_rejected"
     && entry.category === "delegated_sessions"
   )));
+});
+
+test("rejects an unreadable delegated sessions root without deleting its files", (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("requires non-root permissions");
+    return;
+  }
+  const { paths } = fixture(t);
+  const delegatedRoot = join(paths.sessionsDirectory, "delegated");
+  const oldFile = join(delegatedRoot, "developer", `${"a".repeat(64)}.jsonl`);
+  writeFile(oldFile, "old delegated\n");
+  const oldRun = seedOldAgentRun(paths);
+  chmodSync(delegatedRoot, 0o000);
+  try {
+    const logs = [];
+    const service = new RetentionService(paths, {
+      now: () => NOW,
+      logger: (entry) => logs.push(entry),
+    });
+    const stats = service.stats();
+    assert.deepEqual(stats.delegatedSessions, { files: 0, bytes: 0 });
+    assert.deepEqual(stats.agentRuns, { directories: 1, files: 1, bytes: 8 });
+    assert.equal(stats.rejectedRoots.length, 1);
+    assert.equal(stats.rejectedRoots[0].category, "delegated_sessions");
+    assert.equal(stats.rejectedRoots[0].path, delegatedRoot);
+    assert.match(stats.rejectedRoots[0].reason, /unreadable directory/);
+    assert.match(stats.rejectedRoots[0].reason, /EACCES|EPERM/);
+
+    const result = service.run();
+    chmodSync(delegatedRoot, 0o700);
+    assert.equal(result.delegatedSessions.files, 0);
+    assert.equal(result.delegatedSessions.bytes, 0);
+    assert.deepEqual(result.delegatedSessions.items, []);
+    assert.ok(existsSync(oldFile), "unreadable delegated session must survive the purge");
+    assert.equal(existsSync(oldRun), false, "a readable root still purges by age");
+    assert.ok(logs.some((entry) => (
+      entry.level === "warn"
+      && entry.event === "retention_root_rejected"
+      && entry.category === "delegated_sessions"
+      && entry.path === delegatedRoot
+      && /EACCES|EPERM/.test(entry.message)
+    )));
+  } finally {
+    chmodSync(delegatedRoot, 0o700);
+  }
+});
+
+test("rejects an unreadable agent-runs root without deleting its runs", (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("requires non-root permissions");
+    return;
+  }
+  const { paths } = fixture(t);
+  const oldRun = seedOldAgentRun(paths);
+  chmodSync(paths.agentRunsDirectory, 0o000);
+  try {
+    const logs = [];
+    const service = new RetentionService(paths, {
+      now: () => NOW,
+      logger: (entry) => logs.push(entry),
+    });
+    const stats = service.stats();
+    assert.deepEqual(stats.agentRuns, { directories: 0, files: 0, bytes: 0 });
+    assert.equal(stats.rejectedRoots.length, 1);
+    assert.equal(stats.rejectedRoots[0].category, "agent_runs");
+    assert.equal(stats.rejectedRoots[0].path, paths.agentRunsDirectory);
+    assert.match(stats.rejectedRoots[0].reason, /unreadable directory/);
+    assert.match(stats.rejectedRoots[0].reason, /EACCES|EPERM/);
+
+    const result = service.run();
+    chmodSync(paths.agentRunsDirectory, 0o700);
+    assert.equal(result.agentRuns.runs, 0);
+    assert.equal(result.agentRuns.files, 0);
+    assert.deepEqual(result.agentRuns.items, []);
+    assert.ok(existsSync(join(oldRun, "prompt.md")), "unreadable agent run must survive the purge");
+    assert.ok(logs.some((entry) => (
+      entry.level === "warn"
+      && entry.event === "retention_root_rejected"
+      && entry.category === "agent_runs"
+      && entry.path === paths.agentRunsDirectory
+      && /EACCES|EPERM/.test(entry.message)
+    )));
+  } finally {
+    chmodSync(paths.agentRunsDirectory, 0o700);
+  }
+});
+
+test("rejects an unreadable delegated role directory while readable roles keep working", (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("requires non-root permissions");
+    return;
+  }
+  const { paths } = fixture(t);
+  const delegatedRoot = join(paths.sessionsDirectory, "delegated");
+  const developerRole = join(delegatedRoot, "developer");
+  const developerFile = join(developerRole, `${"a".repeat(64)}.jsonl`);
+  writeFile(developerFile, "old developer\n");
+  const reviewerFile = join(delegatedRoot, "reviewer", `${"b".repeat(64)}.jsonl`);
+  writeFile(reviewerFile, "old reviewer\n");
+  chmodSync(developerRole, 0o000);
+  try {
+    const logs = [];
+    const service = new RetentionService(paths, {
+      now: () => NOW,
+      logger: (entry) => logs.push(entry),
+    });
+    const stats = service.stats();
+    assert.deepEqual(stats.delegatedSessions, {
+      files: 1,
+      bytes: Buffer.byteLength("old reviewer\n"),
+    });
+    assert.equal(stats.rejectedRoots.length, 1);
+    assert.equal(stats.rejectedRoots[0].category, "delegated_sessions");
+    assert.equal(stats.rejectedRoots[0].path, developerRole);
+    assert.match(stats.rejectedRoots[0].reason, /unreadable directory/);
+    assert.match(stats.rejectedRoots[0].reason, /EACCES|EPERM/);
+
+    const result = service.run();
+    chmodSync(developerRole, 0o700);
+    assert.equal(result.delegatedSessions.files, 1);
+    assert.deepEqual(result.delegatedSessions.items, [
+      `sessions/delegated/reviewer/${"b".repeat(64)}.jsonl`,
+    ]);
+    assert.ok(existsSync(developerFile), "unreadable role session must survive the purge");
+    assert.equal(existsSync(reviewerFile), false, "readable role still purges by age");
+    assert.ok(logs.some((entry) => (
+      entry.level === "warn"
+      && entry.event === "retention_root_rejected"
+      && entry.category === "delegated_sessions"
+      && entry.path === developerRole
+      && /EACCES|EPERM/.test(entry.message)
+    )));
+  } finally {
+    chmodSync(developerRole, 0o700);
+  }
+});
+
+test("rejects an unreadable agent-run tree without deleting its files", (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("requires non-root permissions");
+    return;
+  }
+  const { paths } = fixture(t);
+  const oldRun = seedOldAgentRun(paths);
+  chmodSync(oldRun, 0o000);
+  try {
+    const logs = [];
+    const service = new RetentionService(paths, {
+      now: () => NOW,
+      logger: (entry) => logs.push(entry),
+    });
+    const stats = service.stats();
+    assert.deepEqual(stats.agentRuns, { directories: 1, files: 0, bytes: 0 });
+    assert.equal(stats.rejectedRoots.length, 1);
+    assert.equal(stats.rejectedRoots[0].category, "agent_runs");
+    assert.equal(stats.rejectedRoots[0].path, oldRun);
+    assert.match(stats.rejectedRoots[0].reason, /unreadable directory/);
+    assert.match(stats.rejectedRoots[0].reason, /EACCES|EPERM/);
+
+    const result = service.run();
+    chmodSync(oldRun, 0o700);
+    assert.equal(result.agentRuns.runs, 0);
+    assert.equal(result.agentRuns.files, 0);
+    assert.deepEqual(result.agentRuns.items, []);
+    assert.ok(existsSync(join(oldRun, "prompt.md")), "unreadable run tree must survive the purge");
+    assert.ok(logs.some((entry) => (
+      entry.level === "warn"
+      && entry.event === "retention_root_rejected"
+      && entry.category === "agent_runs"
+      && entry.path === oldRun
+      && /EACCES|EPERM/.test(entry.message)
+    )));
+  } finally {
+    chmodSync(oldRun, 0o700);
+  }
+});
+
+test("reports an unreadable ancestor path with its permission reason", (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("requires non-root permissions");
+    return;
+  }
+  const { paths } = fixture(t);
+  const delegatedRoot = join(paths.sessionsDirectory, "delegated");
+  const oldFile = join(delegatedRoot, "developer", `${"a".repeat(64)}.jsonl`);
+  writeFile(oldFile, "old delegated\n");
+  chmodSync(paths.sessionsDirectory, 0o000);
+  try {
+    const stats = new RetentionService(paths, { now: () => NOW }).stats();
+    assert.equal(stats.rejectedRoots.length, 1);
+    assert.equal(stats.rejectedRoots[0].category, "delegated_sessions");
+    assert.equal(stats.rejectedRoots[0].path, delegatedRoot);
+    assert.match(stats.rejectedRoots[0].reason, /unreadable path/);
+    assert.match(stats.rejectedRoots[0].reason, /EACCES|EPERM/);
+    assert.doesNotMatch(stats.rejectedRoots[0].reason, /not a regular directory/);
+  } finally {
+    chmodSync(paths.sessionsDirectory, 0o700);
+  }
 });
 
 test("rejects a symlinked agent-runs root and keeps external files", (t) => {
@@ -193,6 +392,7 @@ test("rejects a symlinked agent-runs root and keeps external files", (t) => {
   assert.deepEqual(stats.rejectedRoots, [{
     category: "agent_runs",
     path: paths.agentRunsDirectory,
+    reason: "not a regular directory",
   }]);
   const result = service.run();
   assert.equal(result.agentRuns.runs, 0);

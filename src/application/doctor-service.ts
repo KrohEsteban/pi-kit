@@ -299,7 +299,7 @@ function retentionCheck(paths: RuntimePaths): DoctorCheck {
       `delegated-sessions ${stats.delegatedSessions.files} files/${stats.delegatedSessions.bytes}B`,
       `agent-runs ${stats.agentRuns.directories} dirs/${stats.agentRuns.bytes}B`,
       ...stats.rejectedRoots.map((root) => (
-        `${root.category} root rejected (not a regular directory): ${root.path}`
+        `${root.category} root rejected (${root.reason}): ${root.path}`
       )),
     ].join("; ");
     return {
