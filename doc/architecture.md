@@ -1027,8 +1027,9 @@ pass `--no-context-files`, so they never receive the orchestrator file.
 
 The operator talks only to the orchestrator in the main chat. The orchestrator has the full Pi
 toolset (`read,bash,edit,write,grep,find,ls`) plus `memory_search`, `memory_propose`, `web_search`,
-`web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`, `write_artifact`,
-`list_artifacts`, `task_create`, `task_list`, `task_get`, `task_update`, and `task_delete`. It acts directly when the
+`web_fetch`, `git_read`, `gh_read`, `run_checks`, `developer`, `reviewer`, `notifications_list`,
+`notify`, `cron`, `write_artifact`, `list_artifacts`, `task_create`, `task_list`, `task_get`,
+`task_update`, and `task_delete`. It acts directly when the
 operator asks and asks the operator before decisions; only the operator defines the task and
 confirms delivery. It builds directly on the fast path or delegates a
 quality build synchronously in the same chat turn. The [workflow contract](workflow-contract.md)
@@ -1053,7 +1054,8 @@ The **quality build** delegates coding work synchronously within the same chat t
 
 1. `developer` runs in the project directory with a clean context per task, resumed within the same
    task across continuations, using `roles/developer.md`,
-   `read,write,edit,grep,find,ls,bash,web_search,web_fetch`, `PI_KIT_DEVELOPER_MODE=1`, and
+   `read,write,edit,grep,find,ls,bash,web_search,web_fetch,git_read,gh_read,run_checks`,
+   `PI_KIT_DEVELOPER_MODE=1`, and
    `PI_KIT_DELEGATION_CWD=<directory>`. It inspects repository instructions, existing patterns,
    tests, constraints, and task scope before editing; there is no separate plan mode or plan
    approval. It either implements and verifies a short bounded task, or declines work that is too
@@ -1096,14 +1098,17 @@ The **quality build** delegates coding work synchronously within the same chat t
    PR creation fails. A PR requested from a fast build has no review loop. `developer` and
    `reviewer` never commit, push, post PR comments, or open PRs.
 3. `reviewer` runs a read-only invocation with a clean context per task, resumed within the same
-   task across review rounds (`read,grep,find,ls,bash,web_search,web_fetch`) with
+   task across review rounds (`read,grep,find,ls,git_read,gh_read,run_checks,web_search,web_fetch`) with
    `roles/reviewer.md` and `PI_KIT_REVIEWER_MODE=1`; its session is separate from the developer
    session even for the same task, so it sees only its own prior rounds and never developer
-   history or implementer narrative; its `bash` guard allows only read-only git
-   commands, permits fd duplication (`2>&1`, `>&2`) and output redirection to `/dev/null`, and rejects write redirections to real files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and `<>`. It receives the task brief or request, its acceptance criteria, and the full change since
+   history or implementer narrative; it has no `bash`, `write`, or `edit` tool and uses
+   `git_read`/`gh_read`/`run_checks` for read-only inspection, PR context, and declared project
+   checks; the delegate read guard denies `PI_KIT_HOME/.env`, `PI_KIT_HOME/run/`,
+   `PI_KIT_HOME/state/`, `~/.ssh`, and `~/.pi/agent/auth.json` while resolving symlinks. It receives the task brief or request, its acceptance criteria, and the full change since
    the task base commit supplied by explicit `baseSha` or the durable per-task store (committed
-   changes with `git diff <base>..HEAD` and uncommitted changes with `git diff <base>` and
-   `git status`), without implementer narrative, never assumes `HEAD`, and its prompt always shows
+   changes with `git_read` `diff` for `<base>..HEAD` and uncommitted changes with `git_read`
+   `diff` for `<base>` and `git_read` `status`), without implementer narrative, never assumes
+   `HEAD`, and its prompt always shows
    `Base commit: <sha>`. The first non-empty line must be a verdict (`VERDICT: APPROVE` only when
    Findings is `None.`, or `VERDICT: REQUEST CHANGES` when Findings exist;
    `REQUEST_CHANGES` and case/markdown emphasis normalized), plus an optional
@@ -1237,8 +1242,8 @@ role definitions. Provider Markdown prompts (`roles/developer.md`, `roles/review
 
 | Role ID | Prompt | Tools | Guard profile / extra env | Context | Timeout | Artifacts / workspace |
 | --- | --- | --- | --- | --- | --- | --- |
-| `developer` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean per task, resumed within task, no append | 60 min | `output.md`, git workspace, drift supervision capability (disabled in runtime configuration) |
-| `reviewer` | `reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean per task, resumed within task, no append | 30 min | `output.md`, git workspace, no drift |
+| `developer` | `developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch,git_read,gh_read,run_checks` | `developer` / `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | clean per task, resumed within task, no append | 60 min | `output.md`, git workspace, drift supervision capability (disabled in runtime configuration) |
+| `reviewer` | `reviewer.md` | `read,grep,find,ls,git_read,gh_read,run_checks,web_search,web_fetch` | `reviewer` / `PI_KIT_REVIEWER_MODE=1` | clean per task, resumed within task, no append | 30 min | `output.md`, git workspace, no drift |
 | `dream` | `dream.md` | `read,write,edit,grep,find,ls,memory_search` | `dream` / `PI_KIT_DREAM_MODE=1` | clean, `--no-session`, append `memory/context.md` | 15 min | `output.md`, `report.md`, no workspace/drift |
 
 `PiDelegationRuntime` and `DreamService` load and validate the manifest eagerly in their
@@ -1259,10 +1264,10 @@ supervision stay in one place. Guard profiles select the existing extension hand
 environment variables: `none` registers no guard and relies on the tool allowlist, `developer`
 confines writes to the project and blocks delivery/`gh`/shell indirection and startup/trace
 environment injection (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4`), `reviewer`
-blocks write/edit and allows only read-only git bash commands, permitting fd
-redirection duplication (`2>&1`, `>&2`) and `/dev/null` output redirection while rejecting
-write redirections to real files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and
-`<>`, and `dream` allows writes only under
+blocks write/edit and has no bash tool in its allowlist (its legacy bash guard remains as a
+defense-in-depth read-only git check), applies the delegate read guard to `PI_KIT_HOME/.env`,
+`PI_KIT_HOME/run/`, `PI_KIT_HOME/state/`, `~/.ssh`, and `~/.pi/agent/auth.json` through the same
+symlink-resolving path walker, and `dream` allows writes only under
 `memory/MEMORY.md` and `memory/wiki/`, resolving symlinks through the same path walker as the
 developer guard so symlink escapes and over-budget symlink chains fail closed.
 
@@ -1523,10 +1528,10 @@ address policy is injectable for offline fixture tests.
 
 Both tools are active for the orchestrator and the delegated `developer` and `reviewer`
 invocations. Delegated agent invocations load the package extension explicitly with
-`--no-extensions --extension extensions/index.ts` so `web_search`, `web_fetch`, and the role guards
-are active in real Pi processes, while `--no-prompt-templates` keeps prompt templates out of every
-role child and `--no-skills` keeps skills out of Dream (developer and reviewer keep package skills
-for the role prompts and file-type coverage gates). Chat RPC sessions pass `--no-extensions
+`--no-extensions --extension extensions/index.ts` so `web_search`, `web_fetch`, the shared
+capability tools, and the role guards are active in real Pi processes, while `--no-prompt-templates`
+keeps prompt templates out of every role child and `--no-skills` keeps skills out of Dream
+(developer and reviewer keep package skills for the role prompts and file-type coverage gates). Chat RPC sessions pass `--no-extensions
 --extension extensions/index.ts`, so the orchestrator tools and `/pi-kit` load even when the package
 is not registered in global Pi settings, discovered and built-in extensions (including `/llama` and
 `/mcp`) stay disabled, and discovered package prompt templates and skills remain available. The
@@ -2017,6 +2022,46 @@ every 2.5s plus refreshes on `visibilitychange` to visible; changed selected fil
 backslash-normalized, credential-bearing, and unsafe-scheme values; typed relative links render with the same
 safe anchor target/rel policy as external links. ES/EN catalogs cover all panel labels, actions, and errors.
 
+## Read-only capability tools and delegate read guard
+
+The extension registers three shared capability tools implemented without a shell (`execFile`
+with validated argv, bounded capture, and explicit truncation):
+
+- `git_read` runs read-only operations `status`, `diff`, `log`, `show`, `blame`, `rev-parse`,
+  `ls-files`, `ls-tree`, `cat-file`, `merge-base`, `describe`, `grep`, `shortlog`, `for-each-ref`,
+  and `show-ref` in the role workspace cwd with `GIT_OPTIONAL_LOCKS=0`,
+  `GIT_TERMINAL_PROMPT=0`, and a per-operation flag allowlist. It rejects `--output`,
+  `--ext-diff`, `--textconv`, `-c`, `--config-env`, `--exec-path`, and workspace-redirection
+  global flags, truncates output with an explicit marker, and returns typed errors such as
+  `invalid_git_argument`, `git_not_repository`, `git_command_failed`, `git_timeout`, and
+  `git_output_too_large`. The `git_read` guarantee is read-only git operations: it accepts no
+  write, merge, or delivery subcommands and no execution flags through tool arguments, and it
+  neutralizes global and system config (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
+  safe internal `-c` overrides, `--no-ext-diff`/`--no-textconv`). Repository content — including
+  local `.git/config` (`diff.external`, `gpg.program`, `log.showSignature`, `core.fsmonitor`,
+  `include.*`) and `.gitattributes` textconv drivers — is project content in the same trust
+  domain as the project scripts that `run_checks` and tests execute; executing repo-configured
+  programs is outside the `git_read` threat-model boundary and is not a sandbox target.
+- `gh_read` exposes only read-only PR operations: `pr_view` with bounded `--json` fields
+  including `body`, `comments`, `reviews`, `files`, `commits`, and `state`; `pr_diff`;
+  `pr_checks`; and `pr_list`. It runs with the parent/engine credentials, rejects generic
+  `gh api` and write operations, bounds output, and returns typed errors such as
+  `invalid_gh_argument`, `gh_not_authenticated`, `gh_not_found`, and `gh_command_failed`.
+- `run_checks` loads the project's declared verification recipe from `.pi/verify.json`
+  (authoritative when present) or from `package.json` scripts and `Makefile` targets, then executes
+  only a declared check name with fixed argv, no shell, a timeout, bounded output, and typed
+  errors (`run_checks_no_recipe`, `run_checks_unknown_check`, `invalid_check_name`,
+  `run_checks_failed`, `run_checks_timeout`).
+
+The orchestrator, developer, and reviewer receive all three tools through their role tool
+allowlists; the reviewer tool list has no `bash`, `write`, or `edit`. For developer and reviewer
+tool calls, the extension's read/search guard covers `read`, `grep`, `find`, and `ls`, resolves
+symlinks with the same path walker as the write guard, and denies `PI_KIT_HOME/.env`,
+`PI_KIT_HOME/run/`, `PI_KIT_HOME/state/`, `~/.ssh`, and `~/.pi/agent/auth.json` when the resolved
+path is equal to, inside, or an ancestor of a protected path (so search roots cannot descend into
+protected paths); symlink-resolution overflow fails closed. The orchestrator profile is
+unaffected by the delegate read guard.
+
 ## Durable task store
 
 `src/domain/tasks.ts` defines schema version 2 of the chat-scoped durable loop task (`version: 2`,
@@ -2499,9 +2544,10 @@ pi-kit-update-<id>.service` path (SIGTERM, never a success outcome).
   write actions `-fprint`, `-fprint0`, `-fls`, and `-fprintf`; developer and orchestrator block git
   delivery, `gh`, and startup/trace environment injection, including the `mv --exchange`/`--exch`,
   `find -exec` shell script/`eval`, unquoted glob/brace destination, and `BASH_FUNC_%%=` `env`
-  witnesses; reviewer allows only read-only git, permits fd duplication (`2>&1`, `>&2`) and
-  `/dev/null` output redirection, and rejects write redirections to real files (`>`, `>>`, `>|`,
-  `&>`, `&>>`, `>&` with a real-file target) and `<>`. Guarded-memory path enforcement inside bash
+  witnesses; the reviewer tool allowlist has no `bash` (its legacy bash-guard profile remains a
+  read-only git defense-in-depth check that permits fd duplication (`2>&1`, `>&2`) and `/dev/null`
+  output redirection and rejects write redirections to real files (`>`, `>>`, `>|`, `&>`,
+  `&>>`, `>&` with a real-file target) and `<>`). Guarded-memory path enforcement inside bash
   is scoped to the orchestrator profile; the developer bash guard does not itself enforce memory
   caps. The supported subset is the current tokenizer (quotes, escapes, line continuations, heredoc
   syntax with quoted bodies not tokenized as shell, assignment/wrapper prefixes, modeled

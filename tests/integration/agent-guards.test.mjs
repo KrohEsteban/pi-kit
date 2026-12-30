@@ -1167,8 +1167,11 @@ test("extension selects role guards from definition guard profiles", { timeout: 
   assert.ok(reviewerToolCall);
   assert.equal(reviewerToolCall({ toolName: "write", input: { path: "new.txt" } }).block, true);
   assert.equal(reviewerToolCall({ toolName: "edit", input: { path: "new.txt" } }).block, true);
-  for (const toolName of ["read", "grep", "find", "ls", "web_search", "web_fetch"]) {
+  for (const toolName of ["read", "grep", "find", "ls", "git_read", "gh_read", "run_checks", "web_search", "web_fetch"]) {
     assert.equal(reviewerToolCall({ toolName, input: {} }), undefined, `reviewer ${toolName} remains available`);
+  }
+  for (const toolName of ["bash", "write", "edit"]) {
+    assert.equal(reviewer.definition.tools.includes(toolName), false, `reviewer allowlist must exclude ${toolName}`);
   }
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git diff HEAD~1" } }), undefined);
   assert.equal(reviewerToolCall({ toolName: "bash", input: { command: "git status --porcelain" } }), undefined);
@@ -1369,9 +1372,12 @@ test("shared AGENTS.md and delegated roles carry the delegation rules", () => {
   assert.match(reviewer, /review\.question/);
   assert.doesNotMatch(reviewer, /blocking findings|non-blocking findings|out-of-scope findings/i);
   assert.match(reviewer, /read-only/i);
-  assert.match(reviewer, /git diff <base>\.\.HEAD/);
-  assert.match(reviewer, /git diff <base>/);
-  assert.match(reviewer, /git status/);
+  assert.match(reviewer, /git_read/);
+  assert.match(reviewer, /diff` for `<base>\.\.HEAD/);
+  assert.match(reviewer, /diff` for `<base>`/);
+  assert.match(reviewer, /status/);
+  assert.match(reviewer, /gh_read/);
+  assert.match(reviewer, /run_checks/);
   assert.match(reviewer, /never infer the base commit from HEAD/i);
 
   const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");

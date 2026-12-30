@@ -9,8 +9,9 @@ description: How to review code and pull requests well — read-only local diff 
 
 Define a rigorous, respectful review process that finds real problems and is
 actionable. The reviewer never edits code and never writes to git or GitHub; it
-may use read-only git commands and returns Findings, Follow-ups, and Notes with specific
-references to the orchestrator.
+uses `git_read`, `gh_read`, and `run_checks` (no `bash`, `write`, or `edit`) and
+returns Findings, Follow-ups, and Notes with specific references to the
+orchestrator.
 
 ## When to use me
 
@@ -31,7 +32,12 @@ references to the orchestrator.
 ## Authority and read-only boundary
 
 - The reviewer is strictly read-only: never edit files, never change repository
-  state, never commit, never push, and never call `gh`.
+  state, never commit, never push, and never call `gh` directly. Use `git_read`
+  for read-only git operations, `gh_read` for read-only PR context (`pr_view`,
+  `pr_diff`, `pr_checks`, `pr_list`; never generic `gh api` or writes), and
+  `run_checks` for declared project checks instead of shell commands. The read
+  guard denies `PI_KIT_HOME/.env`, `PI_KIT_HOME/run/`, `PI_KIT_HOME/state/`,
+  `~/.ssh`, and `~/.pi/agent/auth.json`, resolving symlinks.
 - The reviewer works from the task brief or request, its acceptance criteria, and
   the diff without implementer narrative.
 - Never post pull request comments or reviews or mark a draft ready. Mixed
@@ -139,18 +145,20 @@ references to the orchestrator.
 ## Local review technique (no checkout)
 
 1. Work from the base ref, working-tree diff, and files supplied by the
-   orchestrator. Use only read-only git commands such as `git status`,
-   `git diff <base>...`, `git log`, `git show`, and `git blame`; do not fetch,
-   check out, or switch branches.
+   orchestrator. Use `git_read` operations such as `status`, `diff`, `log`,
+   `show`, and `blame`; do not fetch, check out, or switch branches.
 2. Determine the base branch and base commit from the supplied task context, not
    guesswork.
-3. Diff with three dots to see only what the branch introduces:
-   `git diff <base>...` (or the supplied working-tree diff).
+3. Diff against the base to see what the branch introduces: use `git_read`
+   `diff` with `<base>...` (or the supplied working-tree diff); include
+   uncommitted changes with `git_read` `diff` and `status`.
 4. Check freshness: is the branch behind its base? If yes, report to the caller
    that a rebase is required (never merge the base back into the branch).
 5. Read the changed files in full at the reviewed tree, plus their tests.
 6. Read the project's `Makefile`, compose file and CI config to know how it is
-   built, tested and checked.
+   built, tested and checked. Use `run_checks` to run declared project checks
+   instead of shell commands; use `gh_read` for PR metadata, diffs, and checks
+   when needed.
 
 ## Review phases (gates)
 

@@ -301,7 +301,8 @@ test("commit between build and review keeps the stored base and reviewer prompt 
   const reviewerRole = readFileSync(resolve("roles/reviewer.md"), "utf8");
   assert.match(reviewerRole, /committed changes/i);
   assert.match(reviewerRole, /uncommitted changes/i);
-  assert.match(reviewerRole, /git diff <base>\.\.HEAD/);
+  assert.match(reviewerRole, /git_read/);
+  assert.match(reviewerRole, /diff` for `<base>\.\.HEAD/);
   assert.match(reviewerRole, /never infer the base commit from HEAD/i);
   const start = progress.find((event) => event.kind === "start");
   assert.ok(start);

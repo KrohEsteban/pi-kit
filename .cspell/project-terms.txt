@@ -579,3 +579,12 @@ noleaf
 noignore
 daystart
 nowarn
+cdup
+fsmonitor
+numstat
+shortstat
+topo
+unmatch
+gitattributes
+gpg
+showSignature

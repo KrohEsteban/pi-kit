@@ -946,8 +946,8 @@ the Markdown files under `roles/`:
 
 | Role ID | Prompt | Tools | Guard profile / env | Timeout | Artifacts and limits |
 | --- | --- | --- | --- | --- | --- |
-| `developer` | `roles/developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | 60 min | `output.md`; writes confined to project, delivery and `gh` blocked, git drift supervision capability (retained internally, disabled in runtime configuration) |
-| `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,bash,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 30 min | `output.md`; write/edit blocked, bash limited to read-only git, no drift |
+| `developer` | `roles/developer.md` | `read,write,edit,grep,find,ls,bash,web_search,web_fetch,git_read,gh_read,run_checks` | `PI_KIT_DEVELOPER_MODE=1`, `PI_KIT_DELEGATION_CWD=<directory>` | 60 min | `output.md`; writes confined to project, delivery and `gh` blocked, git drift supervision capability (retained internally, disabled in runtime configuration) |
+| `reviewer` | `roles/reviewer.md` | `read,grep,find,ls,git_read,gh_read,run_checks,web_search,web_fetch` | `PI_KIT_REVIEWER_MODE=1` | 30 min | `output.md`; write/edit blocked, no bash tool (uses `git_read`/`gh_read`/`run_checks`), delegate read guard active, no drift |
 | `dream` | `roles/dream.md` | `read,write,edit,grep,find,ls,memory_search` | `PI_KIT_DREAM_MODE=1` | 15 min | `output.md`, `report.md`; writes limited to `memory/MEMORY.md` and `memory/wiki/`, appends `memory/context.md`, no git workspace/drift |
 
 All definitions use `--no-context-files`, `--no-extensions --extension extensions/index.ts`, and
@@ -1041,9 +1041,12 @@ developer blocks writes outside the target directory or inside `PI_KIT_HOME`, gi
 commands, `gh`, shell `-c` commands containing them (including options before `-c`), and
 startup/trace environment injection (`BASH_ENV`, `ENV`, `SHELLOPTS`, `BASHOPTS`, `ZDOTDIR`, `PS4`
 through assignment prefixes, `env` assignments, `export`/`declare`/`typeset`, and startup shell
-options); reviewer allows only read-only git commands in `bash`, permits fd
-duplication (`2>&1`, `>&2`) and `/dev/null` output redirection, rejects write redirections to real
-files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a real-file target) and `<>`, and rejects write/edit; the orchestrator bash guard blocks writes to guarded
+options); the reviewer tool allowlist has no `bash` (its legacy reviewer bash guard remains a
+read-only git check that permits fd duplication (`2>&1`, `>&2`) and `/dev/null` output
+redirection, rejects write redirections to real files (`>`, `>>`, `>|`, `&>`, `&>>`, `>&` with a
+real-file target) and `<>`, and rejects write/edit), and the delegate read guard denies
+`PI_KIT_HOME/.env`, `PI_KIT_HOME/run/`, `PI_KIT_HOME/state/`, `~/.ssh`, and
+`~/.pi/agent/auth.json` through the symlink-resolving path walker; the orchestrator bash guard blocks writes to guarded
 memory paths through output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`, and blocks the same
 startup/trace environment injection before executing supported shells. The exact startup/trace
 variable subset is those six variables matched by exact name (`bash`, `sh`, `zsh`, `dash`, `ksh`).

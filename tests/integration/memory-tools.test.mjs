@@ -33,7 +33,7 @@ test("extension registers memory tools and memory status", { timeout: 20_000 }, 
   assert.ok(commands.has("pi-kit"));
   assert.deepEqual(
     [...tools.keys()].sort(),
-    ["cron", "developer", "list_artifacts", "memory_propose", "memory_search", "notifications_list", "notify", "reviewer", "task_create", "task_delete", "task_get", "task_list", "task_update", "web_fetch", "web_search", "write_artifact"],
+    ["cron", "developer", "gh_read", "git_read", "list_artifacts", "memory_propose", "memory_search", "notifications_list", "notify", "reviewer", "run_checks", "task_create", "task_delete", "task_get", "task_list", "task_update", "web_fetch", "web_search", "write_artifact"],
   );
 
   const propose = await tools.get("memory_propose").execute("1", {

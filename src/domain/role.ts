@@ -34,6 +34,9 @@ export const ROLE_TOOL_NAMES = [
   "bash",
   "web_search",
   "web_fetch",
+  "git_read",
+  "gh_read",
+  "run_checks",
   "memory_search",
 ] as const;
 export type RoleToolName = (typeof ROLE_TOOL_NAMES)[number];
