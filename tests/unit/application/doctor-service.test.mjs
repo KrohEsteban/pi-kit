@@ -463,6 +463,77 @@ test("doctor retention check fails when a retention root is rejected as unsafe",
   assert.match(check.detail, /agent_runs root rejected/);
 });
 
+test("doctor retention check fails when a retention root is unreadable", async (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("requires non-root permissions");
+    return;
+  }
+  const { paths, doctor } = fixture(t);
+  ensureRuntimeConfig(paths);
+  const delegatedRoot = join(paths.sessionsDirectory, "delegated");
+  mkdirSync(delegatedRoot, { recursive: true, mode: 0o700 });
+  chmodSync(delegatedRoot, 0o000);
+  try {
+    const check = (await doctor.check()).find((item) => item.name === "retention");
+    assert.equal(check.required, false);
+    assert.equal(check.ok, false);
+    assert.match(check.detail, /delegated-sessions 0 files\/0B/);
+    assert.ok(check.detail.includes(delegatedRoot));
+    assert.match(check.detail, /delegated_sessions root rejected/);
+    assert.match(check.detail, /unreadable directory/);
+    assert.match(check.detail, /EACCES|EPERM/);
+  } finally {
+    chmodSync(delegatedRoot, 0o700);
+  }
+});
+
+test("doctor retention check reports an unreadable ancestor with permission reason", async (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("requires non-root permissions");
+    return;
+  }
+  const { paths, doctor } = fixture(t);
+  ensureRuntimeConfig(paths);
+  const delegatedRoot = join(paths.sessionsDirectory, "delegated");
+  mkdirSync(delegatedRoot, { recursive: true, mode: 0o700 });
+  chmodSync(paths.sessionsDirectory, 0o000);
+  try {
+    const check = (await doctor.check()).find((item) => item.name === "retention");
+    assert.equal(check.required, false);
+    assert.equal(check.ok, false);
+    assert.ok(check.detail.includes(delegatedRoot));
+    assert.match(check.detail, /delegated_sessions root rejected/);
+    assert.match(check.detail, /unreadable path/);
+    assert.match(check.detail, /EACCES|EPERM/);
+    assert.doesNotMatch(check.detail, /not a regular directory/);
+  } finally {
+    chmodSync(paths.sessionsDirectory, 0o700);
+  }
+});
+
+test("doctor retention check reports an unreadable delegated role directory", async (t) => {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    t.skip("requires non-root permissions");
+    return;
+  }
+  const { paths, doctor } = fixture(t);
+  ensureRuntimeConfig(paths);
+  const roleDirectory = join(paths.sessionsDirectory, "delegated", "developer");
+  mkdirSync(roleDirectory, { recursive: true, mode: 0o700 });
+  chmodSync(roleDirectory, 0o000);
+  try {
+    const check = (await doctor.check()).find((item) => item.name === "retention");
+    assert.equal(check.required, false);
+    assert.equal(check.ok, false);
+    assert.ok(check.detail.includes(roleDirectory));
+    assert.match(check.detail, /delegated_sessions root rejected/);
+    assert.match(check.detail, /unreadable directory/);
+    assert.match(check.detail, /EACCES|EPERM/);
+  } finally {
+    chmodSync(roleDirectory, 0o700);
+  }
+});
+
 test("doctor reports the optional task-store check and flags corrupt task.json with its path", async (t) => {
   const { paths, doctor } = fixture(t);
   const initial = (await doctor.check()).find((check) => check.name === "task-store");

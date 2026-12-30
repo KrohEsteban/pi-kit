@@ -1281,8 +1281,14 @@ windows; there is no archive/gzip copy, retention lock, per-run success notifica
 command. Listing and deletion re-validate every path component from `PI_KIT_HOME` with no-follow
 checks right before use, and fail closed when a swapped symlinked component is detected; Node exposes
 no `openat`/dirfd binding, so a narrow check-then-use window remains between the last re-validation
-and the syscall. Unexpected deletion filesystem errors propagate to the janitor failure path, while
-an already-removed entry (`ENOENT`) is treated as removed.
+and the syscall. A retention root, delegated role directory, or agent-run tree that cannot be read
+(for example permission denied on `sessions/delegated`, a role directory, or `agent-runs/<runId>`)
+is reported as rejected with its path and underlying reason and skipped fail-closed with a
+`retention_root_rejected` warning, so nothing under that path is counted or deleted while readable
+roots, roles, and runs keep counting and purging by age; an unreadable ancestor path reports the
+permission/path reason rather than a non-directory reason. Unexpected deletion filesystem errors
+propagate to the janitor failure path, while an already-removed entry (`ENOENT`) is treated as
+removed.
 
 The janitor runs once at engine startup and every 24 hours while the engine is running. Each
 category is skipped when its configured days are 0; the same cycle always purges notifications
@@ -1294,10 +1300,11 @@ log with a bounded stack and publish one daily `warning` with source `retention`
 Because the purge deletes in place, recover only from backups (`pi-kit backup`) or external copies;
 no retention archive exists. `pi-kit doctor` includes an optional read-only `retention` check
 reporting delegated-session and agent-run counts/bytes without modifying files; it reports
-`ok: false` with the rejected root path when a delegated-session or agent-run root is not a regular
-directory (symlink or non-directory). Chat sessions,
-tasks, artifacts, uploads, and memory history are never touched by retention and are removed
-manually with the existing explicit chat/task/artifact delete flows or operator commands. Keys,
+`ok: false` with the rejected path and reason when a retention root, delegated role directory, or
+agent-run tree is not a regular directory (symlink or non-directory) or cannot be read (for
+example permission denied, including an unreadable ancestor path). Chat sessions, tasks, artifacts,
+uploads, and memory history are never touched by retention and are removed manually with the
+existing explicit chat/task/artifact delete flows or operator commands. Keys,
 defaults, skip guards, validation, the 30-day notification purge, manual-only categories, and
 failure/service contracts are in [Retention and pruning](architecture.md#retention-and-pruning).
 
@@ -1317,8 +1324,9 @@ truncated or omitted injected memory context sections with their raw/budget/incl
 section or over-cap `memory/MEMORY.md`, while an over-cap `memory/wiki/index.md` is reported as a
 hygiene advisory without failing context health, the optional read-only `retention` check
 reporting delegated-session and agent-run counts/bytes without mutating files or the database
-(and failing with the rejected root path when a root is not a regular directory), an
-optional `task-store` check that validates tasks-root
+(and failing with the rejected path and reason when a retention root, delegated role directory, or
+agent-run tree is not a regular directory or cannot be read, including an unreadable ancestor
+path, for example permission denied), an optional `task-store` check that validates tasks-root
 permissions (owner read/write/searchable), scans chat and task directories, and reports corrupt
 `task.json` paths, the optional read-only `sqlite-integrity` check that runs `PRAGMA quick_check`
 against `state/pi-kit.sqlite` without creating sidecars (a missing database is ok/not yet created,

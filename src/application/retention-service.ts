@@ -29,11 +29,14 @@ export interface RetentionServiceOptions {
 }
 
 type RetentionRootCategory = "delegated_sessions" | "agent_runs";
-type DirectoryState = "directory" | "missing" | "unsafe";
+type DirectoryState = "directory" | "missing" | "unsafe" | "unreadable";
+
+const NOT_REGULAR_DIRECTORY_REASON = "not a regular directory";
 
 export interface RetentionRejectedRoot {
   category: "delegated_sessions" | "agent_runs";
   path: string;
+  reason: string;
 }
 
 export interface RetentionStats {
@@ -88,29 +91,50 @@ interface DelegatedSessionFile {
   mtimeMs: number;
 }
 
+type TreeInspection =
+  | { status: "readable"; tree: TreeInfo }
+  | { status: "rejected"; path: string; reason: string };
+
 function emptyTree(): TreeInfo {
   return { files: [], bytes: 0, newestMtimeMs: 0 };
 }
 
-function inspectTree(home: string, root: string): TreeInfo {
+function inspectTree(home: string, root: string): TreeInspection {
   const result = emptyTree();
-  if (rootDirectoryState(home, root) !== "directory") return result;
+  const rootState = rootPathState(home, root);
+  if (rootState.status === "unreadable") {
+    return { status: "rejected", path: root, reason: rootState.reason };
+  }
+  if (rootState.status !== "directory") return { status: "readable", tree: result };
   let rootStats: Stats;
   try {
     rootStats = lstatSync(root);
-  } catch {
-    return result;
+  } catch (error) {
+    if (isEnoent(error)) return { status: "readable", tree: result };
+    return { status: "rejected", path: root, reason: `unreadable path: ${errorMessage(error)}` };
   }
-  if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) return result;
+  if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) {
+    return { status: "readable", tree: result };
+  }
   result.newestMtimeMs = Number(rootStats.mtimeMs);
+  let rejection: { path: string; reason: string } | undefined;
+  const reject = (path: string, reason: string): void => {
+    if (rejection === undefined) rejection = { path, reason };
+  };
   const visit = (path: string, stats: Stats): void => {
-    if (stats.isSymbolicLink()) return;
+    if (rejection !== undefined || stats.isSymbolicLink()) return;
     if (stats.isDirectory()) {
-      if (rootDirectoryState(home, path) !== "directory") return;
+      const state = rootPathState(home, path);
+      if (state.status === "unreadable") {
+        reject(path, state.reason);
+        return;
+      }
+      if (state.status !== "directory") return;
       let currentStats: Stats;
       try {
         currentStats = lstatSync(path);
-      } catch {
+      } catch (error) {
+        if (!isEnoent(error)) reject(path, `unreadable path: ${errorMessage(error)}`);
         return;
       }
       if (!currentStats.isDirectory() || currentStats.isSymbolicLink()) return;
@@ -118,15 +142,18 @@ function inspectTree(home: string, root: string): TreeInfo {
       let entries: Dirent[];
       try {
         entries = readdirSync(path, { withFileTypes: true });
-      } catch {
+      } catch (error) {
+        if (!isEnoent(error)) reject(path, `unreadable directory: ${errorMessage(error)}`);
         return;
       }
       for (const entry of entries) {
+        if (rejection !== undefined) return;
         const child = join(path, entry.name);
         let childStats: Stats;
         try {
           childStats = lstatSync(child);
-        } catch {
+        } catch (error) {
+          if (!isEnoent(error)) reject(child, `unreadable path: ${errorMessage(error)}`);
           continue;
         }
         visit(child, childStats);
@@ -135,11 +162,17 @@ function inspectTree(home: string, root: string): TreeInfo {
     }
     if (stats.isFile()) {
       const parent = dirname(path);
-      if (rootDirectoryState(home, parent) !== "directory") return;
+      const parentState = rootPathState(home, parent);
+      if (parentState.status === "unreadable") {
+        reject(path, parentState.reason);
+        return;
+      }
+      if (parentState.status !== "directory") return;
       let currentStats: Stats;
       try {
         currentStats = lstatSync(path);
-      } catch {
+      } catch (error) {
+        if (!isEnoent(error)) reject(path, `unreadable path: ${errorMessage(error)}`);
         return;
       }
       if (!currentStats.isFile() || currentStats.isSymbolicLink()) return;
@@ -149,7 +182,8 @@ function inspectTree(home: string, root: string): TreeInfo {
     }
   };
   visit(root, rootStats);
-  return result;
+  if (rejection !== undefined) return { status: "rejected", path: rejection.path, reason: rejection.reason };
+  return { status: "readable", tree: result };
 }
 
 function safeRegularFileStats(home: string, path: string): Stats | null {
@@ -267,16 +301,25 @@ function isValidAgentRunId(name: string): boolean {
   return SAFE_AGENT_RUN_ID.test(name);
 }
 
-function directoryState(path: string): DirectoryState {
+type PathState =
+  | { status: "directory" }
+  | { status: "missing" }
+  | { status: "unsafe"; reason: string }
+  | { status: "unreadable"; reason: string };
+
+function pathState(path: string): PathState {
   try {
     const stats = lstatSync(path);
-    return stats.isDirectory() && !stats.isSymbolicLink() ? "directory" : "unsafe";
+    return stats.isDirectory() && !stats.isSymbolicLink()
+      ? { status: "directory" }
+      : { status: "unsafe", reason: NOT_REGULAR_DIRECTORY_REASON };
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unsafe";
+    if (isEnoent(error)) return { status: "missing" };
+    return { status: "unreadable", reason: `unreadable path: ${errorMessage(error)}` };
   }
 }
 
-function rootDirectoryState(home: string, root: string): DirectoryState {
+function rootPathState(home: string, root: string): PathState {
   const relativePath = relative(home, root);
   if (
     relativePath === ""
@@ -284,16 +327,37 @@ function rootDirectoryState(home: string, root: string): DirectoryState {
     || relativePath.startsWith(`..${sep}`)
     || isAbsolute(relativePath)
   ) {
-    return "unsafe";
+    return { status: "unsafe", reason: NOT_REGULAR_DIRECTORY_REASON };
   }
   let current = home;
   for (const part of relativePath.split(sep)) {
     if (part === "") continue;
     current = join(current, part);
-    const state = directoryState(current);
-    if (state !== "directory") return state;
+    const state = pathState(current);
+    if (state.status !== "directory") return state;
   }
-  return "directory";
+  return { status: "directory" };
+}
+
+function rootDirectoryState(home: string, root: string): DirectoryState {
+  return rootPathState(home, root).status;
+}
+
+type RootListing =
+  | { status: "missing" }
+  | { status: "rejected"; reason: string }
+  | { status: "readable"; entries: Dirent[] };
+
+function listRoot(home: string, root: string): RootListing {
+  const state = rootPathState(home, root);
+  if (state.status === "missing") return { status: "missing" };
+  if (state.status !== "directory") return { status: "rejected", reason: state.reason };
+  try {
+    return { status: "readable", entries: readdirSync(root, { withFileTypes: true }) };
+  } catch (error) {
+    if (isEnoent(error)) return { status: "missing" };
+    return { status: "rejected", reason: `unreadable directory: ${errorMessage(error)}` };
+  }
 }
 
 // Pi writes session files as <timestamp>_<sessionId>.jsonl; accept the bare <sessionId>.jsonl
@@ -308,32 +372,37 @@ function delegatedSessionIdFromFilename(name: string): string | null {
 
 function delegatedSessionFiles(
   paths: RuntimePaths,
-  onUnsafeRoot: (category: RetentionRootCategory, root: string) => void,
+  onRejectedRoot: (category: RetentionRootCategory, root: string, reason: string) => void,
 ): DelegatedSessionFile[] {
   const root = resolve(paths.sessionsDirectory, "delegated");
-  const state = rootDirectoryState(paths.home, root);
-  if (state === "missing") return [];
-  if (state === "unsafe") {
-    onUnsafeRoot("delegated_sessions", root);
-    return [];
-  }
-  let roleEntries: Dirent[];
-  try {
-    roleEntries = readdirSync(root, { withFileTypes: true });
-  } catch {
+  const listing = listRoot(paths.home, root);
+  if (listing.status === "missing") return [];
+  if (listing.status === "rejected") {
+    onRejectedRoot("delegated_sessions", root, listing.reason);
     return [];
   }
   const files: DelegatedSessionFile[] = [];
-  for (const roleEntry of roleEntries) {
+  for (const roleEntry of listing.entries) {
     if (!roleEntry.isDirectory() || roleEntry.isSymbolicLink()) continue;
     if (!SAFE_DELEGATED_ROLE.test(roleEntry.name)) continue;
     const roleDirectory = resolve(root, roleEntry.name);
     if (!roleDirectory.startsWith(`${root}${sep}`)) continue;
-    if (rootDirectoryState(paths.home, roleDirectory) !== "directory") continue;
+    const roleState = rootPathState(paths.home, roleDirectory);
+    if (roleState.status === "missing") continue;
+    if (roleState.status !== "directory") {
+      onRejectedRoot("delegated_sessions", roleDirectory, roleState.reason);
+      continue;
+    }
     let entries: Dirent[];
     try {
       entries = readdirSync(roleDirectory, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (isEnoent(error)) continue;
+      onRejectedRoot(
+        "delegated_sessions",
+        roleDirectory,
+        `unreadable directory: ${errorMessage(error)}`,
+      );
       continue;
     }
     for (const entry of entries) {
@@ -374,14 +443,15 @@ export class RetentionService {
     this.#logger = options.logger ?? defaultLogger;
   }
 
-  #warnUnsafeRoot(category: RetentionRootCategory, root: string): void {
+  #warnRejectedRoot(category: RetentionRootCategory, root: string, reason: string): void {
     try {
       this.#logger({
         level: "warn",
         event: "retention_root_rejected",
         category,
         path: root,
-        message: "retention skipped: root is not a regular directory",
+        reason,
+        message: `retention skipped: ${reason}`,
       });
     } catch {
       // Logging must not interrupt retention inspection or purge.
@@ -389,16 +459,16 @@ export class RetentionService {
   }
 
   #delegatedSessionFiles(): DelegatedSessionFile[] {
-    return delegatedSessionFiles(this.paths, (category, root) => {
-      this.#warnUnsafeRoot(category, root);
+    return delegatedSessionFiles(this.paths, (category, root, reason) => {
+      this.#warnRejectedRoot(category, root, reason);
     });
   }
 
   public stats(): RetentionStats {
     const rejectedRoots: RetentionRejectedRoot[] = [];
-    const rejectRoot = (category: RetentionRootCategory, root: string): void => {
-      rejectedRoots.push({ category, path: root });
-      this.#warnUnsafeRoot(category, root);
+    const rejectRoot = (category: RetentionRootCategory, root: string, reason: string): void => {
+      rejectedRoots.push({ category, path: root, reason });
+      this.#warnRejectedRoot(category, root, reason);
     };
     const delegated = delegatedSessionFiles(this.paths, rejectRoot);
     const delegatedBytes = delegated.reduce((total, file) => {
@@ -410,25 +480,28 @@ export class RetentionService {
     let agentRunDirectories = 0;
     let agentRunFiles = 0;
     let agentRunBytes = 0;
-    const agentRunsState = rootDirectoryState(this.paths.home, agentRunsRoot);
-    if (agentRunsState === "unsafe") {
-      rejectRoot("agent_runs", agentRunsRoot);
-    } else if (agentRunsState === "directory") {
-      let entries: Dirent[];
-      try {
-        entries = readdirSync(agentRunsRoot, { withFileTypes: true });
-      } catch {
-        entries = [];
-      }
-      for (const entry of entries) {
+    const agentRunsListing = listRoot(this.paths.home, agentRunsRoot);
+    if (agentRunsListing.status === "rejected") {
+      rejectRoot("agent_runs", agentRunsRoot, agentRunsListing.reason);
+    } else if (agentRunsListing.status === "readable") {
+      for (const entry of agentRunsListing.entries) {
         if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
         if (!isValidAgentRunId(entry.name)) continue;
         const runDirectory = join(agentRunsRoot, entry.name);
-        if (rootDirectoryState(this.paths.home, runDirectory) !== "directory") continue;
+        const runState = rootPathState(this.paths.home, runDirectory);
+        if (runState.status === "unreadable") {
+          rejectRoot("agent_runs", runDirectory, runState.reason);
+          continue;
+        }
+        if (runState.status !== "directory") continue;
         agentRunDirectories += 1;
-        const tree = inspectTree(this.paths.home, runDirectory);
-        agentRunFiles += tree.files.length;
-        agentRunBytes += tree.bytes;
+        const inspection = inspectTree(this.paths.home, runDirectory);
+        if (inspection.status === "rejected") {
+          rejectRoot("agent_runs", inspection.path, inspection.reason);
+          continue;
+        }
+        agentRunFiles += inspection.tree.files.length;
+        agentRunBytes += inspection.tree.bytes;
       }
     }
 
@@ -490,23 +563,17 @@ export class RetentionService {
 
     if (config.agentRunRetentionDays > 0) {
       const root = this.paths.agentRunsDirectory;
-      const rootState = rootDirectoryState(this.paths.home, root);
-      if (rootState === "unsafe") {
-        this.#warnUnsafeRoot("agent_runs", root);
+      const rootListing = listRoot(this.paths.home, root);
+      if (rootListing.status === "rejected") {
+        this.#warnRejectedRoot("agent_runs", root, rootListing.reason);
       }
       const dreamLease = this.#inspectDreamLease();
       result.dreamLease = dreamLease;
       if (dreamLease.active) {
         result.agentRuns.skippedActiveDream = true;
-      } else if (rootDirectoryState(this.paths.home, root) === "directory") {
+      } else if (rootListing.status === "readable") {
         const cutoffMs = nowMs - config.agentRunRetentionDays * DAY_MS;
-        let entries: Dirent[];
-        try {
-          entries = readdirSync(root, { withFileTypes: true });
-        } catch {
-          entries = [];
-        }
-        for (const entry of entries) {
+        for (const entry of rootListing.entries) {
           if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
           if (!isValidAgentRunId(entry.name)) continue;
           if (this.#isAgentRunActive?.(entry.name) === true) {
@@ -514,8 +581,18 @@ export class RetentionService {
             continue;
           }
           const runDirectory = join(root, entry.name);
-          if (rootDirectoryState(this.paths.home, runDirectory) !== "directory") continue;
-          const tree = inspectTree(this.paths.home, runDirectory);
+          const runState = rootPathState(this.paths.home, runDirectory);
+          if (runState.status === "unreadable") {
+            this.#warnRejectedRoot("agent_runs", runDirectory, runState.reason);
+            continue;
+          }
+          if (runState.status !== "directory") continue;
+          const inspection = inspectTree(this.paths.home, runDirectory);
+          if (inspection.status === "rejected") {
+            this.#warnRejectedRoot("agent_runs", inspection.path, inspection.reason);
+            continue;
+          }
+          const tree = inspection.tree;
           if (tree.newestMtimeMs >= cutoffMs) continue;
           if (!removeTree(this.paths.home, runDirectory)) continue;
           result.agentRuns.runs += 1;
