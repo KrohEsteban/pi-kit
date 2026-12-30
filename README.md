@@ -171,9 +171,10 @@ completion uses the same command specs as strict parsing. Full host procedures a
 ## Orchestrator delegation
 
 The operator talks only to the chat orchestrator. The orchestrator uses the full Pi toolset (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `memory_search`, `memory_propose`,
-`web_search`, `web_fetch`, `developer`, `reviewer`, `notifications_list`, `notify`, `cron`,
-`write_artifact`, `list_artifacts`, `task_create`, `task_list`, `task_get`, `task_update`,
-`task_delete`) and implements the [workflow contract](doc/workflow-contract.md): a **fast build**
+`web_search`, `web_fetch`, `git_read`, `gh_read`, `run_checks`, `developer`, `reviewer`,
+`notifications_list`, `notify`, `cron`, `write_artifact`, `list_artifacts`, `task_create`,
+`task_list`, `task_get`, `task_update`, `task_delete`) and implements the
+[workflow contract](doc/workflow-contract.md): a **fast build**
 for ephemeral, MVP, probe, one-off, small low-risk, or explicit-request work (priority speed, no
 review loop) and a **quality build** for durable code, existing apps, production features or bugs,
 multi-file work, or regression risk (priority quality, developer + read-only reviewer, Findings
@@ -182,7 +183,13 @@ quality. Delivery follows the contract's working tree, local branch, draft PR, o
 only the operator defines the task and confirms delivery.
 
 The reviewer receives the task brief or request, its acceptance criteria, and the full change since
-the task base commit, and returns a structured review. `review.action` is `escalate` only for
+the task base commit, and returns a structured review. Shared capability tools `git_read`
+(read-only git operations with per-operation flag allowlists), `gh_read` (read-only PR queries
+without generic `gh api`), and `run_checks` (declared project verification recipes with fixed argv
+and no shell) are available to the orchestrator, developer, and reviewer; the reviewer tool list
+has no `bash`, `write`, or `edit`, and delegate `read`/`grep`/`find`/`ls` calls deny runtime
+secrets and operator credentials (`PI_KIT_HOME/.env`, `PI_KIT_HOME/run/`, `PI_KIT_HOME/state/`,
+`~/.ssh`, `~/.pi/agent/auth.json`) with symlink resolution. `review.action` is `escalate` only for
 ambiguous or contradictory requirements, a missing or invalid verdict after one format re-prompt,
 the repeated-class loop brake applied by the orchestrator, or the soft round cap. Developer and
 reviewer run the class/root-cause check on touched surfaces: developer and reviewer search for

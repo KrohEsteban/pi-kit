@@ -92,6 +92,9 @@ test("manifest loads exactly three validated role definitions", () => {
     "bash",
     "web_search",
     "web_fetch",
+    "git_read",
+    "gh_read",
+    "run_checks",
   ]);
   assert.equal(developer.guardProfile, "developer");
   assert.deepEqual(developer.context, { mode: "clean", session: "per-task", appendSystemPromptFiles: [] });
@@ -103,7 +106,17 @@ test("manifest loads exactly three validated role definitions", () => {
   const reviewer = roles.get("reviewer");
   assert.equal(reviewer.role, "reviewer");
   assert.equal(reviewer.guardProfile, "reviewer");
-  assert.deepEqual(reviewer.tools, ["read", "grep", "find", "ls", "bash", "web_search", "web_fetch"]);
+  assert.deepEqual(reviewer.tools, [
+    "read",
+    "grep",
+    "find",
+    "ls",
+    "git_read",
+    "gh_read",
+    "run_checks",
+    "web_search",
+    "web_fetch",
+  ]);
   assert.equal(reviewer.context.session, "per-task");
 
   const dream = roles.get("dream");
@@ -154,7 +167,7 @@ test("builder emits exact spawn args, env, and policies for all three role defin
       label: "developer",
       prompt: resolve(packageRoot, "roles/developer.md"),
       extraPrompts: [],
-      tools: "read,write,edit,grep,find,ls,bash,web_search,web_fetch",
+      tools: "read,write,edit,grep,find,ls,bash,web_search,web_fetch,git_read,gh_read,run_checks",
       env: { PI_KIT_DEVELOPER_MODE: "1", PI_KIT_DELEGATION_CWD: "/projects/demo" },
       timeoutMs: 3_600_000,
       requireOutput: true,
@@ -169,7 +182,7 @@ test("builder emits exact spawn args, env, and policies for all three role defin
       label: "reviewer",
       prompt: resolve(packageRoot, "roles/reviewer.md"),
       extraPrompts: [],
-      tools: "read,grep,find,ls,bash,web_search,web_fetch",
+      tools: "read,grep,find,ls,git_read,gh_read,run_checks,web_search,web_fetch",
       env: { PI_KIT_REVIEWER_MODE: "1" },
       timeoutMs: 1_800_000,
       requireOutput: true,

@@ -6,7 +6,7 @@
       "role": "developer",
       "label": "developer",
       "prompt": "developer.md",
-      "tools": ["read", "write", "edit", "grep", "find", "ls", "bash", "web_search", "web_fetch"],
+      "tools": ["read", "write", "edit", "grep", "find", "ls", "bash", "web_search", "web_fetch", "git_read", "gh_read", "run_checks"],
       "guardProfile": "developer",
       "context": {
         "mode": "clean",
@@ -26,7 +26,7 @@
       "role": "reviewer",
       "label": "reviewer",
       "prompt": "reviewer.md",
-      "tools": ["read", "grep", "find", "ls", "bash", "web_search", "web_fetch"],
+      "tools": ["read", "grep", "find", "ls", "git_read", "gh_read", "run_checks", "web_search", "web_fetch"],
       "guardProfile": "reviewer",
       "context": {
         "mode": "clean",

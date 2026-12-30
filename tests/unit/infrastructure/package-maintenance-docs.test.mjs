@@ -473,9 +473,10 @@ test("command and capability coverage audit keeps its structure and surface inve
     assert.ok(commandsAudit.includes(`\`${command}`), `audit must enumerate Pi built-in ${command}`);
   }
   for (const tool of [
-    "memory_search", "memory_propose", "web_search", "web_fetch", "notifications_list",
-    "notify", "cron", "developer", "reviewer", "write_artifact", "list_artifacts",
-    "task_create", "task_list", "task_get", "task_update", "task_delete",
+    "memory_search", "memory_propose", "web_search", "web_fetch", "git_read", "gh_read",
+    "run_checks", "notifications_list", "notify", "cron", "developer", "reviewer",
+    "write_artifact", "list_artifacts", "task_create", "task_list", "task_get",
+    "task_update", "task_delete",
   ]) {
     assert.ok(commandsAudit.includes(`\`${tool}\``), `audit must list pi-kit tool ${tool}`);
   }
@@ -847,4 +848,15 @@ test("roles/AGENTS.md keeps the full contract and base precedence moved from run
   assert.match(agents, /explicit\s+`baseSha` wins and is recorded for that chat, directory, and task/i);
   assert.match(agents, /new developer task\s+captures a fresh base commit from repository `HEAD`/i);
   assert.match(agents, /reviewer requires an explicit or persisted\s+base and returns `delegation_base_required` instead of assuming HEAD/i);
+});
+
+test("git_read declares the read-only and repository-config trust boundary", () => {
+  const flatArchitecture = architecture.replace(/\s+/g, " ");
+  assert.match(flatArchitecture, /git_read` guarantee is read-only git operations/i);
+  assert.match(flatArchitecture, /local `\.git\/config`/i);
+  assert.match(flatArchitecture, /outside the `git_read` threat-model boundary and is not a sandbox target/i);
+  const extension = readFileSync(resolve("src/pi/extension.ts"), "utf8");
+  assert.match(extension, /Read-only guarantee covers subcommands and tool arguments/i);
+  assert.match(extension, /repository config content/i);
+  assert.match(extension, /repository config execution is project trust domain, not a sandbox target/i);
 });

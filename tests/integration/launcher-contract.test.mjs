@@ -18,12 +18,15 @@ const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const CUSTOM_TOOLS = [
   "cron",
   "developer",
+  "gh_read",
+  "git_read",
   "list_artifacts",
   "memory_propose",
   "memory_search",
   "notifications_list",
   "notify",
   "reviewer",
+  "run_checks",
   "task_create",
   "task_delete",
   "task_get",
@@ -107,6 +110,9 @@ test("launcher argv and environment contracts are complete for every Pi launcher
     "memory_propose",
     "web_search",
     "web_fetch",
+    "git_read",
+    "gh_read",
+    "run_checks",
     "developer",
     "reviewer",
     "notifications_list",
@@ -135,7 +141,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       label: "developer",
       prompt: "/pkg/roles/developer.md",
       extraPrompt: null,
-      tools: "read,write,edit,grep,find,ls,bash,web_search,web_fetch",
+      tools: "read,write,edit,grep,find,ls,bash,web_search,web_fetch,git_read,gh_read,run_checks",
       env: { PI_KIT_DEVELOPER_MODE: "1", PI_KIT_DELEGATION_CWD: "/projects/demo" },
       timeoutMs: 3_600_000,
       requireOutput: true,
@@ -147,7 +153,7 @@ test("launcher argv and environment contracts are complete for every Pi launcher
       label: "reviewer",
       prompt: "/pkg/roles/reviewer.md",
       extraPrompt: null,
-      tools: "read,grep,find,ls,bash,web_search,web_fetch",
+      tools: "read,grep,find,ls,git_read,gh_read,run_checks,web_search,web_fetch",
       env: { PI_KIT_REVIEWER_MODE: "1" },
       timeoutMs: 1_800_000,
       requireOutput: true,
@@ -277,6 +283,21 @@ test("extension entry point registers every documented custom tool and command o
         `launcher tool ${name} is neither built-in nor registered by the extension`,
       );
     }
+  }
+  const reviewerTools = ROLES.get("reviewer").tools;
+  for (const prohibited of ["bash", "write", "edit"]) {
+    assert.equal(
+      reviewerTools.includes(prohibited),
+      false,
+      `reviewer must not be granted ${prohibited}`,
+    );
+  }
+  for (const required of ["read", "grep", "find", "ls", "git_read", "gh_read", "run_checks", "web_search", "web_fetch"]) {
+    assert.ok(reviewerTools.includes(required), `reviewer must be granted ${required}`);
+  }
+  for (const required of ["git_read", "gh_read", "run_checks"]) {
+    assert.ok(ROLES.get("developer").tools.includes(required), `developer must be granted ${required}`);
+    assert.ok(ORCHESTRATOR_TOOLS.split(",").includes(required), `orchestrator must be granted ${required}`);
   }
 });
 

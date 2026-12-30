@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { validateAgentWrite } from "../application/agent-path-guard.js";
+import { validateAgentRead, validateAgentWrite } from "../application/agent-path-guard.js";
 import type { ReviewDecision } from "../application/review.js";
 import { scrubHarnessEnvironment } from "../application/host-environment.js";
 import { analyzeBashCommand } from "../application/bash-guard.js";
@@ -15,6 +15,13 @@ import {
   validateMemoryFileWrite,
 } from "../application/memory-write-guard.js";
 import { DEFAULT_WEB_FETCH_MAX_CHARS, MAX_WEB_FETCH_MAX_CHARS, fetchPage } from "../application/web-fetch.js";
+import { readGit } from "../application/git-read.js";
+import { MAX_GH_PR_LIST_LIMIT, readGh } from "../application/gh-read.js";
+import {
+  MAX_RUN_CHECK_TIMEOUT_MS,
+  MIN_RUN_CHECK_TIMEOUT_MS,
+  runProjectCheck,
+} from "../application/run-checks.js";
 import { AppError, errorCode, errorMessage } from "../domain/errors.js";
 import {
   MAX_ARTIFACT_BYTES,
@@ -476,6 +483,26 @@ function blockedByMemoryGuard(
   return undefined;
 }
 
+const READ_GUARD_TOOL_NAMES = new Set(["read", "grep", "find", "ls"]);
+
+function blockedByReadGuard(
+  toolName: string,
+  input: unknown,
+  delegationCwd: string | undefined,
+): { block: true; reason: string } | undefined {
+  if (!READ_GUARD_TOOL_NAMES.has(toolName)) return undefined;
+  const record = input as { path?: unknown };
+  const path = typeof record.path === "string" ? record.path : ".";
+  const paths = resolveRuntimePaths();
+  const verdict = validateAgentRead(path, delegationCwd ?? process.cwd(), {
+    runtimeHome: paths.home,
+    homeDirectory: paths.userHome,
+    agentDirectory: paths.agentDirectory,
+  });
+  if (!verdict.blocked) return undefined;
+  return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit read guard" };
+}
+
 function registerGuard(
   pi: ExtensionAPI,
   profile: GuardProfile,
@@ -527,6 +554,9 @@ function registerGuard(
 
   if (profile === "developer") {
     pi.on("tool_call", (event) => {
+      if (READ_GUARD_TOOL_NAMES.has(event.toolName)) {
+        return blockedByReadGuard(event.toolName, event.input, delegationCwd);
+      }
       if (event.toolName === "write" || event.toolName === "edit") {
         const input = event.input as { path?: unknown };
         if (typeof input.path !== "string") return undefined;
@@ -556,6 +586,9 @@ function registerGuard(
 
   if (profile === "reviewer") {
     pi.on("tool_call", (event) => {
+      if (READ_GUARD_TOOL_NAMES.has(event.toolName)) {
+        return blockedByReadGuard(event.toolName, event.input, delegationCwd);
+      }
       if (event.toolName === "write" || event.toolName === "edit") {
         return { block: true, reason: "Blocked by the pi-kit reviewer guard: reviewer runs are read-only" };
       }
@@ -828,6 +861,133 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       lines.push(`Final URL: ${result.url}`, `Content-Type: ${result.contentType}`, "", result.text);
       return {
         content: [{ type: "text", text: lines.join("\n") }],
+        details: result,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "git_read",
+    label: "Git Read",
+    description: "Run a read-only git operation (status, diff, log, show, blame, rev-parse, ls-files, ls-tree, cat-file, merge-base, describe, grep, shortlog, for-each-ref, show-ref) with a per-operation flag allowlist, no shell, workspace cwd, and bounded output. Read-only guarantee covers subcommands and tool arguments; repository config content (local .git/config, .gitattributes) is project content in the same trust domain as project scripts and is not sandboxed.",
+    promptSnippet: "Run read-only git operations with allowlisted flags and bounded output; repository config execution is project trust domain, not a sandbox target",
+    promptGuidelines: [
+      "Use git_read instead of shell git commands; pass the operation and allowlisted flags only.",
+      "git_read blocks --output, --ext-diff, --textconv, -c, --config-env, --exec-path, and workspace-redirection flags; output is bounded with an explicit truncation marker.",
+      "The read-only guarantee covers subcommands and tool arguments; repository config content is project content in the same trust domain as project scripts.",
+    ],
+    parameters: Type.Object({
+      operation: StringEnum([
+        "status", "diff", "log", "show", "blame", "rev-parse", "ls-files", "ls-tree", "cat-file",
+        "merge-base", "describe", "grep", "shortlog", "for-each-ref", "show-ref",
+      ] as const, { description: "Read-only git operation to run" }),
+      args: Type.Optional(Type.Array(Type.String({ description: "Allowlisted operation arguments", maxLength: 4096 }), {
+        description: "Operation arguments (max 64)",
+        maxItems: 64,
+      })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      const result = await readGit({
+        operation: params.operation,
+        ...(params.args === undefined ? {} : { args: params.args }),
+        cwd: harness.delegationCwd ?? process.cwd(),
+        ...(signal === undefined ? {} : { signal }),
+      });
+      const text = result.stdout.length > 0
+        ? result.stdout
+        : result.stderr.length > 0
+          ? result.stderr
+          : "(no output)";
+      return {
+        content: [{ type: "text", text }],
+        details: result,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "gh_read",
+    label: "GitHub Read",
+    description: "Read GitHub pull requests (pr_view, pr_diff, pr_checks, pr_list) with fixed read-only argv, parent/engine credentials, bounded output, and typed errors; no generic gh api or write operations.",
+    promptSnippet: "Read GitHub pull requests with read-only gh operations",
+    promptGuidelines: [
+      "Use gh_read for PR context (pr_view, pr_diff, pr_checks, pr_list); it never calls gh api or mutates GitHub state.",
+      "gh_read pr_view returns bounded JSON including body, comments, reviews, files, commits, and state.",
+    ],
+    parameters: Type.Object({
+      operation: StringEnum(["pr_view", "pr_diff", "pr_checks", "pr_list"] as const, { description: "Read-only GitHub PR operation" }),
+      pr: Type.Optional(Type.Union([
+        Type.String({ description: "PR number, URL, or branch", maxLength: 300 }),
+        Type.Integer({ description: "PR number", minimum: 1 }),
+      ])),
+      repo: Type.Optional(Type.String({ description: "Repository as owner/name", maxLength: 200 })),
+      state: Type.Optional(StringEnum(["open", "closed", "merged", "all"] as const, { description: "PR list state" })),
+      limit: Type.Optional(Type.Integer({
+        description: `Maximum PRs for pr_list (default 20, max ${MAX_GH_PR_LIST_LIMIT})`,
+        minimum: 1,
+        maximum: MAX_GH_PR_LIST_LIMIT,
+      })),
+      search: Type.Optional(Type.String({ description: "PR list search query", maxLength: 200 })),
+      base: Type.Optional(Type.String({ description: "PR list base branch filter", maxLength: 200 })),
+      head: Type.Optional(Type.String({ description: "PR list head branch filter", maxLength: 200 })),
+      required: Type.Optional(Type.Boolean({ description: "For pr_checks, only required checks" })),
+      name_only: Type.Optional(Type.Boolean({ description: "For pr_diff, list changed file names only" })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      const result = await readGh({
+        operation: params.operation,
+        ...(params.pr === undefined ? {} : { pr: params.pr }),
+        ...(params.repo === undefined ? {} : { repo: params.repo }),
+        ...(params.state === undefined ? {} : { state: params.state }),
+        ...(params.limit === undefined ? {} : { limit: params.limit }),
+        ...(params.search === undefined ? {} : { search: params.search }),
+        ...(params.base === undefined ? {} : { base: params.base }),
+        ...(params.head === undefined ? {} : { head: params.head }),
+        ...(params.required === undefined ? {} : { required: params.required }),
+        ...(params.name_only === undefined ? {} : { nameOnly: params.name_only }),
+        cwd: harness.delegationCwd ?? process.cwd(),
+        ...(signal === undefined ? {} : { signal }),
+      });
+      const parts = [result.stdout, result.stderr].filter((part) => part.length > 0);
+      const text = parts.length > 0 ? parts.join("\n") : "(no output)";
+      return {
+        content: [{ type: "text", text }],
+        details: result,
+      };
+    },
+  });
+
+  pi.registerTool({
+    name: "run_checks",
+    label: "Run Checks",
+    description: "Run a declared project verification check from .pi/verify.json, package.json scripts, or Makefile targets with fixed argv, no shell, timeout, and bounded output.",
+    promptSnippet: "Run a declared project verification check without shell",
+    promptGuidelines: [
+      "Use run_checks instead of shell commands to run declared project checks (Makefile targets, package.json scripts, or .pi/verify.json entries).",
+      "run_checks rejects undeclared checks and reports a typed error when the project defines no recipe.",
+    ],
+    parameters: Type.Object({
+      check: Type.String({ description: "Declared check name from the project recipe", minLength: 1, maxLength: 64 }),
+      timeout_ms: Type.Optional(Type.Integer({
+        description: `Timeout in milliseconds (default 300000, max ${MAX_RUN_CHECK_TIMEOUT_MS})`,
+        minimum: MIN_RUN_CHECK_TIMEOUT_MS,
+        maximum: MAX_RUN_CHECK_TIMEOUT_MS,
+      })),
+    }),
+    async execute(_toolCallId, params, signal) {
+      const result = await runProjectCheck({
+        workspace: harness.delegationCwd ?? process.cwd(),
+        check: params.check,
+        ...(params.timeout_ms === undefined ? {} : { timeoutMs: params.timeout_ms }),
+        ...(signal === undefined ? {} : { signal }),
+      });
+      const output = result.stdout.length > 0
+        ? result.stdout
+        : result.stderr.length > 0
+          ? result.stderr
+          : "(no output)";
+      return {
+        content: [{ type: "text", text: `Check ${result.check} (${result.source}) passed.\n${output}` }],
         details: result,
       };
     },
