@@ -6,6 +6,8 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- Documented full-replacement `links` semantics in the `task_update` guidance in `src/pi/extension.ts` and the stored-loop-tasks section of `roles/AGENTS.md`: updating `links` replaces the whole `links` object rather than merging it, so callers must pass `issueUrl`, `pr`, and `branch` together whenever updating any of them. Wording only; no behavior, task-store, test, or doc-mirror changes.
+
 - Documented the base-capture timing invariant in `roles/AGENTS.md` and `skills/create-pr/SKILL.md`: the first developer delegation for a new task captures repository `HEAD` when no explicit `baseSha` is passed, so delegate while the repository is on the task's base commit/branch or pass an explicit `baseSha`. Existing base precedence, fresh-capture, and reviewer `delegation_base_required` sentences stay intact; no runtime, doc mirror, or test changes.
 
 - Clarified the single-task versus `/task-loop` batch escalation behavior in `roles/AGENTS.md`: the default single-task quality-build path keeps stop-and-ask for `review.action` `escalate` (asking the operator the returned `review.question`), while a `/task-loop` batch follows the batch contract in `prompts/task-loop.md` (record the task in the skipped list, leave its stored task `ready`, continue with the next task, report pending operator decisions at batch end; the soft review-round cap still stops the batch). No behavior, prompt, doc mirror, or test changes.
