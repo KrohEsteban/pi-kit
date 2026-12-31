@@ -1497,7 +1497,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
       description: `Delegate a read-only review of the full change since the base commit against the task and its acceptance criteria; returns structured Findings, Follow-ups (marking same-surface/foldable ones), and Notes, and requires a captured \`baseSha\` (returns \`delegation_base_required\` instead of assuming HEAD). ${DELEGATION_SESSION_GUIDANCE} Full contract: roles/AGENTS.md and skills/code-review.`,
       promptSnippet: "Delegate a read-only review to the reviewer agent",
       promptGuidelines: delegationPromptGuidelines([
-        "Call reviewer read-only after explicit operator confirmation opens the draft pull request, with the task, acceptance criteria, and full diff since base; each invocation performs one clean-context review, never calls developer, and never auto-reworks, and you own the review loop and round count.",
+        "Call reviewer read-only after explicit operator confirmation opens the draft pull request, with the task, acceptance criteria, and full diff since base; each invocation performs one read-only review pass, never calls developer, and never auto-reworks, and you own the review loop and round count.",
         "Reviewer remains a separate read-only process with its own per-task session: keep `task` text unchanged and put deltas or findings in `feedback`; pass the captured `baseSha` (required; `delegation_base_required` is resolved by the task base, never by assuming HEAD).",
       ]),
     },
