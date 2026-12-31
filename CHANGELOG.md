@@ -6,6 +6,8 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- Clarified the single-task versus `/task-loop` batch escalation behavior in `roles/AGENTS.md`: the default single-task quality-build path keeps stop-and-ask for `review.action` `escalate` (asking the operator the returned `review.question`), while a `/task-loop` batch follows the batch contract in `prompts/task-loop.md` (record the task in the skipped list, leave its stored task `ready`, continue with the next task, report pending operator decisions at batch end; the soft review-round cap still stops the batch). No behavior, prompt, doc mirror, or test changes.
+
 - Remediated transitive `ws@8.23.2` HIGH CVEs (CVE-2026-162250, CVE-2026-162251) by regenerating `package-lock.json` with `npm update ws --package-lock-only` to `ws@8.23.4` (the lowest fixed 8.x release, respecting the upstream `^8.21.0` peer ranges under `@earendil-works/pi-ai`); no direct dependency, `package.json`, or unrelated package changed, and no override was needed.
 
 - Corrected the `reviewer` tool `promptGuidelines` wording in `src/pi/extension.ts` from one clean-context review to one read-only review pass, matching the per-task reviewer session that resumes across review rounds, while keeping the never-calls-developer and never-auto-reworks rules and the per-task session contract in the tool description. Wording only; no tests, runtime, session, or baseSha behavior changed.
