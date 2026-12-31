@@ -152,7 +152,9 @@ fields stay frozen and only status (per transitions), `links` (`issueUrl`, `pr`,
 `updatedAt` stay mutable. `links` are updated as PR, branch, and issue URL become known, and
 finished work ends `resolved` after merge. A skipped task stays `ready` (there is no blocked
 status) while its pending operator decision or question reason is kept in the skipped list, final
-report, and PR comment.
+report, and PR comment. Because `/task-loop` selects every ready task on each run, a new run
+re-selects the skipped task; the operator must resolve its pending decision (answer it, update the
+task, or delete the task) before re-running.
 
 Tasks are individual with no parent/child task links. Small same-surface Follow-ups (same
 subsystem or file the PR already touches and bounded: a few lines, no new dependencies, no schema
