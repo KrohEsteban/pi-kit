@@ -69,9 +69,11 @@ orchestrator.
   surfaces. Every Finding must demonstrate a concrete failure mechanism or
   scenario, with a `file:line` reference, expected versus actual behavior, the
   violated acceptance criterion or task requirement, and a concrete
-  reproduction or evidence when runtime proof is needed. Reviewers are read-only
-  and cannot execute tests, so evidence may be a demonstrable code path from the
-  diff or a reproduction for the orchestrator/developer. Any concrete failure
+  reproduction or evidence when runtime proof is needed. The reviewer is
+  read-only (no `bash`, `write`, or `edit`) and may run declared project checks
+  via `run_checks`, whose output counts as evidence; evidence may also be a
+  demonstrable code path from the diff or a reproduction for the
+  orchestrator/developer. Any concrete failure
   mechanism must be a Finding (in-scope) or a Follow-up (out-of-scope), never a
   Note; speculation without evidence is a Note only when it is
   style/taste/speculation without a concrete failure mechanism. Findings go back
