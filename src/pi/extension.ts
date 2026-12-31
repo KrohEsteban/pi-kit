@@ -8,7 +8,7 @@ import { Type } from "typebox";
 import { validateAgentRead, validateAgentWrite } from "../application/agent-path-guard.js";
 import type { ReviewDecision } from "../application/review.js";
 import { scrubHarnessEnvironment } from "../application/host-environment.js";
-import { analyzeBashCommand } from "../application/bash-guard.js";
+import { analyzeCommand } from "../application/command-guard.js";
 import { isDreamWriteAllowed } from "../application/dream-guard.js";
 import {
   validateMemoryFileEdit,
@@ -528,25 +528,9 @@ function registerGuard(
 
   if (profile === "none") {
     pi.on("tool_call", (event) => {
-      if (
-        event.toolName !== "write"
-        && event.toolName !== "edit"
-        && event.toolName !== "bash"
-      ) {
-        return undefined;
-      }
+      if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
       const paths = resolveRuntimePaths();
       const sectionBudgets = readMemoryContextSectionBudgets(paths);
-      if (event.toolName === "bash") {
-        const input = event.input as { command?: unknown };
-        if (typeof input.command !== "string") return undefined;
-        const verdict = analyzeBashCommand(input.command, "orchestrator", {
-          home: paths.home,
-          sectionBudgets,
-        });
-        if (!verdict.blocked) return undefined;
-        return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit memory guard" };
-      }
       return blockedByMemoryGuard(event.toolName, event.input, paths.home, sectionBudgets);
     });
     return;
@@ -573,7 +557,7 @@ function registerGuard(
       if (event.toolName === "bash") {
         const input = event.input as { command?: unknown };
         if (typeof input.command !== "string") return undefined;
-        const verdict = analyzeBashCommand(input.command, "developer");
+        const verdict = analyzeCommand(input.command);
         if (verdict.blocked) {
           return { block: true, reason: verdict.reason ?? "Blocked by the pi-kit developer guard" };
         }
@@ -592,15 +576,10 @@ function registerGuard(
       if (event.toolName === "write" || event.toolName === "edit") {
         return { block: true, reason: "Blocked by the pi-kit reviewer guard: reviewer runs are read-only" };
       }
-      if (event.toolName !== "bash") return undefined;
-      const input = event.input as { command?: unknown };
-      if (typeof input.command !== "string") return undefined;
-      const verdict = analyzeBashCommand(input.command, "reviewer");
-      if (!verdict.blocked) return undefined;
-      return {
-        block: true,
-        reason: verdict.reason ?? "Blocked by the pi-kit reviewer guard: only read-only git commands are allowed",
-      };
+      if (event.toolName === "bash") {
+        return { block: true, reason: "Blocked by the pi-kit reviewer guard: reviewer runs have no bash tool" };
+      }
+      return undefined;
     });
   }
 }

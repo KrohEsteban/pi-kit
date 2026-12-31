@@ -198,10 +198,15 @@ export function buildPiChildArgs(
   for (const promptPath of request.systemPromptPaths) {
     args.push("--append-system-prompt", promptPath);
   }
-  return {
-    args,
-    env: piChildEnvironment(baseEnv, request.extraEnv ?? {}),
-  };
+  const env = piChildEnvironment(baseEnv, request.extraEnv ?? {});
+  if (request.role === "developer") {
+    for (const key of [
+      "GIT_ASKPASS", "SSH_ASKPASS", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+    ]) {
+      delete env[key];
+    }
+  }
+  return { args, env };
 }
 
 function ensureRunDirectory(directory: string): void {
@@ -369,6 +374,11 @@ export class RpcPiChildRunner implements PiChildRunner {
     const session = resolveSessionSpec(request);
     if (session !== null) ensureSessionDirectory(session.directory);
     const spec = buildPiChildArgs(request);
+    const ghConfigDirectory = request.role === "developer" ? request.extraEnv?.GH_CONFIG_DIR : undefined;
+    if (ghConfigDirectory !== undefined) {
+      rmSync(ghConfigDirectory, { recursive: true, force: true });
+      ensureRunDirectory(ghConfigDirectory);
+    }
     writeRunFile(request.artifactDirectory, "prompt.md", `${request.prompt}\n`);
     writeRunFile(request.artifactDirectory, "meta.json", `${JSON.stringify(meta, null, 2)}\n`);
 

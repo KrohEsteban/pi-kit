@@ -49,9 +49,10 @@ the repository (`AGENTS.md`, `.pi/skills/verify-<project>/SKILL.md`) and delegat
 themselves. Keep `memory/MEMORY.md` a short curated core (at most 3,800 characters) and
 `memory/wiki/index.md` a one-line-per-page index (at most 160 characters; detail in wiki pages).
 The orchestrator receives a tiny pointer section instead of the wiki index; use `memory_search`
-for detail so the bounded memory context does not truncate them. Write-time guards reject
-`write`/`edit`/`bash` changes (including output/`<>` redirections and `tee`/`sed -i`/`cp`/`mv`
-writes) that would exceed the configured memory file caps; stage notes with
+for detail so the bounded memory context does not truncate them. Write-time `write`/`edit` guards
+reject changes that would exceed the configured memory file caps; bash writes to guarded memory
+paths are outside the cooperative command-guard threat model (documented in `doc/architecture.md`) and
+remain an accepted risk covered by the memory-health monitor; stage notes with
 `memory_propose` and put detail in wiki topic pages instead. Keep the deterministic compactor's
 format contract: `memory/MEMORY.md` has a `# Long-term memory` header, `## Preferences`, then
 `## Topics` with one dated `- [slug-YYYY-MM-DD](wiki/page.md)` link line per topic (oldest last),
@@ -70,7 +71,20 @@ A different `task` text (a new task or split task) starts a fresh session. Devel
 reviewer sessions are always separate even for the same task, so the reviewer only sees its own
 prior rounds and never developer history or implementer narrative; sessions never cross chats or
 directories. The delegated guard profile, tool allowlist, role prompt, and `--no-context-files`
-behavior stay unchanged on first run and resume. Dream remains `--no-session` and always starts clean.
+behavior stay unchanged on first run and resume. Developer bash uses the small cooperative
+`src/application/command-guard.ts` with a closed threat model over the modeled subset (direct
+commands, modeled wrappers, static literal `-c` shell strings, static substitutions, static
+`find -exec`/`xargs`/`watch`): within that subset it blocks
+`gh` and git write/delivery/non-allowlisted commands, dangerous options/flags, absolute paths,
+quotes/escapes, and command-position glob/brace/ANSI-C/dynamic tokens (fail closed), while
+read-only allowlisted git and other bash stay allowed; container commands and scripts (`docker`/
+`podman`/`nerdctl`/`compose` arguments and anything running inside containers) are outside the
+modeled subset with no container argument inspection, and other unmodeled/obfuscated constructs
+(those command-position tokens, xargs placeholders in nested shell/wrapper/indirect commands,
+scripts, `eval`, `source`, `python -c`/`node -e`, aliases/functions, startup/trace environment
+injection, and bash writes to `~/.pi-kit`/memory caps) are outside the guarantee,
+and the neutralized git/gh child credentials are the structural boundary for remote push/gh; the
+orchestrator keeps free bash and the reviewer has no `bash`. Dream remains `--no-session` and always starts clean.
 
 Pass the task's captured `baseSha` on every developer and reviewer call when available: an explicit
 `baseSha` wins and is recorded for that chat, directory, and task, while a new developer task
