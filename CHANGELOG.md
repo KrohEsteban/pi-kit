@@ -6,6 +6,8 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- Corrected the stale format-slip guidance in `prompts/task-loop.md`: removed the parser-artifact list (including "prose after `None.` read as a finding", which the current review parser ignores along with trailing bullets after `None.`) and kept the current rule to re-ask once for a clean verdict and record a still-missing or still-invalid verdict (including `APPROVE` with Findings or `REQUEST CHANGES` with no Findings) in the skipped list with the pending operator decision, without halting the batch. Wording only; no parser, test, or behavior changes.
+
 - Documented the skipped-task re-run caveat for `/task-loop` in `prompts/task-loop.md` and `doc/workflow-contract.md`: a skipped task stays `ready` (no blocked status) with its pending operator decision in the skipped list and batch report/PR comment, and because each run selects every ready task, a new `/task-loop` run re-selects it, so the operator must resolve the pending decision (answer it, update the task, or delete the task) before re-running. Wording only; no task-store schema, status, transition, runtime, doc-mirror, or test changes.
 
 - Corrected the reviewer read-only boundary wording in `roles/reviewer.md` and `skills/code-review/SKILL.md`: the reviewer is read-only (no `bash`, `write`, or `edit`) and may run declared project checks via `run_checks`, whose output counts as evidence, replacing the stale "cannot execute tests" claim; synced the `tests/unit/infrastructure/package-skills.test.mjs` assertion. Wording and test-only; no runtime, guard, allowlist, or doc-mirror changes.
