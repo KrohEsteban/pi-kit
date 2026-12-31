@@ -162,9 +162,11 @@ and `reviewer` call and never change it across review rounds or rework; put delt
 continuation context in `feedback` so the per-task delegation session and base fingerprint stay
 intact. After ready, brief fields stay frozen; only `status` per the three-state transitions
 (`draft` -> `ready` -> `resolved`), `links` (`issueUrl`, `pr`, `branch`), and `updatedAt` remain
-mutable. `resolved` is terminal and there is no return to `draft`: adjustments mean delete and
-recreate. Delete any task in any status with `task_delete` when it is unwanted; deleting removes
-the task directory. Deleting the chat also removes `tasks/<chatId>/`.
+mutable. Updating `links` replaces the whole `links` object rather than merging it, so pass
+`issueUrl`, `pr`, and `branch` together whenever updating any of them. `resolved` is terminal and
+there is no return to `draft`: adjustments mean delete and recreate. Delete any task in any status
+with `task_delete` when it is unwanted; deleting removes the task directory. Deleting the chat
+also removes `tasks/<chatId>/`.
 
 Use one of two flows with the same spine. Pick the flow with the decision rule:
 ephemeral/MVP/probe -> fast; durable code or an existing app -> quality; the operator can force

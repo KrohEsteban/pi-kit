@@ -1299,7 +1299,7 @@ export default function registerPiKit(pi: ExtensionAPI): void {
     promptSnippet: "Update a durable task or transition its status",
     promptGuidelines: [
       "Edit title, directory, objective, acceptance criteria, scope, decisions, threat model, verification, deliverable, and links while the task is draft; transitioning to ready validates required fields, renders brief.md, and records briefSha256. Before starting a loop adjustment block, transition the block's tasks to ready: draft tasks never enter the loop, and draft Follow-ups created during a block are reviewed/readied afterwards.",
-      "After draft, brief fields stay frozen and only status transitions (ready -> resolved), links (issueUrl, pr, branch), and updatedAt remain mutable; resolved is terminal, so delete and recreate a task instead of returning it to draft. Use links.issueUrl only for an explicit operator-supplied issue reference and use Closes #N only then.",
+      "After draft, brief fields stay frozen and only status transitions (ready -> resolved), links (issueUrl, pr, branch), and updatedAt remain mutable; resolved is terminal, so delete and recreate a task instead of returning it to draft. Use links.issueUrl only for an explicit operator-supplied issue reference and use Closes #N only then. Updating links replaces the whole links object rather than merging it, so pass issueUrl, pr, and branch together whenever updating any of them.",
     ],
     parameters: Type.Object({
       ...taskIdFields,
