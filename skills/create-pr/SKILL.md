@@ -160,7 +160,9 @@ quality build; a fast-build pull request is requested explicitly and has no revi
   independent tasks, small same-surface Follow-ups are folded into the same PR,
   and deferred Follow-ups are registered as `draft` tasks with `task_create`.
   Update `status` through `draft` -> `ready` -> `resolved` and update `links`
-  (`issueUrl`, `pr`, `branch`) as work progresses; `resolved` is terminal and
+  (`issueUrl`, `pr`, `branch`) as work progresses. Updating `links` replaces the
+  whole `links` object rather than merging it, so pass `issueUrl`, `pr`, and
+  `branch` together whenever updating any of them; `resolved` is terminal and
   adjustments mean delete and recreate (`task_delete`). Mark the task `resolved` after merge
   and delete unwanted tasks instead of keeping abandoned statuses.
 - One logical change per pull request. If the work covers two unrelated changes,
@@ -201,8 +203,10 @@ quality build; a fast-build pull request is requested explicitly and has no revi
    Post the developer reply as a pull request comment before delivery after
    checking it contains the mandatory reply template sections in
    `roles/developer.md` (`## Changes`, `## Verification`, `## Out of scope`,
-   `## Risks`). Update the stored task's `links` (`pr`, `branch`, `issueUrl`) as
-   the branch, PR, and review rounds progress; keep its status `ready` while the
+   `## Risks`). Update the stored task's `links` (`issueUrl`, `pr`, `branch`) as
+   the branch, PR, and review rounds progress; updating `links` replaces the whole
+   `links` object rather than merging it, so pass `issueUrl`, `pr`, and `branch`
+   together whenever updating any of them. Keep its status `ready` while the
    review loop runs.
 
    The title equals the commit subject verbatim. The body shape has one source: when
