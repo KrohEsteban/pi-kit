@@ -1144,10 +1144,10 @@ Deleting any task in any status removes its task directory; deleting a chat remo
 2. Edit brief-bearing fields only while `draft`; transition to `ready` with `task_update` so
    `brief.md` and `briefSha256` freeze before the first delegation. Pass the frozen brief text
    verbatim as the delegation `task`; put deltas and Findings in `feedback`.
-3. Update `links` while work proceeds, for example
-   `{"id":"<taskId>","links":{"branch":"feat/short-slug"}}` then
-   `{"id":"<taskId>","links":{"pr":"https://example.test/pr/1","issueUrl":"https://example.test/issues/1"}}`,
-   keep the task `ready` during review, and transition to `resolved` after merge. Skipped tasks
+3. Update `links` while work proceeds; `task_update` replaces the whole `links` object rather
+   than merging it, so pass `issueUrl`, `pr`, and `branch` together, for example
+   `{"id":"<taskId>","links":{"branch":"feat/short-slug","pr":"https://example.test/pr/1","issueUrl":"https://example.test/issues/1"}}`.
+   Keep the task `ready` during review, and transition to `resolved` after merge. Skipped tasks
    stay `ready` (there is no blocked status) and are recorded in the skipped list, PR comment, and
    final report. Tasks are individual: splits create independent tasks, small same-surface
    Follow-ups are folded into the same PR, and deferred Follow-ups are registered as `draft` tasks
