@@ -1149,7 +1149,9 @@ Deleting any task in any status removes its task directory; deleting a chat remo
    `{"id":"<taskId>","links":{"branch":"feat/short-slug","pr":"https://example.test/pr/1","issueUrl":"https://example.test/issues/1"}}`.
    Keep the task `ready` during review, and transition to `resolved` after merge. Skipped tasks
    stay `ready` (there is no blocked status) and are recorded in the skipped list, PR comment, and
-   final report. Tasks are individual: splits create independent tasks, small same-surface
+   final report. Because a new `/task-loop` run re-selects every ready task, a re-run re-selects a
+   skipped task, so the operator must resolve the pending decision (answer it, update the task, or
+   delete the task) before re-running. Tasks are individual: splits create independent tasks, small same-surface
    Follow-ups are folded into the same PR, and deferred Follow-ups are registered as `draft` tasks
    in the current chat's task store with `task_create` (the repository `directory`, `objective`,
    `acceptanceCriteria`, `scope`, and `verification` taken from the Follow-up), not as GitHub

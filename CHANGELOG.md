@@ -6,6 +6,8 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- Added the skipped-task re-run caveat to the `/task-loop` mirrors in `doc/runbook.md` and `doc/commands.md`: a skipped task stays `ready` (no blocked status), and because a new `/task-loop` run re-selects every ready task, the operator must resolve the pending decision (answer it, update the task, or delete the task) before re-running. Wording only; no schema, status, transition, runtime, test, or other doc changes.
+
 - Aligned the remaining `links` update wording in `doc/workflow-contract.md`, `skills/create-pr/SKILL.md`, and `prompts/task-loop.md`: updating `links` replaces the whole `links` object rather than merging it, so `issueUrl`, `pr`, and `branch` must all be passed together whenever any of them is updated. Wording only; no behavior, test, or runtime changes.
 
 - Corrected the task workflow `links` PATCH example in `doc/runbook.md`: `task_update` replaces the whole `links` object rather than merging it, so the example now passes `branch`, `pr`, and `issueUrl` together in one update instead of two steps. Wording only; no behavior, test, or doc-mirror changes.
