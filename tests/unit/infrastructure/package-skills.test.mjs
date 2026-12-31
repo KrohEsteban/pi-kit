@@ -667,7 +667,7 @@ test("skills package the evidence-first, premise, and adversarial review contrac
   const flatCodeReview = readSkill("code-review").replace(/\s+/g, " ");
   assert.match(flatCodeReview, /Finding must demonstrate a concrete failure mechanism or scenario/i);
   assert.match(flatCodeReview, /expected versus actual behavior/i);
-  assert.match(flatCodeReview, /Reviewers are read-only and cannot execute tests/i);
+  assert.match(flatCodeReview, /The reviewer is read-only \(no `bash`, `write`, or `edit`\) and may run declared project checks via `run_checks`, whose output counts as evidence/i);
   assert.match(flatCodeReview, /speculation without evidence is a Note/i);
   assert.match(flatCodeReview, /fixes the pattern rather than one instance and attacks an unverified shared premise/i);
 
