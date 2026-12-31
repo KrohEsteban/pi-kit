@@ -167,6 +167,9 @@ quality build; a fast-build pull request is requested explicitly and has no revi
   split it into two pull requests.
 - The branch starts from an up-to-date `base` — the repository's default branch,
   or the parent branch when the task is stacked — never from an unrelated branch.
+- The first developer delegation for a new task captures repository `HEAD`
+  when no explicit `baseSha` is passed, so run that delegation while the
+  repository is on the task's base commit/branch or pass an explicit `baseSha`.
 - No secrets, no unrelated files, no generated artifacts.
 
 ## Steps

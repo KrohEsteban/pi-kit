@@ -89,7 +89,9 @@ orchestrator keeps free bash and the reviewer has no `bash`. Dream remains `--no
 Pass the task's captured `baseSha` on every developer and reviewer call when available: an explicit
 `baseSha` wins and is recorded for that chat, directory, and task, while a new developer task
 captures a fresh base commit from repository `HEAD`; the reviewer requires an explicit or persisted
-base and returns `delegation_base_required` instead of assuming HEAD.
+base and returns `delegation_base_required` instead of assuming HEAD. Because the first developer
+delegation for a new task captures repository HEAD when no explicit `baseSha` is passed, run that
+delegation while the repository is on the task's base commit/branch or pass an explicit `baseSha`.
 
 Timeout recovery applies to any subagent call (`developer`, `reviewer`, `dream`). Developer and
 reviewer calls end with `delegation_timeout`; Dream calls end with `dream_timeout`.
