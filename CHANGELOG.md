@@ -6,6 +6,8 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- Documented the skipped-task re-run caveat for `/task-loop` in `prompts/task-loop.md` and `doc/workflow-contract.md`: a skipped task stays `ready` (no blocked status) with its pending operator decision in the skipped list and batch report/PR comment, and because each run selects every ready task, a new `/task-loop` run re-selects it, so the operator must resolve the pending decision (answer it, update the task, or delete the task) before re-running. Wording only; no task-store schema, status, transition, runtime, doc-mirror, or test changes.
+
 - Corrected the reviewer read-only boundary wording in `roles/reviewer.md` and `skills/code-review/SKILL.md`: the reviewer is read-only (no `bash`, `write`, or `edit`) and may run declared project checks via `run_checks`, whose output counts as evidence, replacing the stale "cannot execute tests" claim; synced the `tests/unit/infrastructure/package-skills.test.mjs` assertion. Wording and test-only; no runtime, guard, allowlist, or doc-mirror changes.
 
 - Documented full-replacement `links` semantics in the `task_update` guidance in `src/pi/extension.ts` and the stored-loop-tasks section of `roles/AGENTS.md`: updating `links` replaces the whole `links` object rather than merging it, so callers must pass `issueUrl`, `pr`, and `branch` together whenever updating any of them. Wording only; no behavior, task-store, test, or doc-mirror changes.

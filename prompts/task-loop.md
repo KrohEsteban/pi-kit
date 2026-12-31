@@ -24,6 +24,7 @@ Batch contract (explicit operator authorization for this run):
   - Track batch progress in task states (`draft` -> `ready` -> `resolved`) and update `links` (`issueUrl`, `pr`, `branch`) as work proceeds. Keep the task `ready` while work and review are active; `resolved` is terminal and adjustments mean delete and recreate with `task_delete`/`task_create`. Task PRs use `Closes #N` only when the task's `links.issueUrl` is an explicit operator-supplied reference; never derive issue closing references otherwise.
 - Every task in this batch runs the quality-build published-PR loop below; fast build is not authorized for batch tasks. If a stored task is only an ephemeral probe/MVP that needs fast build, exclude it explicitly, record the exclusion and reason in the batch report, and delete any draft task created for it with `task_delete`. Follow `roles/AGENTS.md`, the `create-pr` skill, the shared working contract, and the repository conventions, and keep pull request bodies compact and evidence-bearing using the repository template.
 - Work tasks strictly one at a time. Do not start the next task until the current pull request is merged or the task is recorded in the skipped list.
+- Skipped tasks stay `ready` (there is no blocked status) and are recorded in the skipped list and batch report; because every `/task-loop` run selects every ready task, a re-run re-selects a skipped task, so the operator must resolve its pending decision (answer it, update the task, or delete it) before re-running.
 
 Per-task quality-build loop:
 
