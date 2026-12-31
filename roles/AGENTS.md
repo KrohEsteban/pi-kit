@@ -285,7 +285,11 @@ before the first delegation; pass its frozen brief text verbatim as the `task` (
    orchestrator, a missing or invalid verdict after one format re-prompt to the reviewer in the
    same task, or the soft review-round cap; never widen scope, retry, or deliver
    on your own, and never create an operator question for format slips beyond the re-prompt,
-   Follow-ups, Notes, or scope splits. A verdict that contradicts Findings (`APPROVE` with
+   Follow-ups, Notes, or scope splits. That is the default single-task behavior, where a review
+   escalation stops and asks the operator; in a `/task-loop` batch the batch contract in
+   `prompts/task-loop.md` applies instead (the task is recorded in the skipped list, the stored
+   task stays `ready`, the batch continues with the next task, and pending operator decisions are
+   reported at batch end, while the soft review-round cap still stops the batch). A verdict that contradicts Findings (`APPROVE` with
    Findings, or `REQUEST CHANGES` with no Findings) violates the output contract and is treated as
    an invalid verdict on the format-slip path, never `approved`. `SCOPE: SPLIT` is an orchestrator
    scope signal and does not by itself prevent approval when the verdict is `APPROVE` with no
