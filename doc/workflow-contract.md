@@ -149,7 +149,8 @@ rework; deltas, Findings, and continuation context go in `feedback`, preserving 
 delegation session and base fingerprint. The only statuses are the three-state chain `draft` -> `ready` -> `resolved`;
 `resolved` is terminal and adjustments mean delete and recreate (`task_delete`/`task_create`). After draft, brief-bearing
 fields stay frozen and only status (per transitions), `links` (`issueUrl`, `pr`, `branch`), and
-`updatedAt` stay mutable. `links` are updated as PR, branch, and issue URL become known, and
+`updatedAt` stay mutable. Updating `links` replaces the whole `links` object rather than merging
+it, so `issueUrl`, `pr`, and `branch` must all be passed together whenever `links` is updated;
 finished work ends `resolved` after merge. A skipped task stays `ready` (there is no blocked
 status) while its pending operator decision or question reason is kept in the skipped list, final
 report, and PR comment. Because `/task-loop` selects every ready task on each run, a new run
